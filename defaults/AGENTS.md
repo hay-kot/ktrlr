@@ -951,9 +951,9 @@ What's about the user, never a look:
   goes there when clicked. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/ktrlr`). Changes apply live,
   including the Play buttons in Settings > Alerts.
-- `core`: the herdr-core binary to use, when it isn't where Ktrlr looks
-  (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
-  cargo). Read at start.
+- `core`: the herdr-core binary to use instead of the pinned one Ktrlr
+  installs in `~/.local/share/ktrlr/bin`. Ktrlr never takes `hc` from PATH.
+  Read at start.
 - `wsl`: Windows only. Choose the distro for **This computer** in Settings → Machines,
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Ktrlr keeps the

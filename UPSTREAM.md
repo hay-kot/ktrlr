@@ -44,7 +44,7 @@ The self-updater (`src/update.rs`) and telemetry (`src/telemetry.rs`) still poin
 
 ## herdr-core
 
-ktrlr runs stock herdr-core, pinned to the version in `distribution/core-version`. The app looks for core only at the `core` path in settings.json and at `~/.local/share/ktrlr/bin/hc`, never on PATH. It installs core with core's own installer (`HC_INSTALL_DIR=~/.local/share/ktrlr/bin`, `HC_VERSION=<pin>`) and runs it with `HC_SESSION=ktrlr` (`KTRLR_HC_SESSION` overrides it for tests and the sandbox).
+ktrlr runs stock herdr-core, pinned to the version in `distribution/core-pin` (`distribution/core-version` stays the oldest core it accepts, for a `core` path set in settings.json). The app looks for core only at the `core` path in settings.json and at `~/.local/share/ktrlr/bin/hc`, never on PATH. It installs core with core's own installer (`HC_INSTALL_DIR=~/.local/share/ktrlr/bin`, `HC_VERSION=<pin>`) and runs it with `HC_SESSION=ktrlr` (`KTRLR_HC_SESSION` overrides it for tests and the sandbox).
 
 On macOS, core's installer always puts the signed `Herdr Core.app` bundle under `~/.local/share/herdr-core`, so ktrlr and an installed herdr-app share that bundle. Their sessions stay separate.
 

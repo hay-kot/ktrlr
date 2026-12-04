@@ -26,7 +26,7 @@ export default class Probe extends View {
         let output = Command::new(env!("CARGO_BIN_EXE_ktrlr"))
             .arg("check").arg(&module)
             .env("KTRLR_APP_HOME", &home)
-            .env("HC_SESSION", format!("check-shared-{}", std::process::id()))
+            .env("KTRLR_HC_SESSION", format!("check-shared-{}", std::process::id()))
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_STATE_HOME", root.join("state"))
             .env("APPDATA", root.join("appdata"))
@@ -63,7 +63,7 @@ export default class Probe extends View {
 "#).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ktrlr"))
         .arg("check").arg(&module).env("KTRLR_APP_HOME", &home)
-        .env("HC_SESSION", format!("check-wsl-{}", std::process::id())).output().unwrap();
+        .env("KTRLR_HC_SESSION", format!("check-wsl-{}", std::process::id())).output().unwrap();
     std::fs::remove_dir_all(root).unwrap();
     assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
 }
@@ -79,7 +79,7 @@ fn check_rejects_wsl(distro: &str) -> String {
     std::fs::write(module.join("link.js"), "export function handleLink() { return false; }").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_ktrlr"))
         .arg("check").arg(module).env("KTRLR_APP_HOME", &home)
-        .env("HC_SESSION", format!("check-rejected-{}", std::process::id())).output().unwrap();
+        .env("KTRLR_HC_SESSION", format!("check-rejected-{}", std::process::id())).output().unwrap();
     std::fs::remove_dir_all(home).unwrap();
     assert!(!output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
     String::from_utf8(output.stderr).unwrap()

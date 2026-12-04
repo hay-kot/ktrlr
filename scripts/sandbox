@@ -24,7 +24,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 name=${KTRLR_APP_SANDBOX:-sandbox}
 root=/var/tmp/ktrlr-$name
 bin=${KTRLR_APP_BIN:-$here/../target/debug/ktrlr}
-export HC_SESSION=ktrlr-$name KTRLR_APP_HOME=$root/home
+export HC_SESSION=ktrlr-$name KTRLR_HC_SESSION=ktrlr-$name KTRLR_APP_HOME=$root/home
 # The core's state (machines, terminals) lives and dies with the sandbox:
 # a machine added in one run must not follow the next one there.
 export XDG_STATE_HOME=$root/state

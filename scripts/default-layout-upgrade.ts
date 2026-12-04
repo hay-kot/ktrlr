@@ -24,7 +24,7 @@ function sandbox(...args: string[]) {
 }
 function offlineHc(...args: string[]) {
   const out = Bun.spawnSync(["hc", ...args], {
-    env: { ...env, HC_SESSION: offlineSession, XDG_STATE_HOME: resolve(home, "../state") },
+    env: { ...env, HC_SESSION: offlineSession, KTRLR_HC_SESSION: offlineSession, XDG_STATE_HOME: resolve(home, "../state") },
     stderr: "inherit",
     stdout: "pipe",
   });

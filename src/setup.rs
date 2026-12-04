@@ -21,11 +21,6 @@ const APP_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/app/install.sh 
 #[cfg(windows)]
 const APP_INSTALL: &str = "powershell -c \"irm https://releases.herdr.dev/app/install.ps1 | iex\"";
 const LINUX_CORE_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh";
-#[cfg(not(windows))]
-const CORE_INSTALL: &str = LINUX_CORE_INSTALL;
-#[cfg(windows)]
-const CORE_INSTALL: &str = "powershell -c \"irm https://releases.herdr.dev/core/install.ps1 | iex\"";
-const CORE_PLACE: &str = if cfg!(windows) { r"%LOCALAPPDATA%\Programs\herdr-core" } else { "~/.local/bin" };
 
 /// What's missing before the main window can open.
 pub enum Need {
@@ -178,7 +173,6 @@ impl Setup {
     /// Title, what's going on, and the line under the buttons.
     fn words(&self) -> (String, String, String) {
         let wsl = crate::wsl::active();
-        let (place, installer) = if wsl.is_some() { ("~/.local/bin", LINUX_CORE_INSTALL) } else { (CORE_PLACE, CORE_INSTALL) };
         match &self.need {
             Need::Install => (
                 match wsl {
@@ -189,7 +183,10 @@ impl Setup {
                     Some(d) => format!("herdr-core runs your terminals and agents, and keeps them alive when this window closes. Ktrlr couldn't find it in WSL ({d})."),
                     None => "herdr-core runs your terminals and agents, and keeps them alive when this window closes. Ktrlr couldn't find it on this computer.".into(),
                 },
-                format!("Install it for me puts it in {place} (with hc), like its own installer: {installer}"),
+                match wsl {
+                    Some(_) => format!("Install it for me puts it in ~/.local/bin (with hc), like its own installer: {LINUX_CORE_INSTALL}"),
+                    None => format!("Install it for me puts herdr-core {} in ~/.local/share/ktrlr/bin (with hc).", crate::core_bin::pinned_version()),
+                },
             ),
             Need::Connect(error) => (
                 wsl.map_or_else(|| "Ktrlr can't connect to herdr-core".into(), |d| format!("Ktrlr can't reach WSL ({d}) or its herdr-core")),

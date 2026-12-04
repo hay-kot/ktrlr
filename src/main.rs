@@ -103,7 +103,18 @@ fn prepare_wsl_check() -> Result<(), String> {
     Ok(())
 }
 
+/// herdr-core keeps one terminal set per session. ktrlr always uses its own,
+/// even when started from a shell that has another client's `HC_SESSION`, so
+/// its terminals never mix with another herdr-core client's.
+/// `KTRLR_HC_SESSION` picks another (tests and the sandbox).
+fn use_ktrlr_core_session() {
+    let session = std::env::var_os("KTRLR_HC_SESSION").filter(|s| !s.is_empty()).unwrap_or_else(|| "ktrlr".into());
+    // SAFETY: first thing in main, before any other thread starts.
+    unsafe { std::env::set_var("HC_SESSION", session) };
+}
+
 fn main() {
+    use_ktrlr_core_session();
     let args: Vec<String> = std::env::args().collect();
     #[cfg(target_os = "macos")]
     macos_check::startup(&args);
