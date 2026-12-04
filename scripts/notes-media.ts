@@ -1,5 +1,3 @@
-import { S3Client } from "bun";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 
@@ -40,40 +38,6 @@ async function check(v: string) {
     console.log(`ok ${url}`);
   }
   console.log(`checked ${urls.length} media URLs for ${v}`);
-}
-export async function uploadFile(s3: S3Client, key: string, file: ReturnType<typeof Bun.file>) {
-  // Bun signs the PUT; If-None-Match makes refusal atomic, including concurrent uploaders.
-  const url = s3.file(key).presign({ method: "PUT", expiresIn: 60, type: "image/webp" });
-  let response: Response;
-  try {
-    response = await fetch(url, { method: "PUT", body: file, headers: { "Content-Type": "image/webp", "Cache-Control": "public, max-age=31536000, immutable", "If-None-Match": "*" }, signal: AbortSignal.timeout(60_000) });
-  } catch { throw new Error(`upload failed for ${key}`); }
-  if (!response.ok) throw new Error(`upload failed for ${key}: HTTP ${response.status}`);
-}
-async function upload(v: string) {
-  // Parse data, never source credentials as shell code or include them in errors.
-  const credentials = await Bun.file(join(homedir(), ".config/ktrlr-media/env")).text();
-  const values = Object.fromEntries(credentials.split("\n").flatMap(line => {
-    const match = line.match(/^(?:export\s+)?(R2_MEDIA_ACCESS_KEY_ID|R2_MEDIA_SECRET_ACCESS_KEY)=(.*)$/);
-    return match ? [[match[1], match[2].trim().replace(/^(['"])(.*)\1$/, "$2")]] : [];
-  }));
-  if (!values.R2_MEDIA_ACCESS_KEY_ID || !values.R2_MEDIA_SECRET_ACCESS_KEY) throw new Error("missing media credentials");
-  const s3 = new S3Client({ bucket: "ktrlr-media", endpoint: "https://a5347ea585607d822079d0ee4fd5a8aa.r2.cloudflarestorage.com", region: "auto", accessKeyId: values.R2_MEDIA_ACCESS_KEY_ID, secretAccessKey: values.R2_MEDIA_SECRET_ACCESS_KEY });
-  const dir = join(mediaDir, v);
-  const names = (await readdir(dir)).filter(n => /^[a-z0-9-]+\.webp$/.test(n)).sort();
-  if (!names.length) throw new Error("no WebP clips to upload");
-  // Validate the entire set before making the first write.
-  for (const name of names) {
-    const file = Bun.file(join(dir, name));
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    if (!file.size || file.size > limit || new TextDecoder().decode(bytes.slice(0, 4)) !== "RIFF" || new TextDecoder().decode(bytes.slice(8, 12)) !== "WEBP") throw new Error(`invalid or oversized WebP: ${name}`);
-    if (await s3.file(`${v}/${name}`).exists()) throw new Error(`refusing to overwrite ${v}/${name}`);
-  }
-  for (const name of names) {
-    const key = `${v}/${name}`;
-    await uploadFile(s3, key, Bun.file(join(dir, name)));
-    console.log(`https://media.herdr.dev/${key}`);
-  }
 }
 async function clip(scene: string, v: string) {
   if (!/^[a-z0-9-]+$/.test(scene)) throw new Error("invalid scene name");
@@ -131,13 +95,11 @@ if (import.meta.main) {
   try {
     const [command, arg, optionalVersion] = Bun.argv.slice(2);
     if (command === "check") await check(version(arg));
-    else if (command === "upload") await upload(version(arg));
     else if (command === "clip") {
       const cargo = await Bun.file(join(root, "Cargo.toml")).text();
       await clip(arg, version(optionalVersion || cargo.match(/^version = "([^"]+)"/m)![1]));
-    } else throw new Error("usage: notes-media.ts clip <scene> [version] | check <version> | upload <version>");
+    } else throw new Error("usage: notes-media.ts clip <scene> [version] | check <version>");
   } catch (error) {
-    // S3 errors can contain signed URLs/credential details: don't dump raw SDK errors.
     console.error(error instanceof Error && !("code" in error) ? error.message : "media operation failed");
     process.exitCode = 1;
   }

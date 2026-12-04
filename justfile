@@ -6,9 +6,6 @@ default:
 notes-clip scene version="":
     bun scripts/notes-media.ts clip "{{scene}}" "{{version}}"
 
-notes-upload version:
-    bun scripts/notes-media.ts upload "{{version}}"
-
 notes-check version:
     bun scripts/notes-media.ts check "{{version}}"
 
