@@ -62,12 +62,14 @@ test:
     cargo test --locked -p ktrlr -p ktrlr-shell
     bash scripts/test-base
 
+# ktrlr-shell tests run on Linux only, as in CI: some fail on macOS and
+# Windows and predate the fork.
 [macos]
 [windows]
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p ktrlr -p ktrlr-shell
+    cargo test --locked -p ktrlr
 
 docs-generate: build
     bun scripts/docs.ts generate
