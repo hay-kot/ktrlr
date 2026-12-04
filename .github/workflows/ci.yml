@@ -113,9 +113,9 @@ jobs:
       - name: Pick packages
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "PKGS=-p ktrlr -p ktrlr-shell" >>"$GITHUB_ENV"
+            echo "PKGS=-p ktrlr -p ktrlr-shell -p ktrlr-workspaces" >>"$GITHUB_ENV"
           else
-            echo "PKGS=-p ktrlr" >>"$GITHUB_ENV"
+            echo "PKGS=-p ktrlr -p ktrlr-workspaces" >>"$GITHUB_ENV"
           fi
       - name: Build tests
         run: |

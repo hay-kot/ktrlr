@@ -2,6 +2,8 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 # The daemon, CLI and their crates: headless, tested on every OS.
 ktrl_pkgs := "-p ktrlr-proto"
+# Domain library crates the daemon links later: headless, tested on every OS.
+lib_pkgs := "-p ktrlr-workspaces"
 
 default:
     @just --list
@@ -59,7 +61,7 @@ test-base *args:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p ktrlr -p ktrlr-shell {{ktrl_pkgs}}
+    cargo test --locked -p ktrlr -p ktrlr-shell {{ktrl_pkgs}} {{lib_pkgs}}
     bash scripts/test-base
 
 # ktrlr-shell tests run on Linux only, as in CI: some fail on macOS and
@@ -69,7 +71,7 @@ test:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p ktrlr {{ktrl_pkgs}}
+    cargo test --locked -p ktrlr {{ktrl_pkgs}} {{lib_pkgs}}
 
 docs-generate: build
     bun scripts/docs.ts generate
