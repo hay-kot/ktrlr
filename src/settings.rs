@@ -1,7 +1,7 @@
 //! Live settings and the resolved layout look, including persisted app zoom.
 //!
 //! A theme is a palette plus optional color overrides: a built-in preset
-//! (graphite, ink, moss, paper) or `themes/<name>.json`. Chrome colors are
+//! (hive, hive-light, graphite, ink, moss, paper) or `themes/<name>.json`. Chrome colors are
 //! derived from the palette (dark or light by its background), so every
 //! theme is consistent and overrides only need what they change.
 
@@ -25,6 +25,8 @@ struct Palette {
     /// working, blocked, done: the presets pick their own; theme files take
     /// them from ansi (yellow, red, blue). Idle is grey: it needs nobody.
     status: Option<[u32; 3]>,
+    /// Colors set outright instead of derived, as a theme file's `colors`.
+    colors: &'static [(&'static str, &'static str)],
 }
 
 const DARK_STATUS: Option<[u32; 3]> = Some([0xe5c07b, 0xf0705f, 0x76a8ff]);
@@ -35,6 +37,7 @@ const GRAPHITE: Palette = Palette {
     selection: 0x394454,
     cursor: None,
     status: DARK_STATUS,
+    colors: &[],
     ansi: [
         0x45484f, 0xdc8c95, 0xa6bd91, 0xd8be87, 0x96b2d7, 0xb5a2ce, 0x8cbdc3, 0xd2d4d9, 0x818793, 0xf0a5ad, 0xbad5a2, 0xead2a1, 0xb0cbef,
         0xcbb7e6, 0xa4d5db, 0xf0f0f2,
@@ -46,6 +49,7 @@ const INK: Palette = Palette {
     selection: 0x344861,
     cursor: None,
     status: DARK_STATUS,
+    colors: &[],
     ansi: [
         0x414b5a, 0xe58c9a, 0x89c5aa, 0xd9be82, 0x91b6ee, 0xb9a0e2, 0x85c4d0, 0xcdd6e4, 0x7f91a7, 0xf5a5b2, 0xa5dec3, 0xedd39c, 0xaccbfa,
         0xd0b7f4, 0xa0dce5, 0xf0f5fc,
@@ -57,6 +61,7 @@ const MOSS: Palette = Palette {
     selection: 0x354a40,
     cursor: None,
     status: DARK_STATUS,
+    colors: &[],
     ansi: [
         0x435248, 0xdf978d, 0xa0c4a2, 0xd4bc8b, 0x99b9cd, 0xbba4c8, 0x8bbdb5, 0xcdd7ce, 0x82968a, 0xf1afa3, 0xb8dab9, 0xe9d2a5, 0xb1d0e2,
         0xd1bddc, 0xa4d6ca, 0xeff5ee,
@@ -71,20 +76,100 @@ const PAPER: Palette = Palette {
     selection: 0xcfdcf5,
     cursor: Some(0x25272c),
     status: Some([0x9a6700, 0xc93c2c, 0x2f6fe4]),
+    colors: &[],
     ansi: [
         0x25272c, 0xc62a2a, 0x1a7f37, 0x8f5d00, 0x1f62d0, 0x7a45c8, 0x0f6f74, 0x5f6068, 0x7b7e87, 0xd1242f, 0x1f883d, 0x9a6700, 0x0969da,
         0x8250df, 0x1b7c83, 0x111214,
     ],
 };
 
-pub const PRESETS: &[&str] = &["graphite", "ink", "moss", "paper"];
+/// Hive Desktop's default "Hive Signal" palette (hive repo:
+/// web/packages/ui/src/styles/theme.css, terminal-theme.css). Hive's sidebar
+/// sits lighter than its panes, the opposite of the derived chrome, so the
+/// panel colors are set outright. `.hive/research/hive-theme-map.md` maps
+/// each slot to its Hive token.
+const HIVE: Palette = Palette {
+    background: 0x101318,
+    foreground: 0xc4c8cf,
+    // Hive's terminal selection is the accent at 35% over the background.
+    selection: 0x604b26,
+    cursor: Some(0xf5b23f),
+    status: None,
+    ansi: [
+        0x1b2029, 0xef7183, 0x8fd67f, 0xe6b45a, 0x6ba8f0, 0xb98ef0, 0x5fc8de, 0xb8c1cf, 0x55606f, 0xff8b9b, 0xa6e695, 0xf5c973, 0x86bcff,
+        0xcba6ff, 0x7adcf0, 0xe9edf4,
+    ],
+    colors: &[
+        ("surface", "#101318"),
+        ("canvas", "#101318"),
+        ("chrome", "#151922"),
+        ("popover", "#1b2029"),
+        ("raised", "#232a36"),
+        ("hover", "#303948"),
+        ("selected", "#f5b23f21"),
+        ("border", "#232936"),
+        ("input", "#232a36"),
+        ("foreground", "#e9edf4"),
+        ("muted", "#a6b0c0"),
+        ("dim", "#7a8698"),
+        ("accent", "#f5b23f"),
+        ("accent_foreground", "#101318"),
+        ("ring", "#414d5e"),
+        ("working", "#4ade80"),
+        ("blocked", "#fbbf24"),
+        ("done", "#a6b0c0"),
+        ("idle", "#55606f"),
+        ("unknown", "#55606f"),
+    ],
+};
+
+/// Hive's light half. Its ANSI white and bright white stay pale, as in Hive;
+/// the status colors are Hive's dark ones because Hive keeps them the same
+/// in every theme.
+const HIVE_LIGHT: Palette = Palette {
+    background: 0xffffff,
+    foreground: 0x121722,
+    selection: 0xfce0b2,
+    cursor: Some(0xf5a524),
+    status: None,
+    ansi: [
+        0x121722, 0xb02436, 0x2f6b2a, 0x8a5c08, 0x1657b8, 0x7b2aa8, 0x0e6a80, 0xcbd2dc, 0x4b5568, 0xcf3348, 0x3f8a36, 0xa8740f, 0x2168d8,
+        0x9438c9, 0x12829c, 0xeceff4,
+    ],
+    colors: &[
+        ("surface", "#ffffff"),
+        ("canvas", "#ffffff"),
+        ("chrome", "#f6f8fa"),
+        ("popover", "#eceff4"),
+        ("raised", "#e4e8ef"),
+        ("hover", "#d6dce6"),
+        ("selected", "#fdecd9"),
+        ("border", "#e3e8ef"),
+        ("input", "#e4e8ef"),
+        ("foreground", "#121722"),
+        ("muted", "#4b5568"),
+        ("dim", "#6a7688"),
+        ("accent", "#f5a524"),
+        ("accent_foreground", "#14100a"),
+        ("ring", "#b0b9c6"),
+        ("working", "#4ade80"),
+        ("blocked", "#fbbf24"),
+        ("done", "#4b5568"),
+        ("idle", "#99a3b2"),
+        ("unknown", "#99a3b2"),
+    ],
+};
+
+pub const PRESETS: &[&str] = &["hive", "hive-light", "graphite", "ink", "moss", "paper"];
 
 /// The theme a layout without one shows, by appearance.
-pub const DEFAULT_DARK: &str = "graphite";
-pub const DEFAULT_LIGHT: &str = "paper";
+pub const DEFAULT_DARK: &str = "hive";
+pub const DEFAULT_LIGHT: &str = "hive-light";
 
 fn preset(name: &str) -> Option<&'static Palette> {
     match name {
+        "hive" => Some(&HIVE),
+        "hive-light" => Some(&HIVE_LIGHT),
         "graphite" => Some(&GRAPHITE),
         "ink" => Some(&INK),
         "moss" => Some(&MOSS),
@@ -179,7 +264,8 @@ fn install_theme(path: &std::path::Path, name: &str, text: &str) {
 /// A theme by name: a preset, or `themes/<name>.json`.
 fn palette(name: &str) -> Result<(Palette, BTreeMap<String, String>), String> {
     if let Some(p) = preset(name) {
-        return Ok((p.clone(), BTreeMap::new()));
+        let overrides = p.colors.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        return Ok((p.clone(), overrides));
     }
     let path = theme_path(name);
     let text = std::fs::read_to_string(&path)
@@ -210,6 +296,7 @@ fn parse_theme_file(name: &str, text: &str) -> Result<(Palette, BTreeMap<String,
         cursor,
         ansi,
         status: None,
+        colors: &[],
     };
     Ok((p, f.colors))
 }
@@ -699,9 +786,36 @@ pub fn path() -> std::path::PathBuf {
     crate::mods::app_dir().join("settings.json")
 }
 
+fn default_theme() -> Theme {
+    let (p, overrides) = palette(DEFAULT_DARK).expect("the default theme is a preset");
+    resolve(&p, &overrides)
+}
+
+#[test]
+fn hive_presets_are_the_default_pair() {
+    assert!(!theme_is_light(DEFAULT_DARK));
+    assert!(theme_is_light(DEFAULT_LIGHT));
+    let dark = default_theme();
+    assert_eq!(dark["background"], "#101318");
+    assert_eq!(dark["chrome"], "#151922");
+    assert_eq!(dark["accent"], "#f5b23f");
+    assert_eq!(dark["cursor"], "#f5b23f");
+    let (p, o) = palette(DEFAULT_LIGHT).unwrap();
+    let light = resolve(&p, &o);
+    assert_eq!(light["background"], "#ffffff");
+    assert_eq!(light["foreground"], "#121722");
+    for name in PRESETS {
+        let (p, o) = palette(name).unwrap();
+        for (k, v) in &o {
+            assert!(parse_hex(v).is_some(), "{name}: {k} {v:?}");
+            assert!(resolve(&p, &BTreeMap::new()).contains_key(k), "{name}: {k} is not a theme color");
+        }
+    }
+}
+
 thread_local! {
     static CURRENT: RefCell<(Rc<Settings>, Rc<Theme>)> =
-        RefCell::new((Rc::new(Settings::default()), Rc::new(resolve(&GRAPHITE, &BTreeMap::new()))));
+        RefCell::new((Rc::new(Settings::default()), Rc::new(default_theme())));
 }
 
 const ZOOM_MIN: f32 = 0.5;
