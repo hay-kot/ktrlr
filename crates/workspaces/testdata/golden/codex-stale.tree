@@ -1,0 +1,74 @@
+ktrlr-tree 1
+dir .codex 755
+file .codex/config.toml 644 178
+[mcp_servers."my.server"]
+command = "run-it"
+args = ["--name", "it's \"quoted\"", "back\\slash"]
+env = { "WEIRD KEY" = "value with = and #" }
+
+[mcp_servers.plain]
+command = "ls"
+
+file .mcp.json 600 279
+{
+  "mcpServers": {
+    "my.server": {
+      "command": "run-it",
+      "args": [
+        "--name",
+        "it's \"quoted\"",
+        "back\\slash"
+      ],
+      "env": {
+        "WEIRD KEY": "value with = and #"
+      }
+    },
+    "plain": {
+      "command": "ls"
+    }
+  }
+}
+
+dir .pi 700
+file .pi/mcp.json 600 279
+{
+  "mcpServers": {
+    "my.server": {
+      "command": "run-it",
+      "args": [
+        "--name",
+        "it's \"quoted\"",
+        "back\\slash"
+      ],
+      "env": {
+        "WEIRD KEY": "value with = and #"
+      }
+    },
+    "plain": {
+      "command": "ls"
+    }
+  }
+}
+
+file AGENTS.gen.md 600 459
+<!-- ktrlr writes this file every time the workspace opens. Edits here are replaced: change AGENTS.md, or the workspace's context in ktrlr, instead. -->
+
+## About this workspace
+
+This is the "Codex" agent workspace: a directory ktrlr
+pre-configures with the MCP servers and skills chosen for its purpose. Prefer
+the tools this workspace declares over ad-hoc alternatives, and keep anything
+worth keeping under this directory; docs/ persists between sessions.
+
+file CLAUDE.md 600 15
+@AGENTS.gen.md
+
+file agent-workspace.yaml 644 69
+version: 1
+name: Codex
+command: claude
+mcps:
+  - my.server
+  - plain
+
+dir docs 700

@@ -1,0 +1,7 @@
+ktrlr-tree 1
+dir ws 755
+file ws/agent-workspace.yaml 644 39
+version: 1
+name: Empty
+command: claude
+

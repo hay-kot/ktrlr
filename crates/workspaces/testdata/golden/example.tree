@@ -1,0 +1,193 @@
+ktrlr-tree 1
+dir .agents 700
+dir .agents/skills 700
+file .agents/skills/.ktrlr-installed 600 33
+k8s-apply
+runbook
+terraform-plan
+
+dir .agents/skills/k8s-apply 700
+file .agents/skills/k8s-apply/SKILL.md 600 91
+---
+name: k8s-apply
+description: Use for k8s-apply.
+---
+
+# k8s-apply
+
+Steps for k8s-apply.
+
+dir .agents/skills/runbook 700
+file .agents/skills/runbook/SKILL.md 600 83
+---
+name: runbook
+description: Use for runbook.
+---
+
+# runbook
+
+Steps for runbook.
+
+dir .agents/skills/terraform-plan 700
+file .agents/skills/terraform-plan/SKILL.md 600 111
+---
+name: terraform-plan
+description: Use for terraform-plan.
+---
+
+# terraform-plan
+
+Steps for terraform-plan.
+
+dir .claude 700
+dir .claude/skills 700
+file .claude/skills/.ktrlr-installed 600 33
+k8s-apply
+runbook
+terraform-plan
+
+dir .claude/skills/k8s-apply 700
+file .claude/skills/k8s-apply/SKILL.md 600 91
+---
+name: k8s-apply
+description: Use for k8s-apply.
+---
+
+# k8s-apply
+
+Steps for k8s-apply.
+
+dir .claude/skills/runbook 700
+file .claude/skills/runbook/SKILL.md 600 83
+---
+name: runbook
+description: Use for runbook.
+---
+
+# runbook
+
+Steps for runbook.
+
+dir .claude/skills/terraform-plan 700
+file .claude/skills/terraform-plan/SKILL.md 600 111
+---
+name: terraform-plan
+description: Use for terraform-plan.
+---
+
+# terraform-plan
+
+Steps for terraform-plan.
+
+dir .codex 700
+file .codex/config.toml 600 330
+[mcp_servers.home-assistant]
+url = "http://homeassistant.local:8123/mcp"
+headers = { Authorization = "Bearer op://vault/item/token" }
+
+[mcp_servers.local-tool]
+command = "npx"
+args = ["-y", "@example/mcp"]
+env = { TOKEN = "op://vault/item/token" }
+
+[mcp_servers.playwright]
+command = "npx"
+args = ["-y", "@playwright/mcp@latest"]
+
+file .mcp.json 600 512
+{
+  "mcpServers": {
+    "home-assistant": {
+      "type": "http",
+      "url": "http://homeassistant.local:8123/mcp",
+      "headers": {
+        "Authorization": "Bearer op://vault/item/token"
+      }
+    },
+    "local-tool": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@example/mcp"
+      ],
+      "env": {
+        "TOKEN": "op://vault/item/token"
+      }
+    },
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@latest"
+      ]
+    }
+  }
+}
+
+dir .pi 700
+file .pi/mcp.json 600 512
+{
+  "mcpServers": {
+    "home-assistant": {
+      "type": "http",
+      "url": "http://homeassistant.local:8123/mcp",
+      "headers": {
+        "Authorization": "Bearer op://vault/item/token"
+      }
+    },
+    "local-tool": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@example/mcp"
+      ],
+      "env": {
+        "TOKEN": "op://vault/item/token"
+      }
+    },
+    "playwright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@playwright/mcp@latest"
+      ]
+    }
+  }
+}
+
+file AGENTS.gen.md 600 589
+<!-- ktrlr writes this file every time the workspace opens. Edits here are replaced: change AGENTS.md, or the workspace's context in ktrlr, instead. -->
+
+## About this workspace
+
+This is the "Home Assistant" agent workspace: a directory ktrlr
+pre-configures with the MCP servers and skills chosen for its purpose. Prefer
+the tools this workspace declares over ad-hoc alternatives, and keep anything
+worth keeping under this directory; docs/ persists between sessions.
+
+## Context
+
+Rooms follow the floor plan names in Home Assistant.
+
+Ask before changing an automation that runs at night.
+
+file CLAUDE.md 600 15
+@AGENTS.gen.md
+
+file agent-workspace.yaml 644 299
+version: 1
+name: Home Assistant
+command: claude --permission-mode acceptEdits
+mcps:
+  - playwright
+  - home-assistant
+  - local-tool
+  - not-in-any-catalogue
+skills:
+  - infra
+context: |
+  Rooms follow the floor plan names in Home Assistant.
+
+  Ask before changing an automation that runs at night.
+
+dir docs 700

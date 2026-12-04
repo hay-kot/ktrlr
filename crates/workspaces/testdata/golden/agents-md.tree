@@ -1,0 +1,107 @@
+ktrlr-tree 1
+dir .codex 700
+file .codex/config.toml 600 226
+[mcp_servers.ctl-env]
+command = "tool"
+args = ["--flag", "a&b"]
+env = { KEY = "x<y", NOTE = "bell\u0007 and tab\there" }
+
+[mcp_servers.filter-proxy]
+url = "http://localhost:9000/mcp?a=1&b=2"
+headers = { X-Filter = "a&b<c>d" }
+
+file .mcp.json 600 407
+{
+  "mcpServers": {
+    "ctl-env": {
+      "command": "tool",
+      "args": [
+        "--flag",
+        "a\u0026b"
+      ],
+      "env": {
+        "KEY": "x\u003cy",
+        "NOTE": "bell\u0007 and tab\there"
+      }
+    },
+    "filter-proxy": {
+      "type": "http",
+      "url": "http://localhost:9000/mcp?a=1\u0026b=2",
+      "headers": {
+        "X-Filter": "a\u0026b\u003cc\u003ed"
+      }
+    }
+  }
+}
+
+dir .pi 700
+file .pi/mcp.json 600 407
+{
+  "mcpServers": {
+    "ctl-env": {
+      "command": "tool",
+      "args": [
+        "--flag",
+        "a\u0026b"
+      ],
+      "env": {
+        "KEY": "x\u003cy",
+        "NOTE": "bell\u0007 and tab\there"
+      }
+    },
+    "filter-proxy": {
+      "type": "http",
+      "url": "http://localhost:9000/mcp?a=1\u0026b=2",
+      "headers": {
+        "X-Filter": "a\u0026b\u003cc\u003ed"
+      }
+    }
+  }
+}
+
+file AGENTS.gen.md 600 541
+<!-- ktrlr writes this file every time the workspace opens. Edits here are replaced: change AGENTS.md, or the workspace's context in ktrlr, instead. -->
+
+## About this workspace
+
+This is the "She said \"hi\"\tcafé ☃" agent workspace: a directory ktrlr
+pre-configures with the MCP servers and skills chosen for its purpose. Prefer
+the tools this workspace declares over ad-hoc alternatives, and keep anything
+worth keeping under this directory; docs/ persists between sessions.
+
+## Context
+
+Mention {{ not a template }} and <b>markup</b>.
+
+file AGENTS.md 644 76
+# Team Notes
+
+@AGENTS.gen.md
+
+Keep changes small.
+
+```sh
+@AGENTS.gen.md
+```
+
+file CLAUDE.md 600 76
+# Team Notes
+
+@AGENTS.gen.md
+
+Keep changes small.
+
+```sh
+@AGENTS.gen.md
+```
+
+file agent-workspace.yaml 644 165
+version: 1
+name: "She said \"hi\"\tcaf\u00e9 \u2603"
+command: claude
+mcps:
+  - filter-proxy
+  - ctl-env
+context: "Mention {{ not a template }} and <b>markup</b>.\n"
+
+dir docs 700

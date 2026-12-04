@@ -1,0 +1,95 @@
+ktrlr-tree 1
+dir .shared 755
+dir .shared/skills 755
+dir .shared/skills/a-one 755
+file .shared/skills/a-one/SKILL.md 644 66
+---
+name: a-one
+description: a-one
+---
+
+# a-one
+
+Steps for a-one.
+
+dir .shared/skills/a-two 755
+file .shared/skills/a-two/SKILL.md 644 66
+---
+name: a-two
+description: a-two
+---
+
+# a-two
+
+Steps for a-two.
+
+dir .shared/skills/b-one 755
+file .shared/skills/b-one/SKILL.md 644 66
+---
+name: b-one
+description: b-one
+---
+
+# b-one
+
+Steps for b-one.
+
+file mcps.yaml 644 11
+version: 1
+
+file skills.yml 644 80
+version: 1
+packages:
+  alpha:
+    include: ["a-*"]
+  beta:
+    include: ["b-*"]
+
+dir step2 755
+dir step2/ws 755
+file step2/ws/agent-workspace.yaml 644 58
+version: 1
+name: Skills
+command: claude
+skills:
+  - alpha
+
+dir ws 755
+dir ws/.claude 755
+dir ws/.claude/skills 755
+file ws/.claude/skills/.ktrlr-installed 644 5
+gone
+
+dir ws/.claude/skills/agent-made 755
+file ws/.claude/skills/agent-made/SKILL.md 644 95
+---
+name: agent-made
+description: written by an agent
+---
+
+# agent-made
+
+Steps for agent-made.
+
+dir ws/.claude/skills/gone 755
+file ws/.claude/skills/gone/SKILL.md 644 61
+---
+name: gone
+description: old
+---
+
+# gone
+
+Steps for gone.
+
+file ws/AGENTS.md 644 15
+No title here.
+
+file ws/agent-workspace.yaml 644 67
+version: 1
+name: Skills
+command: claude
+skills:
+  - alpha
+  - beta
+

@@ -1,0 +1,32 @@
+ktrlr-tree 1
+file mcps.yaml 644 184
+version: 1
+servers:
+  "my.server":
+    command: run-it
+    args: ["--name", "it's \"quoted\"", "back\\slash"]
+    env:
+      "WEIRD KEY": "value with = and #"
+  plain:
+    command: ls
+
+dir ws 755
+dir ws/.codex 755
+file ws/.codex/config.toml 644 11
+old = true
+
+dir ws/.codex/nested 755
+file ws/.codex/nested/deep.txt 644 11
+also stale
+
+file ws/.codex/stale.txt 644 10
+left over
+
+file ws/agent-workspace.yaml 644 69
+version: 1
+name: Codex
+command: claude
+mcps:
+  - my.server
+  - plain
+

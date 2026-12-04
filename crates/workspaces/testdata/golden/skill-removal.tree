@@ -1,0 +1,110 @@
+ktrlr-tree 1
+dir .agents 700
+dir .agents/skills 700
+file .agents/skills/.ktrlr-installed 600 12
+a-one
+a-two
+
+dir .agents/skills/a-one 700
+file .agents/skills/a-one/SKILL.md 600 66
+---
+name: a-one
+description: a-one
+---
+
+# a-one
+
+Steps for a-one.
+
+dir .agents/skills/a-two 700
+file .agents/skills/a-two/SKILL.md 600 66
+---
+name: a-two
+description: a-two
+---
+
+# a-two
+
+Steps for a-two.
+
+dir .claude 755
+dir .claude/skills 755
+file .claude/skills/.ktrlr-installed 644 12
+a-one
+a-two
+
+dir .claude/skills/a-one 700
+file .claude/skills/a-one/SKILL.md 600 66
+---
+name: a-one
+description: a-one
+---
+
+# a-one
+
+Steps for a-one.
+
+dir .claude/skills/a-two 700
+file .claude/skills/a-two/SKILL.md 600 66
+---
+name: a-two
+description: a-two
+---
+
+# a-two
+
+Steps for a-two.
+
+dir .claude/skills/agent-made 755
+file .claude/skills/agent-made/SKILL.md 644 95
+---
+name: agent-made
+description: written by an agent
+---
+
+# agent-made
+
+Steps for agent-made.
+
+dir .codex 700
+file .codex/config.toml 600 0
+
+file .mcp.json 600 23
+{
+  "mcpServers": {}
+}
+
+dir .pi 700
+file .pi/mcp.json 600 23
+{
+  "mcpServers": {}
+}
+
+file AGENTS.gen.md 600 460
+<!-- ktrlr writes this file every time the workspace opens. Edits here are replaced: change AGENTS.md, or the workspace's context in ktrlr, instead. -->
+
+## About this workspace
+
+This is the "Skills" agent workspace: a directory ktrlr
+pre-configures with the MCP servers and skills chosen for its purpose. Prefer
+the tools this workspace declares over ad-hoc alternatives, and keep anything
+worth keeping under this directory; docs/ persists between sessions.
+
+file AGENTS.md 644 31
+@AGENTS.gen.md
+
+No title here.
+
+file CLAUDE.md 600 31
+@AGENTS.gen.md
+
+No title here.
+
+file agent-workspace.yaml 644 58
+version: 1
+name: Skills
+command: claude
+skills:
+  - alpha
+
+dir docs 700

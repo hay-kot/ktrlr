@@ -1,0 +1,24 @@
+ktrlr-tree 1
+file mcps.yaml 644 299
+version: 1
+servers:
+  home-assistant:
+    title: Home Assistant
+    type: http
+    url: http://homeassistant.local:8123/mcp
+    headers:
+      Authorization: "Bearer op://vault/item/token"
+  local-tool:
+    command: npx
+    args: ["-y", "@example/mcp"]
+    env:
+      TOKEN: "op://vault/item/token"
+
+dir ws 755
+file ws/agent-workspace.yaml 644 59
+version: 1
+name: Bare
+command: claude
+mcps:
+  - local-tool
+

@@ -1,0 +1,62 @@
+ktrlr-tree 1
+dir .codex 700
+file .codex/config.toml 600 113
+[mcp_servers.local-tool]
+command = "npx"
+args = ["-y", "@example/mcp"]
+env = { TOKEN = "op://vault/item/token" }
+
+file .mcp.json 600 202
+{
+  "mcpServers": {
+    "local-tool": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@example/mcp"
+      ],
+      "env": {
+        "TOKEN": "op://vault/item/token"
+      }
+    }
+  }
+}
+
+dir .pi 700
+file .pi/mcp.json 600 202
+{
+  "mcpServers": {
+    "local-tool": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@example/mcp"
+      ],
+      "env": {
+        "TOKEN": "op://vault/item/token"
+      }
+    }
+  }
+}
+
+file AGENTS.gen.md 600 458
+<!-- ktrlr writes this file every time the workspace opens. Edits here are replaced: change AGENTS.md, or the workspace's context in ktrlr, instead. -->
+
+## About this workspace
+
+This is the "Bare" agent workspace: a directory ktrlr
+pre-configures with the MCP servers and skills chosen for its purpose. Prefer
+the tools this workspace declares over ad-hoc alternatives, and keep anything
+worth keeping under this directory; docs/ persists between sessions.
+
+file CLAUDE.md 600 15
+@AGENTS.gen.md
+
+file agent-workspace.yaml 644 59
+version: 1
+name: Bare
+command: claude
+mcps:
+  - local-tool
+
+dir docs 700

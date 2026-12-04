@@ -1,0 +1,98 @@
+ktrlr-tree 1
+dir .shared 755
+dir .shared/skills 755
+dir .shared/skills/k8s-apply 755
+file .shared/skills/k8s-apply/SKILL.md 644 91
+---
+name: k8s-apply
+description: Use for k8s-apply.
+---
+
+# k8s-apply
+
+Steps for k8s-apply.
+
+dir .shared/skills/runbook 755
+file .shared/skills/runbook/SKILL.md 644 83
+---
+name: runbook
+description: Use for runbook.
+---
+
+# runbook
+
+Steps for runbook.
+
+dir .shared/skills/terraform-experimental 755
+file .shared/skills/terraform-experimental/SKILL.md 644 143
+---
+name: terraform-experimental
+description: Use for terraform-experimental.
+---
+
+# terraform-experimental
+
+Steps for terraform-experimental.
+
+dir .shared/skills/terraform-plan 755
+file .shared/skills/terraform-plan/SKILL.md 644 111
+---
+name: terraform-plan
+description: Use for terraform-plan.
+---
+
+# terraform-plan
+
+Steps for terraform-plan.
+
+dir .shared/skills/unrelated 755
+file .shared/skills/unrelated/SKILL.md 644 91
+---
+name: unrelated
+description: Use for unrelated.
+---
+
+# unrelated
+
+Steps for unrelated.
+
+file mcps.yaml 644 299
+version: 1
+servers:
+  home-assistant:
+    title: Home Assistant
+    type: http
+    url: http://homeassistant.local:8123/mcp
+    headers:
+      Authorization: "Bearer op://vault/item/token"
+  local-tool:
+    command: npx
+    args: ["-y", "@example/mcp"]
+    env:
+      TOKEN: "op://vault/item/token"
+
+file skills.yml 644 145
+version: 1
+packages:
+  infra:
+    title: Infrastructure
+    include: ["terraform-*", "k8s-*", "runbook"]
+    exclude: ["terraform-experimental"]
+
+dir ws 755
+file ws/agent-workspace.yaml 644 299
+version: 1
+name: Home Assistant
+command: claude --permission-mode acceptEdits
+mcps:
+  - playwright
+  - home-assistant
+  - local-tool
+  - not-in-any-catalogue
+skills:
+  - infra
+context: |
+  Rooms follow the floor plan names in Home Assistant.
+
+  Ask before changing an automation that runs at night.
+

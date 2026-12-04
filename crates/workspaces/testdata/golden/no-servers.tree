@@ -1,0 +1,34 @@
+ktrlr-tree 1
+dir .codex 700
+file .codex/config.toml 600 0
+
+file .mcp.json 600 23
+{
+  "mcpServers": {}
+}
+
+dir .pi 700
+file .pi/mcp.json 600 23
+{
+  "mcpServers": {}
+}
+
+file AGENTS.gen.md 600 459
+<!-- ktrlr writes this file every time the workspace opens. Edits here are replaced: change AGENTS.md, or the workspace's context in ktrlr, instead. -->
+
+## About this workspace
+
+This is the "Empty" agent workspace: a directory ktrlr
+pre-configures with the MCP servers and skills chosen for its purpose. Prefer
+the tools this workspace declares over ad-hoc alternatives, and keep anything
+worth keeping under this directory; docs/ persists between sessions.
+
+file CLAUDE.md 600 15
+@AGENTS.gen.md
+
+file agent-workspace.yaml 644 39
+version: 1
+name: Empty
+command: claude
+
+dir docs 700
