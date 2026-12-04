@@ -1,0 +1,11 @@
+ktrlr
+Copyright 2026 the ktrlr authors
+
+This product is derived from herdr-app (https://github.com/herdrdev/herdr-app),
+licensed under the Apache License, Version 2.0. The original copyright and
+license terms remain in LICENSE. Third-party components and their licenses are
+listed in THIRD-PARTY-NOTICES.
+
+ktrlr modifies herdr-app: it renames the application and changes how it
+installs and selects herdr-core. UPSTREAM.md records the fork point and the
+changes made since.

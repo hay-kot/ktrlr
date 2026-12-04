@@ -4,38 +4,7 @@ Ktrlr is a desktop app for terminals and coding agents. Keep work in spaces, see
 
 ## Install
 
-### Linux and macOS
-
-```sh
-curl -fsSL https://releases.herdr.dev/app/install.sh | sh
-```
-
-Linux needs a desktop session and a working Vulkan driver. macOS builds are available for Apple Silicon; Intel Mac users can [build from source](#build-from-source). Linux builds are x86-64 and ARM64.
-
-The installer adds Ktrlr to your apps and puts the command in `~/.local/bin`.
-Add that folder to your PATH if the installer asks.
-On macOS the app lives in `~/Applications/Ktrlr.app`.
-For drag-and-drop installation on Apple Silicon, download [Ktrlr.dmg](https://releases.herdr.dev/app/Herdr.dmg) and drag Ktrlr to Applications.
-
-On macOS (Apple Silicon), you can also install with [Homebrew](https://brew.sh/):
-
-```sh
-brew install --cask ktrlr
-```
-
-### Windows
-
-Run in PowerShell on x64 Windows with curl and tar installed (Windows 10 1803 or newer):
-
-```powershell
-irm https://releases.herdr.dev/app/install.ps1 | iex
-```
-
-Ktrlr appears in the Start menu. The installer adds `%LOCALAPPDATA%\Programs\ktrlr` to your user PATH. Open a new terminal to pick it up.
-
-The shell and PowerShell installers download and run code. Read the [shell installer](distribution/install.sh) or [PowerShell installer](distribution/install.ps1) first if you prefer.
-They also install [herdr-core](https://github.com/ktrlrdev/herdr-core) if it is missing.
-The app can help install or update a core it cannot use.
+ktrlr is a fork of [herdr-app](https://github.com/herdrdev/herdr-app) and has no releases yet. Build it from source (see below).
 
 ## Find your work
 
@@ -120,11 +89,11 @@ See the [command reference](docs/commands.md) for arguments.
 
 For bugs, mod API requests and code contributions, see [Contributing](CONTRIBUTING.md).
 
-Clone this repo with its submodules. Use Rust 1.95.0 and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml).
+Clone this repo with its submodules. Use Rust 1.95.0 or newer and Zig 0.16.0, the versions used in [CI](.github/workflows/ci.yml); `mise install` sets up Zig and just.
 Linux needs the development packages listed in that workflow.
 
 ```sh
-git clone --recurse-submodules https://github.com/herdrdev/herdr-app.git
+git clone --recurse-submodules https://github.com/hay-kot/ktrlr.git
 cd ktrlr
 just build
 just test
