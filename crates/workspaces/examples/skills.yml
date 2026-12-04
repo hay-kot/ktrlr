@@ -1,0 +1,6 @@
+version: 1
+packages:
+  infra:
+    title: Infrastructure
+    include: ["terraform-*", "k8s-*", "runbook"]
+    exclude: ["terraform-experimental"]

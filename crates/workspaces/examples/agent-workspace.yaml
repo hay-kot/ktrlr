@@ -1,0 +1,13 @@
+version: 1
+name: Home Assistant
+# The whole invocation that starts the agent.
+command: claude --permission-mode acceptEdits
+mcps:
+  - playwright
+  - home-assistant
+skills:
+  - infra
+# Rendered at the end of the generated AGENTS.gen.md on every open.
+context: |
+  Rooms follow the floor plan names in Home Assistant. Ask before changing an
+  automation that runs at night.
