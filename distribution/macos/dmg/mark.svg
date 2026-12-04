@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="120 40 790 800">
+  <!-- Silhouette of assets/icons/ktrlr.svg for the DMG background's watermark mask. -->
+  <defs>
+    <mask id="holes">
+      <rect x="0" y="0" width="1024" height="1024" fill="#fff"/>
+      <g transform="translate(512 618) rotate(-12)" fill="#000">
+        <path d="M-291-82 H-263 Q-249-82-249-68 V-29 H-210 Q-196-29-196-15 V15 Q-196 29-210 29 H-249 V68 Q-249 82-263 82 H-291 Q-305 82-305 68 V29 H-344 Q-358 29-358 15 V-15 Q-358-29-344-29 H-305 V-68 Q-305-82-291-82Z"/>
+        <rect x="-149" y="-49" width="212" height="98" rx="49"/>
+        <circle cx="151" cy="0" r="58"/>
+        <circle cx="285" cy="0" r="58"/>
+      </g>
+    </mask>
+  </defs>
+  <g mask="url(#holes)" fill="#000">
+    <path d="M179.7 40 L182 77 C188 174 259 226 373 269 C476 308 520 367 505 477" fill="none" stroke="#000" stroke-width="29"/>
+    <path transform="translate(512 618) rotate(-12)" d="M-238-151 H267 C340-151 385-85 385 0 C385 83 325 151 247 151 C208 151 184 144 154 126 C137 116 121 111 101 111 H-108 C-134 111-152 119-174 132 C-201 148-228 156-257 156 C-336 156-386 89-386 7 C-386-79-326-151-238-151Z"/>
+  </g>
+</svg>

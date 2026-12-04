@@ -1,4 +1,8 @@
-# Ktrlr
+<p align="center">
+  <img src="assets/icons/ktrlr.svg" width="160" alt="">
+</p>
+
+<h1 align="center">Ktrlr</h1>
 
 Ktrlr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
 

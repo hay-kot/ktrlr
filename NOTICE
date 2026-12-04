@@ -6,6 +6,10 @@ licensed under the Apache License, Version 2.0. The original copyright and
 license terms remain in LICENSE. Third-party components and their licenses are
 listed in THIRD-PARTY-NOTICES.
 
+The app icon's button glyphs are Lucide icons (https://lucide.dev),
+Copyright (c) Lucide Icons and Contributors, licensed under the ISC License. The full
+notice is in defaults/icons/LICENSE-Lucide.txt.
+
 ktrlr modifies herdr-app: it renames the application and changes how it
 installs and selects herdr-core. UPSTREAM.md records the fork point and the
 changes made since.

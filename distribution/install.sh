@@ -89,6 +89,7 @@ if [ "$os" = linux ]; then
   ln -sfn "$home/ktrlr" "$bin/ktrlr"
   mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
   cp "$home/ktrlr.svg" "$data/icons/hicolor/scalable/apps/ktrlr.svg"
+  [ -d "$home/icons" ] && cp -R "$home/icons/." "$data/icons/hicolor/"
   cat > "$data/applications/ktrlr.desktop" <<EOF
 [Desktop Entry]
 Type=Application

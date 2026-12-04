@@ -10,7 +10,9 @@ cargo build --release --locked
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
 ln -sfn "$PWD/target/release/ktrlr" "$HOME/.local/bin/ktrlr"
-cp assets/icons/ktrlr-ui-icon-clean.svg "$data/icons/hicolor/scalable/apps/ktrlr.svg"
+cp assets/icons/ktrlr.svg "$data/icons/hicolor/scalable/apps/ktrlr.svg"
+# The scalable icon turns to mush at panel sizes; the PNGs carry a simpler 16 and 32 px variant.
+cp -R assets/icons/hicolor/. "$data/icons/hicolor/"
 cat > "$data/applications/ktrlr.desktop" <<EOF
 [Desktop Entry]
 Type=Application

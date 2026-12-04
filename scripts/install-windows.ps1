@@ -48,7 +48,7 @@ try {
     cargo build --release --locked --target-dir target
     if ($LASTEXITCODE) { throw "Ktrlr build failed (exit $LASTEXITCODE)." }
     $dir = Join-Path $env:LOCALAPPDATA "Programs\ktrlr"
-    Install-KtrlrAppFiles "target\release\ktrlr.exe" "assets\icons\ktrlr-ui-icon-clean.svg" $dir
+    Install-KtrlrAppFiles "target\release\ktrlr.exe" "assets\icons\ktrlr.svg" $dir
 } finally {
     Pop-Location
 }

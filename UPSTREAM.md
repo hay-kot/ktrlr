@@ -24,7 +24,7 @@ Most identifiers were renamed mechanically (`herdr` to `ktrlr`, `Herdr` to `Ktrl
 | Linux install dir `~/.local/share/herdr-app` | `~/.local/share/ktrlr` (core goes in its `bin/`) |
 | other env `HERDR_*`, `HERDR_APP_*` | `KTRLR_*`, `KTRLR_APP_*` |
 | macOS bundle `Herdr.app`, id `dev.herdr.app` | `Ktrlr.app`, `dev.ktrlr.app` |
-| icons `Herdr.icns`, `herdr-app.ico`, `herdr-ui-icon-clean.*` | `Ktrlr.icns`, `ktrlr.ico`, `ktrlr-ui-icon-clean.*` |
+| icons `Herdr.icns`, `herdr-app.ico`, `herdr-ui-icon-clean.*` | `Ktrlr.icns`, `ktrlr.ico`, `ktrlr.svg`, `ktrlr.png`: new art, not herdr's ram (`just icons` regenerates them) |
 | terminal labels `herdr.space`, `herdr.tab`, `herdr.seen`, `herdr.pinned` | `ktrlr.space`, `ktrlr.tab`, `ktrlr.seen`, `ktrlr.pinned` |
 | worktree default `~/.herdr/worktrees` | `~/.ktrlr/worktrees` |
 

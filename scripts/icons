@@ -1,0 +1,73 @@
+#!/bin/bash
+# Regenerates every icon the app ships from assets/icons/ktrlr.svg (and
+# ktrlr-small.svg for 16 and 32 px, where the pinstripes and glyphs turn to
+# mush). Needs rsvg-convert and ImageMagick; the .icns needs macOS iconutil
+# and the DMG background needs Google Chrome, so both are skipped elsewhere.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+for tool in rsvg-convert magick; do
+  command -v "$tool" >/dev/null || { echo "scripts/icons needs $tool" >&2; exit 1; }
+done
+
+icons=assets/icons
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+render() { # size out
+  local src=$icons/ktrlr.svg
+  (( $1 <= 32 )) && src=$icons/ktrlr-small.svg
+  rsvg-convert -w "$1" -h "$1" "$src" -o "$2"
+}
+# ImageMagick stamps PNGs with the current time unless told not to, which
+# would make every run a diff.
+strip() { magick "$1" -strip -define png:exclude-chunks=date,time "$1"; }
+
+render 1024 "$icons/ktrlr.png" && strip "$icons/ktrlr.png"
+render 160 defaults/frame/welcome/ktrlr.png && strip defaults/frame/welcome/ktrlr.png
+
+rm -rf "$icons/hicolor"
+for size in 16 32 48 64 128 256 512; do
+  dir=$icons/hicolor/${size}x${size}/apps
+  mkdir -p "$dir"
+  render "$size" "$dir/ktrlr.png" && strip "$dir/ktrlr.png"
+done
+
+ico=()
+for size in 16 24 32 48 64 256; do
+  render "$size" "$work/ico-$size.png"
+  ico+=("$work/ico-$size.png")
+done
+magick "${ico[@]}" "$icons/ktrlr.ico"
+
+if command -v iconutil >/dev/null; then
+  set=$work/Ktrlr.iconset
+  mkdir "$set"
+  for size in 16 32 128 256 512; do
+    render "$size" "$set/icon_${size}x${size}.png"
+    render $((size * 2)) "$set/icon_${size}x${size}@2x.png"
+  done
+  iconutil -c icns "$set" -o "$icons/Ktrlr.icns"
+else
+  echo "skipped $icons/Ktrlr.icns: iconutil is macOS only" >&2
+fi
+
+chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+if [[ -x $chrome ]]; then
+  dmg=$PWD/distribution/macos/dmg
+  for scale in 1 2; do
+    out=$dmg/background.png
+    (( scale == 2 )) && out=$dmg/background@2x.png
+    shot=$work/background-$scale.png
+    # Chrome often exits non-zero from its teardown watchdog after it has
+    # written the screenshot, so the file is the success signal.
+    "$chrome" --headless --disable-gpu --hide-scrollbars --allow-file-access-from-files \
+      --user-data-dir="$work/chrome" --window-size=660,400 --force-device-scale-factor=$scale \
+      --screenshot="$shot" "file://$dmg/background.html" >/dev/null 2>&1 || true
+    [[ -s $shot ]] || { echo "Chrome did not render $out" >&2; exit 1; }
+    mv "$shot" "$out"
+    strip "$out"
+  done
+else
+  echo "skipped the DMG background: Google Chrome not found" >&2
+fi

@@ -231,11 +231,12 @@ printf 'dev PATH added' >> "$3"''')
         checkout = self.bin / "checkout"
         for path in [
             "Cargo.toml", "LICENSE", "THIRD-PARTY-NOTICES", "scripts/package",
-            "assets/icons/ktrlr-ui-icon-clean.svg", "assets/icons/Ktrlr.icns",
+            "assets/icons/ktrlr.svg", "assets/icons/Ktrlr.icns",
         ]:
             destination = checkout / path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, destination)
+        shutil.copytree(ROOT / "assets/icons/hicolor", checkout / "assets/icons/hicolor")
         sign = checkout / "scripts/mac-sign"
         sign.write_text("#!/bin/sh\nexit 0\n")
         sign.chmod(0o755)
@@ -257,6 +258,11 @@ printf 'dev PATH added' >> "$3"''')
                         self.assertEqual(
                             archive.extractfile(f"{prefix}/{name}").read(),
                             (ROOT / name).read_bytes(),
+                        )
+                    if target.startswith("linux"):
+                        self.assertEqual(
+                            archive.extractfile("ktrlr/icons/16x16/apps/ktrlr.png").read(),
+                            (ROOT / "assets/icons/hicolor/16x16/apps/ktrlr.png").read_bytes(),
                         )
         self.stub("cargo", 'echo "unexpected build" >&2; exit 97')
         for name in ("LICENSE", "THIRD-PARTY-NOTICES"):

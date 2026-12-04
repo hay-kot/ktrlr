@@ -65,7 +65,8 @@ if [[ $os == linux || $os == windows ]]; then
   dir="$work/ktrlr"
   mkdir -p "$dir"
   if [[ $os == windows ]]; then cp "$bin/ktrlr.exe" "$dir/"; else cp "$bin/ktrlr" "$dir/"; fi
-  cp assets/icons/ktrlr-ui-icon-clean.svg "$dir/ktrlr.svg"
+  cp assets/icons/ktrlr.svg "$dir/ktrlr.svg"
+  if [[ $os == linux ]]; then cp -R assets/icons/hicolor "$dir/icons"; fi
   cp LICENSE THIRD-PARTY-NOTICES "$dir/"
   notices_path=ktrlr/THIRD-PARTY-NOTICES
   tar -czf "$out" -C "$work" ktrlr

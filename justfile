@@ -19,6 +19,11 @@ check: test
 notices:
     bun scripts/notices.ts
 
+# Regenerates every shipped icon from assets/icons/ktrlr.svg.
+[unix]
+icons:
+    scripts/icons
+
 # Before a release: tests, docs, the next version's notes and clips, then what
 # changed since the last release, to review by hand.
 [unix]
