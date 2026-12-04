@@ -4309,6 +4309,7 @@ dependencies = [
  "gpui-pre-wgpu",
  "gpui-pre-windows",
  "image",
+ "ktrlr-core-client",
  "ktrlr-shell",
  "libc",
  "notify",
@@ -4332,6 +4333,16 @@ dependencies = [
  "unicode-bidi",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "ktrlr-core-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

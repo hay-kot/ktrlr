@@ -557,7 +557,7 @@ fn marker() -> PathBuf {
 
 /// The first start after an app update brings the core to the pinned release
 /// (terminals kept). A core a package manager owns is left alone.
-pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
+pub fn after_update(connected: std::sync::Arc<core_client::Core>) {
     if std::fs::remove_file(marker()).is_err() {
         return;
     }

@@ -6,8 +6,8 @@ mod bench;
 mod commands;
 mod control;
 mod core_bin;
+mod events;
 mod files;
-mod hc;
 mod keys;
 mod layout;
 mod layout_sync;
@@ -107,14 +107,11 @@ fn prepare_wsl_check() -> Result<(), String> {
     Ok(())
 }
 
-/// herdr-core keeps one terminal set per session. ktrlr always uses its own,
-/// even when started from a shell that has another client's `HC_SESSION`, so
-/// its terminals never mix with another herdr-core client's.
-/// `KTRLR_HC_SESSION` picks another (tests and the sandbox).
+/// Overrides an `HC_SESSION` inherited from a shell, so ktrlr's terminals never
+/// mix with another herdr-core client's.
 fn use_ktrlr_core_session() {
-    let session = std::env::var_os("KTRLR_HC_SESSION").filter(|s| !s.is_empty()).unwrap_or_else(|| "ktrlr".into());
     // SAFETY: first thing in main, before any other thread starts.
-    unsafe { std::env::set_var("HC_SESSION", session) };
+    unsafe { std::env::set_var("HC_SESSION", core_client::pin::session_name()) };
 }
 
 fn main() {
@@ -189,14 +186,14 @@ fn main() {
     let person = settings::load_person();
     let choices = settings::load_connection_choices().unwrap_or_default();
     wsl::init(choices.wsl);
-    let core: Result<std::sync::Arc<hc::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
+    let core: Result<std::sync::Arc<core_client::Core>, setup::Need> = match core_bin::find(choices.core.as_deref()) {
         Err(error) => Err(setup::Need::Connect(error)),
         Ok(None) => Err(setup::Need::Install),
         Ok(Some(bin)) => {
             core_bin::use_core(bin);
-            match hc::Core::connect() {
+            match core_bin::connect() {
                 // One that can't serve this app gets the screen that fixes it.
-                Ok(core) => hc::check(&core.hello).map(|()| core).map_err(setup::Need::Fix),
+                Ok(core) => core_client::compat::check(&core.hello).map(|()| core).map_err(setup::Need::Fix),
                 Err(e) => {
                     eprintln!("ktrlr: {e:#}");
                     Err(setup::Need::connection(e))
@@ -272,7 +269,7 @@ fn main() {
 }
 
 /// The main window, on a connected core.
-pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
+pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
             let (window_bounds, display_id) = place::initial(cx);
             let options = WindowOptions {
                 window_bounds: Some(window_bounds),

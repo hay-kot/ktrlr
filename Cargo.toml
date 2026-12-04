@@ -20,6 +20,7 @@ ghostty-sys = { path = "crates/ghostty-sys" }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["render-to-image"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 ktrlr-shell = { path = "crates/ktrlr-shell" }
+ktrlr-core-client = { path = "crates/core-client" }
 gpui-base = { path = "vendor/gpui-kit/crates/base" }
 anyhow = "1"
 async-channel = "2"
@@ -47,6 +48,7 @@ harness = false
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["test-support"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
 ktrlr-shell = { path = "crates/ktrlr-shell", features = ["render-test-support"] }
+ktrlr-core-client = { path = "crates/core-client", features = ["test-support"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_wgpu = { package = "gpui-pre-wgpu", path = "vendor/gpui-pre-wgpu", features = ["test-support"] }

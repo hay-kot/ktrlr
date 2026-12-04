@@ -3,7 +3,7 @@
 
 mod drag_paths;
 
-use crate::hc::{Core, Stream};
+use core_client::{Core, Stream};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
 use gpui::prelude::FluentBuilder as _;
@@ -557,7 +557,7 @@ impl TerminalView {
 
     fn attached(
         &mut self,
-        attached: anyhow::Result<crate::hc::Attached>,
+        attached: anyhow::Result<core_client::Attached>,
         attached_size: (u16, u16),
         cx: &mut Context<Self>,
     ) -> Option<async_channel::Receiver<Stream>> {
@@ -594,13 +594,13 @@ impl TerminalView {
                 Some(attached.stream)
             }
             // Gone for good (removed, finished, unknown) versus a connection problem.
-            Err(e) if crate::hc::error_kind(&e) == Some("unavailable") || format!("{e:#}").contains("lost the core") || format!("{e:#}").contains("no reply") => {
+            Err(e) if core_client::error_kind(&e) == Some("unavailable") || format!("{e:#}").contains("lost the core") || format!("{e:#}").contains("no reply") => {
                 self.lost = true;
                 None
             }
             // It ended between being listed and being attached: its pane goes,
             // like one whose program exits while shown.
-            Err(e) if crate::hc::error_kind(&e) == Some("finished") => {
+            Err(e) if core_client::error_kind(&e) == Some("finished") => {
                 self.ended = Some("finished".into());
                 cx.emit(TerminalEvent::Ended);
                 None
@@ -3721,7 +3721,7 @@ mod tests {
 
     #[test]
     fn output_turns_preserve_bytes_budget_and_close_order() {
-        use crate::hc::Stream;
+        use core_client::Stream;
         use std::time::Duration;
 
         let (tx, rx) = async_channel::unbounded();
@@ -3772,7 +3772,7 @@ mod tests {
         let joined = cwd.join("./abc/defg/x.png");
         std::fs::create_dir_all(joined.parent().unwrap()).unwrap();
         std::fs::write(&joined, "").unwrap();
-        let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (18, 5), cx));
+        let view = cx.new(|cx| TerminalView::attach(core_client::Core::offline(), "t1".into(), (18, 5), cx));
         view.update(cx, |view, _| {
             view.cwd = Some(cwd.clone());
             view.grid.borrow_mut().vt.write(b"./gone.png\r\npeer.test/t7\r\n  see ./abc/de\r\n  fg/x.png ok");
@@ -3808,7 +3808,7 @@ mod tests {
     #[gpui::test]
     fn attach_errors_do_not_announce_a_terminal_exit(cx: &mut gpui::TestAppContext) {
         use gpui::*;
-        let view = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "remote/t1".into(), (40, 5), cx));
+        let view = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "remote/t1".into(), (40, 5), cx));
         let ends = cx.new(|cx| {
             cx.subscribe(&view, |count: &mut usize, _, event: &super::TerminalEvent, _| {
                 if matches!(event, super::TerminalEvent::Ended) {
@@ -3820,14 +3820,14 @@ mod tests {
         cx.run_until_parked();
         for kind in ["not_found", "unavailable", "permission_denied"] {
             view.update(cx, |view, cx| {
-                let error = crate::hc::RpcError(json!({ "message": "attach failed", "data": { "kind": kind } }));
+                let error = core_client::RpcError(json!({ "message": "attach failed", "data": { "kind": kind } }));
                 view.attached(Err(error.into()), (40, 5), cx);
             });
             cx.run_until_parked();
             assert_eq!(ends.read_with(cx, |count, _| *count), 0, "{kind}");
         }
         view.update(cx, |view, cx| {
-            let error = crate::hc::RpcError(json!({ "message": "program finished", "data": { "kind": "finished" } }));
+            let error = core_client::RpcError(json!({ "message": "program finished", "data": { "kind": "finished" } }));
             view.attached(Err(error.into()), (40, 5), cx);
         });
         cx.run_until_parked();
@@ -3838,7 +3838,7 @@ mod tests {
     fn terminal_attaches_only_after_its_first_fit(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
         cx.run_until_parked();
         terminal.read_with(cx, |terminal, _| assert!(!terminal.lost, "must not contact the core before layout"));
         terminal.update(cx, |terminal, _| terminal.fit(114, 30, size(px(8.), px(18.)), 1.));
@@ -3853,7 +3853,7 @@ mod tests {
     fn an_unpainted_terminal_attaches_at_its_creation_deadline(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
         cx.run_until_parked();
         cx.executor().advance_clock(std::time::Duration::from_millis(99));
         cx.run_until_parked();
@@ -3871,11 +3871,11 @@ mod tests {
         use gpui::*;
         use super::TerminalView;
 
-        let terminal = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
         let (_tx, stream) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
             terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
-            let attached = crate::hc::Attached { channel: 7, stream, terminal: Value::Null, size_control: true };
+            let attached = core_client::Attached { channel: 7, stream, terminal: Value::Null, size_control: true };
             assert!(terminal.attached(Ok(attached), (120, 40), cx).is_some());
 
             terminal.ingest([super::Stream::SizeControl { cols: 88, rows: 24, leads: false }], cx);
@@ -3897,11 +3897,11 @@ mod tests {
     fn terminal_discards_replay_for_an_outdated_pane_size(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (120, 40), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (120, 40), cx));
         let (tx, rx) = async_channel::unbounded();
         terminal.update(cx, |terminal, cx| {
             terminal.fit(114, 30, size(px(8.), px(18.)), 1.);
-            let attached = crate::hc::Attached { channel: 7, stream: rx, terminal: json!({"title": "outdated replay"}), size_control: false };
+            let attached = core_client::Attached { channel: 7, stream: rx, terminal: json!({"title": "outdated replay"}), size_control: false };
             assert!(terminal.attached(Ok(attached), (120, 40), cx).is_none());
             assert!(terminal.grid.borrow().channel.is_none());
             assert_ne!(terminal.title, "outdated replay");
@@ -3930,7 +3930,7 @@ mod tests {
         }
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root {
-            terminal: cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx)),
+            terminal: cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)),
             text: cx.new(|cx| TextViewState::markdown("Move the pointer over this selectable text.", cx)),
         });
         cx.run_until_parked();
@@ -3967,7 +3967,7 @@ mod tests {
         }
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx);
+            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx);
             terminal.grid.borrow_mut().vt.write(b"alpha beta gamma\r\nsecond row here\r\nthird row");
             terminal
         })));
@@ -4046,12 +4046,12 @@ mod tests {
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root {
             first: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (32, 6), cx);
+                let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (32, 6), cx);
                 terminal.grid.borrow_mut().vt.write(b"alpha result");
                 terminal
             }),
             second: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(crate::hc::offline(), "t2".into(), (32, 6), cx);
+                let terminal = super::TerminalView::attach(core_client::Core::offline(), "t2".into(), (32, 6), cx);
                 terminal.grid.borrow_mut().vt.write(b"beta result");
                 terminal
             }),
@@ -4103,7 +4103,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx);
+            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
             terminal.grid.borrow_mut().vt.write(b"needle appears here");
             terminal
         })));
@@ -4135,12 +4135,12 @@ mod tests {
         use gpui::*;
 
         cx.update(gpui_base::init);
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx));
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         cx.update(|window, app| terminal.update(app, |terminal, cx| {
             terminal.open_search(window, cx);
             terminal.search_query = "needle".into();
-            terminal.reattach(crate::hc::offline(), cx);
+            terminal.reattach(core_client::Core::offline(), cx);
             let mut grid = terminal.grid.borrow_mut();
             grid.vt.write(b"replayed needle\r\n");
             for _ in 0..1000 {
@@ -4162,7 +4162,7 @@ mod tests {
     #[gpui::test]
     fn keyboard_selection_copies_through_the_existing_clipboard(cx: &mut gpui::TestAppContext) {
         use gpui::*;
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (20, 3), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (20, 3), cx));
         terminal.update(cx, |terminal, cx| {
             terminal.grid.borrow_mut().vt.write(b"hello world\r\nsecond line");
             cx.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
@@ -4204,7 +4204,7 @@ mod tests {
     fn select_all_waits_for_copy_and_typing_clears_it(cx: &mut gpui::TestAppContext) {
         use gpui::*;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (20, 3), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (20, 3), cx));
         let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         cx.update(|window, app| {
             app.write_to_clipboard(ClipboardItem::new_string("untouched".into()));
@@ -4272,7 +4272,7 @@ mod tests {
         ]));
         let (root, cx) = cx.add_window_view(|window, cx| Root {
             terminal: cx.new(|cx| {
-                let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx);
+                let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
                 terminal.grid.borrow_mut().vt.write(b"terminal selection");
                 terminal
             }),
@@ -4386,7 +4386,7 @@ mod tests {
         let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)))
         });
         cx.run_until_parked();
         let aliases: &[(&str, &str)] = if cfg!(target_os = "macos") {
@@ -4431,7 +4431,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx);
+            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx);
             terminal.grid.borrow_mut().vt.write(b"needle appears here");
             terminal
         })));
@@ -4484,7 +4484,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            let terminal = super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx);
+            let terminal = super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx);
             terminal.grid.borrow_mut().vt.write(b"old alpha\r\nbetween\r\nnew alpha");
             terminal
         })));
@@ -4537,7 +4537,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
         })));
         cx.run_until_parked();
 
@@ -4587,7 +4587,7 @@ mod tests {
 
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| Root(cx.new(|cx| {
-            super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)
+            super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)
         })));
         cx.run_until_parked();
 
@@ -4656,7 +4656,7 @@ mod tests {
         let bindings = cx.read(|app| crate::keys::parse(crate::keys::DEFAULTS, app)).expect("shipped keys parse");
         cx.update(|app| crate::keys::install(bindings, app));
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 6), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 6), cx)))
         });
         cx.run_until_parked();
         cx.update(|window, app| {
@@ -4916,7 +4916,7 @@ mod tests {
         ]).unwrap();
         let mut cx = HeadlessAppContext::with_platform(platform, Arc::new(()), gpui_platform::current_headless_renderer);
         let window = cx.open_window(size(px(160.), px(100.)), |window, cx| {
-            let view = cx.new(|cx| TerminalView::attach(crate::hc::offline(), "t1".into(), (6, 3), cx));
+            let view = cx.new(|cx| TerminalView::attach(core_client::Core::offline(), "t1".into(), (6, 3), cx));
             let grid = view.read(cx).grid.clone();
             {
                 let mut grid = grid.borrow_mut();
@@ -5185,7 +5185,7 @@ mod tests {
         cx.update(gpui_base::init);
         let original = crate::settings::get();
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)))
         });
         cx.run_until_parked();
 
@@ -5262,7 +5262,7 @@ mod tests {
         }
         cx.update(gpui_base::init);
         let (root, cx) = cx.add_window_view(|_, cx| {
-            Root(cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx)))
+            Root(cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx)))
         });
         cx.run_until_parked();
         let terminal = root.read_with(cx, |root, _| root.0.clone());
@@ -6335,7 +6335,7 @@ mod tests {
         use std::rc::Rc;
         use std::time::Duration;
 
-        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (40, 5), cx));
+        let terminal = cx.new(|cx| super::TerminalView::attach(core_client::Core::offline(), "t1".into(), (40, 5), cx));
         let notifies = Rc::new(Cell::new(0usize));
         let _sub = cx.update(|cx| {
             cx.observe(&terminal, {
@@ -6350,7 +6350,7 @@ mod tests {
 
         terminal.update(cx, |terminal, cx| {
             terminal.mark_shown();
-            assert!(terminal.ingest([crate::hc::Stream::Data(b"hello output\r\n".to_vec())], cx));
+            assert!(terminal.ingest([core_client::Stream::Data(b"hello output\r\n".to_vec())], cx));
         });
         assert_eq!(notifies.get(), 0, "output clock batches notifications until 33ms elapses");
 
@@ -6612,5 +6612,70 @@ mod tests {
         assert_eq!(super::bidi_shift_x(&row, 5.0, 10.0, false), 35.0, "column 0 of the bottom row is logical column 3");
         assert_eq!(super::bidi_shift_x(&vt.viewport_row(0).unwrap(), 5.0, 10.0, false), 5.0, "a blank row is unchanged");
         assert!(vt.viewport_row(2).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires an isolated HC_SESSION=test-* and a running hc on PATH"]
+    fn two_app_viewers_answer_queries_without_idle_size_theft() {
+        assert!(std::env::var("HC_SESSION").unwrap().starts_with("test-"));
+        let root = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
+        std::fs::create_dir_all(&root).unwrap();
+        let core = crate::core_bin::connect().unwrap();
+        let program = format!(
+            "stty raw -echo; cat </dev/tty > {0}/received & printf ready; for n in 0 1 2; do \
+             while [ ! -e {0}/query$n ]; do sleep 0.02; done; \
+             printf '\\033[?2048l\\033[?2048h\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\'; done; wait",
+            root.display()
+        );
+        let result = core.call("terminal.run", json!({"argv": ["sh", "-c", program]})).unwrap();
+        let t = result["address"].as_str().unwrap();
+        let idle = core.attach(t, 80, 24, json!({}), false).unwrap();
+        let leader = core.attach(t, 100, 30, json!({}), false).unwrap();
+        let capable = core.automatic_input_enabled(idle.channel);
+        let mut idle_vt = crate::vt::Vt::new(80, 24);
+        let mut leader_vt = crate::vt::Vt::new(100, 30);
+        idle_vt.resize(80, 24, 10, 20);
+        leader_vt.resize(100, 30, 10, 20);
+        idle_vt.set_core_size_reports(idle.size_control);
+        leader_vt.set_core_size_reports(leader.size_control);
+        for round in 0..3 {
+            std::fs::write(root.join(format!("query{round}")), "").unwrap();
+            for (name, viewer, vt, expected) in [
+                ("idle", &idle, &mut idle_vt, if capable { 100 } else { 80 }),
+                ("leader", &leader, &mut leader_vt, 100),
+            ] {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                let mut replies = Vec::new();
+                while !replies.windows(3).any(|w| w == b";OK") {
+                    assert!(std::time::Instant::now() < deadline, "query never reached {name}");
+                    match viewer.stream.try_recv() {
+                        Ok(core_client::Stream::Data(bytes)) => {
+                            vt.write(&bytes);
+                            core.credit(viewer.channel, bytes.len());
+                            replies.extend(vt.take_replies());
+                        }
+                        Ok(core_client::Stream::SizeControl { cols, rows, .. }) => vt.resize(cols, rows, 10, 20),
+                        Ok(_) => panic!("viewer disconnected"),
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    }
+                }
+                core.automatic_input(viewer.channel, &replies);
+                let size = core.call("terminal.get", json!({"terminal": t})).unwrap();
+                eprintln!("round {round} {name}: {}x{}, replies {:?}", size["cols"], size["rows"], String::from_utf8_lossy(&replies));
+                assert_eq!(size["cols"], expected);
+            }
+        }
+        core.automatic_input(leader.channel, b"done");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let received = std::fs::read(root.join("received")).unwrap_or_default();
+            if received.ends_with(b"done") {
+                assert_eq!(received.windows(3).filter(|w| *w == b";OK").count(), 3, "{received:?}");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        core.call("terminal.kill", json!({"terminal": t})).unwrap();
     }
 }

@@ -3,7 +3,7 @@ Ktrlr third-party notices
 Regenerate with just notices. See licenses/README.md.
 
 Input-SHA256: e98b4d2498ff99fa3b7a34359b69f4a870d13b16a6ba3e5fdaa423ee291baab9 Cargo.lock
-Input-SHA256: 280f519609663f015f1e5876ae11264b9a31cc178ee7c41a939c94ea4e062fae Cargo.toml
+Input-SHA256: 6a22dd6b81f6d8adafd73faeb4577798b04fe30197e81fecb6aac16439966117 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -11782,6 +11782,7 @@ Apache License 2.0 (Apache-2.0)
   llrt_url 0.9.0-beta — https://github.com/awslabs/llrt
   llrt_utils 0.9.0-beta — https://github.com/awslabs/llrt
   llrt_zlib 0.9.0-beta — https://github.com/awslabs/llrt
+  ktrlr-core-client 0.1.0
   ghostty-sys 0.0.0
   gpui-fps 0.11.0 — https://github.com/longbridge/gpui-kit/tree/main/crates/fps
   accesskit 0.24.1 — https://github.com/AccessKit/accesskit

@@ -4,7 +4,7 @@
 //! terminal is a mod. Commands (commands.rs) are the one way to change
 //! anything: keys, mods, menus and agents all run them.
 
-use crate::hc::Core;
+use core_client::Core;
 mod corners;
 mod floats;
 mod movable;
@@ -813,7 +813,7 @@ impl AppWindow {
             // send no events, are asked now and then.
             let mut subscription = None;
             let mut subscribed_generation = u64::MAX;
-            let mut event_lines = crate::hc::EventLines::default();
+            let mut event_lines = crate::events::EventLines::default();
             let mut known_machines = Value::Null;
             let (mut tick, mut relist) = (0u64, false);
             loop {
@@ -822,7 +822,7 @@ impl AppWindow {
                 }) else { break };
                 if generation != subscribed_generation {
                     drop(subscription.take());
-                    event_lines = crate::hc::EventLines::default();
+                    event_lines = crate::events::EventLines::default();
                     subscribed_generation = generation;
                     let local_core = core.clone();
                     let (sub, result) = cx.background_executor().spawn(async move {
@@ -833,7 +833,7 @@ impl AppWindow {
                         (sub, result)
                     }).await;
                     subscription = sub.map(|(channel, events, snapshot)| {
-                        event_lines = crate::hc::EventLines::new(&snapshot);
+                        event_lines = crate::events::EventLines::new(&snapshot);
                         (channel, events)
                     });
                     (tick, relist) = (0, true);
@@ -852,14 +852,14 @@ impl AppWindow {
                     let mut sub = subscription;
                     let (mut refresh, mut terminals) = (false, relisting);
                     if sub.is_none() && let Ok((channel, events, snapshot)) = core.subscribe() {
-                        event_lines = crate::hc::EventLines::new(&snapshot);
+                        event_lines = crate::events::EventLines::new(&snapshot);
                         sub = Some((channel, events));
                         (refresh, terminals) = (true, true);
                     }
                     let mut closed = false;
                     if let Some((channel, events)) = &sub {
                         while let Ok(event) = events.try_recv() {
-                            if let crate::hc::Stream::Data(bytes) = event {
+                            if let core_client::Stream::Data(bytes) = event {
                                 let pushed = event_lines.push(&bytes);
                                 refresh |= pushed.docs;
                                 terminals |= pushed.terminals;
@@ -923,7 +923,7 @@ impl AppWindow {
                         }).is_err() { return; }
                     }
                     cx.background_executor().timer(delay).await;
-                    if let Ok(core) = cx.background_executor().spawn(async { Core::connect() }).await {
+                    if let Ok(core) = cx.background_executor().spawn(async { crate::core_bin::connect() }).await {
                         break core;
                     }
                     failures = failures.saturating_add(1);
@@ -2285,7 +2285,7 @@ impl AppWindow {
                         "tab": ctx.id, "tab_index": ci + 1, "tab_name": Model::tab_name(pr, ctx), "pane_name": p.title,
                         "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(addr), "title": title.unwrap_or_default(),
                         "seq": a.map(|a| a.seq).unwrap_or(0),
-                        "since": self.live.get(addr).and_then(crate::hc::agent_since),
+                        "since": self.live.get(addr).and_then(crate::events::agent_since),
                         "pinned": self.live.get(addr).and_then(|r| r.pointer("/labels/ktrlr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
                         "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
@@ -2524,7 +2524,7 @@ impl AppWindow {
                 }));
                 let slot = self.documents.entry(name.to_owned()).or_default();
                 slot.connection(state == "connected", machine["since_ms"].as_u64(), reason);
-                slot.legacy_child_lifetime = crate::hc::legacy_child_lifetime(&machine["version"]);
+                slot.legacy_child_lifetime = core_client::compat::legacy_child_lifetime(&machine["version"]);
             }
             if self.model.spaces.iter().any(|s| s.machine.as_deref().is_some_and(|m| !states.contains_key(m))) {
                 let mut view = crate::mirror::View::capture(&self.model);
@@ -2617,7 +2617,7 @@ impl AppWindow {
         for t in list.as_array_mut().into_iter().flatten() {
             let Some(obj) = t.as_object_mut() else { continue };
             let report = obj.remove("status").unwrap_or(Value::Null);
-            let word = crate::hc::status_word(&report).clone();
+            let word = crate::events::status_word(&report).clone();
             obj.insert("status".into(), word);
             obj.insert("program".into(), program_of(&report, running_argv(obj)));
             obj.insert("report".into(), report);
@@ -2628,7 +2628,7 @@ impl AppWindow {
             if let Some(a) = obj.get("address").and_then(Value::as_str) {
                 live.insert(a.to_owned(), Value::Object(obj.clone()));
             }
-            obj.remove(crate::hc::AGENT_SINCE);
+            obj.remove(crate::events::AGENT_SINCE);
         }
         self.live = live;
         self.closing_terminals.retain(|addr, completed| !*completed || self.live.contains_key(addr));
@@ -3144,7 +3144,7 @@ impl AppWindow {
             } else if self.model.address_of(&pane).as_deref() == Some(&addr) {
                 let closed = match result {
                     Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed")),
-                    Err(e) => crate::hc::error_kind(&e) == Some("not_found"),
+                    Err(e) => core_client::error_kind(&e) == Some("not_found"),
                 };
                 if closed {
                     self.notify_launch_failure(&addr, window, cx);
@@ -6002,7 +6002,7 @@ fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut 
     let address = match result {
         // A missing folder and a missing program both report spawn_failed. The holder's
         // timeout may still create a terminal, so never retry that ambiguous outcome.
-        Err(e) if follow && !folder.is_empty() && crate::hc::error_kind(&e) == Some("spawn_failed") && !format!("{e:#}").contains("the holder did not answer") => {
+        Err(e) if follow && !folder.is_empty() && core_client::error_kind(&e) == Some("spawn_failed") && !format!("{e:#}").contains("the holder did not answer") => {
             folder = if on.is_some() { String::new() } else { home() };
             run(Some(folder.clone()).filter(|f| !f.is_empty()))?
         }
@@ -6132,7 +6132,7 @@ fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
 fn legacy_terminal_core(address: &str, hello: &Value, documents: &BTreeMap<String, crate::mirror_sync::Slot>) -> bool {
     match address.split_once('/') {
         Some((machine, _)) => documents.get(machine).is_some_and(|slot| slot.legacy_child_lifetime),
-        None => crate::hc::legacy_child_lifetime(&hello["version"]),
+        None => core_client::compat::legacy_child_lifetime(&hello["version"]),
     }
 }
 
@@ -6496,7 +6496,7 @@ mod tests {
         ].into_iter().map(|(address, record)| (address.to_owned(), record)).collect();
         let documents = [("old", "0.1.11"), ("new", "0.1.13")].into_iter().map(|(name, version)| {
             let mut slot = crate::mirror_sync::Slot::default();
-            slot.legacy_child_lifetime = crate::hc::legacy_child_lifetime(&json!(version));
+            slot.legacy_child_lifetime = core_client::compat::legacy_child_lifetime(&json!(version));
             (name.to_owned(), slot)
         }).collect();
         let close = |version| {
@@ -6569,7 +6569,7 @@ mod tests {
 
     #[test]
     fn terminal_folders_retry_only_definite_spawn_failures_in_home() {
-        let failed = |message| anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message": message, "data": {"kind": "spawn_failed"}})));
+        let failed = |message| anyhow::Error::new(core_client::RpcError(serde_json::json!({"message": message, "data": {"kind": "spawn_failed"}})));
         let mut folders = Vec::new();
         let result = super::run_following_folder("deleted".into(), true, None, |folder| {
             folders.push(folder.clone());
@@ -7122,7 +7122,7 @@ mod tests {
         std::env::var("KTRLR_TEST_WINDOW").as_deref() == Ok(name)
     }
 
-    /// The window on a core that's never there (`hc::offline`), showing
+    /// The window on a core that's never there (`Core::offline`), showing
     /// `layout` with `mod_name` (its `main.js`) in the home, past the first-run
     /// welcome (it lists machines through the core). No other mods: the
     /// shipped ones run programs on threads of their own, which the test
@@ -7141,7 +7141,7 @@ mod tests {
         let requests = crate::mods::install_policy();
         crate::mods::set_shared("layout".into(), json!("test"));
         crate::mods::set_shared("frame.welcomed".into(), json!("test"));
-        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(crate::hc::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core_client::Core::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
     }
@@ -8242,7 +8242,7 @@ export default class TestSettings extends Settings {
             assert_eq!(this.chrome, closed, "exit removes only the slot");
             assert_eq!(saved(this), closed);
 
-            let error = |kind| Err(crate::hc::RpcError(json!({"data": {"kind": kind}})).into());
+            let error = |kind| Err(core_client::RpcError(json!({"data": {"kind": kind}})).into());
             for (result, stale, removed) in [
                 (Ok(json!({"state": "finished", "reason": "holder_lost"})), false, true),
                 (error("not_found"), false, false),

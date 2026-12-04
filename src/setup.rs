@@ -7,7 +7,8 @@
 //! - a newer generation than this app speaks: update the app.
 //! Then the main window opens.
 
-use crate::hc::{Core, Mismatch};
+use core_client::compat::Mismatch;
+use core_client::{ConnectError, Core};
 use crate::mods::Request;
 use crate::settings::{self, color as c};
 use gpui::prelude::FluentBuilder as _;
@@ -31,7 +32,7 @@ pub enum Need {
 
 impl Need {
     pub fn connection(error: anyhow::Error) -> Self {
-        match error.downcast_ref::<crate::hc::ConnectError>() {
+        match error.downcast_ref::<ConnectError>() {
             Some(error) => Self::Connect(error.to_string()),
             None => Self::Install,
         }
@@ -51,7 +52,7 @@ mod tests {
     #[test]
     fn structured_core_errors_keep_the_recovery_hint_and_retry() {
         let message = "the core pipe cannot be accessed\n\ntry again without elevation";
-        let error = anyhow::Error::new(crate::hc::ConnectError(message.into())).context("connecting");
+        let error = anyhow::Error::new(core_client::ConnectError(message.into())).context("connecting");
         assert!(matches!(Need::connection(error), Need::Connect(text) if text == message));
     }
 }
@@ -222,8 +223,8 @@ fn connect(bin: Option<PathBuf>) -> Result<Arc<Core>, Need> {
             .map_err(Need::Connect)?.ok_or(Need::Install)?;
         crate::core_bin::use_core(bin);
     }
-    let core = Core::connect().map_err(Need::connection)?;
-    crate::hc::check(&core.hello).map_err(Need::Fix)?;
+    let core = crate::core_bin::connect().map_err(Need::connection)?;
+    core_client::compat::check(&core.hello).map_err(Need::Fix)?;
     Ok(core)
 }
 

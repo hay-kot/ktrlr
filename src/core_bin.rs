@@ -45,6 +45,29 @@ pub fn command() -> Command {
     }
 }
 
+/// How long `hc connect` may take to answer hello through WSL, which can hang
+/// while the distribution starts.
+const WSL_HELLO_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Connects to the active core, starting it if needed.
+pub fn connect() -> anyhow::Result<std::sync::Arc<core_client::Core>> {
+    let distro = crate::wsl::active();
+    let options = core_client::ConnectOptions { hello_timeout: distro.as_ref().map(|_| WSL_HELLO_TIMEOUT) };
+    match core_client::Core::connect(command(), options) {
+        Ok(core) => {
+            crate::wsl::keep_awake(true);
+            Ok(core)
+        }
+        Err(error) => match (error.downcast_ref::<core_client::HelloTimeout>(), distro) {
+            (Some(timeout), Some(distro)) => Err(core_client::ConnectError(format!(
+                "herdr-core in WSL ({distro}) did not respond within {} seconds. Try again once the distribution is ready.",
+                timeout.0.as_secs(),
+            )).into()),
+            _ => Err(error),
+        },
+    }
+}
+
 /// Uses this core from now on, and puts its folder on PATH ahead of any
 /// other `hc`, so mods' `hc()` and anything the app runs find the same one.
 pub fn use_core(bin: PathBuf) {
@@ -154,13 +177,13 @@ fn find_host(configured: Option<&str>) -> Option<PathBuf> {
 
 /// The folder with the `hc` and `herdr-core` links to the pinned core.
 pub fn pinned_dir(home: &Path) -> PathBuf {
-    home.join(".local/share/ktrlr/bin")
+    core_client::pin::pinned_dir(home)
 }
 
 /// The one core release this app installs. It may be newer than the oldest
-/// core the app accepts (`crate::hc::core_min`).
+/// core the app accepts (`core_client::compat::core_min`).
 pub fn pinned_version() -> &'static str {
-    include_str!("../distribution/core-pin").trim()
+    core_client::pin::pinned_version()
 }
 
 fn expand(p: &str, home: &Path) -> PathBuf {
@@ -465,13 +488,13 @@ mod tests {
         std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
         for replacement in ["chosen", "installed"] {
             use_core(find(Some(bad.to_str().unwrap())).unwrap().unwrap());
-            assert!(crate::hc::Core::connect().is_err());
+            assert!(connect().is_err());
             let good = root.join(replacement);
             let hello = serde_json::json!({"result": {"selected": replacement}});
             std::fs::write(&good, format!("#!/bin/sh\nread hello\necho '{hello}'\n")).unwrap();
             std::fs::set_permissions(&good, std::fs::Permissions::from_mode(0o755)).unwrap();
             use_core(good.clone());
-            let core = crate::hc::Core::connect().unwrap_or_else(|e| panic!("{replacement}: {e:#}"));
+            let core = connect().unwrap_or_else(|e| panic!("{replacement}: {e:#}"));
             assert_eq!(path(), good);
             assert_eq!(core.hello["selected"], replacement);
         }

@@ -3,7 +3,7 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 # The daemon, CLI and their crates: headless, tested on every OS.
 ktrl_pkgs := "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-ops -p ktrlr-daemon -p ktrl"
 # Domain library crates the daemon links later: headless, tested on every OS.
-lib_pkgs := "-p ktrlr-workspaces"
+lib_pkgs := "-p ktrlr-core-client -p ktrlr-workspaces"
 
 default:
     @just --list
