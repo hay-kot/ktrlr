@@ -8,10 +8,12 @@ Read `.hive/design-docs/ktrlr-architecture.md` before you change anything struct
 
 ktrlr is in rapid-iteration mode. There are no PRs, and GitHub Actions is disabled.
 
-1. Work on `main`.
-2. Before every push, run `git pull --rebase origin main`.
-3. Then run `just build` and `just test`. Push only when both are green.
+1. Work on `main` and commit.
+2. Run `git pull --rebase origin main`.
+3. Run `cargo check -p <crate>` and `cargo test -p <crate>` for each crate you touched. Run the `ktrlr` app crate's tests only when `src/` changed.
 4. Push fast-forward only: no merge commits, no force pushes.
+
+The full `just build` and `just test` run on `main` after the push, in a dedicated gate session. Whoever broke `main` fixes it forward.
 
 Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. Do not enable Actions. Commits are signed.
 
