@@ -128,7 +128,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   for (const agents of [[], cached]) {
     const writes: unknown[] = [];
     const globals = {
-      View: class {}, spaces: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
+      View: class {}, modEnabled: () => true, spaces: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
       div: element, svg: element, image: element, h_flex: element, v_flex: element,

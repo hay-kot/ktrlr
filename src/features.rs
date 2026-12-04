@@ -1,0 +1,328 @@
+//! Features the person can switch on and off (progressive disclosure).
+//!
+//! The registry (`defaults/features.json`, built in) lists each feature with
+//! its copy and what it adds to the UI. `features.json` in the home folder
+//! says which are on; a missing id takes the registry default. The UI shows
+//! only what enabled features added: everything a disabled feature owns is
+//! hidden from layouts, menus, the palette and commands. Mods can also name
+//! their feature in mod.json (`"feature": "tasks"`). Disclosure is the
+//! window's only: the window's own commands for a disabled feature fail, but
+//! the daemon, `ktrl`, `hc` and MCP keep every feature.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+const REGISTRY: &str = include_str!("../defaults/features.json");
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Feature {
+    pub id: String,
+    pub title: String,
+    /// What it is for, as onboarding and Settings > Features say it.
+    pub about: String,
+    pub default: bool,
+    #[serde(default)]
+    pub adds: Adds,
+}
+
+/// What a feature adds to the UI. Each name belongs to at most one feature.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Adds {
+    /// Mods: their panes, panels, dialogs and `<mod>.<command>` commands.
+    pub mods: Vec<String>,
+    /// Layouts (the top tabs people switch between).
+    pub layouts: Vec<String>,
+    /// Layout node ids, such as sidebar sections.
+    pub nodes: Vec<String>,
+    /// App commands.
+    pub commands: Vec<String>,
+    /// Settings sections.
+    pub settings: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registry {
+    features: Vec<Feature>,
+}
+
+static FEATURES: LazyLock<Vec<Feature>> =
+    LazyLock::new(|| serde_json::from_str::<Registry>(REGISTRY).expect("defaults/features.json").features);
+
+pub fn registry() -> &'static [Feature] {
+    &FEATURES
+}
+
+fn feature(id: &str) -> Option<&'static Feature> {
+    registry().iter().find(|f| f.id == id)
+}
+
+pub fn title(id: &str) -> String {
+    feature(id).map_or_else(|| id.to_owned(), |f| f.title.clone())
+}
+
+#[derive(Default)]
+struct State {
+    /// The person's choices from features.json; ids missing here take the default.
+    chosen: BTreeMap<String, bool>,
+    /// Mods that name their feature in mod.json, by mod.
+    manifest_owners: BTreeMap<String, String>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+pub fn path() -> PathBuf {
+    crate::mods::app_dir().join("features.json")
+}
+
+fn defaults() -> BTreeMap<String, bool> {
+    registry().iter().map(|f| (f.id.clone(), f.default)).collect()
+}
+
+/// features.json: `{ "<id>": true|false }`. Unknown ids are an error, so a
+/// typo doesn't silently leave a feature at its default.
+pub fn parse(text: &str) -> Result<BTreeMap<String, bool>, String> {
+    let raw: BTreeMap<String, Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut chosen = BTreeMap::new();
+    for (id, on) in raw {
+        if feature(&id).is_none() {
+            let known: Vec<&str> = registry().iter().map(|f| f.id.as_str()).collect();
+            return Err(format!("{id:?} is not a feature (features are {})", known.join(", ")));
+        }
+        let Value::Bool(on) = on else { return Err(format!("{id:?} must be true or false")) };
+        chosen.insert(id, on);
+    }
+    Ok(chosen)
+}
+
+/// Reads features.json (writing the defaults when it's missing). On an error
+/// the last good choices stay. Ok says whether what's on changed.
+pub fn load() -> Result<bool, String> {
+    let p = path();
+    if !p.exists() {
+        let _ = crate::persist::write_atomic(&p, serde_json::to_string_pretty(&defaults()).unwrap() + "\n");
+    }
+    let text = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    Ok(install(parse(&text)?))
+}
+
+fn install(chosen: BTreeMap<String, bool>) -> bool {
+    let before = enabled_ids();
+    STATE.with_borrow_mut(|s| s.chosen = chosen);
+    before != enabled_ids()
+}
+
+/// Turns a feature on or off in features.json, keeping the other choices.
+pub fn set(id: &str, on: bool) -> Result<(), String> {
+    if feature(id).is_none() {
+        return Err(format!("{id:?} is not a feature"));
+    }
+    let p = path();
+    let previous = crate::mod_files::read(&p)?;
+    let mut chosen = match previous.as_deref() {
+        Some(text) => parse(text).map_err(|e| format!("features.json has a problem, fix it first: {e}"))?,
+        None => defaults(),
+    };
+    chosen.insert(id.to_owned(), on);
+    let text = serde_json::to_string_pretty(&chosen).unwrap() + "\n";
+    crate::mod_files::write(&p, &text, previous.as_deref())?;
+    install(chosen);
+    Ok(())
+}
+
+pub fn enabled(id: &str) -> bool {
+    // A mod may name a feature this registry doesn't know: nothing can turn it off.
+    let Some(f) = feature(id) else { return true };
+    STATE.with_borrow(|s| s.chosen.get(id).copied().unwrap_or(f.default))
+}
+
+fn enabled_ids() -> Vec<&'static str> {
+    registry().iter().filter(|f| enabled(&f.id)).map(|f| f.id.as_str()).collect()
+}
+
+/// Mods that name their feature in mod.json, from the latest scan.
+pub fn set_manifest_owners(owners: BTreeMap<String, String>) -> bool {
+    STATE.with_borrow_mut(|s| std::mem::replace(&mut s.manifest_owners, owners) != s.manifest_owners)
+}
+
+/// The feature a mod belongs to: the registry's word wins over the mod's own.
+pub fn mod_owner(name: &str) -> Option<String> {
+    let name = name.strip_prefix("frame-").unwrap_or(name);
+    registry()
+        .iter()
+        .find(|f| f.adds.mods.iter().any(|m| m == name))
+        .map(|f| f.id.clone())
+        .or_else(|| STATE.with_borrow(|s| s.manifest_owners.get(name).cloned()))
+}
+
+pub fn mod_enabled(name: &str) -> bool {
+    mod_owner(name).is_none_or(|id| enabled(&id))
+}
+
+/// The feature owning a command: an app command the registry lists, or a
+/// mod's `<mod>.<command>`.
+pub fn command_owner(name: &str) -> Option<String> {
+    registry()
+        .iter()
+        .find(|f| f.adds.commands.iter().any(|c| c == name))
+        .map(|f| f.id.clone())
+        .or_else(|| {
+            let is_mod_command = crate::commands::find(name).is_none();
+            name.split_once('.').filter(|_| is_mod_command).and_then(|(m, _)| mod_owner(m))
+        })
+}
+
+pub fn command_enabled(name: &str) -> bool {
+    command_owner(name).is_none_or(|id| enabled(&id))
+}
+
+pub fn layout_enabled(name: &str) -> bool {
+    registry().iter().all(|f| enabled(&f.id) || !f.adds.layouts.iter().any(|l| l == name))
+}
+
+pub fn node_enabled(id: &str) -> bool {
+    registry().iter().all(|f| enabled(&f.id) || !f.adds.nodes.iter().any(|n| n == id))
+}
+
+/// Why a mod or command can't run now, if a disabled feature owns it.
+pub fn refusal(owner: Option<String>) -> Option<String> {
+    let id = owner.filter(|id| !enabled(id))?;
+    Some(format!("{} is turned off (Settings > Features, or features.json)", title(&id)))
+}
+
+/// What mods read as `features()`: every feature, whether it's on, and what
+/// it adds (mods that name it in mod.json included).
+pub fn snapshot() -> Value {
+    let owners = STATE.with_borrow(|s| s.manifest_owners.clone());
+    let list: Vec<Value> = registry()
+        .iter()
+        .map(|f| {
+            let mut adds = f.adds.clone();
+            let declared: Vec<String> = owners.iter().filter(|(m, id)| **id == f.id && !adds.mods.contains(m)).map(|(m, _)| m.clone()).collect();
+            adds.mods.extend(declared);
+            json!({ "id": f.id, "title": f.title, "about": f.about, "enabled": enabled(&f.id), "adds": adds })
+        })
+        .collect();
+    Value::Array(list)
+}
+
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    STATE.with_borrow_mut(|s| *s = State::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_registry_parses_and_names_each_thing_once() {
+        let all = registry();
+        assert!(all.iter().any(|f| f.id == "sessions"));
+        let mut seen = std::collections::BTreeSet::new();
+        for f in all {
+            assert!(seen.insert(format!("feature:{}", f.id)), "duplicate feature {}", f.id);
+            assert!(!f.title.is_empty() && !f.about.is_empty(), "{} needs onboarding copy", f.id);
+            let a = &f.adds;
+            for (kind, names) in [("mod", &a.mods), ("layout", &a.layouts), ("node", &a.nodes), ("command", &a.commands), ("settings", &a.settings)] {
+                for n in names {
+                    assert!(seen.insert(format!("{kind}:{n}")), "{kind} {n} belongs to two features");
+                }
+            }
+            for c in &a.commands {
+                assert!(crate::commands::COMMANDS.iter().any(|k| k.name == *c), "{} adds unknown command {c}", f.id);
+            }
+        }
+    }
+
+    #[test]
+    fn shipped_mods_the_registry_names_exist() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("defaults");
+        for f in registry() {
+            for m in &f.adds.mods {
+                assert!(root.join("mods").join(m).is_dir() || root.join("frame").join(m).is_dir(), "{} adds missing mod {m}", f.id);
+            }
+        }
+    }
+
+    #[test]
+    fn choices_fill_in_defaults_and_reject_unknown_ids() {
+        reset_for_test();
+        assert!(enabled("sessions"));
+        assert!(!enabled("tasks"));
+        assert!(install(parse(r#"{ "tasks": true }"#).unwrap()));
+        assert!(enabled("tasks") && enabled("sessions"));
+        assert!(parse(r#"{ "taks": true }"#).unwrap_err().contains("not a feature"));
+        assert!(parse(r#"{ "tasks": "yes" }"#).unwrap_err().contains("true or false"));
+        assert!(!install(parse(r#"{ "tasks": true, "sessions": true }"#).unwrap()), "same features on is no change");
+    }
+
+    #[test]
+    fn a_disabled_feature_owns_its_mods_commands_layouts_and_nodes() {
+        reset_for_test();
+        assert!(mod_enabled("changes") && command_enabled("changes.refresh"));
+        install(parse(r#"{ "sessions": false }"#).unwrap());
+        assert!(!mod_enabled("changes") && !mod_enabled("worktree"));
+        assert!(!command_enabled("changes.refresh"));
+        assert!(mod_enabled("agents") && command_enabled("space.new") && command_enabled("agents.next"));
+        assert!(refusal(mod_owner("files")).unwrap().contains("Coding sessions"));
+        assert!(refusal(mod_owner("agents")).is_none());
+        assert!(layout_enabled("main") && node_enabled("sidebar"));
+    }
+
+    #[test]
+    fn mods_can_name_their_feature() {
+        reset_for_test();
+        set_manifest_owners([("todo".to_owned(), "tasks".to_owned()), ("odd".to_owned(), "nope".to_owned())].into());
+        assert_eq!(mod_owner("todo").as_deref(), Some("tasks"));
+        assert!(!mod_enabled("todo"));
+        assert!(mod_enabled("odd"), "an unknown feature can't hide a mod");
+        let tasks = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "tasks").cloned().unwrap();
+        assert_eq!(tasks["adds"]["mods"], json!(["todo"]));
+        assert_eq!(tasks["enabled"], json!(false));
+        install(parse(r#"{ "tasks": true }"#).unwrap());
+        assert!(mod_enabled("todo"));
+    }
+
+    #[test]
+    fn features_json_reloads_and_keeps_the_last_good_choices() {
+        // The home folder comes from the environment: keep it to a child process.
+        if std::env::var_os("KTRLR_FEATURES_CHILD").is_none() {
+            let home = std::env::temp_dir().join(format!("ktrlr-features-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "features::tests::features_json_reloads_and_keeps_the_last_good_choices", "--nocapture"])
+                .env("KTRLR_FEATURES_CHILD", "1")
+                .env("KTRLR_APP_HOME", &home)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        reset_for_test();
+        assert_eq!(load(), Ok(false), "a first start writes the defaults");
+        let written = parse(&std::fs::read_to_string(path()).unwrap()).unwrap();
+        assert_eq!(written, defaults());
+        std::fs::write(path(), r#"{ "sessions": false }"#).unwrap();
+        assert_eq!(load(), Ok(true));
+        assert!(!enabled("sessions"));
+        std::fs::write(path(), r#"{ "sessions": tru"#).unwrap();
+        assert!(load().is_err());
+        assert!(!enabled("sessions"), "a broken edit keeps the last good choices");
+        std::fs::write(path(), r#"{ "sessions": false }"#).unwrap();
+        set("tasks", true).unwrap();
+        assert_eq!(parse(&std::fs::read_to_string(path()).unwrap()).unwrap(), [("sessions".into(), false), ("tasks".into(), true)].into());
+        assert!(enabled("tasks"));
+        assert!(set("nope", true).is_err());
+    }
+}

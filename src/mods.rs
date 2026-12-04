@@ -464,6 +464,9 @@ pub struct Hint {
     /// `pane.go` can give it the keyboard.
     #[serde(default)]
     pub focusable: bool,
+    /// The feature it belongs to (features.rs); none: always shown.
+    #[serde(default)]
+    pub feature: Option<String>,
 }
 
 fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
@@ -723,6 +726,7 @@ pub struct Snapshot {
     pub layout: Value,
     pub layout_options: Value,
     unavailable_layout_options: Value,
+    features: Value,
     pub spaces: Value,
     pub machines: Value,
     pub agents: Value,
@@ -740,7 +744,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
@@ -776,6 +780,9 @@ pub fn publish_layout_options(v: Value) -> bool {
 }
 pub fn publish_unavailable_layout_options(v: Value) -> bool {
     publish("unavailableLayoutOptions", |s| (std::mem::replace(&mut s.unavailable_layout_options, v.clone()), v))
+}
+pub fn publish_features(v: Value) -> bool {
+    publish("features", |s| (std::mem::replace(&mut s.features, v.clone()), v))
 }
 pub fn publish_machines(v: Value) -> bool {
     publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
@@ -904,6 +911,12 @@ impl LiveReads {
         }
         changed
     }
+}
+
+/// A snapshot value for Rust-side use, recorded as read like `read`.
+fn read_value(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> Value {
+    REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
+    SNAPSHOT.with(|s| f(&s.borrow()).clone())
 }
 
 fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> HostValue {
@@ -1548,9 +1561,28 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("layout", reader(reads.clone(), "layout", |s| &s.layout))
         .function("layoutOptions", reader(reads.clone(), "layoutOptions", |s| &s.layout_options))
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))
+        .function("features", reader(reads.clone(), "features", |s| &s.features))
+        .function("featureEnabled", {
+            let reads = reads.clone();
+            move |a| {
+                let id = a.string(0)?.to_owned();
+                let list = read_value(&reads, "features", |s| &s.features);
+                Ok(HostValue::Bool(list.as_array().into_iter().flatten().all(|f| f["id"] != id.as_str() || f["enabled"] == true)))
+            }
+        })
+        .function("modEnabled", {
+            let reads = reads.clone();
+            move |a| {
+                let name = a.string(0)?.to_owned();
+                let list = read_value(&reads, "features", |s| &s.features);
+                let owned = |f: &Value| f["adds"]["mods"].as_array().is_some_and(|m| m.iter().any(|m| m == name.as_str()));
+                Ok(HostValue::Bool(list.as_array().into_iter().flatten().all(|f| f["enabled"] == true || !owned(f))))
+            }
+        })
         .function("commands", |_| {
             let list: Vec<Value> = crate::commands::COMMANDS
                 .iter()
+                .filter(|c| crate::features::command_enabled(c.name))
                 .map(|c| {
                     let args: Vec<Value> = c.args.iter().map(|a| json!({ "name": a.name, "required": a.required })).collect();
                     json!({ "name": c.name, "args": args, "about": c.about })

@@ -1,0 +1,35 @@
+{
+  "features": [
+    {
+      "id": "sessions",
+      "title": "Coding sessions",
+      "about": "Work in a git checkout: a Files panel to read the code, a Changes panel with every diff and a commit box, and worktrees so each agent gets its own branch.",
+      "default": true,
+      "adds": { "mods": ["files", "changes", "worktree"] }
+    },
+    {
+      "id": "chats",
+      "title": "Chats",
+      "about": "Talk with an agent in a chat pane instead of a terminal, with the conversation kept per session.",
+      "default": false
+    },
+    {
+      "id": "tasks",
+      "title": "Tasks",
+      "about": "A task list you and your agents share: plan work, hand it out, and see what is in progress and done.",
+      "default": false
+    },
+    {
+      "id": "drive",
+      "title": "Drive",
+      "about": "Plans, research and notes as files in each repo's .hive folder, searchable and readable in a pane.",
+      "default": false
+    },
+    {
+      "id": "inbox",
+      "title": "Inbox",
+      "about": "One feed for what needs you: pull requests, reviews and agents that are waiting.",
+      "default": false
+    }
+  ]
+}

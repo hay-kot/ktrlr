@@ -116,6 +116,9 @@ import {
   layout,
   layoutOptions,
   layouts,
+  features,
+  featureEnabled,
+  modEnabled,
   commands,
   window as ktrlrWindow,
   setWindowTitle,
@@ -444,6 +447,9 @@ export default class KitchenSink extends View {
     void layout();
     void layoutOptions();
     void layouts();
+    void features();
+    void featureEnabled("tasks");
+    void modEnabled("files");
     void commands();
     void ktrlrWindow();
     setWindowTitle("Kitchen Sink");

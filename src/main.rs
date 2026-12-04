@@ -34,6 +34,7 @@ mod spawn;
 mod sprites;
 mod telemetry;
 mod feedback;
+mod features;
 mod terminal;
 mod update;
 mod update_notes;

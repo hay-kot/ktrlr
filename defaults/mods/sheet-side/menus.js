@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "ktrlr";
+import { closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, setShared, shared, spaces, window } from "ktrlr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 
 export function formatShortcut(keys, mac) {
@@ -123,8 +123,8 @@ export class SidebarMenu {
     } });
     return [
       command("Rename", "square-pen", "space.rename"),
-      ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
-      ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
+      ...(this.git && modEnabled("worktree") ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
+      ...(this.git === "linked" && modEnabled("worktree") ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];

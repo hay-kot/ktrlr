@@ -26,6 +26,15 @@ Package-managed cores are checked but updated through their package manager.
 Dismiss a core update error with its × or `overlay.close {id:"core-update-error"}`;
 it stays dismissed until the error changes or the update recovers.
 
+## Features the person turned off
+
+The window shows only the features the person turned on (`features.json`,
+Settings → Features). Commands and mods of a feature that is off fail with
+"<Feature> is turned off". You can still use the feature through `hc` and
+`ktrl`. After you do, run `ktrlr do feature.used --id <id>` so the window can
+offer to turn it on. Do not turn features on yourself with `feature.set`
+unless the person asks.
+
 ## Show something when asked
 
 New spaces and tabs are shown immediately: only create them when asked.

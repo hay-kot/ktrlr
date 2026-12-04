@@ -2,18 +2,25 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "ktrlr";
+import { hc, exec, run, theme, themes, features, fonts, updates, telemetry, settings, layout, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "ktrlr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
 const SECTIONS = [
   { id: "look", title: "Look", icon: "palette" },
+  { id: "features", title: "Features", icon: "layers" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
   { id: "updates", title: "Updates", icon: "refresh" },
   { id: "privacy", title: "Privacy", icon: "shield" },
 ];
+
+// A section a feature adds shows only while that feature is on.
+const shownSections = () => {
+  const off = features().filter((f) => !f.enabled).flatMap((f) => f.adds.settings);
+  return SECTIONS.filter((s) => !off.includes(s.id));
+};
 
 const LOOKS = { main: "Ktrlr", terminals: "Terminals", win98: "Ktrlr 98" };
 const APPEARANCES = [
@@ -29,7 +36,7 @@ const DEFAULT_UI_FONT = "Geist";
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = SECTIONS.some((s) => s.id === asked) ? asked : "look";
+    this.section = shownSections().some((s) => s.id === asked) ? asked : "look";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
@@ -1062,6 +1069,13 @@ export default class Settings extends View {
       );
   }
 
+  featureToggles(t) {
+    const rows = features().map((f) =>
+      this.row(t, f.title, f.about, this.toggle(t, `st-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled }))),
+    );
+    return this.group(t, "Features", rows, "Turn on what you use. What a feature adds shows or goes at once; agents can use every feature either way.");
+  }
+
   privacy(t) {
     const s = telemetry();
     const on = s ? s.setting : this.person.telemetry !== false;
@@ -1112,7 +1126,7 @@ export default class Settings extends View {
       .gap(2)
       .child(div().px(10).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
       .children(
-        SECTIONS.map((s) => {
+        shownSections().map((s) => {
           const on = s.id === this.section;
           return h_flex()
             .id(`st-s-${s.id}`)
@@ -1202,6 +1216,8 @@ export default class Settings extends View {
                   .child(
                     this.section === "look"
                       ? this.look(t, cx)
+                      : this.section === "features"
+                        ? this.featureToggles(t)
                       : this.section === "keyboard"
                         ? this.keyboard(t)
                       : this.section === "machines"

@@ -107,6 +107,7 @@ const values: Record<string, any> = {
   },
   layout: () => otherLayouts[shown.name] ?? shown,
   layouts: () => ["example", ...Object.keys(otherLayouts)],
+  features: () => [],
   run: (cmd: string, args: { name: string }) => {
     commands.push(cmd);
     if (cmd === "layout.switch") shown.name = args.name;

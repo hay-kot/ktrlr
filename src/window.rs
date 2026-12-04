@@ -192,13 +192,28 @@ fn layout_path(name: &str) -> PathBuf {
 /// Layout names on disk, in order: main first, then the rest alphabetically.
 /// A layout whose mods are gone (Zen after the update) isn't offered;
 /// `layout.switch {name}` still reaches it.
+/// Why a command can't run while a feature is off: the command, or the mod
+/// or layout it names, belongs to a disabled feature.
+fn feature_refusal(name: &str, args: &Value) -> Option<String> {
+    use crate::features::{command_owner, mod_owner, refusal};
+    let arg = |k: &str| args.get(k).and_then(Value::as_str);
+    refusal(command_owner(name))
+        .or_else(|| match name {
+            "tab.new" | "pane.split" => arg("mod").and_then(|m| refusal(mod_owner(m))),
+            "mod.open" => arg("name").and_then(|m| refusal(mod_owner(m))),
+            "layout.switch" | "layout.clone" => arg("name").filter(|n| !crate::features::layout_enabled(n))
+                .map(|n| format!("the layout {n} belongs to a feature that is turned off (Settings > Features)")),
+            _ => None,
+        })
+}
+
 pub(crate) fn layout_names() -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(file("layouts"))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_owned))
-        .filter(|n| missing_mods(n).is_empty())
+        .filter(|n| missing_mods(n).is_empty() && crate::features::layout_enabled(n))
         .collect();
     names.sort_by_key(|n| (n != "main", n.clone()));
     names
@@ -439,6 +454,7 @@ struct Watched {
     settings: Option<SystemTime>,
     keys: Option<SystemTime>,
     programs: Option<SystemTime>,
+    features: Option<SystemTime>,
 }
 
 pub struct AppWindow {
@@ -497,6 +513,12 @@ pub struct AppWindow {
     file_chrome: Node,
     // The authored tree with clicks is kept in chrome. Only the projection is rendered.
     option_projection: Option<crate::layout::Projection>,
+    /// The option projection with disabled features hidden (features.rs).
+    feature_tree: Option<Node>,
+    /// Features changed since the last config read.
+    features_dirty: bool,
+    /// Features offered to the person this run (feature.used).
+    feature_offers: HashSet<String>,
     option_projection_dirty: bool,
     written_state: String,
     picked_theme: Option<crate::layout::ThemeChoice>,
@@ -630,6 +652,9 @@ impl AppWindow {
             written_layout: String::new(),
             file_chrome: default_layout("main"),
             option_projection: None,
+            feature_tree: None,
+            features_dirty: false,
+            feature_offers: HashSet::new(),
             option_projection_dirty: false,
             written_state: String::new(),
             picked_theme: None,
@@ -1035,7 +1060,22 @@ impl AppWindow {
     }
 
     fn shown_chrome(&self) -> &Node {
-        self.option_projection.as_ref().map_or(&self.chrome, |projection| &projection.tree)
+        self.feature_tree.as_ref().unwrap_or_else(|| self.option_projection.as_ref().map_or(&self.chrome, |projection| &projection.tree))
+    }
+
+    fn hide_features(&self, tree: &Node) -> Option<Node> {
+        let mod_off = |name: &str| !crate::features::mod_enabled(name);
+        let node_off = |id: &str| !crate::features::node_enabled(id);
+        tree.hide_features(&mod_off, &node_off)
+    }
+
+    /// A node the person can't show because a disabled feature owns it or all
+    /// it holds: shown, it would still be hidden.
+    fn feature_hides(&self, id: &str) -> bool {
+        let mut base = self.option_projection.as_ref().map_or(&self.chrome, |p| &p.tree).clone();
+        let Some(node) = base.find_mut(id) else { return false };
+        node.hidden = false;
+        self.hide_features(&base).and_then(|t| t.find(id).map(|n| n.hidden)).unwrap_or(false)
     }
 
     fn chrome_mut(&mut self) -> &mut Node {
@@ -1055,7 +1095,8 @@ impl AppWindow {
         let previous = self.option_projection.as_ref();
         let next_tree = next.as_ref();
         let effects_changed = crate::layout::Projection::effects_changed(previous, next_tree);
-        let changed = effects_changed || next_tree.map(|p| &p.tree) != previous.map(|p| &p.tree);
+        let feature_tree = self.hide_features(next_tree.map_or(&self.chrome, |p| &p.tree));
+        let changed = effects_changed || next_tree.map(|p| &p.tree) != previous.map(|p| &p.tree) || feature_tree != self.feature_tree;
         if effects_changed {
             // A terminal launched during sync must wait for the next measured context.
             let mut bounds = self.bounds.borrow_mut();
@@ -1067,6 +1108,7 @@ impl AppWindow {
             self.hidden_fit = Default::default();
         }
         self.option_projection = next;
+        self.feature_tree = feature_tree;
         changed
     }
 
@@ -1140,11 +1182,66 @@ impl AppWindow {
             }
             self.watched.programs = p_time;
         }
-        (settings_changed, programs_changed)
+        let f_time = mtime(&crate::features::path());
+        if f_time.is_none() || f_time != self.watched.features {
+            // A first read publishes even when the file is broken: mods must
+            // see the defaults the window runs with.
+            let first = self.watched.features.is_none();
+            match crate::features::load() {
+                Ok(changed) => {
+                    let _ = std::fs::remove_file(file("features.error"));
+                    if changed || first {
+                        self.features_changed();
+                    }
+                }
+                Err(e) => {
+                    self.report("features", &e);
+                    if first {
+                        self.features_changed();
+                    }
+                }
+            }
+            self.watched.features = mtime(&crate::features::path());
+        }
+        (settings_changed || std::mem::take(&mut self.features_dirty), programs_changed)
+    }
+
+    /// An agent used a feature (the daemon client will call this when, say, a
+    /// task is made with `ktrl`). When it's off, offer to turn it on, once per
+    /// run so a busy agent doesn't keep asking.
+    pub(crate) fn feature_used(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::features::registry().iter().any(|f| f.id == id) {
+            return self.fail(format!("{id:?} is not a feature"));
+        }
+        if crate::features::enabled(id) || !self.feature_offers.insert(id.to_owned()) {
+            return;
+        }
+        let title = crate::features::title(id);
+        let detail = format!("An agent used {title}, which is turned off. Turn it on to see it here?");
+        self.confirm(&format!("Turn on {title}?"), &detail, "feature.set", json!({ "id": id, "enabled": true }), window, cx);
+    }
+
+    /// Mods that name their feature in mod.json. Returns whether that changed.
+    fn sync_feature_owners(&self) -> bool {
+        let owners = self.folders.iter()
+            .filter_map(|(name, found)| Some((name.clone(), found.hint.feature.clone()?)))
+            .collect();
+        crate::features::set_manifest_owners(owners)
+    }
+
+    /// What's shown follows the features that are on: the layout is projected
+    /// again and mods see the new list.
+    fn features_changed(&mut self) {
+        self.option_projection_dirty = true;
+        self.features_dirty = true;
+        mods::publish_features(crate::features::snapshot());
     }
 
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (settings_changed, programs_changed) = self.read_config(cx);
+        if !crate::features::layout_enabled(&self.layout_name) {
+            self.switch_layout(Some("main"), window, cx);
+        }
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
@@ -1154,6 +1251,8 @@ impl AppWindow {
             } else if self.publish_layout_options() {
                 self.refresh_snapshot_mods(cx);
             }
+            // features() readers, when only features changed.
+            self.refresh_snapshot_mods(cx);
         }
         if programs_changed {
             self.publish(cx);
@@ -1167,6 +1266,7 @@ impl AppWindow {
         self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
+        self.sync_feature_owners();
         self.read_config(cx);
         self.apply_look(window, cx);
         name.filter(|_| !gone.is_empty()).map(|name| (name, gone))
@@ -3299,6 +3399,9 @@ impl AppWindow {
             args = short;
             return self.run_as(n, args, person, window, cx);
         }
+        if let Some(error) = feature_refusal(name, &args) {
+            return json!({ "error": error });
+        }
         let Some(command) = crate::commands::find(name) else {
             // `<mod>.<command>` goes to that mod's nextCommand().
             if let Some((m, c)) = name.split_once('.')
@@ -3876,6 +3979,9 @@ impl AppWindow {
                 if self.option_binds(id, "hidden") {
                     return self.fail(format!("{id:?} visibility is set by a layout option in Settings → Look"));
                 }
+                if self.feature_hides(id) && name != "layout.hide" {
+                    return self.fail(format!("{id:?} belongs to a feature that is turned off (Settings > Features)"));
+                }
                 let Some(n) = self.chrome_mut().find_mut(id) else { return self.fail(format!("no node {id:?} in the shown layout")) };
                 n.hidden = match name {
                     "layout.toggle" => !n.hidden,
@@ -3969,6 +4075,21 @@ impl AppWindow {
                 let spec = json!({ "mod": "frame-feedback", "kind": "window", "key": "feedback", "width": 680,
                     "props": { "message": Self::owned(a, "message").unwrap_or_default(), "from": from, "layout": self.layout_name } });
                 self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+                return;
+            }
+            "feature.set" => {
+                let id = Self::arg(a, "id").unwrap_or_default();
+                let Some(on) = a.get("enabled").and_then(Value::as_bool) else { return self.fail("feature.set: enabled must be true or false") };
+                if let Err(e) = crate::features::set(id, on) {
+                    return self.fail(format!("feature.set: {e}"));
+                }
+                self.watched.features = None;
+                self.reload_config(window, cx);
+                return;
+            }
+            "feature.used" => {
+                let id = Self::arg(a, "id").unwrap_or_default().to_owned();
+                self.feature_used(&id, window, cx);
                 return;
             }
             "app.settings" => {
@@ -4233,6 +4354,10 @@ impl AppWindow {
     }
 
     fn open_overlay(&mut self, id: String, spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(error) = spec.get("mod").and_then(Value::as_str).and_then(|m| crate::features::refusal(crate::features::mod_owner(m))) {
+            tracing::warn!("overlay {id} not opened: {error}");
+            return;
+        }
         let kind = match spec.get("kind").and_then(Value::as_str) {
             Some("popup") => OverlayKind::Popup,
             Some("toast") => OverlayKind::Toast,
@@ -4755,6 +4880,9 @@ impl AppWindow {
         self.folders = found;
         if added || removed || view_changed {
             self.option_projection_dirty = true;
+        }
+        if self.sync_feature_owners() {
+            self.features_changed();
         }
 
         // Copies that failed get another try when their folder changes; loaded ones hot-reload.
@@ -5382,6 +5510,9 @@ impl AppWindow {
             // current without reapplying options between mouse events.
             resize(parent);
             if let Some(parent) = self.option_projection.as_mut().and_then(|p| p.tree.find_mut(&container)) {
+                resize(parent);
+            }
+            if let Some(parent) = self.feature_tree.as_mut().and_then(|t| t.find_mut(&container)) {
                 resize(parent);
             }
         } else if let Some(parent) = self.find_node_mut(&container) {
@@ -7016,6 +7147,87 @@ mod tests {
     }
 
     #[test]
+    fn features_json_shows_and_hides_a_features_ui_live() {
+        in_own_process("feature_toggles");
+    }
+
+    #[gpui::test]
+    fn feature_toggles(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("feature_toggles") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+import { featureEnabled, modEnabled, setShared } from "ktrlr";
+export default class Probe extends View {
+  render() {
+    setShared("probe.seen", [featureEnabled("tasks"), modEnabled("task-probe")]);
+    return div().w(20).h(20);
+  }
+}
+"#;
+        let layout = json!({
+            "id":"root", "type":"row",
+            "children":[
+                {"id":"keep","type":"block","content":{"mod":"task-probe"}},
+                {"id":"side","type":"column","children":[{"id":"todo","type":"block","content":{"mod":"task-probe"}}]},
+                {"id":"closed","type":"column","hidden":true,"children":[{"id":"later","type":"block","content":{"mod":"task-probe"}}]}
+            ]
+        });
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let (view, cx) = open_window(cx, "task-probe", script, layout);
+        std::fs::write(crate::mods::mods_dir().join("task-probe/mod.json"), r#"{ "place": "none", "feature": "tasks" }"#).unwrap();
+        view.update_in(cx, |this, window, cx| { this.sync_folders(window, cx); this.sync(window, cx); });
+        cx.run_until_parked();
+        let hidden = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.shown_chrome().find(id).unwrap().hidden);
+        assert!(!hidden(&view, cx, "side"));
+        assert_eq!(crate::mods::shared("probe.seen"), Some(json!([true, true])));
+
+        let edit = |cx: &mut gpui::VisualTestContext, text: &str| {
+            std::fs::write(crate::features::path(), text).unwrap();
+            view.update_in(cx, |this, window, cx| {
+                this.watched.features = None;
+                this.reload_config(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        edit(cx, r#"{ "tasks": false }"#);
+        assert!(hidden(&view, cx, "todo") && hidden(&view, cx, "side") && hidden(&view, cx, "keep"));
+        assert!(!home.join("features.error").exists());
+        view.update_in(cx, |this, window, cx| {
+            let reply = this.run_as("mod.open", json!({"name":"task-probe"}), false, window, cx);
+            assert!(reply["error"].as_str().unwrap().contains("Tasks is turned off"), "{reply}");
+            let reply = this.run_as("task-probe.refresh", json!({}), false, window, cx);
+            assert!(reply["error"].as_str().unwrap().contains("Tasks is turned off"), "{reply}");
+            for id in ["side", "closed"] {
+                let reply = this.run_as("layout.show", json!({"id":id}), false, window, cx);
+                assert!(reply["error"].as_str().unwrap().contains("turned off"), "{id}: {reply}");
+            }
+            assert!(this.chrome.find("closed").unwrap().hidden, "a refused show leaves the click alone");
+        });
+
+        edit(cx, r#"{ "tasks": tru"#);
+        assert!(home.join("features.error").exists(), "a broken edit says why");
+        assert!(hidden(&view, cx, "todo"), "and keeps the last good choices");
+
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("feature.used", json!({"id":"tasks"}), false, window, cx);
+            let offers = |this: &super::AppWindow| this.overlays.iter().filter(|o| this.copies.get(&o.slot).is_some_and(|c| c.inst.name == "confirm")).count();
+            assert_eq!(offers(this), 1, "the offer to turn it on");
+            this.run_as("feature.used", json!({"id":"tasks"}), false, window, cx);
+            assert_eq!(offers(this), 1, "offered once");
+            std::fs::write(crate::features::path(), r#"{ "tasks": false }"#).unwrap();
+            let reply = this.run_as("feature.set", json!({"id":"tasks","enabled":true}), false, window, cx);
+            assert_eq!(reply, json!({"ok": true}));
+        });
+        cx.run_until_parked();
+        assert!(!home.join("features.error").exists());
+        assert!(!hidden(&view, cx, "todo") && !hidden(&view, cx, "side"));
+        assert_eq!(crate::mods::shared("probe.seen"), Some(json!([true, true])));
+    }
+
+    #[test]
     fn initial_options_preserve_saved_clicks() {
         in_own_process("saved_clicks_with_options");
     }
@@ -7045,6 +7257,7 @@ mod tests {
                 this.file_chrome = fallback.clone();
                 this.chrome = fallback;
                 this.option_projection = None;
+                this.feature_tree = None;
                 this.written_state.clear();
                 this.watched.settings = None;
                 crate::mods::set_shared("layout".into(), json!("main"));

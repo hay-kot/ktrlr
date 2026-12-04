@@ -82,6 +82,7 @@ first frame or during GPU recovery it reports an error instead of a PNG.
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
 | `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
+| `features.json` | which features are on (see Features below) | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Ktrlr |
 | `programs.json` | how programs show (name, icon, tile), on top of the built-in table | live |
@@ -888,7 +889,8 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
-  (sections: `look`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  (sections: `look`, `features`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+- Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (a newer herdr-core of this generation, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.feedback {message?, from?}` (from `"person"` or `"agent"`; opens a review window, where the person can paste up to 3 screenshots; never sends until the person clicks Send), `app.reset`,
   `app.theme {name}`, `app.zoom_in`, `app.zoom_out`, `app.zoom_reset`,
@@ -1065,6 +1067,29 @@ What's about the user, never a look:
   mods; nothing from herdr-core. `DO_NOT_TRACK=1` or `KTRLR_TELEMETRY=0`
   turns it off for one run. A build from source never sends.
 
+## Features: `features.json`
+
+Ktrlr starts small and the person turns on features as they need them. A
+feature is a part of the window: what it adds shows only while it is on, and
+a feature that is off leaves nothing behind (no panels, menu entries,
+palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
+and agents can use every feature either way.
+
+The features: `sessions` (Coding sessions: the Files and Changes panels and
+the worktree dialogs; on by default), `chats`, `tasks`, `drive` and `inbox`
+(off by default; their views are still to come).
+
+```json
+{ "sessions": true, "tasks": false }
+```
+
+A missing id takes its default. An unknown id or a value that isn't
+true/false keeps the last good file and writes `features.error`. Settings →
+Features shows each with what it is for. Running a command, opening a mod or
+showing a node that a feature which is off owns fails and names the feature.
+A mod belongs to a feature when `mod.json` says `"feature": "<id>"`; a mod
+without one always shows.
+
 ## Programs: `programs.json`
 
 Every pane, agent and terminal carries `program`: its name, icon and tile,
@@ -1119,6 +1144,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   mod.json      where it first appears: { "place": "right" | "left" | "top" | "bottom" | "none", "size": 320 }
   *.js, *.svg   more modules ("./ui.js"), its own icons
 ```
+
+- `"feature": "<id>"` in `mod.json` puts the mod in a feature
+  (`features.json`): while that feature is off, its blocks are hidden,
+  `mod.open` and its commands fail, and the palette skips its entries.
 
 - `"focusable": true` in `mod.json` lets `pane.go` give a shown copy the keyboard.
   It gets `"focus"` from `nextCommand()`: focus your own handle then
@@ -1410,7 +1439,11 @@ All of it is in `ktrlr.d.ts`. In short:
   selection, working, blocked, done, idle, unknown, ansi0..15; light and
   dark themes name the same ones), `settings()` (with `dark`: the
   appearance now), `keys()`, `commands()` (every app
-  command, its arguments and what it does), `layouts()` (the layout names).
+  command, its arguments and what it does, without commands of features
+  that are off), `layouts()` (the layout names), `features()` (each feature:
+  `{ id, title, about, enabled, adds }`), `featureEnabled(id)` and
+  `modEnabled(name)` (false when a feature that is off owns the mod: hide
+  your buttons and menu entries for it).
   `focused().agent` is the agent an agent block shows.
   `focused().space`/`tab` describe the current window context. With a layout terminal
   block focused, `pane` and `shown` are null; `terminal` and `cwd` describe that block,

@@ -126,7 +126,7 @@ fn watched(rel: &Path) -> bool {
     match first {
         "mods" => mod_file_counts(parts),
         "layouts" | "themes" => true,
-        "settings.json" | "keys.json" | "programs.json" => parts.next().is_none(),
+        "settings.json" | "keys.json" | "programs.json" | "features.json" => parts.next().is_none(),
         _ => false,
     }
 }
@@ -652,6 +652,7 @@ mod tests {
         assert!(watched(Path::new("settings.json")));
         assert!(watched(Path::new("mods/agents/main.js")));
         assert!(watched(Path::new("layouts/main.json")));
+        assert!(watched(Path::new("features.json")));
         assert!(!watched(Path::new("view.json")));
         assert!(!watched(Path::new("shared.json")));
         assert!(!watched(Path::new("data/x")));

@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "ktrlr";
+import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, modEnabled, window as win } from "ktrlr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -93,10 +93,12 @@ export async function modPalettes(root) {
     try {
       const list = JSON.parse(await readFile(`${dir}/${mod}/mod.json`, "utf8")).palette;
       if (!Array.isArray(list)) continue;
+      if (!modEnabled(mod)) continue;
       for (const p of list) {
         if (!isObject(p)) continue;
         if (p.command === "mod.open") {
           const name = p.args?.name;
+          if (typeof name !== "string" || !modEnabled(name)) continue;
           try {
             if (!names.has(name) || !await exists(`${dir}/${name}/main.js`)) continue;
           } catch {

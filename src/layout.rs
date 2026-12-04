@@ -892,6 +892,50 @@ impl Node {
     }
 
     /// The visible child of a stack.
+    /// This tree as shown with disabled features (features.rs): their mods'
+    /// blocks and floats and their nodes hidden, and containers they left with
+    /// nothing to show hidden too. None when nothing is hidden.
+    pub fn hide_features(&self, mod_off: &dyn Fn(&str) -> bool, node_off: &dyn Fn(&str) -> bool) -> Option<Node> {
+        fn mod_name(content: &Content) -> Option<&str> {
+            match content {
+                Content::Mod { name, .. } => Some(name),
+                _ => None,
+            }
+        }
+        // Returns whether this node is hidden because of a feature.
+        fn visit(node: &mut Node, mod_off: &dyn Fn(&str) -> bool, node_off: &dyn Fn(&str) -> bool, changed: &mut bool) -> bool {
+            for float in node.floating.iter_mut().filter(|f| !f.hidden) {
+                if mod_name(&float.content).is_some_and(mod_off) {
+                    float.hidden = true;
+                    *changed = true;
+                }
+            }
+            if node.hidden {
+                return false;
+            }
+            let off = node_off(&node.id)
+                || node.content().and_then(mod_name).is_some_and(mod_off)
+                || node.children_mut().is_some_and(|children| {
+                    let mut any = false;
+                    for child in children.iter_mut() {
+                        any |= visit(child, mod_off, node_off, changed);
+                    }
+                    any && children.iter().all(|c| c.hidden)
+                });
+            if off {
+                node.hidden = true;
+                *changed = true;
+            }
+            off
+        }
+        let mut tree = self.clone();
+        let mut changed = false;
+        visit(&mut tree, mod_off, node_off, &mut changed);
+        // The window always draws its root, even with nothing in it.
+        tree.hidden = self.hidden;
+        changed.then_some(tree)
+    }
+
     pub fn active_child(&self) -> Option<&Node> {
         match &self.kind {
             Kind::Stack { children, active, .. } => active_child(children, active.as_deref()),
@@ -1005,6 +1049,28 @@ pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_features_hide_their_blocks_and_the_containers_they_empty() {
+        let mut main: Node = serde_json::from_str(include_str!("../defaults/layouts/main.json")).unwrap();
+        // The panel as the person opened it.
+        main.find_mut("panel").unwrap().hidden = false;
+        assert!(main.hide_features(&|_| false, &|_| false).is_none(), "nothing off: no copy");
+        let sessions_off = |m: &str| matches!(m, "files" | "changes");
+        let shown = main.hide_features(&sessions_off, &|_| false).unwrap();
+        for id in ["files", "changes", "panel-body", "panel"] {
+            assert!(shown.find(id).unwrap().hidden, "{id} should be hidden");
+        }
+        for id in ["sheet", "main", "sidebar", "agents", "tabs"] {
+            assert!(!shown.find(id).unwrap().hidden, "{id} should stay");
+        }
+        let without_agents = main.hide_features(&|_| false, &|id| id == "agents").unwrap();
+        assert!(without_agents.find("agents").unwrap().hidden);
+        assert!(!without_agents.find("sidebar-lists").unwrap().hidden, "spaces still shows");
+        assert!(!main.find("files").unwrap().hidden, "the authored tree is untouched");
+        let all_off = main.hide_features(&|_| true, &|_| false).unwrap();
+        assert!(!all_off.hidden, "the root stays");
+    }
 
     #[test]
     fn layout_options_resolve_only_matching_values() {

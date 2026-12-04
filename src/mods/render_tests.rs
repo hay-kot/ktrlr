@@ -153,6 +153,9 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
         ("layouts".into(), json!(crate::window::shipped_layouts())),
+        ("features".into(), crate::features::snapshot()),
+        ("featureEnabled".into(), json!(true)),
+        ("modEnabled".into(), json!(true)),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),
@@ -1389,6 +1392,12 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();
+    }
+    let mut p = props();
+    p["section"] = json!("features");
+    let tree = describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();
+    for f in crate::features::registry() {
+        assert!(tree.contains(&f.title) && tree.contains(&f.about), "Features lists {} with what it is for: {tree}", f.id);
     }
     for app in ["source", "current", "ready"] {
         for core in ["current", "ready", "error", "managed", "updating"] {

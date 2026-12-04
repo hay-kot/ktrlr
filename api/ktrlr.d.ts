@@ -317,8 +317,43 @@ export function layout(): unknown;
  *  Live, without reloading the mod. */
 export function layoutOptions(): Record<string, boolean | string>;
 
-/** The names of every layout in layouts/ (main first). */
+/** The names of every layout in layouts/ (main first). Layouts of
+ *  features that are turned off are left out. */
 export function layouts(): string[];
+
+/** What a feature adds to the UI. Everything here hides while it is off. */
+export interface FeatureAdds {
+  /** Mods (and their commands), including mods whose mod.json names the feature. */
+  mods: string[];
+  /** Layouts (top tabs). */
+  layouts: string[];
+  /** Layout node ids, such as sidebar sections. */
+  nodes: string[];
+  /** App commands. */
+  commands: string[];
+  /** Settings sections. */
+  settings: string[];
+}
+
+/** A feature the person can turn on or off (Settings > Features, features.json). */
+export interface Feature {
+  id: string;
+  title: string;
+  /** What it is for, in a sentence or two. */
+  about: string;
+  enabled: boolean;
+  adds: FeatureAdds;
+}
+
+/** Every feature, in registry order. Live, without reloading the mod.
+ *  Turn one on or off with `run("feature.set", { id, enabled })`. */
+export function features(): Feature[];
+
+/** Whether a feature is on. Unknown ids are on: nothing can turn them off. */
+export function featureEnabled(id: string): boolean;
+
+/** Whether a mod may show: false when a feature that is off owns it. */
+export function modEnabled(name: string): boolean;
 
 /** Every command the app runs: its name, arguments and what it does (as `ktrlr commands`).
  *  Mods' own `<mod>.<command>`s aren't listed. */
