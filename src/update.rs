@@ -223,16 +223,6 @@ fn latest_core() -> Result<CoreRelease, String> {
     serde_json::from_str(&text).map_err(|e| format!("core/latest.json: {e}"))
 }
 
-fn after_update_target<'a>(have: &str, latest: Option<&'a CoreRelease>, generation: u64, core_min: &'a str) -> Option<&'a str> {
-    if newer("0.1.5", have) {
-        return None;
-    }
-    Some(match latest {
-        Some(latest) if latest.generation == Some(generation) && newer(&latest.version, have) => &latest.version,
-        _ => core_min,
-    })
-}
-
 /// `hc update` (terminals keep running; the app reconnects when the core restarts).
 pub fn update_core() {
     {
@@ -364,7 +354,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
     sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn curl_text(url: &str) -> Result<String, String> {
+pub(crate) fn curl_text(url: &str) -> Result<String, String> {
     let out = crate::spawn::command(system("curl")).args(["-fsSL", "--max-time", "30", url]).stdin(Stdio::null()).output().map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
         return Err(format!("{url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
@@ -372,7 +362,7 @@ fn curl_text(url: &str) -> Result<String, String> {
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
-fn run(cmd: &mut Command) -> Result<(), String> {
+pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     if out.status.success() {
         Ok(())
@@ -589,11 +579,8 @@ fn marker() -> PathBuf {
     crate::mods::app_dir().join(".updated")
 }
 
-/// The first start after an app update brings the core to the latest release
-/// of this app's generation (`hc update --version`, terminals kept). If the
-/// release check fails or offers another generation, keep the minimum pin.
-/// Cores before 0.1.5 lack `--version`: they keep their same-generation update
-/// path. A core a package manager owns is left alone.
+/// The first start after an app update brings the core to the pinned release
+/// (terminals kept). A core a package manager owns is left alone.
 pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
     if std::fs::remove_file(marker()).is_err() {
         return;
@@ -602,11 +589,8 @@ pub fn after_update(connected: std::sync::Arc<crate::hc::Core>) {
         if after_update_managed(connected.call("server.status", serde_json::json!({})).map_err(|e| e.to_string())) {
             return;
         }
-        let have = crate::core_bin::version(&crate::core_bin::path()).unwrap_or_default();
         CORE.lock().unwrap().updating = true;
-        let latest = latest_core().map_err(|e| tracing::warn!("core release check after app update: {e}")).ok();
-        let target = after_update_target(have.trim_start_matches("hc "), latest.as_ref(), crate::hc::GENERATION, crate::hc::core_min());
-        let result = crate::core_bin::update_to(target);
+        let result = crate::core_bin::update();
         let mut core = CORE.lock().unwrap();
         core.updating = false;
         match result {
@@ -891,23 +875,6 @@ mod tests {
         assert!(!newer("1.0.0-rc.1", "1.0.0"));
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.0.9", "0.1.0"));
-    }
-
-    #[test]
-    fn after_app_update_targets_latest_only_in_our_generation() {
-        let release = |version: &str, generation| CoreRelease { version: version.into(), generation };
-        let latest = release("0.1.13", Some(1));
-        assert_eq!(after_update_target("0.1.12", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
-        for have in ["0.1.13", "0.1.14"] {
-            assert_eq!(after_update_target(have, Some(&latest), 1, "0.1.11"), Some("0.1.11"));
-        }
-        for latest in [None, Some(release("0.2.0", Some(2))), Some(release("0.1.13", None))] {
-            assert_eq!(after_update_target("0.1.12", latest.as_ref(), 1, "0.1.11"), Some("0.1.11"));
-            assert_eq!(after_update_target("0.1.4", latest.as_ref(), 1, "0.1.11"), None);
-        }
-        assert_eq!(after_update_target("0.1.4", Some(&latest), 1, "0.1.11"), None);
-        assert_eq!(after_update_target("0.1.5", Some(&latest), 1, "0.1.11"), Some("0.1.13"));
-        assert_eq!(after_update_target("0.1.5", None, 1, "0.1.11"), Some("0.1.11"));
     }
 
     #[test]

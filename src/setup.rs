@@ -185,7 +185,7 @@ impl Setup {
                 },
                 match wsl {
                     Some(_) => format!("Install it for me puts it in ~/.local/bin (with hc), like its own installer: {LINUX_CORE_INSTALL}"),
-                    None => format!("Install it for me puts herdr-core {} in ~/.local/share/ktrlr/bin (with hc).", crate::core_bin::pinned_version()),
+                    None => format!("Install it for me puts herdr-core {} in ~/.local/share/ktrlr, for this app only.", crate::core_bin::pinned_version()),
                 },
             ),
             Need::Connect(error) => (

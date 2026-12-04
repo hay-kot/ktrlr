@@ -36,7 +36,7 @@ Never stop, signal or restart someone else's app or core, including a herdr-app 
 
 ktrlr runs stock herdr-core. Do not fork or vendor it.
 
-- One version: `distribution/core-pin`. The app installs it into `~/.local/share/ktrlr/bin` with core's own installer and never takes an `hc` from PATH (`src/core_bin.rs`). `distribution/core-version` is the oldest core the app accepts.
+- One version: `distribution/core-pin`. The app unpacks that release into `~/.local/share/ktrlr/core/<version>`, links `hc` to it in `~/.local/share/ktrlr/bin`, and never takes an `hc` from PATH or shares `~/.local/share/herdr-core` (`src/core_bin.rs`). `distribution/core-version` is the oldest core the app accepts.
 - One session: the app sets `HC_SESSION=ktrlr`, so its terminals never mix with another herdr-core client. `KTRLR_HC_SESSION` overrides it for tests, the sandbox and the bench.
 - To move the pin, change `distribution/core-pin`, run the tests, and check the app against the new core.
 

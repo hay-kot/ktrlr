@@ -1,8 +1,9 @@
 //! Finding herdr-core (`hc`) for this app. The app doesn't carry one: it
-//! installs one pinned core release (`distribution/core-pin`) with the
-//! core's own installer into `~/.local/share/ktrlr/bin`.
+//! installs one pinned core release (`distribution/core-pin`) into
+//! `~/.local/share/ktrlr/core/<version>` and links `hc` to it in
+//! `~/.local/share/ktrlr/bin`.
 //!
-//! Where it looks, in order: `core` in settings.json, then that folder. It
+//! Where it looks, in order: `core` in settings.json, then that `bin` folder. It
 //! never takes an `hc` from PATH: that one may belong to another herdr-core
 //! client at another version. A candidate counts only if `--version` says
 //! `hc …`.
@@ -151,7 +152,7 @@ fn find_host(configured: Option<&str>) -> Option<PathBuf> {
     pick(names(&pinned_dir(&home)).into())
 }
 
-/// The folder the pinned core is installed into and found in.
+/// The folder with the `hc` and `herdr-core` links to the pinned core.
 pub fn pinned_dir(home: &Path) -> PathBuf {
     home.join(".local/share/ktrlr/bin")
 }
@@ -233,23 +234,121 @@ fn login_path_answer(out: &str) -> Option<std::ffi::OsString> {
     (!path.is_empty() && path != "$PATH").then(|| path.into())
 }
 
-/// Installs the pinned core release with its own installer into
-/// `pinned_dir` (or HC_INSTALL_DIR), with `hc` beside it. Err: what went wrong.
+const RELEASES: &str = "https://releases.herdr.dev";
+
+fn releases() -> String {
+    std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| RELEASES.into())
+}
+
+/// Installs the pinned core release and returns the `hc` to run. On macOS
+/// and Linux ktrlr unpacks the release itself into `~/.local/share/ktrlr/core`:
+/// core's own installer always puts its macOS app bundle in the shared
+/// `~/.local/share/herdr-core`, where another herdr-core client would get
+/// ktrlr's version. Windows and WSL still use core's installer.
 pub fn install() -> Result<PathBuf, String> {
-    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
+    let releases = releases();
     if crate::wsl::active().is_some() {
         return crate::wsl::install_core(&releases);
     }
-    let mut cmd = if cfg!(windows) {
-        let mut c = crate::spawn::command("powershell");
-        c.args(["-NoProfile", "-Command", &format!("irm {releases}/core/install.ps1 | iex")]);
-        c
-    } else {
-        let mut c = crate::spawn::command("sh");
-        c.args(["-c", &format!("curl -fsSL {releases}/core/install.sh | sh")]);
-        c
-    };
-    let dir = std::env::var_os("HC_INSTALL_DIR").map(PathBuf::from).unwrap_or_else(|| pinned_dir(&crate::mods::home()));
+    if cfg!(windows) {
+        return install_with_core_installer(&releases);
+    }
+    install_pinned(&releases, &crate::mods::home().join(".local/share/ktrlr"), pinned_version())
+}
+
+#[derive(serde::Deserialize)]
+struct CoreManifest {
+    targets: std::collections::BTreeMap<String, CoreDownload>,
+}
+
+#[derive(serde::Deserialize)]
+struct CoreDownload {
+    url: String,
+    sha256: String,
+}
+
+/// The release target name core's manifests use, e.g. `macos-aarch64`.
+fn release_target() -> String {
+    let os = if cfg!(target_os = "macos") { "macos" } else { std::env::consts::OS };
+    format!("{os}-{}", std::env::consts::ARCH)
+}
+
+/// Unpacks core `version` into `<root>/core/<version>` and points
+/// `<root>/bin/herdr-core` and `<root>/bin/hc` at it. A version already
+/// unpacked is reused. Returns `<root>/bin/hc`.
+fn install_pinned(releases: &str, root: &Path, version: &str) -> Result<PathBuf, String> {
+    let dest = root.join("core").join(version);
+    let binary = if cfg!(target_os = "macos") { dest.join("Herdr Core.app/Contents/MacOS/herdr-core") } else { dest.join("herdr-core") };
+    if self::version(&binary).is_none() {
+        let manifest = crate::update::curl_text(&format!("{releases}/core/{version}/manifest.json"))?;
+        let manifest: CoreManifest = serde_json::from_str(&manifest).map_err(|e| format!("core {version} manifest: {e}"))?;
+        let target = release_target();
+        let download = manifest.targets.get(&target).ok_or_else(|| format!("core {version} has no build for {target}"))?;
+        unpack_core(download, &root.join("core"), &dest, releases == RELEASES)?;
+        self::version(&binary).ok_or_else(|| format!("core {version} was unpacked, but {} doesn't run", binary.display()))?;
+    }
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    for name in ["herdr-core", "hc"] {
+        replace_link(&binary, &bin.join(name))?;
+    }
+    Ok(bin.join("hc"))
+}
+
+fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: bool) -> Result<(), String> {
+    let work = core_dir.join(format!(".download-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let result = (|| {
+        let tarball = work.join("core.tar.gz");
+        crate::update::run(crate::spawn::command("curl").args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(&download.url))?;
+        let bytes = std::fs::read(&tarball).map_err(|e| e.to_string())?;
+        if crate::update::sha256(&bytes) != download.sha256.to_ascii_lowercase() {
+            return Err("the core download is damaged (checksum mismatch)".to_owned());
+        }
+        crate::update::run(crate::spawn::command("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&work))?;
+        let unpacked = work.join("unpacked");
+        std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
+        let part = if cfg!(target_os = "macos") { "Herdr Core.app" } else { "herdr-core" };
+        std::fs::rename(work.join(part), unpacked.join(part)).map_err(|e| format!("core release has no {part}: {e}"))?;
+        #[cfg(target_os = "macos")]
+        if official {
+            crate::update::run(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "-R", CORE_SIGNATURE]).arg(unpacked.join(part)))
+                .map_err(|e| format!("not a signed herdr-core release: {e}"))?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = official;
+        let _ = std::fs::remove_dir_all(dest);
+        std::fs::rename(&unpacked, dest).map_err(|e| format!("{}: {e}", dest.display()))
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// The code signature of herdr-core's own macOS releases.
+#[cfg(target_os = "macos")]
+const CORE_SIGNATURE: &str = "=identifier \"dev.herdr.core\" and anchor apple generic and certificate leaf[subject.OU] = \"2W9652Q7QR\"";
+
+/// Swaps `link` to point at `target` in one rename, so a running `hc` never
+/// sees it missing.
+#[cfg(unix)]
+fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
+    let staged = link.with_extension("new");
+    let _ = std::fs::remove_file(&staged);
+    std::os::unix::fs::symlink(target, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+    std::fs::rename(&staged, link).map_err(|e| format!("{}: {e}", link.display()))
+}
+
+#[cfg(windows)]
+fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
+    std::fs::copy(target, link.with_extension("exe")).map(|_| ()).map_err(|e| format!("{}: {e}", link.display()))
+}
+
+/// Core's installer with HC_INSTALL_DIR and HC_VERSION, then `hc` beside it.
+fn install_with_core_installer(releases: &str) -> Result<PathBuf, String> {
+    let mut cmd = crate::spawn::command("powershell");
+    cmd.args(["-NoProfile", "-Command", &format!("irm {releases}/core/install.ps1 | iex")]);
+    let dir = pinned_dir(&crate::mods::home());
     cmd.env("HC_INSTALL_DIR", &dir).env("HC_VERSION", pinned_version());
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run the installer: {e}"))?;
     if !out.status.success() {
@@ -258,31 +357,29 @@ pub fn install() -> Result<PathBuf, String> {
     }
     let bin = dir.join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX));
     version(&bin).ok_or("installed, but herdr-core doesn't run")?;
-    link_hc(&dir)?;
+    let hc = dir.join(format!("hc{}", std::env::consts::EXE_SUFFIX));
+    if !hc.exists() {
+        std::fs::copy(&bin, &hc).map_err(|e| format!("cannot copy {}: {e}", hc.display()))?;
+    }
     Ok(bin)
 }
 
-/// The installer adds `hc` only when PATH has none; ktrlr always wants it.
-fn link_hc(dir: &Path) -> Result<(), String> {
-    let hc = dir.join(format!("hc{}", std::env::consts::EXE_SUFFIX));
-    if hc.exists() {
-        return Ok(());
-    }
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(format!("herdr-core{}", std::env::consts::EXE_SUFFIX), &hc);
-    #[cfg(windows)]
-    let linked = std::fs::copy(dir.join("herdr-core.exe"), &hc).map(|_| ());
-    linked.map_err(|e| format!("cannot link {}: {e}", hc.display()))
-}
-
-/// Updates the core to at least the pinned release (terminals kept). Ok: the
-/// version it runs now. Err: what it said.
+/// Brings the core to the pinned release (terminals kept). Ok: the version it
+/// runs now. Err: what went wrong.
 pub fn update() -> Result<String, String> {
-    update_to(Some(pinned_version()))
+    if crate::wsl::active().is_some() || cfg!(windows) {
+        return update_to(Some(pinned_version()));
+    }
+    install()?;
+    let out = command().args(["server", "restart", "--json"]).stdin(Stdio::null()).output().map_err(|e| format!("cannot restart the core: {e}"))?;
+    if !out.status.success() {
+        return Err(core_error(&out.stderr));
+    }
+    version(&path()).ok_or_else(|| "the core doesn't run after the update".into())
 }
 
 /// `hc update --version X`: at least X (a newer core stays). Cores before 0.1.5 lack it.
-pub fn update_to(at_least: Option<&str>) -> Result<String, String> {
+fn update_to(at_least: Option<&str>) -> Result<String, String> {
     let mut cmd = command();
     cmd.args(["update", "--json"]);
     if let Some(v) = at_least {
@@ -291,77 +388,16 @@ pub fn update_to(at_least: Option<&str>) -> Result<String, String> {
     let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run hc update: {e}"))?;
     let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     if out.status.success() {
-        let now = reply.get("now").and_then(|v| v.as_str()).unwrap_or("the latest").to_owned();
-        #[cfg(target_os = "macos")]
-        ensure_core_bundle(&now)?;
-        return Ok(now);
+        return Ok(reply.get("now").and_then(|v| v.as_str()).unwrap_or("the latest").to_owned());
     }
-    let err: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap_or_default();
+    Err(core_error(&out.stderr))
+}
+
+fn core_error(stderr: &[u8]) -> String {
+    let err: serde_json::Value = serde_json::from_slice(stderr).unwrap_or_default();
     let message = err.pointer("/error/message").and_then(|v| v.as_str()).map(str::to_owned);
     let hint = err.pointer("/error/hint").and_then(|v| v.as_str()).map(|h| format!(" ({h})")).unwrap_or_default();
-    Err(message.map(|m| m + &hint).unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_owned()))
-}
-
-#[cfg(any(target_os = "macos", all(test, unix)))]
-const BUNDLE_INSTALL_SCRIPT: &str = "installer=$(curl -fsSL \"$1/core/install.sh\") && case \"$installer\" in *HC_BUNDLE_ONLY*) printf '%s\\n' \"$installer\" | sh ;; *) exit 0 ;; esac";
-
-#[cfg(any(target_os = "macos", all(test, unix)))]
-fn bundle_completion_path(bin: &Path, home: &Path) -> bool {
-    bin.starts_with(home)
-        && !bin.ends_with("Contents/MacOS/herdr-core")
-        && !["/Cellar/", "/nix/store/", "/mise/installs/"]
-            .iter().any(|marker| bin.to_string_lossy().contains(marker))
-}
-
-#[cfg(any(target_os = "macos", all(test, unix)))]
-fn bundle_completion_writable(bin: &Path) -> bool {
-    bin.parent().is_some_and(|dir| {
-        Command::new("/bin/sh").args(["-c", "test -w \"$1\"", "sh"]).arg(dir).status().is_ok_and(|status| status.success())
-    })
-}
-
-/// Old core updaters copied only the bare executable. Finish that upgrade
-/// with the current installer, which retains the complete signed app bundle.
-#[cfg(target_os = "macos")]
-fn ensure_core_bundle(version: &str) -> Result<(), String> {
-    let bin = path();
-    let resolved = bin.canonicalize().unwrap_or_else(|_| bin.clone());
-    if !bundle_completion_path(&resolved, &crate::mods::home()) || !bundle_completion_writable(&resolved) {
-        return Ok(());
-    }
-    // Never replace a contributor's build, package-manager core, or a host app.
-    let official = crate::spawn::command("/usr/bin/codesign")
-        .args(["--verify", "--strict", "-R", "=identifier \"dev.herdr.core\" and anchor apple generic and certificate leaf[subject.OU] = \"2W9652Q7QR\""])
-        .arg(&bin).output().is_ok_and(|out| out.status.success());
-    if !official {
-        return Ok(());
-    }
-    let releases = std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into());
-    let mut cmd = crate::spawn::command("sh");
-    cmd.args([
-        "-c",
-        BUNDLE_INSTALL_SCRIPT,
-        "sh",
-        &releases,
-    ]);
-    cmd.env("HC_BUNDLE_ONLY", "1");
-    if let Some(v) = version.strip_prefix("hc ") {
-        cmd.env("HC_VERSION", v);
-    }
-    if resolved.is_absolute()
-        && let Some(dir) = resolved.parent()
-    {
-        cmd.env("HC_INSTALL_DIR", dir);
-    }
-    let out = cmd
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot finish core bundle installation: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
-    }
+    message.map(|m| m + &hint).unwrap_or_else(|| String::from_utf8_lossy(stderr).trim().to_owned())
 }
 
 #[cfg(test)]
@@ -455,42 +491,46 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn bundle_completion_skips_managed_and_system_paths() {
-        let home = Path::new("/Users/test");
-        assert!(bundle_completion_path(&home.join(".local/bin/herdr-core"), home));
-        for bin in [
-            "/usr/local/bin/herdr-core",
-            "/opt/homebrew/Cellar/herdr-core/1/bin/herdr-core",
-            "/nix/store/abc/bin/herdr-core",
-            "/Users/test/.local/share/mise/installs/herdr-core/1/herdr-core",
-            "/Users/test/.local/share/herdr-core/current/Contents/MacOS/herdr-core",
-        ] {
-            assert!(!bundle_completion_path(Path::new(bin), home), "{bin}");
-        }
-    }
+    fn pinned_core_unpacks_into_its_own_folder_and_links_hc() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ktrlr-pinned-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let release = |version: &str, sha_override: Option<&str>| {
+            let stage = root.join(format!("stage-{version}"));
+            let part = if cfg!(target_os = "macos") { "Herdr Core.app/Contents/MacOS" } else { "." };
+            std::fs::create_dir_all(stage.join(part)).unwrap();
+            let core = stage.join(part).join("herdr-core");
+            std::fs::write(&core, format!("#!/bin/sh\necho hc {version}\n")).unwrap();
+            std::fs::set_permissions(&core, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let dir = root.join("releases/core").join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            let tarball = dir.join("core.tar.gz");
+            let top = if cfg!(target_os = "macos") { "Herdr Core.app" } else { "herdr-core" };
+            assert!(Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&stage).arg(top).status().unwrap().success());
+            let sha = sha_override.map(str::to_owned).unwrap_or_else(|| crate::update::sha256(&std::fs::read(&tarball).unwrap()));
+            let manifest = serde_json::json!({"version": version, "targets": {release_target(): {"url": format!("file://{}", tarball.display()), "sha256": sha}}});
+            std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        };
+        let releases = format!("file://{}", root.join("releases").display());
+        let home = root.join("ktrlr");
 
-    #[cfg(unix)]
-    #[test]
-    fn bundle_completion_skips_unwritable_directories() {
-        assert!(bundle_completion_writable(&std::env::temp_dir().join("herdr-core")));
-        assert!(!bundle_completion_writable(Path::new("/nonexistent/herdr-core")));
-        let root = Command::new("id").arg("-u").output().unwrap().stdout == b"0\n";
-        if !root {
-            assert!(!bundle_completion_writable(Path::new("/usr/bin/herdr-core")));
-        }
-    }
+        release("9.9.9", None);
+        let hc = install_pinned(&releases, &home, "9.9.9").unwrap();
+        assert_eq!(hc, home.join("bin/hc"));
+        assert_eq!(version(&hc).as_deref(), Some("hc 9.9.9"));
+        assert_eq!(version(&home.join("bin/herdr-core")).as_deref(), Some("hc 9.9.9"));
+        assert!(std::fs::read_link(&hc).unwrap().starts_with(home.join("core/9.9.9")));
 
-    #[cfg(unix)]
-    #[test]
-    fn bundle_completion_does_not_run_a_legacy_installer() {
-        for (installer, expected) in [("echo restarted", ""), ("# HC_BUNDLE_ONLY\necho bundled", "bundled\n")] {
-            let out = Command::new("sh")
-                .args(["-c", &format!("curl() {{ printf '%s\\n' \"$INSTALLER\"; }}; {BUNDLE_INSTALL_SCRIPT}")])
-                .env("INSTALLER", installer)
-                .output().unwrap();
-            assert!(out.status.success());
-            assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
-        }
+        // An unpacked version needs no download.
+        std::fs::remove_dir_all(root.join("releases/core/9.9.9")).unwrap();
+        assert_eq!(install_pinned(&releases, &home, "9.9.9").unwrap(), hc);
+
+        release("9.9.8", Some("0000"));
+        let err = install_pinned(&releases, &home, "9.9.8").unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        assert!(!home.join("core/9.9.8").exists());
+        assert_eq!(version(&hc).as_deref(), Some("hc 9.9.9"), "a failed install keeps the working core");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     // Fakes the binary with a shell script.

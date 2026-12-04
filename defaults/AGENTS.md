@@ -952,7 +952,7 @@ What's about the user, never a look:
   (path absolute or relative to `~/.config/ktrlr`). Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `core`: the herdr-core binary to use instead of the pinned one Ktrlr
-  installs in `~/.local/share/ktrlr/bin`. Ktrlr never takes `hc` from PATH.
+  installs in `~/.local/share/ktrlr`. Ktrlr never takes `hc` from PATH.
   Read at start.
 - `wsl`: Windows only. Choose the distro for **This computer** in Settings → Machines,
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
