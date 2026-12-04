@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "ktrlr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -40,7 +40,7 @@ const repoName = (common) => {
   const own = base(common);
   return own === ".bare" ? base(common.slice(0, -own.length - 1)) : own.replace(/\.git$/, "");
 };
-// Changes made outside Herdr (an editor's save, a commit in another app): looked
+// Changes made outside Ktrlr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
 // Places looked at together (two git runs each). All at once, a few hundred spaces
@@ -433,7 +433,7 @@ export default class Spaces extends View {
     });
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
+  // Only what's unusual, after the name: "ktrlr \u00b7 spike \u21912 \u21931". The repo or
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
   // and the name both start from their text's width and give way in proportion.

@@ -1,6 +1,6 @@
 [package]
-name = "herdr-shell"
-description = "Herdr's scriptable mod runtime for GPUI, built on gpui-base."
+name = "ktrlr-shell"
+description = "Ktrlr's scriptable mod runtime for GPUI, built on gpui-base."
 version = "0.7.1"
 keywords = ["desktop", "gpui", "javascript", "runtime"]
 license.workspace = true
@@ -8,7 +8,7 @@ publish.workspace = true
 edition.workspace = true
 
 [lib]
-name = "herdr_shell"
+name = "ktrlr_shell"
 path = "src/lib.rs"
 
 [features]

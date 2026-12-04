@@ -2,7 +2,7 @@
 //!
 //! When `wsl` is set in `settings.json` on Windows, `herdr-core` (`hc`), local
 //! terminals, and local mod commands run inside that distribution via `wsl.exe`
-//! while `herdr-app` itself and `~/.config/herdr-app` stay on the Windows host.
+//! while `ktrlr` itself and `~/.config/ktrlr` stay on the Windows host.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -136,7 +136,7 @@ fn env() -> Option<Env> {
 }
 
 fn query_env(distro: &str) -> Result<Env, String> {
-    let script = r#"s=${SHELL:-/bin/sh}; printf '%s\n%s\n' "$HOME" "$s"; "$s" -lic 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || "$s" -lc 'printf "\nherdr-path:%s\n" "$PATH"' 2>/dev/null || printf '\nherdr-path:%s\n' "$PATH""#;
+    let script = r#"s=${SHELL:-/bin/sh}; printf '%s\n%s\n' "$HOME" "$s"; "$s" -lic 'printf "\nktrlr-path:%s\n" "$PATH"' 2>/dev/null || "$s" -lc 'printf "\nktrlr-path:%s\n" "$PATH"' 2>/dev/null || printf '\nktrlr-path:%s\n' "$PATH""#;
     let mut command = host_command();
     command.args(["-d", distro, "--cd", "~", "-e", "sh", "-c", script]);
     let out = run_wsl_timed(command, WSL_TIMEOUT)?;
@@ -155,7 +155,7 @@ fn query_env(distro: &str) -> Result<Env, String> {
         .unwrap_or("/bin/sh")
         .to_owned();
     let login_path = lines
-        .filter_map(|line| line.strip_prefix("herdr-path:"))
+        .filter_map(|line| line.strip_prefix("ktrlr-path:"))
         .last()
         .unwrap_or("/usr/local/bin:/usr/bin:/bin");
     let path = merge_linux_path(home, login_path);
@@ -190,7 +190,7 @@ fn run_wsl_input(mut command: Command, timeout: Duration, input: Option<&[u8]>) 
     let io_error = |e: std::io::Error| format!("Cannot run WSL: {e}");
     let capture = |stream| -> Result<OutputFile, String> {
         let path = std::env::temp_dir().join(format!(
-            "herdr-wsl-env-{}-{}-{}-{stream}",
+            "ktrlr-wsl-env-{}-{}-{}-{stream}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -363,18 +363,18 @@ pub fn keep_awake(start: bool) {
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$lock = [Threading.Mutex]::new($false, 'Local\HerdrAppWslKeepAwake')
+$lock = [Threading.Mutex]::new($false, 'Local\KtrlrAppWslKeepAwake')
 if (!$lock.WaitOne(5000)) { return }
 try {
-    $distro = $env:HERDR_WSL_DISTRO
+    $distro = $env:KTRLR_WSL_DISTRO
     if ($distro -match '[\s"]') {
         $distro = '"' + ($distro -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
     }
-    $arguments = '-d ' + $distro + ' --exec sh -c "exec tail -f /dev/null" herdr-app-keep-awake'
+    $arguments = '-d ' + $distro + ' --exec sh -c "exec tail -f /dev/null" ktrlr-keep-awake'
     $session = (Get-Process -Id $PID).SessionId
     $keepers = Get-CimInstance Win32_Process -Filter "Name = 'wsl.exe' AND SessionId = $session" |
         Where-Object { $_.CommandLine -and $_.CommandLine.TrimEnd().EndsWith(" $arguments", [StringComparison]::OrdinalIgnoreCase) }
-    if ($env:HERDR_WSL_AWAKE -eq '1') {
+    if ($env:KTRLR_WSL_AWAKE -eq '1') {
         if (!$keepers) {
             Start-Process "$env:SystemRoot\System32\wsl.exe" -ArgumentList $arguments -WindowStyle Hidden
         }
@@ -390,8 +390,8 @@ try {
         .encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
     if let Err(error) = crate::spawn::command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
-        .env("HERDR_WSL_DISTRO", distro)
-        .env("HERDR_WSL_AWAKE", if start { "1" } else { "0" })
+        .env("KTRLR_WSL_DISTRO", distro)
+        .env("KTRLR_WSL_AWAKE", if start { "1" } else { "0" })
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -744,7 +744,7 @@ mod tests {
     fn guest_saves_preserve_modes_links_and_reject_stale_content() {
         let _guard = CAPTURE_TESTS.lock().unwrap();
         use std::os::unix::{ffi::OsStrExt, fs::{PermissionsExt, symlink}};
-        let root = std::env::temp_dir().join(format!("herdr-guest-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = std::env::temp_dir().join(format!("ktrlr-guest-save-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&root).unwrap();
         let save = |path: &Path, text: &str, expected| write_text_with(Command::new("sh"), path.to_str().unwrap(), text, expected);
         for mode in [0o600, 0o755] {
@@ -755,7 +755,7 @@ mod tests {
             let xattr = b"project";
             // SAFETY: the path, name and payload remain valid for the call.
             let set = unsafe {
-                libc::setxattr(c_path.as_ptr(), c"user.herdr-test".as_ptr(), xattr.as_ptr().cast(), xattr.len(), 0)
+                libc::setxattr(c_path.as_ptr(), c"user.ktrlr-test".as_ptr(), xattr.as_ptr().cast(), xattr.len(), 0)
             };
             assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
             let link = root.join(format!("link-{mode}"));
@@ -766,7 +766,7 @@ mod tests {
             let mut copied = [0u8; 7];
             // SAFETY: the output buffer is writable for the size passed.
             let read = unsafe {
-                libc::getxattr(c_path.as_ptr(), c"user.herdr-test".as_ptr(), copied.as_mut_ptr().cast(), copied.len())
+                libc::getxattr(c_path.as_ptr(), c"user.ktrlr-test".as_ptr(), copied.as_mut_ptr().cast(), copied.len())
             };
             assert_eq!(read, xattr.len() as isize, "{}", std::io::Error::last_os_error());
             assert_eq!(&copied, xattr);
@@ -775,7 +775,7 @@ mod tests {
             assert!(save(&path, "bad", None).is_err());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\0日本語\n");
         }
-        assert!(!std::fs::read_dir(&root).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with(".herdr-app-write")));
+        assert!(!std::fs::read_dir(&root).unwrap().any(|p| p.unwrap().file_name().to_string_lossy().starts_with(".ktrlr-write")));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -922,7 +922,7 @@ mod tests {
             .filter(|e| {
                 e.file_name()
                     .to_string_lossy()
-                    .starts_with(&format!("herdr-wsl-env-{}-", std::process::id()))
+                    .starts_with(&format!("ktrlr-wsl-env-{}-", std::process::id()))
             })
             .map(|e| e.path())
             .collect();
@@ -952,7 +952,7 @@ mod tests {
             .filter(|e| {
                 e.file_name()
                     .to_string_lossy()
-                    .starts_with(&format!("herdr-wsl-env-{}-", std::process::id()))
+                    .starts_with(&format!("ktrlr-wsl-env-{}-", std::process::id()))
             })
             .map(|e| e.path())
             .collect();
@@ -999,7 +999,7 @@ mod tests {
     #[test]
     fn core_probe_preserves_spaces_quotes_and_globs() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("herdr-wsl-probe-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-wsl-probe-{}", std::process::id()));
         let home = root.join("home O'Brien [literal]");
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();

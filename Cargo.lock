@@ -3563,7 +3563,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "herdr-app"
+name = "ktrlr"
 version = "0.1.20"
 dependencies = [
  "anyhow",
@@ -3578,7 +3578,7 @@ dependencies = [
  "gpui-pre-platform",
  "gpui-pre-wgpu",
  "gpui-pre-windows",
- "herdr-shell",
+ "ktrlr-shell",
  "image",
  "libc",
  "notify",
@@ -3605,7 +3605,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "herdr-shell"
+name = "ktrlr-shell"
 version = "0.7.1"
 dependencies = [
  "anyhow",

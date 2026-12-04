@@ -1,9 +1,9 @@
-//! Mods: folders of JavaScript under ~/.config/herdr-app/mods that agents write and
-//! Herdr runs live (gpui-shell), plus the `herdr` module they import.
+//! Mods: folders of JavaScript under ~/.config/ktrlr/mods that agents write and
+//! Ktrlr runs live (gpui-shell), plus the `ktrlr` module they import.
 
 use crate::{layout::Node, links};
 use gpui::App;
-use herdr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
+use ktrlr_shell::{Capabilities, ExecuteGrant, HostError, HostModule, HostObject, HostValue, NetworkGrant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -42,8 +42,8 @@ thread_local! {
     static CHECKING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// True while `herdr-app check` loads a mod: `init()` runs there with live
-/// exec and write capabilities, so mods can see it (`herdr.checking()`) and
+/// True while `ktrlr check` loads a mod: `init()` runs there with live
+/// exec and write capabilities, so mods can see it (`ktrlr.checking()`) and
 /// those side effects warn.
 fn checking() -> bool {
     CHECKING.with(|c| c.get())
@@ -61,11 +61,11 @@ pub fn note_fonts(cx: &gpui::App) {
     *FONTS.lock().unwrap() = names;
 }
 
-/// The app's home: `$HERDR_APP_HOME` (tests, experiments), else
-/// `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app`, on every OS.
+/// The app's home: `$KTRLR_APP_HOME` (tests, experiments), else
+/// `$XDG_CONFIG_HOME/ktrlr`, else `~/.config/ktrlr`, on every OS.
 pub fn app_dir() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("HERDR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("herdr-app"))
+    env("KTRLR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("ktrlr"))
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -105,8 +105,8 @@ pub fn write_workspace() -> std::io::Result<()> {
     if std::fs::read_to_string(dir.join("CLAUDE.md")).is_ok_and(|s| s == "@AGENTS.md\n") {
         let _ = std::fs::remove_file(dir.join("CLAUDE.md"));
     }
-    write_if_changed(&dir.join("herdr.d.ts"), DECLARATIONS)?;
-    let types = herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default());
+    write_if_changed(&dir.join("ktrlr.d.ts"), DECLARATIONS)?;
+    let types = ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default());
     write_if_changed(&dir.join("gpui-kit.d.ts"), &types)?;
     let _ = std::fs::remove_dir_all(frame_dir());
     for (path, bytes) in FRAME_MODS {
@@ -131,7 +131,7 @@ fn import_shipped_store(
     }
     let source = home.join("data").join(legacy).join("store.json");
     use std::io::Read as _;
-    // Match herdr-shell's storage limits so the new store can be opened.
+    // Match ktrlr-shell's storage limits so the new store can be opened.
     const MAX_STORE_BYTES: u64 = 8 * 1024 * 1024;
     const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
@@ -432,7 +432,7 @@ fn as_shipped(dir: &Path, files: &Files) -> bool {
 
 /// File path (inside the mod) to content fingerprint.
 type Files = std::collections::BTreeMap<String, String>;
-/// Default mods Herdr installed, with the files as installed.
+/// Default mods Ktrlr installed, with the files as installed.
 type Installed = std::collections::BTreeMap<String, Files>;
 
 /// FNV-1a: stable across builds, unlike std's hasher.
@@ -441,7 +441,7 @@ fn fingerprint(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-/// Whether every file Herdr installed is still there as installed.
+/// Whether every file Ktrlr installed is still there as installed.
 fn untouched(dir: &Path, files: &Files) -> bool {
     files.iter().all(|(path, want)| std::fs::read(dir.join(path)).is_ok_and(|b| fingerprint(&b) == *want))
 }
@@ -553,7 +553,7 @@ pub enum Request {
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
     Refresh,
-    /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
+    /// From `ktrlr do` / `ktrlr status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
 }
 
@@ -920,7 +920,7 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
             let background = snapshot.program_backgrounds.get(id).map(|&crate::vt::Rgb(r, g, b)| format!("#{r:02x}{g:02x}{b:02x}"));
             pane["program_background"] = json!(background);
         }
-        herdr_shell::with_current_app(|cx| {
+        ktrlr_shell::with_current_app(|cx| {
             PANE_VIEWS.with_borrow(|views| {
                 for pane in panes.as_array_mut().into_iter().flatten() {
                     let id = pane["pane"].as_str().unwrap_or_default();
@@ -936,11 +936,11 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
     })
 }
 
-fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
+fn terminal_rows(args: &ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
     let terminal = args.string(0)?;
     let from = u64::try_from(args.integer(1)?).map_err(|_| HostError::new("from must be nonnegative"))?;
     let count = u64::try_from(args.integer(2)?).map_err(|_| HostError::new("count must be nonnegative"))?;
-    let rows = herdr_shell::with_current(|window, cx| {
+    let rows = ktrlr_shell::with_current(|window, cx| {
         SNAPSHOT.with_borrow(|snapshot| {
             let own_pane = snapshot.panes.as_array().into_iter().flatten()
                 .find(|p| p["terminal"].as_str() == Some(terminal)).and_then(|p| p["pane"].as_str());
@@ -970,7 +970,7 @@ fn terminal_rows(args: &herdr_shell::HostArguments) -> herdr_shell::HostResult {
     ]))
 }
 
-fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&herdr_shell::HostArguments) -> herdr_shell::HostResult {
+fn reader(reads: Rc<RefCell<LiveReads>>, key: &'static str, f: fn(&Snapshot) -> &Value) -> impl Fn(&ktrlr_shell::HostArguments) -> ktrlr_shell::HostResult {
     move |_| Ok(read(&reads, key, f))
 }
 
@@ -1060,7 +1060,7 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
-pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
+pub const DECLARATIONS: &str = include_str!("../defaults/ktrlr.d.ts");
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
     v.and_then(HostValue::as_array).map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()).unwrap_or_default()
@@ -1366,7 +1366,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         commands.retain(|(_, _, tx)| !tx.is_closed());
         commands.push((copy, inst.name.clone(), cmd_tx));
     });
-    let module = HostModule::new("herdr")
+    let module = HostModule::new("ktrlr")
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
@@ -1411,7 +1411,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("feedbackPasteImage", move |_| {
             if !feedback_frame { return Err(HostError::new("feedback screenshots are frame-only")); }
-            let bytes = herdr_shell::with_current_app(|cx| {
+            let bytes = ktrlr_shell::with_current_app(|cx| {
                 cx.read_from_clipboard()?.entries().iter().find_map(|e| match e {
                     gpui::ClipboardEntry::Image(i) => Some(i.bytes.clone()),
                     _ => None,
@@ -1429,7 +1429,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("feedbackPickImages", move |_| {
             if !feedback_frame { return Err(HostError::new("feedback screenshots are frame-only")); }
-            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
+            let picked = ktrlr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
                 files: true, directories: false, multiple: true, prompt: Some("Add".into()),
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
@@ -1453,7 +1453,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("pickFolder", |a| {
             let prompt = a.get(0).map(from_host).and_then(|v| v.get("prompt").and_then(Value::as_str).map(str::to_owned)).unwrap_or_else(|| "Open".into());
-            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
+            let picked = ktrlr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
                 files: false, directories: true, multiple: false, prompt: Some(prompt.into()),
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
@@ -1469,7 +1469,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let options = a.get(0);
             let prompt = opt_str(options, "prompt").unwrap_or_else(|| "Open".into());
             let multiple = options.and_then(|o| o.get("multiple")).and_then(HostValue::as_bool).unwrap_or(false);
-            let picked = herdr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
+            let picked = ktrlr_shell::with_current_app(|cx| cx.prompt_for_paths(gpui::PathPromptOptions {
                 files: true, directories: false, multiple, prompt: Some(prompt.into()),
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
@@ -1606,7 +1606,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .cancellable_async_function("watchFolder", HostValue::Array(vec![]), |a| {
             let path = a.string(0)?.to_owned();
             let executor = if crate::wsl::active().is_some() {
-                Some(herdr_shell::with_current_app(|cx| cx.background_executor().clone())
+                Some(ktrlr_shell::with_current_app(|cx| cx.background_executor().clone())
                     .ok_or_else(|| HostError::new("no app to watch folders"))?)
             } else {
                 None
@@ -1622,7 +1622,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("nextCommand", move |_| {
             let rx = commands.clone();
-            Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("herdr-app is shutting down")) })
+            Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("ktrlr is shutting down")) })
         });
     if settings_frame {
         module
@@ -1635,7 +1635,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
 
 /// The runtime's base layer, themed from settings.json.
 pub fn init(cx: &mut App) {
-    herdr_shell::init(cx);
+    ktrlr_shell::init(cx);
     apply_theme(cx);
 }
 
@@ -1687,7 +1687,7 @@ fn capabilities_at(home: PathBuf, app: PathBuf, read_mods: bool) -> Capabilities
 }
 
 /// Checks exercise shared state in memory, without reading or writing the person's
-/// file. A check still loads the mod for real, so mods are told (`herdr.checking()`)
+/// file. A check still loads the mod for real, so mods are told (`ktrlr.checking()`)
 /// and its exec and write side effects warn.
 pub fn install_check_policy() {
     CHECKING.with(|c| c.set(true));
@@ -1695,43 +1695,43 @@ pub fn install_check_policy() {
     install_policy();
 }
 
-/// What mods may touch, and the `herdr` module they import.
+/// What mods may touch, and the `ktrlr` module they import.
 pub fn install_policy() -> async_channel::Receiver<Request> {
-    herdr_shell::policy::update_default(|p| {
+    ktrlr_shell::policy::update_default(|p| {
         p.with_capabilities(capabilities())
             .with_host_module(module(Instance { name: String::new(), props: Value::Null }, 0))
-            .expect("herdr module is valid")
+            .expect("ktrlr module is valid")
     });
     let (tx, rx) = async_channel::unbounded();
     let _ = REQUESTS.set(tx);
     rx
 }
 
-/// Gives the next mod copy to load a policy of its own: its `herdr` module
+/// Gives the next mod copy to load a policy of its own: its `ktrlr` module
 /// (its props, its identity) and its localStorage file. The shell hands every
 /// view a copy of the default, so each copy needs a fresh policy for its host
 /// module. Persistent storage is shared by path.
 /// Readies the next load of `inst`; returns the copy's number (for commands).
 pub fn prepare_load(inst: &Instance) -> u64 {
     let (copy, policy) = mod_policy(inst);
-    herdr_shell::policy::set_default(policy);
+    ktrlr_shell::policy::set_default(policy);
     copy
 }
 
-fn mod_policy(inst: &Instance) -> (u64, herdr_shell::policy::Policy) {
+fn mod_policy(inst: &Instance) -> (u64, ktrlr_shell::policy::Policy) {
     let copy = COPY_SEQ.with(|s| {
         s.set(s.get() + 1);
         s.get()
     });
     let path = mod_store_path(&app_dir(), inst);
     let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let policy = herdr_shell::policy::Policy::new()
+    let policy = ktrlr_shell::policy::Policy::new()
         .with_application(inst.key())
         // The shipped palette reads manifests even when the app home is outside the login home.
         .with_capabilities(capabilities_at(home(), app_dir(), inst.name == "frame-palette"))
         .with_shared_storage_path(path)
         .with_host_module(module(inst.clone(), copy))
-        .expect("herdr module is valid");
+        .expect("ktrlr module is valid");
     (copy, policy)
 }
 
@@ -1756,7 +1756,7 @@ pub fn handle_link(
 ) -> impl std::future::Future<Output = anyhow::Result<String>> + use<> {
     use std::{future::{Future, poll_fn}, pin::pin, task::Poll};
     let (_, policy) = mod_policy(&Instance { name: name.to_owned(), props: Value::Null });
-    let call = herdr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
+    let call = ktrlr_shell::ShellRuntime::call_module(dir, "link.js", "handleLink", click, Rc::new(policy), window, cx);
     let timeout = cx.background_executor().timer(Duration::from_secs(30));
     async move {
         let mut call = pin!(call);
@@ -1778,12 +1778,12 @@ pub fn check_link_mod(dir: &Path) -> anyhow::Result<bool> {
     anyhow::ensure!(rules.is_empty() || has_link, "mod.json declares link_handlers but link.js is missing");
     let handles_links = standalone || !rules.is_empty();
     if handles_links {
-        herdr_shell::ShellRuntime::check_module(dir, "link.js", "handleLink")?;
+        ktrlr_shell::ShellRuntime::check_module(dir, "link.js", "handleLink")?;
     }
     Ok(handles_links)
 }
 
-fn picked_files(paths: Option<Vec<PathBuf>>) -> herdr_shell::HostResult {
+fn picked_files(paths: Option<Vec<PathBuf>>) -> ktrlr_shell::HostResult {
     let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
         return Ok(HostValue::Null);
     };
@@ -1809,7 +1809,7 @@ mod tests {
 
     #[test]
     fn link_check_requires_the_named_export_without_running_the_module() {
-        let dir = crate::test_tmp().join(format!("herdr-link-export-{}", std::process::id()));
+        let dir = crate::test_tmp().join(format!("ktrlr-link-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let entry = dir.join("link.js");
         std::fs::write(&entry, "export default function handleLink() {}").unwrap();
@@ -1830,7 +1830,7 @@ mod tests {
 
     #[test]
     fn scan_and_check_reject_a_broken_manifest_when_the_mod_handles_links() {
-        let root = std::env::temp_dir().join(format!("herdr-link-manifest-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-link-manifest-{}", std::process::id()));
         let dir = root.join("example");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("main.js"), "export default class {}").unwrap();
@@ -1860,7 +1860,7 @@ mod tests {
 
     #[test]
     fn a_nonobject_link_manifest_is_rejected_and_keeps_working_rules() {
-        let root = std::env::temp_dir().join(format!("herdr-link-manifest-object-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-link-manifest-object-{}", std::process::id()));
         let dir = root.join("example");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("link.js"), "export function handleLink() {}").unwrap();
@@ -2033,7 +2033,7 @@ mod tests {
 
     #[test]
     fn hc_runs_the_core_the_app_uses_even_without_an_hc_link() {
-        const CHILD: &str = "HERDR_TEST_HC_IS_THE_CORE";
+        const CHILD: &str = "KTRLR_TEST_HC_IS_THE_CORE";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "mods::tests::hc_runs_the_core_the_app_uses_even_without_an_hc_link", "--nocapture"])
@@ -2041,7 +2041,7 @@ mod tests {
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
-        let dir = std::env::temp_dir().join(format!("herdr-hc-is-the-core-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ktrlr-hc-is-the-core-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         #[cfg(unix)]
         let core = {
@@ -2076,7 +2076,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn exec_keeps_a_background_job_running() {
-        const CHILD: &str = "HERDR_TEST_BACKGROUND_EXEC";
+        const CHILD: &str = "KTRLR_TEST_BACKGROUND_EXEC";
         if std::env::var_os(CHILD).is_some() {
             let args = ["--noprofile", "--norc", "-ic", "printf ready"].map(String::from);
             let (code, stdout, stderr) = run_blocking("/bin/bash", &args, None, Duration::from_secs(2)).unwrap();
@@ -2096,7 +2096,7 @@ mod tests {
                 "script",
                 "-qec",
                 r#"exec /bin/bash --noprofile --norc -mc '
-                    "$HERDR_TEST_BINARY" --exact mods::tests::exec_keeps_a_background_job_running &
+                    "$KTRLR_TEST_BINARY" --exact mods::tests::exec_keeps_a_background_job_running &
                     child=$!
                     wait "$child"
                     status=$?
@@ -2109,7 +2109,7 @@ mod tests {
                 "/dev/null",
             ])
             .env(CHILD, "1")
-            .env("HERDR_TEST_BINARY", std::env::current_exe().unwrap())
+            .env("KTRLR_TEST_BINARY", std::env::current_exe().unwrap())
             .stdin(Stdio::null())
             .output()
             .unwrap();
@@ -2123,7 +2123,7 @@ mod tests {
         assert!(matches!(result.get("code"), Some(HostValue::Number(7.0))));
         assert!(matches!(result.get("stdout"), Some(HostValue::Str(s)) if s == "out"));
         assert!(matches!(result.get("stderr"), Some(HostValue::Str(s)) if s == "err"));
-        assert!(exec_future("herdr_test_missing_command_638".into(), vec![], None, None, EXEC_LIMIT).await.is_err());
+        assert!(exec_future("ktrlr_test_missing_command_638".into(), vec![], None, None, EXEC_LIMIT).await.is_err());
         let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, None, Duration::from_millis(30)).await.unwrap_err();
         assert!(error.to_string().contains("0.03 s"), "{error}");
     }
@@ -2251,9 +2251,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn known_agents_uses_snapshot_and_refreshes_changed_commands() {
-        let snapshot = vec![json!({"key": "claude", "run": ["herdr_issue57_not_installed"]})];
+        let snapshot = vec![json!({"key": "claude", "run": ["ktrlr_issue57_not_installed"]})];
         let first = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap().unwrap();
-        assert_eq!(first[0]["run"], json!(["herdr_issue57_not_installed"]));
+        assert_eq!(first[0]["run"], json!(["ktrlr_issue57_not_installed"]));
         assert_eq!(first[0]["installed"], false);
         let snapshot = vec![json!({"key": "claude", "run": ["printf"]}), json!({"key": "claude-alt", "run": ["printf"]})];
         let next = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap().unwrap();
@@ -2266,7 +2266,7 @@ mod tests {
     #[test]
     fn shared_bursts_persist_only_complete_snapshots_and_finish_at_final_state() {
         let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let dir = root.join(format!("herdr-shared-stress-{}", std::process::id()));
+        let dir = root.join(format!("ktrlr-shared-stress-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shared.json");
         let reading = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -2307,7 +2307,7 @@ mod tests {
     #[test]
     fn corrupt_shared_file_is_kept_before_starting_empty() {
         let root = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let dir = root.join(format!("herdr-shared-corrupt-{}", std::process::id()));
+        let dir = root.join(format!("ktrlr-shared-corrupt-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shared.json");
         let corrupt = b"{\"kept\":true} old snapshot tail";
@@ -2339,7 +2339,7 @@ mod tests {
 
     #[test]
     fn an_added_file_makes_a_shipped_mod_edited() {
-        let dir = std::env::temp_dir().join(format!("herdr-app-shipped-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ktrlr-shipped-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("icons")).unwrap();
         std::fs::write(dir.join("main.js"), "a").unwrap();
@@ -2360,7 +2360,7 @@ mod tests {
 
     #[test]
     fn cloned_mods_rewrite_assets_and_self_overlays_and_reject_nonobject_metadata() {
-        let root = std::env::temp_dir().join(format!("herdr-mod-clone-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-mod-clone-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("original")).unwrap();
         std::fs::write(root.join("original/mod.json"), "{}").unwrap();
@@ -2383,7 +2383,7 @@ mod tests {
     fn layout_formatting_is_not_an_edit_and_rescued_clicks_still_apply() {
         use crate::layout::{Node, Size};
         use crate::layout_sync::State;
-        let root = std::env::temp_dir().join(format!("herdr-layout-click-rescue-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-layout-click-rescue-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("layouts");
         std::fs::create_dir_all(dir.join(".state")).unwrap();
@@ -2425,7 +2425,7 @@ mod tests {
 
     #[test]
     fn oversized_legacy_stores_do_not_create_a_replacement() {
-        let root = std::env::temp_dir().join(format!("herdr-legacy-store-size-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-legacy-store-size-{}", std::process::id()));
         std::fs::create_dir_all(root.join("data/tabs")).unwrap();
         let source = root.join("data/tabs/store.json");
         let destination = Instance { name: "sheet-tabs".into(), props: Value::Null };
@@ -2450,7 +2450,7 @@ mod tests {
 
     #[test]
     fn an_untouched_preview_layout_is_upgraded_without_a_rescue_copy() {
-        let root = std::env::temp_dir().join(format!("herdr-preview-layout-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-preview-layout-{}", std::process::id()));
         let dir = root.join("layouts");
         std::fs::create_dir_all(&dir).unwrap();
         let preview = r#"{"id":"root","type":"block","options":{"z":{"kind":"switch","label":"Z","default":false},"a":{"kind":"switch","label":"A","default":false}}}"#;
@@ -2467,7 +2467,7 @@ mod tests {
 
     #[test]
     fn a_0_1_x_layout_is_kept_aside_quietly_not_rescued() {
-        let root = std::env::temp_dir().join(format!("herdr-layout-0-1-x-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-layout-0-1-x-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("layouts");
         std::fs::create_dir_all(&dir).unwrap();
@@ -2485,7 +2485,7 @@ mod tests {
 
     #[test]
     fn layouts_restore_preserve_edits_clicks_and_drop_only_untouched() {
-        let root = std::env::temp_dir().join(format!("herdr-layout-sync-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-layout-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = root.join("layouts");
         sync_layouts(&root, &[("a", "a1"), ("b", "b1"), ("c", "c1")]).unwrap();
@@ -2511,7 +2511,7 @@ mod tests {
 
     #[test]
     fn default_mods_restore_shipped_and_move_edits_to_clones() {
-        let root = std::env::temp_dir().join(format!("herdr-app-sync-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-sync-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (mods, record) = (root.join("mods"), root.join("installed.json"));
         let read = |p: &str| std::fs::read_to_string(mods.join(p)).unwrap_or_default();

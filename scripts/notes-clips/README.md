@@ -22,14 +22,14 @@ click, hold/release keys, press/lift mouse); one XTest connection preserves
 modifiers and smooth pointer movement. Coordinates are relative to the
 1280×820 app window. Inspect the generated clip before uploading.
 
-Output: `/var/tmp/herdr-notes-media/<version>/<scene>.webp`.
-Override the base with `HERDR_NOTES_MEDIA_DIR`. Launch the app with that
+Output: `/var/tmp/ktrlr-notes-media/<version>/<scene>.webp`.
+Override the base with `KTRLR_NOTES_MEDIA_DIR`. Launch the app with that
 same variable to preview CHANGELOG images pointing at the final URLs:
 `https://media.herdr.dev/<version>/<scene>.webp`. No CHANGELOG rewrite needed.
 
 `just notes-upload <version>` uploads the version's WebP files to
-`herdr-media`, using Bun's S3Client and credentials in
-`~/.config/herdr-media/env`:
+`ktrlr-media`, using Bun's S3Client and credentials in
+`~/.config/ktrlr-media/env`:
 `R2_MEDIA_ACCESS_KEY_ID=...` and `R2_MEDIA_SECRET_ACCESS_KEY=...`.
 Never commit that file. Uploads set image/webp and immutable one-year caching.
 Existing keys are refused, including concurrent writes. Upload only final

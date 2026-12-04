@@ -55,7 +55,7 @@ function harness(focusedMachine: string | null = null, raw: string | null = null
   };
   const { Worktree, root } = new Function(...Object.keys(globals), `${source}; return { Worktree, root };`)(...Object.values(globals));
   const worktree = new Worktree();
-  Object.assign(worktree, { opening: true, text: "", at: 0, repo: { name: "repo" }, userHome: "/home/user", root: "/home/user/.herdr/worktrees" });
+  Object.assign(worktree, { opening: true, text: "", at: 0, repo: { name: "repo" }, userHome: "/home/user", root: "/home/user/.ktrlr/worktrees" });
   return { worktree, root, reads, writes, destinations, executions, snapshot: (spaces: unknown[], panes: unknown[]) => { spaceList = spaces; paneList = panes; } };
 }
 
@@ -108,7 +108,7 @@ for (const on of [undefined, null, "server"]) {
       expect(await worktree.create()).toBe("");
       expect(executions).toHaveLength(2);
       expect(executions.every(e => (e.on ?? null) === (on ?? null))).toBe(true);
-      expect(executions[1].args).toEqual(["worktree", "add", "/home/user/.herdr/worktrees/repo/feature", "feature"]);
+      expect(executions[1].args).toEqual(["worktree", "add", "/home/user/.ktrlr/worktrees/repo/feature", "feature"]);
       worktree.open({ path: "/repo/existing" });
       expect(destinations).toEqual([on ?? null, on ?? null]);
     });
@@ -129,7 +129,7 @@ for (const [branch, folder] of [
     const { worktree, executions, writes } = harness();
     Object.assign(worktree, { text: branch, repo: { name: "repo", main: "/repo", top: "/repo" } });
     expect(await worktree.create()).toBe("");
-    const path = `/home/user/.herdr/worktrees/repo/${folder}`;
+    const path = `/home/user/.ktrlr/worktrees/repo/${folder}`;
     expect(executions[1].args).toEqual(["worktree", "add", path, branch]);
     expect(writes[0][1].folder).toBe(path);
   });
@@ -191,7 +191,7 @@ test("a bare repo hidden beside its worktrees is named after its project", async
 
 test("configured roots drive both the checkout and its space, expanding the target home", async () => {
   for (const [directory, userHome, on, expected] of [
-    [undefined, "/home/user", null, "/home/user/.herdr/worktrees"],
+    [undefined, "/home/user", null, "/home/user/.ktrlr/worktrees"],
     ["~/Developer/worktrees", "/home/remote", "server", "/home/remote/Developer/worktrees"],
     ["/srv/worktrees/", "/home/remote", "server", "/srv/worktrees"],
     ["C:\\Developer\\Work Trees\\", "C:\\Users\\user", null, "C:/Developer/Work Trees"],
@@ -211,7 +211,7 @@ test("configured roots drive both the checkout and its space, expanding the targ
 });
 
 test("missing settings keep the old location, while invalid directories cannot create elsewhere", async () => {
-  expect(await harness().root("/home/user")).toBe("/home/user/.herdr/worktrees");
+  expect(await harness().root("/home/user")).toBe("/home/user/.ktrlr/worktrees");
   for (const directory of ["", "   ", 42, {}, "relative/worktrees", "C:relative"]) {
     const { root } = harness(null, JSON.stringify({ worktrees: { directory } }));
     await expect(root("/home/user")).rejects.toThrow("worktrees.directory");
@@ -231,7 +231,7 @@ function fixtureGit(cwd: string, ...args: string[]) {
 }
 
 async function withLinkedCheckout(runTest: (main: string, linked: string) => Promise<void>) {
-  const folder = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "herdr-worktree-"));
+  const folder = await mkdtemp(join(process.platform === "linux" ? "/var/tmp" : tmpdir(), "ktrlr-worktree-"));
   try {
     const root = await realpath(folder);
     const main = join(root, "main"), linked = join(root, "linked with spaces");

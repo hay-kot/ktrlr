@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn guest_file_urls_convert_decoded_paths_before_opening() {
-        let file = std::env::temp_dir().join(format!("herdr-guest-url-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("ktrlr-guest-url-{}", std::process::id()));
         std::fs::write(&file, "").unwrap();
         let active = vec![("viewer".into(), rules(json!([{"kind":"file", "pattern":r"\.txt$"}])))];
         let raw = "FiLe://LOCALHOST/home/test/sub/../a%20b%23.txt";
@@ -600,7 +600,7 @@ mod tests {
         use Kind::{File, Url};
 
         let tmp = if cfg!(windows) { std::env::temp_dir() } else { crate::test_tmp() };
-        let cwd = tmp.join(format!("herdr-link-targets-{}", std::process::id()));
+        let cwd = tmp.join(format!("ktrlr-link-targets-{}", std::process::id()));
         for name in ["src/main.rs", "plot.png", "test folder/file.txt", "folder/file.txt", "peer/t7"] {
             let path = cwd.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn line_ranges_and_anchors_after_a_path_are_not_part_of_it() {
-        let dir = std::env::temp_dir().join(format!("herdr-link-ranges-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ktrlr-link-ranges-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "").unwrap();
         let file = Some(Target::File(dir.join("src/main.rs")));
@@ -753,7 +753,7 @@ mod tests {
 
     #[test]
     fn file_uris_offer_both_views_and_keep_the_local_opener() {
-        let dir = std::env::temp_dir().join(format!("herdr-file-uri-handlers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ktrlr-file-uri-handlers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("plot.png"), "").unwrap();
         let slashed = dir.to_string_lossy().replace('\\', "/");
@@ -824,7 +824,7 @@ mod tests {
     fn a_non_utf8_path_is_null_in_the_payload_and_exact_for_a_pass() {
         use std::os::unix::ffi::OsStringExt;
 
-        let dir = crate::test_tmp().join(format!("herdr-link-non-utf8-{}", std::process::id()));
+        let dir = crate::test_tmp().join(format!("ktrlr-link-non-utf8-{}", std::process::id()));
         let cwd = dir.join(std::ffi::OsString::from_vec(b"assets-\xff".to_vec()));
         std::fs::create_dir_all(&cwd).unwrap();
         std::fs::write(cwd.join("plot.png"), "").unwrap();
@@ -1064,7 +1064,7 @@ mod tests {
 
     #[test]
     fn files_resolve_only_when_they_exist() {
-        let dir = std::env::temp_dir().join(format!("herdr-links-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ktrlr-links-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/main.rs"), "").unwrap();
         let file = Target::File(dir.join("src/main.rs"));
@@ -1089,7 +1089,7 @@ mod tests {
 
     #[test]
     fn file_urls_open_as_the_file_they_name() {
-        let dir = std::env::temp_dir().join(format!("herdr-file-urls-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ktrlr-file-urls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("测试 #1.txt");
         std::fs::write(&path, "").unwrap();

@@ -88,10 +88,10 @@ test("expiring optimistic feedback cannot drop an unpin queued behind a slow pin
   list.togglePin(agent, h.cx);
   list.togglePin(agent, h.cx);
   h.expire(4000);
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned=1"]]);
+  expect(h.labels).toEqual([["label", "cloud/t1", "ktrlr.pinned=1"]]);
   h.release();
   await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned=1"], ["label", "cloud/t1", "herdr.pinned="]]);
+  expect(h.labels).toEqual([["label", "cloud/t1", "ktrlr.pinned=1"], ["label", "cloud/t1", "ktrlr.pinned="]]);
 });
 
 test("a click after feedback expires follows the pin state shown by the row", async () => {
@@ -103,5 +103,5 @@ test("a click after feedback expires follows the pin state shown by the row", as
   list.togglePin(agent, h.cx);
   h.release();
   await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "herdr.pinned="], ["label", "cloud/t1", "herdr.pinned="]]);
+  expect(h.labels).toEqual([["label", "cloud/t1", "ktrlr.pinned="], ["label", "cloud/t1", "ktrlr.pinned="]]);
 });

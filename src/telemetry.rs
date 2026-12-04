@@ -1,5 +1,5 @@
 //! Anonymous usage data: one small report per install per UTC day, so we
-//! know how Herdr is used. Never what's in a terminal, never from the core,
+//! know how Ktrlr is used. Never what's in a terminal, never from the core,
 //! never free text: every field is a number, a bucket, a yes/no or a name
 //! from a list the app ships (anything else is `other`).
 //!
@@ -10,9 +10,9 @@
 //! never waits on anything, and every error just loses data.
 //!
 //! On unless settings.json says `"telemetry": false` (that also deletes the
-//! id and anything not sent yet). `DO_NOT_TRACK`, `HERDR_TELEMETRY=0` and CI
-//! turn it off for one run. Only release builds (`HERDR_APP_RELEASE`) send,
-//! or a build pointed at a test server with `HERDR_TELEMETRY_URL`: a build
+//! id and anything not sent yet). `DO_NOT_TRACK`, `KTRLR_TELEMETRY=0` and CI
+//! turn it off for one run. Only release builds (`KTRLR_APP_RELEASE`) send,
+//! or a build pointed at a test server with `KTRLR_TELEMETRY_URL`: a build
 //! from source and the sandbox collect and show, but never send.
 
 use serde::{Deserialize, Serialize};
@@ -90,8 +90,8 @@ fn read_env_off() -> Option<&'static str> {
     if set("DO_NOT_TRACK").is_some_and(truthy) {
         return Some("DO_NOT_TRACK");
     }
-    if set("HERDR_TELEMETRY").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")) {
-        return Some("HERDR_TELEMETRY");
+    if set("KTRLR_TELEMETRY").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")) {
+        return Some("KTRLR_TELEMETRY");
     }
     const CI: &[&str] = &["CI", "GITHUB_ACTIONS", "GITLAB_CI", "CIRCLECI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"];
     CI.iter().any(|k| set(k).is_some()).then_some("CI")
@@ -99,9 +99,9 @@ fn read_env_off() -> Option<&'static str> {
 
 /// Where reports go, if this build sends at all.
 fn endpoint() -> Option<String> {
-    match std::env::var("HERDR_TELEMETRY_URL").ok().filter(|u| !u.is_empty()) {
+    match std::env::var("KTRLR_TELEMETRY_URL").ok().filter(|u| !u.is_empty()) {
         Some(url) => Some(url),
-        None => option_env!("HERDR_APP_RELEASE").map(|_| ENDPOINT.to_owned()),
+        None => option_env!("KTRLR_APP_RELEASE").map(|_| ENDPOINT.to_owned()),
     }
 }
 

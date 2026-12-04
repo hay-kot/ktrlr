@@ -137,8 +137,8 @@ fn watched(rel: &Path) -> bool {
 fn mod_file_counts(rest: std::path::Components) -> bool {
     let mut rest = rest;
     let Some(name) = rest.next() else { return true };
-    herdr_shell::application_file_counts(Path::new(name.as_os_str()))
-        && herdr_shell::application_file_counts(rest.as_path())
+    ktrlr_shell::application_file_counts(Path::new(name.as_os_str()))
+        && ktrlr_shell::application_file_counts(rest.as_path())
 }
 
 /// Folders mods watch (`watchFolder`): one OS watcher each, shared by every
@@ -493,7 +493,7 @@ pub fn mod_stamp(root: &Path) -> ModStamp {
             if count > 4096 { return None; }
             let path = entry.path();
             let Ok(relative) = path.strip_prefix(root) else { continue };
-            if !herdr_shell::application_file_counts(relative) { continue; }
+            if !ktrlr_shell::application_file_counts(relative) { continue; }
             let meta = std::fs::metadata(&path).ok()?;
             if meta.is_dir() {
                 if depth >= 8 { return None; }
@@ -607,7 +607,7 @@ mod tests {
 
     #[gpui::test]
     fn a_wait_ends_with_an_error_when_its_watcher_stops(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("herdr-watch-stop-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ktrlr-watch-stop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let received = result.clone();
@@ -687,7 +687,7 @@ mod tests {
     }
 
     fn test_repo(name: &str) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("herdr-watch-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-watch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         assert!(std::process::Command::new("git").arg("init").arg("-q").arg(&root).status().unwrap().success());
@@ -911,7 +911,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn oversized_trees_reject_instead_of_silently_missing_nested_changes() {
-        let root = std::env::temp_dir().join(format!("herdr-watch-limit-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-watch-limit-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         for i in 0..MAX_DIRECTORIES {
             std::fs::create_dir_all(root.join(i.to_string())).unwrap();

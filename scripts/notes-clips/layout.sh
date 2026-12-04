@@ -4,7 +4,7 @@ sandbox() { bash scripts/sandbox "$@"; }
 case ${1:?setup, play or crop} in
   crop) echo '960:488:320:0' ;;
   setup)
-    scene_home="$HERDR_APP_SANDBOX_USER_HOME"
+    scene_home="$KTRLR_APP_SANDBOX_USER_HOME"
     project="$scene_home/projects/website"
     bun -e '
       import { mkdir } from "node:fs/promises";
@@ -40,7 +40,7 @@ show_disks = False
     ' "$scene_home" "$project"
     git init -q -b main "$project"
     git -C "$project" add src/routes.ts
-    git -C "$project" -c user.name=Herdr -c user.email=demo@example.com -c commit.gpgsign=false \
+    git -C "$project" -c user.name=Ktrlr -c user.email=demo@example.com -c commit.gpgsign=false \
       commit -qm 'Add website routes'
 
     sandbox do app.zoom_reset

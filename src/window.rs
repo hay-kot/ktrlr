@@ -20,8 +20,8 @@ use crate::layout_sync;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use herdr_shell::action::ShellAction;
-use herdr_shell::{ShellRoot, ShellRuntime, Watcher};
+use ktrlr_shell::action::ShellAction;
+use ktrlr_shell::{ShellRoot, ShellRuntime, Watcher};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -152,7 +152,7 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
     Some(if tail.is_empty() { format!("Exit code {code}") } else { format!("Exit code {code}\n{tail}") })
 }
 
-/// The shipped layouts (defaults/layouts): `main` is Herdr's window (spaces
+/// The shipped layouts (defaults/layouts): `main` is Ktrlr's window (spaces
 /// sidebar, tab bar).
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
@@ -171,7 +171,7 @@ fn shipped_layout(name: &str) -> &'static str {
     LAYOUTS.iter().find(|(n, _)| *n == name).unwrap_or(&LAYOUTS[0]).1
 }
 
-/// A layout as shipped (main for names Herdr doesn't ship).
+/// A layout as shipped (main for names Ktrlr doesn't ship).
 fn default_layout(name: &str) -> Node {
     serde_json::from_str(shipped_layout(name)).expect("defaults/layouts are valid")
 }
@@ -510,7 +510,7 @@ pub struct AppWindow {
     reply: Option<Value>,
     /// The `where` label last written per terminal address.
     written_where: HashMap<String, String>,
-    /// `herdr.seen` turns written but not yet back from the core.
+    /// `ktrlr.seen` turns written but not yet back from the core.
     written_seen: HashMap<String, u64>,
     /// Agents the person is looking at, and the turn they were shared as seen at.
     looked: HashMap<String, u64>,
@@ -522,7 +522,7 @@ pub struct AppWindow {
     cwds: HashMap<String, String>,
     /// When each terminal's repo and branch were last read, and what it was doing.
     folders_checked: HashMap<String, FolderCheck>,
-    /// When Herdr started each terminal: a listing already in flight can't know them yet.
+    /// When Ktrlr started each terminal: a listing already in flight can't know them yet.
     born: RefCell<HashMap<String, Instant>>,
     /// Connection epoch: ignore replies from an old connection.
     core_generation: u64,
@@ -725,7 +725,7 @@ impl AppWindow {
         w.publish_layout_options();
         w.show_layout_notes(window, cx);
         if let Some((n, gone)) = missing {
-            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Herdr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
+            let note = json!({ "title": format!("{n} needs mods that aren't here"), "body": format!("Showing Ktrlr instead. Missing: {}. Your {n} layout file is still there.", gone.join(", ")), "level": "info", "timeout": 12000 });
             w.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": note }), window, cx);
         }
 
@@ -893,7 +893,7 @@ impl AppWindow {
                     if failures == 3 && let (Some(message), Some(id)) = (message, notice.as_ref()) {
                         if this.update_in(cx, |this, window, cx| {
                             this.open_overlay(id.clone(), json!({"kind":"toast", "notification":{
-                                "title":message, "body":"Herdr will reconnect automatically. Your last layout is kept.", "level":"warning"
+                                "title":message, "body":"Ktrlr will reconnect automatically. Your last layout is kept.", "level":"warning"
                             }}), window, cx);
                         }).is_err() { return; }
                     }
@@ -1162,7 +1162,7 @@ impl AppWindow {
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
         let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
-        // A layout whose mods are gone starts on Herdr's instead of a wall of errors.
+        // A layout whose mods are gone starts on Ktrlr's instead of a wall of errors.
         let gone = name.as_deref().map(missing_mods).unwrap_or_default();
         self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
         // Prepare the look without mounting mods. The first sync uses these
@@ -1397,7 +1397,7 @@ impl AppWindow {
     /// What installing layouts kept of the person's own, as toasts.
     fn show_layout_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for clone in mods::take_sync_notes() {
-            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Herdr's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
+            let n = json!({ "title": format!("Your edits are in {clone}"), "body": "Ktrlr's own layouts and mods can't be changed: clone one to make it yours.", "level": "info", "timeout": 12000 });
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": n }), window, cx);
         }
     }
@@ -1899,7 +1899,7 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// Shares what the person looks at as `herdr.seen` (docs/labels.md): an
+    /// Shares what the person looks at as `ktrlr.seen` (docs/labels.md): an
     /// agent on screen in the active window, once per turn while it stays
     /// there, so a phone marking it unread isn't undone by a screen nobody
     /// watches. Only ever raises it. True when a status changed.
@@ -1922,7 +1922,7 @@ impl AppWindow {
             self.written_seen.insert(addr.clone(), turn);
             let core = self.core.clone();
             cx.spawn(async move |this, cx| {
-                let params = json!({ "terminal": addr, "labels": { "herdr.seen": turn.to_string() } });
+                let params = json!({ "terminal": addr, "labels": { "ktrlr.seen": turn.to_string() } });
                 let Err(e) = cx.background_executor().spawn(async move { core.call("terminal.label", params) }).await else { return };
                 tracing::warn!("seen label for {addr}: {e:#}");
                 let _ = this.update(cx, |this, _| {
@@ -2060,7 +2060,7 @@ impl AppWindow {
     fn load(&self, inst: Instance, window: &mut Window, cx: &mut Context<Self>) -> Copy {
         let mut copy = Copy { inst, id: 0, root: None, _watch: None, error: None };
         let (Some(runtime), Some(folder)) = (&self.runtime, self.view_mod(&copy.inst.name)) else {
-            copy.error = Some(format!("no mod folder ~/.config/herdr-app/mods/{}", copy.inst.name));
+            copy.error = Some(format!("no mod folder ~/.config/ktrlr/mods/{}", copy.inst.name));
             return copy;
         };
         copy.id = mods::prepare_load(&copy.inst);
@@ -2186,7 +2186,7 @@ impl AppWindow {
                         "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(addr), "title": title.unwrap_or_default(),
                         "seq": a.map(|a| a.seq).unwrap_or(0),
                         "since": self.live.get(addr).and_then(crate::hc::agent_since),
-                        "pinned": self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
+                        "pinned": self.live.get(addr).and_then(|r| r.pointer("/labels/ktrlr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
                         "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
                 }
@@ -2221,8 +2221,8 @@ impl AppWindow {
 
     /// Tells the core where each terminal lives, in words: the `where` label,
     /// `<space> / <tab>`, which hc shows in its picker and `ls`.
-    /// Sub-agents get their parent's. The ids (`herdr.space`,
-    /// `herdr.tab`) are what the app groups by; only this follows renames
+    /// Sub-agents get their parent's. The ids (`ktrlr.space`,
+    /// `ktrlr.tab`) are what the app groups by; only this follows renames
     /// and moves. Written only when it changes.
     fn write_where(&mut self, cx: &mut Context<Self>) {
         let m = &self.model;
@@ -2503,7 +2503,7 @@ impl AppWindow {
     fn tell_term(&self, view: &Entity<TerminalView>, addr: &str, cx: &mut Context<Self>) {
         let cwd = self.cwds.get(addr).map(std::path::PathBuf::from);
         let record = self.live.get(addr);
-        let to_program = record.and_then(|r| r.pointer("/labels/herdr.right-click")).and_then(Value::as_str) == Some("program");
+        let to_program = record.and_then(|r| r.pointer("/labels/ktrlr.right-click")).and_then(Value::as_str) == Some("program");
         view.update(cx, |v, _| {
             v.cwd = cwd;
             v.link_handlers = self.link_handlers.clone();
@@ -2561,12 +2561,12 @@ impl AppWindow {
             }
             changed |= self.model.set_word(addr, word, app, looking);
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
-            let label = rec.pointer("/labels/herdr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
+            let label = rec.pointer("/labels/ktrlr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));
         }
         self.written_seen.retain(|a, _| self.live.contains_key(a));
         changed |= self.share_seen(cx);
-        // Changes already made before Herdr started aren't news.
+        // Changes already made before Ktrlr started aren't news.
         if self.listed_once {
             for (addr, alert, looking) in alerts {
                 self.alert(&addr, alert, looking, window, cx);
@@ -2587,7 +2587,7 @@ impl AppWindow {
         }
     }
 
-    /// Tells the person an agent needs them or finished: Herdr's sounds, and a
+    /// Tells the person an agent needs them or finished: Ktrlr's sounds, and a
     /// toast (drawn by the `toast` mod; click it to go there) unless they're
     /// looking at that agent.
     fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2629,7 +2629,7 @@ impl AppWindow {
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
     /// is gone (ended while hidden, or while the app was closed) and places
-    /// terminals labeled `herdr.space` that aren't shown (started by an
+    /// terminals labeled `ktrlr.space` that aren't shown (started by an
     /// agent, a script, or before a restart). Returns whether anything changed.
     fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // No fresh shells while quitting: the next start brings them back.
@@ -2654,8 +2654,8 @@ impl AppWindow {
             {
                 continue;
             }
-            let Some(space) = record.pointer("/labels/herdr.space").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue; };
-            let tab = record.pointer("/labels/herdr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
+            let Some(space) = record.pointer("/labels/ktrlr.space").and_then(Value::as_str).filter(|s| !s.is_empty()) else { continue; };
+            let tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
             orphans.entry(key.to_owned()).or_default().push((
                 addr.clone(), crate::mirror::qualify(space, machine), tab.map(|t| crate::mirror::qualify(t, machine)),
             ));
@@ -2842,7 +2842,7 @@ impl AppWindow {
     // ---- creating terminals ------------------------------------------------
 
     /// The folder new terminals in `space` start in: where its shown tab's focused
-    /// pane is now (Herdr's "follow"), else the folder the space was made in.
+    /// pane is now (Ktrlr's "follow"), else the folder the space was made in.
     fn folder_for(&self, space: &str) -> String {
         let p = self.model.space(space);
         let here = p.and_then(|p| p.active_tab()).and_then(|c| c.focused_pane()).and_then(|f| self.model.address_of(&f)).and_then(|a| self.cwds.get(&a).cloned());
@@ -2855,7 +2855,7 @@ impl AppWindow {
             Some(slot) if slot.available => Ok(()),
             Some(slot) => Err(slot.error.clone().unwrap_or_else(|| "This machine's layout is unavailable. Try again when it reconnects.".into())),
             None => Err(match machine {
-                Some(m) => format!("Herdr has no machine called {m}. See hc machine ls; machines added with --temp stay out of Herdr."),
+                Some(m) => format!("Ktrlr has no machine called {m}. See hc machine ls; machines added with --temp stay out of Ktrlr."),
                 None => "This machine's layout is unavailable. Try again when it reconnects.".into(),
             }),
         }
@@ -2871,7 +2871,7 @@ impl AppWindow {
     fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
-        let labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0" });
+        let labels = json!({ "ktrlr.space": crate::mirror::local(space, on), "ktrlr.tab": crate::mirror::local(ctx, on), "ktrlr.seen": "0" });
         let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
@@ -3104,9 +3104,9 @@ impl AppWindow {
         let machine = address.split_once('/').map(|(m, _)| m);
         let (keep, labels) = match &change {
             TerminalChange::Keep { space, tab, .. } => (true, json!({
-                "herdr.space":crate::mirror::local(space, machine), "herdr.tab":crate::mirror::local(tab, machine),
+                "ktrlr.space":crate::mirror::local(space, machine), "ktrlr.tab":crate::mirror::local(tab, machine),
             })),
-            TerminalChange::Park => (false, json!({"herdr.space":"","herdr.tab":""})),
+            TerminalChange::Park => (false, json!({"ktrlr.space":"","ktrlr.tab":""})),
         };
         let (tx, rx) = std::sync::mpsc::channel();
         self.changing_terminals.insert(address.clone());
@@ -3307,7 +3307,7 @@ impl AppWindow {
                 return json!({ "ok": true });
             }
             tracing::warn!("unknown command {name:?}");
-            return json!({ "error": format!("unknown command {name:?}: see `herdr-app commands`; a mod's are <mod>.<command> and need the mod loaded") });
+            return json!({ "error": format!("unknown command {name:?}: see `ktrlr commands`; a mod's are <mod>.<command> and need the mod loaded") });
         };
         if let Err(error) = crate::commands::validate_args(command, &args) {
             return json!({ "error": error });
@@ -3643,7 +3643,7 @@ impl AppWindow {
                 let Some(t) = t.filter(|t| self.live.contains_key(t)) else { return self.fail("no such running terminal") };
                 // Off the UI thread: a terminal on a slow machine answers late.
                 let core = self.core.clone();
-                let params = json!({ "terminal": t, "labels": { "herdr.right-click": to } });
+                let params = json!({ "terminal": t, "labels": { "ktrlr.right-click": to } });
                 cx.background_executor()
                     .spawn(async move {
                         if let Err(e) = core.call("terminal.label", params) {
@@ -3659,7 +3659,7 @@ impl AppWindow {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
                 let core = self.core.clone();
-                let params = json!({ "terminal": t, "labels": { "herdr.pinned": if pinned { "1" } else { "" } } });
+                let params = json!({ "terminal": t, "labels": { "ktrlr.pinned": if pinned { "1" } else { "" } } });
                 cx.background_executor()
                     .spawn(async move {
                         if let Err(e) = core.call("terminal.label", params) {
@@ -3833,7 +3833,7 @@ impl AppWindow {
                     Err(e) => return self.fail(format!("layout: {e}")),
                 };
                 if layout_sync::without_clicks(&self.chrome, &n) != self.chrome {
-                    return self.fail("Only supported click/look fields can change on Herdr's own layouts: clone one for other changes");
+                    return self.fail("Only supported click/look fields can change on Ktrlr's own layouts: clone one for other changes");
                 }
                 let mut state = layout_sync::State::between(&self.file_chrome, &n);
                 if n.look.theme == self.chrome.look.theme {
@@ -3898,7 +3898,7 @@ impl AppWindow {
             "layout.reset" => {
                 let name = Self::owned(a, "name").unwrap_or_else(|| self.layout_name.clone());
                 let Some((_, text)) = LAYOUTS.iter().find(|(n, _)| *n == name) else {
-                    return self.fail(format!("{name:?} isn't a layout Herdr ships"));
+                    return self.fail(format!("{name:?} isn't a layout Ktrlr ships"));
                 };
                 // Theirs is kept under a name nothing else has (never over an older one).
                 if layout_path(&name).exists() {
@@ -4033,14 +4033,14 @@ impl AppWindow {
                         Ok(true) => {}
                         Ok(false) => return self.fail("no update is ready yet"),
                         Err(error) => {
-                            let reason = format!("Couldn't replace Herdr's files: {error}.");
-                            return self.fail(if cfg!(windows) { format!("Close Herdr's terminals (or restart Windows) and try again. {reason}") } else { reason });
+                            let reason = format!("Couldn't replace Ktrlr's files: {error}.");
+                            return self.fail(if cfg!(windows) { format!("Close Ktrlr's terminals (or restart Windows) and try again. {reason}") } else { reason });
                         }
                     }
                     self.drain_documents(window, cx);
                 }
                 if !crate::update::relaunch() && !updating {
-                    return self.fail("cannot restart Herdr; close and reopen it to switch");
+                    return self.fail("cannot restart Ktrlr; close and reopen it to switch");
                 }
                 cx.quit();
             }
@@ -4437,7 +4437,7 @@ impl AppWindow {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
-            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
+            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Ktrlr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
@@ -4454,7 +4454,7 @@ impl AppWindow {
         if cmd.get("commands").is_some() {
             return crate::commands::listing();
         }
-        // Herdr was launched again: this window comes to the front instead.
+        // Ktrlr was launched again: this window comes to the front instead.
         if cmd.get("raise").is_some() {
             cx.activate(true);
             window.activate_window();
@@ -4493,7 +4493,7 @@ impl AppWindow {
         json!({ "error": "expected { do }, { ls }, { commands } or { status }" })
     }
 
-    /// Spaces, their tabs and terminals, for `herdr-app ls`. Sub-agents are listed
+    /// Spaces, their tabs and terminals, for `ktrlr ls`. Sub-agents are listed
     /// under the terminal that started them.
     fn world(&self) -> Value {
         let m = &self.model;
@@ -5203,7 +5203,7 @@ impl AppWindow {
                 .text_xs()
                 .text_color(c("blocked"))
                 .overflow_y_scroll()
-                .child(format!("{} did not load:\n\n{}\n\nFix the files; Herdr retries on save.", inst.name, error.as_deref().unwrap_or("?")))
+                .child(format!("{} did not load:\n\n{}\n\nFix the files; Ktrlr retries on save.", inst.name, error.as_deref().unwrap_or("?")))
                 .into_any_element(),
             None => div().into_any_element(),
         }
@@ -5597,14 +5597,14 @@ impl Element for OverlaySlot {
 const UPDATE_PILL_HEIGHT: f32 = 34.0;
 
 impl AppWindow {
-    /// "Herdr 0.2.0 is ready · Restart": the frame's, so no layout or mod can hide it.
+    /// "Ktrlr 0.2.0 is ready · Restart": the frame's, so no layout or mod can hide it.
     /// What's waiting, in words: the pill shows it until clicked or dismissed.
     fn update_label() -> Option<String> {
         let core = crate::update::core();
         let core = core.ready.filter(|_| !core.updating && core.managed.is_none());
         match (crate::update::ready(), core) {
-            (Some(a), Some(c)) => Some(format!("Herdr {a} and herdr-core {c} are ready")),
-            (Some(a), None) => Some(format!("Herdr {a} is ready")),
+            (Some(a), Some(c)) => Some(format!("Ktrlr {a} and herdr-core {c} are ready")),
+            (Some(a), None) => Some(format!("Ktrlr {a} is ready")),
             (None, Some(c)) => Some(format!("herdr-core {c} is ready")),
             (None, None) => None,
         }
@@ -5751,7 +5751,7 @@ struct FolderCheck {
     repo: bool,
 }
 
-/// Changes made outside Herdr (a commit in another app): looked for this often,
+/// Changes made outside Ktrlr (a commit in another app): looked for this often,
 /// in repos, while the window is in front.
 const FOLDER_FALLBACK: Duration = Duration::from_secs(60);
 
@@ -6016,7 +6016,7 @@ fn kill_targets(mut doomed: Vec<String>, model: &Model, live: &HashMap<String, V
                 && walk(addr)
                 && !doomed.contains(addr)
                 && model.pane_of(addr).is_none()
-                && !rec.pointer("/labels/herdr.space").and_then(Value::as_str).is_some_and(|space| !space.is_empty())
+                && !rec.pointer("/labels/ktrlr.space").and_then(Value::as_str).is_some_and(|space| !space.is_empty())
             {
                 doomed.push(addr.clone());
             }
@@ -6080,8 +6080,8 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
 /// it still runs. A listing taken just before it ended still shows it running,
 /// and labels outlive the program: putting it back would show a dead pane.
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
-    let label = record.pointer("/labels/herdr.space").and_then(Value::as_str);
-    let labeled_tab = record.pointer("/labels/herdr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let label = record.pointer("/labels/ktrlr.space").and_then(Value::as_str);
+    let labeled_tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
     record["state"] == "live"
         && label == Some(crate::mirror::local(space, machine))
         && labeled_tab == tab.map(|t| crate::mirror::local(t, machine))
@@ -6198,10 +6198,10 @@ impl Render for AppWindow {
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
         div()
-            .id("herdr")
+            .id("ktrlr")
             .track_focus(&self.focus)
             // `layout:<name>` key sections apply while that layout shows.
-            .key_context(key_context("Herdr", "layout", &self.layout_name))
+            .key_context(key_context("Ktrlr", "layout", &self.layout_name))
             .size_full()
             .relative()
             .bg(background)
@@ -6283,7 +6283,7 @@ impl Render for AppWindow {
 }
 
 fn invalidate_asset(path: &std::path::Path, window: &mut Window, cx: &mut gpui::App) {
-    let key = herdr_shell::AppAssets::cache_key(&path.to_string_lossy());
+    let key = ktrlr_shell::AppAssets::cache_key(&path.to_string_lossy());
     invalidate_image(&gpui::Resource::Embedded(key.clone()), window, cx);
     window.invalidate_svg(&key);
 }
@@ -6359,7 +6359,7 @@ mod tests {
             ("old/t3", json!({"parent": "old/t2"})),
             ("old/t4", json!({"parent": "old/t1"})),
             ("old/t5", json!({"parent": "old/t4"})),
-            ("old/t6", json!({"parent": "old/t1", "labels": {"herdr.space": "other"}})),
+            ("old/t6", json!({"parent": "old/t1", "labels": {"ktrlr.space": "other"}})),
             ("new/t2", json!({"parent": "new/t1", "die_with_parent": false})),
             ("new/t3", json!({"parent": "old/t1", "die_with_parent": false})),
         ].into_iter().map(|(address, record)| (address.to_owned(), record)).collect();
@@ -6493,7 +6493,7 @@ mod tests {
     fn image_invalidation_drops_cached_atlas_tiles_without_loading_missing_assets(cx: &mut TestAppContext) {
         use gpui::{ImgResourceLoader, Resource};
         let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let home = temp.join(format!("herdr-image-atlas-test-{}", std::process::id()));
+        let home = temp.join(format!("ktrlr-image-atlas-test-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let file = home.join("image.gif");
         let mut encoder = image::codecs::gif::GifEncoder::new(std::fs::File::create(&file).unwrap());
@@ -6581,7 +6581,7 @@ mod tests {
             }
         }
         let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let dir = temp.join(format!("herdr-many-images-{}", std::process::id()));
+        let dir = temp.join(format!("ktrlr-many-images-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sources: Vec<_> = (0..24).map(|id| {
             let path = dir.join(format!("{id}.gif"));
@@ -6674,7 +6674,7 @@ mod tests {
             }
         }
         let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let home = temp.join(format!("herdr-image-release-test-{}", std::process::id()));
+        let home = temp.join(format!("ktrlr-image-release-test-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let gif = home.join("animated.gif");
         let png = home.join("still.png");
@@ -6684,7 +6684,7 @@ mod tests {
         }
         drop(encoder);
         image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])).save(&png).unwrap();
-        let assets = herdr_shell::AppAssets::new(home.clone());
+        let assets = ktrlr_shell::AppAssets::new(home.clone());
         assert_eq!(
             assets.image_resource(&Resource::Path(gif.clone().into())),
             Resource::Path(gif.clone().into())
@@ -6741,7 +6741,7 @@ mod tests {
     #[test]
     fn directory_changes_include_nested_assets() {
         let temp = if cfg!(target_os = "linux") { crate::test_tmp() } else { std::env::temp_dir() };
-        let home = temp.join(format!("herdr-image-directory-test-{}", std::process::id()));
+        let home = temp.join(format!("ktrlr-image-directory-test-{}", std::process::id()));
         std::fs::create_dir_all(home.join("mods/probe/nested")).unwrap();
         std::fs::write(home.join("mods/probe/nested/icon.svg"), "svg").unwrap();
         for ignored in ["node_modules/pkg", ".git"] {
@@ -6762,7 +6762,7 @@ mod tests {
 
     #[test]
     fn asset_cache_keys_match_file_events_without_requiring_the_file() {
-        use herdr_shell::AppAssets;
+        use ktrlr_shell::AppAssets;
         let expected = AppAssets::cache_key("mods/probe/icon.svg");
         for alias in ["./mods/probe/icon.svg", "/mods/probe/icon.svg", "mods//probe/./icon.svg"] {
             assert_eq!(AppAssets::cache_key(alias), expected);
@@ -6821,7 +6821,7 @@ mod tests {
     fn other_shells_run_the_command_on_the_app_path_then_return_to_the_shell() {
         use std::os::unix::fs::PermissionsExt;
         let temp = if cfg!(target_os = "linux") { std::path::PathBuf::from("/var/tmp") } else { std::env::temp_dir() };
-        let dir = temp.join(format!("herdr-other-shell-test-{}", std::process::id()));
+        let dir = temp.join(format!("ktrlr-other-shell-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // Stands in for nushell: it would fail on sh syntax, so it only records how it was started.
         let nu = dir.join("nu");
@@ -6953,12 +6953,12 @@ mod tests {
     }
 
     fn in_own_process_with(name: &str, env: &[(&str, &str)]) {
-        let home = crate::test_tmp().join(format!("herdr-window-test-{name}-{}", std::process::id()));
+        let home = crate::test_tmp().join(format!("ktrlr-window-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("window::tests::{name}"), "--nocapture", "--test-threads=1"])
-            .env("HERDR_APP_HOME", &home)
-            .env("HERDR_TEST_WINDOW", name)
+            .env("KTRLR_APP_HOME", &home)
+            .env("KTRLR_TEST_WINDOW", name)
             .envs(env.iter().copied())
             .output()
             .unwrap();
@@ -6988,7 +6988,7 @@ mod tests {
 
     /// In the process `in_own_process` started for `name`: whether to go on.
     fn running_alone(name: &str) -> bool {
-        std::env::var("HERDR_TEST_WINDOW").as_deref() == Ok(name)
+        std::env::var("KTRLR_TEST_WINDOW").as_deref() == Ok(name)
     }
 
     /// The window on a core that's never there (`hc::offline`), showing
@@ -7075,7 +7075,7 @@ mod tests {
         });
         let probe = r#"
 import { View } from "gpui-kit";
-import { keys, layoutOptions, machines, setShared } from "herdr";
+import { keys, layoutOptions, machines, setShared } from "ktrlr";
 export default class Probe extends View {
   init() {
     setShared("init.inputs", {
@@ -7097,7 +7097,7 @@ export default class Probe extends View {
     #[test]
     fn cloning_copies_choices_or_keeps_a_broken_settings_file() {
         use serde_json::{Value, json};
-        let home = crate::test_tmp().join(format!("herdr-layout-option-clone-{}", std::process::id()));
+        let home = crate::test_tmp().join(format!("ktrlr-layout-option-clone-{}", std::process::id()));
         let dir = home.join("layouts");
         let path = home.join("settings.json");
         std::fs::create_dir_all(dir.join(".state")).unwrap();
@@ -7165,7 +7165,7 @@ export default class Probe extends View {
         if !running_alone("option_layout_window") { return; }
         let script = r#"
 import { View, div } from "gpui-kit";
-import { layout, layoutOptions, props, setShared } from "herdr";
+import { layout, layoutOptions, props, setShared } from "ktrlr";
 export default class Probe extends View {
   init() {
     const shown = layout();
@@ -7281,7 +7281,7 @@ export default class Probe extends View {
         if !running_alone("layout_set_uses_clicked_tree") { return; }
         let script = r#"
 import { View, div } from "gpui-kit";
-import { layout, nextCommand, run, setShared } from "herdr";
+import { layout, nextCommand, run, setShared } from "ktrlr";
 export default class Probe extends View {
   init(_, cx) {
     cx.spawn(async () => {
@@ -7461,7 +7461,7 @@ export default class Probe extends View {
         std::fs::write(&state, r#"{"floats":{"float":{"hidden":false}}}"#).unwrap();
         let script = r#"
 import { View, div } from "gpui-kit";
-import { layout, setShared } from "herdr";
+import { layout, setShared } from "ktrlr";
 export default class Probe extends View {
   init() { setShared("float.hidden", layout().children[0].floating[0].hidden === true); }
   render() { return div(); }
@@ -7524,7 +7524,7 @@ export default class Probe extends View {
         }
         let probe = r#"
 import { View, div } from "gpui-kit";
-import { layout, layoutOptions, nextCommand, run, setShared } from "herdr";
+import { layout, layoutOptions, nextCommand, run, setShared } from "ktrlr";
 export default class Probe extends View {
   init(_, cx) {
     this.initial = layoutOptions().compact;
@@ -7578,7 +7578,7 @@ export default class TestSettings extends Settings {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 view.read(cx).copies["overlay:settings"].root.as_ref().unwrap()
-                    .read(cx).content().clone().downcast::<herdr_shell::ScriptView>().unwrap()
+                    .read(cx).content().clone().downcast::<ktrlr_shell::ScriptView>().unwrap()
                     .read(cx).snapshot().unwrap().debug_tree()
             })
         };
@@ -8206,7 +8206,7 @@ export default class TestSettings extends Settings {
         }
         let (view, cx) = open_window(cx, "order", r#"
             import { View, div } from "gpui-kit";
-            import { setAgentOrder } from "herdr";
+            import { setAgentOrder } from "ktrlr";
             export default class Order extends View {
                 render() {
                     setAgentOrder(["t2", "t1"]);
@@ -8545,12 +8545,12 @@ export default class TestSettings extends Settings {
         let running = |cx: &mut gpui::VisualTestContext| roots.iter().filter(|r| r.read_with(cx, |r, _| r.toast_clock_running())).count();
         assert_eq!(running(cx), 0, "no toasts, no clock");
         let root = roots[0].clone();
-        cx.update(|window, cx| root.update(cx, |r, cx| r.push_toast(herdr_shell::ToastRequest::new("Saved"), window, cx)));
+        cx.update(|window, cx| root.update(cx, |r, cx| r.push_toast(ktrlr_shell::ToastRequest::new("Saved"), window, cx)));
         assert_eq!(running(cx), 1, "a toast starts its root's clock, and only its");
-        cx.executor().advance_clock(herdr_shell::ToastRequest::DEFAULT_TIMEOUT / 2);
+        cx.executor().advance_clock(ktrlr_shell::ToastRequest::DEFAULT_TIMEOUT / 2);
         cx.run_until_parked();
         assert_eq!((running(cx), root.read_with(cx, |r, _| r.toast_count())), (1, 1), "still up, still ticking");
-        cx.executor().advance_clock(herdr_shell::ToastRequest::DEFAULT_TIMEOUT * 2);
+        cx.executor().advance_clock(ktrlr_shell::ToastRequest::DEFAULT_TIMEOUT * 2);
         cx.run_until_parked();
         assert_eq!(root.read_with(cx, |r, _| r.toast_count()), 0, "the toast timed out and left");
         assert_eq!(running(cx), 0, "and the clock stopped with it");
@@ -8569,7 +8569,7 @@ export default class TestSettings extends Settings {
         }
         let probe = r#"import { View, div } from "gpui-kit";
 import { Input, InputState } from "gpui-base";
-import { nextCommand, setShared } from "herdr";
+import { nextCommand, setShared } from "ktrlr";
 
 export default class Probe extends View {
   init(_, cx) {
@@ -8646,7 +8646,7 @@ export default class Probe extends View {
         }
         let probe = r#"
 import { View, div } from "gpui-kit";
-import { panes, props, setShared } from "herdr";
+import { panes, props, setShared } from "ktrlr";
 export default class Probe extends View {
   render() {
     setShared("probe.color", panes().find(p => p.pane === props().pane).program_background);
@@ -8766,7 +8766,7 @@ export default class Probe extends View {
             return;
         }
         let probe = r#"import { View, div } from "gpui-kit";
-import { window, shared, setShared } from "herdr";
+import { window, shared, setShared } from "ktrlr";
 
 export default class Probe extends View {
   render() {
@@ -8812,7 +8812,7 @@ export default class Probe extends View {
             return;
         }
         let probe = r#"import { View, div } from "gpui-kit";
-import { window, setShared } from "herdr";
+import { window, setShared } from "ktrlr";
 
 export default class Probe extends View {
   init(_props, cx) {
@@ -8853,7 +8853,7 @@ export default class Probe extends View {
             return;
         }
         let probe = r#"import { View, div } from "gpui-kit";
-import { focused, setShared } from "herdr";
+import { focused, setShared } from "ktrlr";
 export default class Probe extends View {
   render() {
     const value = focused();
@@ -8916,7 +8916,7 @@ export default class Probe extends View {
             return;
         }
         let probe = r#"import { View, div } from "gpui-kit";
-import { nextCommand, setShared, terminalRows } from "herdr";
+import { nextCommand, setShared, terminalRows } from "ktrlr";
 
 export default class Probe extends View {
   init(_, cx) {
@@ -9047,7 +9047,7 @@ export default class Probe extends View {
             return;
         }
         let probe = r#"import { View, div } from "gpui-kit";
-import { setWindowTitle, shared } from "herdr";
+import { setWindowTitle, shared } from "ktrlr";
 
 export default class Probe extends View {
   render() {
@@ -9067,7 +9067,7 @@ export default class Probe extends View {
             cx.window_title()
         };
         assert_eq!(title(json!("acorn"), cx).as_deref(), Some("acorn"));
-        assert_eq!(title(json!(null), cx).as_deref(), Some("Herdr"));
+        assert_eq!(title(json!(null), cx).as_deref(), Some("Ktrlr"));
     }
 
     include!("window/pane_size_tests.rs");
@@ -9375,7 +9375,7 @@ export default class Probe extends View {
             return;
         }
         let forward = r#"import { View, div } from "gpui-kit";
-import { props, closeOverlay, shared, setShared } from "herdr";
+import { props, closeOverlay, shared, setShared } from "ktrlr";
 
 export default class SystemToast extends View {
   render() {
@@ -9398,7 +9398,7 @@ export default class SystemToast extends View {
                 (id.clone(), this.copies[&format!("overlay:{id}")].inst.name.clone())
             })
         };
-        // Herdr's own notes ("Your edits are in …") may show up too.
+        // Ktrlr's own notes ("Your edits are in …") may show up too.
         let shown = |id: &str, cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
             view.update(cx, |this, _| this.overlays.iter().any(|o| o.id == id))
@@ -9428,7 +9428,7 @@ export default class SystemToast extends View {
             return;
         }
         let fixture = r#"import { View, div } from "gpui-kit";
-import { closeOverlay, props } from "herdr";
+import { closeOverlay, props } from "ktrlr";
 export default class Fixture extends View {
   render() {
     return div().id("fixture").size_full().on_click(() => closeOverlay(props().overlay));
@@ -10041,7 +10041,7 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn a_finished_terminal_is_not_put_back_in_its_tab() {
-        let record = |state: &str| serde_json::json!({ "state": state, "labels": { "herdr.space": "sp1", "herdr.tab": "tb1" } });
+        let record = |state: &str| serde_json::json!({ "state": state, "labels": { "ktrlr.space": "sp1", "ktrlr.tab": "tb1" } });
         assert!(super::adoptable(&record("live"), "sp1", Some("tb1"), None));
         assert!(!super::adoptable(&record("finished"), "sp1", Some("tb1"), None));
         assert!(!super::adoptable(&record("live"), "sp2", Some("tb1"), None));

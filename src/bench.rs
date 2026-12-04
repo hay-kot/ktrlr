@@ -1,5 +1,5 @@
 //! Counts for `scripts/bench.py`: how often the window and terminals are drawn.
-//! With HERDR_APP_BENCH=<file>, one JSON line per second goes there.
+//! With KTRLR_APP_BENCH=<file>, one JSON line per second goes there.
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -36,7 +36,7 @@ pub static SCRIPT_US: AtomicU64 = AtomicU64::new(0);
 pub static MATERIALIZE: AtomicU64 = AtomicU64::new(0);
 pub static MATERIALIZE_US: AtomicU64 = AtomicU64::new(0);
 
-pub fn note_mods(m: &herdr_shell::metrics::RuntimeMetrics) {
+pub fn note_mods(m: &ktrlr_shell::metrics::RuntimeMetrics) {
     SCRIPT_RENDERS.store(m.script_renders(), Relaxed);
     SCRIPT_US.store(m.script_render_time().as_micros() as u64, Relaxed);
     MATERIALIZE.store(m.materializations(), Relaxed);
@@ -61,7 +61,7 @@ pub fn count(c: &AtomicU64) {
 }
 
 pub fn start() {
-    let Some(path) = std::env::var_os("HERDR_APP_BENCH") else { return };
+    let Some(path) = std::env::var_os("KTRLR_APP_BENCH") else { return };
     std::thread::spawn(move || {
         use std::io::Write;
         let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else { return };

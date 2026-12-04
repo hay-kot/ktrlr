@@ -6,7 +6,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout } from "herdr";
+import { panes, props, run, theme, home, layout } from "ktrlr";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {

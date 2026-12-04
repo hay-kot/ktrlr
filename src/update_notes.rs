@@ -166,7 +166,7 @@ fn all() -> Vec<Note> {
 }
 
 fn media_path(url: &str) -> std::path::PathBuf {
-    let preview = std::env::var_os("HERDR_NOTES_MEDIA_DIR").is_some()
+    let preview = std::env::var_os("KTRLR_NOTES_MEDIA_DIR").is_some()
         && local_media_path(url, std::path::Path::new("")).is_some();
     path(if preview { "update-notes-preview" } else { "update-notes-media" }).join(crate::update::sha256(url.as_bytes()))
 }
@@ -181,7 +181,7 @@ fn local_media_path(url: &str, dir: &std::path::Path) -> Option<std::path::PathB
 }
 
 fn preview_media(url: &str) -> bool {
-    let Some(dir) = std::env::var_os("HERDR_NOTES_MEDIA_DIR") else { return false };
+    let Some(dir) = std::env::var_os("KTRLR_NOTES_MEDIA_DIR") else { return false };
     let Some(local) = local_media_path(url, std::path::Path::new(&dir)) else { return false };
     let file = media_path(url);
     let _ = std::fs::create_dir_all(path("update-notes-preview"));
@@ -392,7 +392,7 @@ mod tests {
     }
     #[test]
     fn cached_media_reads_dimensions_from_extensionless_files() {
-        let root = crate::test_tmp().join(format!("herdr-media-test-{}", std::process::id()));
+        let root = crate::test_tmp().join(format!("ktrlr-media-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("hashed-image");
         image::RgbaImage::new(12, 7).save_with_format(&file, image::ImageFormat::Png).unwrap();
@@ -404,7 +404,7 @@ mod tests {
     }
     #[test]
     fn media_cache_reads_once_and_retries_after_download() {
-        let root = crate::test_tmp().join(format!("herdr-media-cache-test-{}", std::process::id()));
+        let root = crate::test_tmp().join(format!("ktrlr-media-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("hashed-image");
         let mut cache = MediaCache::default();

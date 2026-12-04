@@ -55,7 +55,7 @@ mod tests {
     #[test]
     fn atomic_write_preserves_symlink_chains_and_dangling_targets() {
         let root = std::env::temp_dir().join(format!(
-            "herdr-persist-{}-{}",
+            "ktrlr-persist-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn atomic_write_keeps_the_files_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("herdr-persist-mode-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-persist-mode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("settings.json");
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn atomic_write_rejects_symlink_cycles() {
-        let link = std::env::temp_dir().join(format!("herdr-persist-cycle-{}", std::process::id()));
+        let link = std::env::temp_dir().join(format!("ktrlr-persist-cycle-{}", std::process::id()));
         symlink(&link, &link).unwrap();
         assert!(write_atomic(&link, "ignored").is_err());
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());

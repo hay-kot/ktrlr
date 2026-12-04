@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "herdr-app-scripts",
+      "name": "ktrlr-scripts",
       "devDependencies": {
         "typescript": "5.9.3",
       },

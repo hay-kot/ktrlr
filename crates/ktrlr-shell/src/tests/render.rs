@@ -7718,7 +7718,7 @@ export default class Picker extends View {
     assert!(rendered.contains("afterGrid=-0001-"), "got: {rendered}");
 }
 
-/// A mod Tab list built by herdr-shell does not insert a Tab key focus stop.
+/// A mod Tab list built by ktrlr-shell does not insert a Tab key focus stop.
 #[gpui::test]
 fn a_mod_tab_list_is_not_a_tab_stop(cx: &mut TestAppContext) {
     cx.update(|cx| crate::init(cx));
@@ -7771,7 +7771,7 @@ export default class FormWithTabs extends View {
     assert_eq!(
         context.update(|window, cx| window.focused(cx)).as_ref(),
         Some(&handles[1]),
-        "Tab must skip herdr-shell Tabs and land directly on after"
+        "Tab must skip ktrlr-shell Tabs and land directly on after"
     );
     context.simulate_keystrokes("tab");
     let root_stop = context
@@ -7802,7 +7802,7 @@ export default class FormWithTabs extends View {
     assert_eq!(
         context.update(|window, cx| window.focused(cx)).as_ref(),
         Some(&handles[0]),
-        "Shift-Tab from after must skip herdr-shell Tabs directly back to before"
+        "Shift-Tab from after must skip ktrlr-shell Tabs directly back to before"
     );
     let _ = root;
 }

@@ -137,7 +137,7 @@ test("palette offers only the themes that can show in the current appearance", (
   dark = true;
   expect(offered()).toEqual(["graphite", "ink", "moss", "atom-one-dark"]);
   dark = false;
-  // win98 is the Herdr 98 layout's own theme, so it isn't offered here.
+  // win98 is the Ktrlr 98 layout's own theme, so it isn't offered here.
   expect(offered()).toEqual(["paper", "mine-light"]);
 });
 

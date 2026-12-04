@@ -107,20 +107,20 @@ jobs:
         run: scripts/ci-sources restore
       # Compile the screenshot harness everywhere, even without a desktop.
       # Disable optimized dev dependencies in CI to reduce test compile time.
-      # herdr-shell's own tests run on Linux only until their macOS and
+      # ktrlr-shell's own tests run on Linux only until their macOS and
       # Windows failures (which predate running them anywhere) are sorted out.
       - name: Pick packages
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            echo "PKGS=-p herdr-app -p herdr-shell" >>"$GITHUB_ENV"
+            echo "PKGS=-p ktrlr -p ktrlr-shell" >>"$GITHUB_ENV"
           else
-            echo "PKGS=-p herdr-app" >>"$GITHUB_ENV"
+            echo "PKGS=-p ktrlr" >>"$GITHUB_ENV"
           fi
       - name: Build tests
         run: |
           cargo test --locked $PKGS \
             --config 'profile.dev.package."*".opt-level=0' \
-            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            --config 'profile.dev.package.ktrlr-shell.opt-level=0' \
             --no-run
           if [ "$RUNNER_OS" = Linux ]; then
             bash scripts/test-base --no-opt --no-run
@@ -150,7 +150,7 @@ jobs:
           fi
           cargo test --locked $PKGS \
             --config 'profile.dev.package."*".opt-level=0' \
-            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            --config 'profile.dev.package.ktrlr-shell.opt-level=0' \
             "${only[@]}" "${threads[@]}"
       # Windows runners lack an interactive desktop. Linux uses headless Vulkan
       # in the suite above; macOS exercises the native window renderer here.
@@ -158,11 +158,11 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 5
         env:
-          HERDR_SHOT_NATIVE_TEST: "1"
+          KTRLR_SHOT_NATIVE_TEST: "1"
         run: |
           cargo test --locked $PKGS \
             --config 'profile.dev.package."*".opt-level=0' \
-            --config 'profile.dev.package.herdr-shell.opt-level=0' \
+            --config 'profile.dev.package.ktrlr-shell.opt-level=0' \
             --test shot_pixels
       - name: Test vendored gpui-base
         if: matrix.platform == 'linux-x86_64'

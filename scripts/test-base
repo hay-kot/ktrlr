@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run vendored gpui-base unit tests against Herdr's patched vendored GPUI crates
+# Run vendored gpui-base unit tests against Ktrlr's patched vendored GPUI crates
 # without dirtying vendor/gpui-kit/ with a nested Cargo.lock or target/.
-# Supported on Linux (where CI runs gpui-base and herdr-shell tests).
+# Supported on Linux (where CI runs gpui-base and ktrlr-shell tests).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)

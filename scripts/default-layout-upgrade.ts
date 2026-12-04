@@ -8,14 +8,14 @@ const [released, candidate] = process.argv.slice(2).map(path => resolve(path));
 assert(released && candidate, "Pass the 0.1.18 release binary and the candidate binary.");
 assert(process.platform === "linux", "This test needs the Linux sandbox.");
 const name = "default-upgrade-" + process.pid;
-const home = "/var/tmp/herdr-app-" + name + "/home";
+const home = "/var/tmp/ktrlr-" + name + "/home";
 const offlineSession = name + "-offline";
-const env = { ...process.env, HERDR_APP_SANDBOX: name, HERDR_APP_HOME: home };
+const env = { ...process.env, KTRLR_APP_SANDBOX: name, KTRLR_APP_HOME: home };
 let binary = released;
 
 function sandbox(...args: string[]) {
   const out = Bun.spawnSync(["scripts/sandbox", ...args], {
-    env: { ...env, HERDR_APP_BIN: binary }, stderr: "inherit",
+    env: { ...env, KTRLR_APP_BIN: binary }, stderr: "inherit",
     stdout: args[0] === "restart" || args[0] === "down" ? "inherit" : "pipe",
   });
   const stdout = out.stdout?.toString() ?? "";
@@ -73,7 +73,7 @@ async function hasPanel(id: string) {
 }
 function assertPinned(address: string) {
   const record = JSON.parse(sandbox("hc", "get", address, "--json"));
-  assert.equal(record.labels["herdr.pinned"], "1");
+  assert.equal(record.labels["ktrlr.pinned"], "1");
 }
 async function stop() {
   run("window.close");
@@ -157,7 +157,7 @@ try {
     assert.deepEqual(await pendingPins(), []);
   });
   run("terminal.pin", { terminal: pendingPin, pinned: false });
-  const pinLabel = () => JSON.parse(sandbox("hc", "get", pendingPin, "--json")).labels?.["herdr.pinned"];
+  const pinLabel = () => JSON.parse(sandbox("hc", "get", pendingPin, "--json")).labels?.["ktrlr.pinned"];
   await until(async () => assert(!pinLabel()));
   start(candidate);
   await until(async () => assert.equal(shown().space, second.space));
@@ -253,7 +253,7 @@ try {
   await write("mods/startup-probe/mod.json", { place: "none" });
   await Bun.write(file("mods/startup-probe/main.js"), `
     import { View } from "gpui-kit";
-    import { keys, knownAgents, layoutOptions, machines, settings, shared, setShared, theme } from "herdr";
+    import { keys, knownAgents, layoutOptions, machines, settings, shared, setShared, theme } from "ktrlr";
     export default class StartupProbe extends View {
       init(_props, cx) {
         const initial = {

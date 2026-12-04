@@ -51,7 +51,7 @@ pub struct EventLines {
     seq: u64,
     /// Every terminal the stream describes, in its order (schema/README.md, Events).
     terminals: Vec<Value>,
-    /// Each terminal's highest `herdr.seen` among the label changes since the
+    /// Each terminal's highest `ktrlr.seen` among the label changes since the
     /// last `take_seen`: `terminals` keeps only the last, which may hide a
     /// write of ours under a later, lower one (docs/labels.md).
     seen: HashMap<String, u64>,
@@ -74,13 +74,13 @@ impl EventLines {
         EventLines { seq: snapshot["seq"].as_u64().unwrap_or(0), terminals, resynced: true, ..Default::default() }
     }
 
-    /// The `herdr.seen` values that went by, and whether a snapshot replaced everything.
+    /// The `ktrlr.seen` values that went by, and whether a snapshot replaced everything.
     pub fn take_seen(&mut self) -> (HashMap<String, u64>, bool) {
         (std::mem::take(&mut self.seen), std::mem::take(&mut self.resynced))
     }
 
     fn note_seen(&mut self, address: &Value, labels: &Value) {
-        let (Some(address), Some(seen)) = (address.as_str(), labels["herdr.seen"].as_str().and_then(|s| s.parse::<u64>().ok())) else { return };
+        let (Some(address), Some(seen)) = (address.as_str(), labels["ktrlr.seen"].as_str().and_then(|s| s.parse::<u64>().ok())) else { return };
         let high = self.seen.entry(address.to_owned()).or_default();
         *high = (*high).max(seen);
     }
@@ -528,7 +528,7 @@ impl Core {
     /// Starts a program in a new core terminal and returns its address (`tN`).
     /// Starts a terminal, here or on another machine (`on`: its name in `hc machine ls`).
     pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
-        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "ktrlr"});
         let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
         // Released cores ignore unknown parameters, including when forwarding to another machine.
         if let Some((cols, rows)) = size {
@@ -737,11 +737,11 @@ mod tests {
         let observed = agent_since(&lines.terminals[1]).unwrap();
         assert!(observed > 0);
         assert!(lines.apply(&json!({"terminal": "remote/t1", "type": "labels", "data": {
-            "record": {"address": "remote/t1", "state": "live", "status": {"state": "blocked"}, "labels": {"herdr.seen": "1"}}
+            "record": {"address": "remote/t1", "state": "live", "status": {"state": "blocked"}, "labels": {"ktrlr.seen": "1"}}
         }})));
         assert_eq!(agent_since(&lines.terminals[1]), Some(observed));
         assert!(lines.apply(&json!({"terminal": "t1", "type": "labels", "data": {
-            "record": {"address": "t1", "state": "live", "status": {"state": "idle"}, "status_ms": 455, "labels": {"herdr.seen": "1"}}
+            "record": {"address": "t1", "state": "live", "status": {"state": "idle"}, "status_ms": 455, "labels": {"ktrlr.seen": "1"}}
         }})));
         assert_eq!(agent_since(&lines.terminals[0]), Some(456));
     }
@@ -749,13 +749,13 @@ mod tests {
     #[test]
     fn a_seen_write_stays_known_under_a_later_lower_one() {
         let labels = |seq: u64, seen: &str| {
-            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"herdr.seen": seen}}}}))
+            format!("{}\n", json!({"method": "event", "params": {"seq": seq, "type": "labels", "terminal": "t1", "data": {"labels": {"ktrlr.seen": seen}}}}))
         };
         let mut lines = EventLines::new(&json!({"seq": 1, "terminals": [{"address": "t1", "state": "live", "labels": {}}]}));
         assert_eq!(lines.take_seen(), (HashMap::new(), true), "a snapshot: can't tell");
         // Ours (5), then another client's mark unread (4), in one drain.
         lines.push(format!("{}{}", labels(2, "5"), labels(3, "4")).as_bytes());
-        assert_eq!(lines.live()["terminals"][0]["labels"]["herdr.seen"], "4");
+        assert_eq!(lines.live()["terminals"][0]["labels"]["ktrlr.seen"], "4");
         assert_eq!(lines.take_seen(), (HashMap::from([("t1".to_owned(), 5)]), false));
         assert_eq!(lines.take_seen(), (HashMap::new(), false));
         lines.push(format!("{}\n", json!({"method": "missed", "params": {"seq": 9, "terminals": []}})).as_bytes());
@@ -827,7 +827,7 @@ mod tests {
             lost,
         };
         let start = std::time::Instant::now();
-        assert!(core.call("doc.get", json!({"name":"herdr-app"})).unwrap_err().to_string().contains("lost the core"));
+        assert!(core.call("doc.get", json!({"name":"ktrlr"})).unwrap_err().to_string().contains("lost the core"));
         assert!(start.elapsed() < Duration::from_secs(1));
         assert!(core.routes.lock().unwrap().replies.is_empty());
     }

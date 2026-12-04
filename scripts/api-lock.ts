@@ -90,13 +90,13 @@ function createVirtualHost(files: Map<string, string>): ts.CompilerHost {
   };
 }
 
-function wrapHerdrModule(herdrDts: string): string {
-  const body = herdrDts
+function wrapKtrlrModule(ktrlrDts: string): string {
+  const body = ktrlrDts
     .replace(/\r\n/g, "\n")
     .split("\n")
     .map((line) => (line.length > 0 ? `  ${line}` : ""))
     .join("\n");
-  return `declare module "herdr" {\n${body}\n}\n`;
+  return `declare module "ktrlr" {\n${body}\n}\n`;
 }
 
 function formatDiagnostic(d: ts.Diagnostic): string {
@@ -105,13 +105,13 @@ function formatDiagnostic(d: ts.Diagnostic): string {
 
 function createStandaloneProgram(
   kitDts: string,
-  herdrDts: string,
+  ktrlrDts: string,
   oldProgram?: ts.Program,
 ): ts.Program {
   const files = new Map<string, string>([
     ["/runtime-builtins.d.ts", RUNTIME_BUILTINS_DTS],
     ["/gpui-kit.d.ts", kitDts.replace(/\r\n/g, "\n")],
-    ["/herdr.d.ts", wrapHerdrModule(herdrDts)],
+    ["/ktrlr.d.ts", wrapKtrlrModule(ktrlrDts)],
   ]);
   return ts.createProgram(
     [...files.keys()],
@@ -121,28 +121,28 @@ function createStandaloneProgram(
   );
 }
 
-let cachedOldKey: { kit: string; herdr: string; prog: ts.Program; diags: Set<string> } | null = null;
+let cachedOldKey: { kit: string; ktrlr: string; prog: ts.Program; diags: Set<string> } | null = null;
 let cachedOldPrep: {
   kit: string;
-  herdr: string;
+  ktrlr: string;
   handlesSig: string;
   polarities: Map<string, PolarityInfo>;
   oldNs: NamespacedApi;
 } | null = null;
 
-function getOrCreateOldCache(kit: string, herdr: string) {
-  if (cachedOldKey && cachedOldKey.kit === kit && cachedOldKey.herdr === herdr) {
+function getOrCreateOldCache(kit: string, ktrlr: string) {
+  if (cachedOldKey && cachedOldKey.kit === kit && cachedOldKey.ktrlr === ktrlr) {
     return cachedOldKey;
   }
-  const prog = createStandaloneProgram(kit, herdr);
+  const prog = createStandaloneProgram(kit, ktrlr);
   const diags = collectBundleDiagnostics(prog);
-  cachedOldKey = { kit, herdr, prog, diags };
+  cachedOldKey = { kit, ktrlr, prog, diags };
   return cachedOldKey;
 }
 
 function collectBundleDiagnostics(prog: ts.Program): Set<string> {
   const out = new Set<string>();
-  for (const fileName of ["/gpui-kit.d.ts", "/herdr.d.ts"]) {
+  for (const fileName of ["/gpui-kit.d.ts", "/ktrlr.d.ts"]) {
     const sf = prog.getSourceFile(fileName);
     if (!sf) continue;
     for (const d of ts.getPreEmitDiagnostics(prog, sf)) {
@@ -184,9 +184,9 @@ function identSafe(raw: string): string {
  * like `Path` / `BackgroundStop`), excluding pure factory helper types
  * (`ComponentType`, `PartType`, `WebSocketType`) and `OtpEvent`.
  *
- * A mod never constructs a handle from an object literal; Herdr creates the
+ * A mod never constructs a handle from an object literal; Ktrlr creates the
  * NEW handle and hands it to the mod, which calls methods on it and passes it
- * back to Herdr APIs (`Input.new(state)`, `dock_area(area)`, etc.). Therefore
+ * back to Ktrlr APIs (`Input.new(state)`, `dock_area(area)`, etc.). Therefore
  * handle compatibility is always output-directional (`New.H <: Old.H`), so
  * adding a method to `Context`, `InputState`, or `NativeElement` is a pure
  * addition rather than a contravariant break.
@@ -302,12 +302,12 @@ interface NamespacedApi {
  */
 function namespaceDeclarations(
   kitDts: string,
-  herdrDts: string,
+  ktrlrDts: string,
   prefix: "__old__/" | "__new__/",
   handles: Map<string, Set<string>>,
   emptyHandles: Map<string, Set<string>>,
 ): NamespacedApi {
-  const combined = `${kitDts.replace(/\r\n/g, "\n")}\n${wrapHerdrModule(herdrDts)}`;
+  const combined = `${kitDts.replace(/\r\n/g, "\n")}\n${wrapKtrlrModule(ktrlrDts)}`;
   const sf = ts.createSourceFile("input.d.ts", combined, ts.ScriptTarget.ES2022, true);
 
   const declaredModules = new Set<string>();
@@ -702,7 +702,7 @@ function checkClassVisibilityRegressions(
     prog: ts.Program,
   ): Map<string, Map<string, "public" | "protected" | "private">> => {
     const map = new Map<string, Map<string, "public" | "protected" | "private">>();
-    for (const fileName of ["/gpui-kit.d.ts", "/herdr.d.ts"]) {
+    for (const fileName of ["/gpui-kit.d.ts", "/ktrlr.d.ts"]) {
       const sf = prog.getSourceFile(fileName);
       if (!sf) continue;
       const walk = (node: ts.Node, scope: string) => {
@@ -1186,7 +1186,7 @@ function checkInputPropertyPreservation(
   // `ShellFetchResponse`, `window`, `localStorage`, etc.).
   const collectGlobalSymbols = (prog: ts.Program, checker: ts.TypeChecker): Map<string, ts.Symbol> => {
     const globals = new Map<string, ts.Symbol>();
-    for (const fileName of ["/gpui-kit.d.ts", "/herdr.d.ts"]) {
+    for (const fileName of ["/gpui-kit.d.ts", "/ktrlr.d.ts"]) {
       const sf = prog.getSourceFile(fileName);
       if (!sf) continue;
       for (const stmt of sf.statements) {
@@ -1288,7 +1288,7 @@ function collectTypePolarities(
     if (sym) record(sym, polarity);
 
     // For handle interfaces, even if referenced in parameter position, their own
-    // methods are invoked by mods on handles Herdr provides (output polarity = +1).
+    // methods are invoked by mods on handles Ktrlr provides (output polarity = +1).
     const effectivePolarity: 1 | -1 =
       sym && isHandleName(sym.getName()) ? 1 : polarity;
 
@@ -1480,8 +1480,8 @@ function getTypeParamsMeta(
 }
 
 /**
- * Checks that `newKit` + `newHerdr` is valid TypeScript and backwards
- * compatible with `oldKit` + `oldHerdr` for every module, nested namespace,
+ * Checks that `newKit` + `newKtrlr` is valid TypeScript and backwards
+ * compatible with `oldKit` + `oldKtrlr` for every module, nested namespace,
  * global, export, handle/interface/class/View member, overload order (including
  * class and generic overloads), visibility modifier, generic constraints and
  * defaults (including handles), parameter count, optional input/output
@@ -1490,7 +1490,7 @@ function getTypeParamsMeta(
  * Known gaps (by design of the TypeScript assignability check):
  * - `any` hides narrowing in both directions (`Props = Record<string, any>` ->
  *   `Record<string, unknown>`, `DockArea.load(state: any)` -> `string`,
- *   `herdr.props(): any` -> `unknown`).
+ *   `ktrlr.props(): any` -> `unknown`).
  * - Adding a concrete (non-optional) method to `View` fails `_view_sub_` and
  *   cascades through `ViewClass` (optional hooks like `resize?()` pass); adding
  *   a concrete base method can collide with existing mod subclasses, so blessing
@@ -1506,19 +1506,19 @@ function getTypeParamsMeta(
  */
 export function checkApiCompatibility(
   oldKit: string,
-  oldHerdr: string,
+  oldKtrlr: string,
   newKit: string,
-  newHerdr: string,
+  newKtrlr: string,
 ): CompatReport {
   const failures: CompatFailure[] = [];
 
   // Step 1: Compile standalone OLD and NEW bundles (caching OLD across repeated
   // checks against the same baseline). Fail on any NEW TypeScript diagnostic
   // not already in OLD (catches deleted imports, bad syntax, etc.).
-  const oldCached = getOrCreateOldCache(oldKit, oldHerdr);
+  const oldCached = getOrCreateOldCache(oldKit, oldKtrlr);
   const oldProg = oldCached.prog;
   const oldDiags = oldCached.diags;
-  const newProg = createStandaloneProgram(newKit, newHerdr, oldProg);
+  const newProg = createStandaloneProgram(newKit, newKtrlr, oldProg);
   const newDiags = collectBundleDiagnostics(newProg);
   for (const diag of newDiags) {
     if (!oldDiags.has(diag)) {
@@ -1553,17 +1553,17 @@ export function checkApiCompatibility(
   if (
     cachedOldPrep &&
     cachedOldPrep.kit === oldKit &&
-    cachedOldPrep.herdr === oldHerdr &&
+    cachedOldPrep.ktrlr === oldKtrlr &&
     cachedOldPrep.handlesSig === handlesSig
   ) {
     polarities = cachedOldPrep.polarities;
     oldNs = cachedOldPrep.oldNs;
   } else {
     polarities = collectTypePolarities(oldProg, handles);
-    oldNs = namespaceDeclarations(oldKit, oldHerdr, "__old__/", handles, emptyHandles);
-    cachedOldPrep = { kit: oldKit, herdr: oldHerdr, handlesSig, polarities, oldNs };
+    oldNs = namespaceDeclarations(oldKit, oldKtrlr, "__old__/", handles, emptyHandles);
+    cachedOldPrep = { kit: oldKit, ktrlr: oldKtrlr, handlesSig, polarities, oldNs };
   }
-  const newNs = namespaceDeclarations(newKit, newHerdr, "__new__/", handles, emptyHandles);
+  const newNs = namespaceDeclarations(newKit, newKtrlr, "__new__/", handles, emptyHandles);
 
   const inspectFiles = new Map<string, string>([
     ["/runtime-builtins.d.ts", RUNTIME_BUILTINS_DTS],
@@ -1707,7 +1707,7 @@ export function checkApiCompatibility(
 
           if (isViewClass) {
             // Mods subclass `View`: hooks are rewritten to strict function-typed
-            // properties so `_view_sub_` checks hook parameters as outputs Herdr
+            // properties so `_view_sub_` checks hook parameters as outputs Ktrlr
             // hands to mods (`New.Param <: Old.Param`) and hook returns as inputs
             // mods hand back (`Old.Return <: New.Return`). `_view_api_` checks
             // non-hook members only so widening `render` return stays valid.
@@ -2160,7 +2160,7 @@ function emitOverloadProbes(
  * Rule for automatic API inventory:
  * - Every exported runtime value (`function`, `const`, `class`, `var`, plus
  *   `export default` values) in every declared module of `api/gpui-kit.d.ts`
- *   (except the `"gpui"` alias) and `api/herdr.d.ts`, plus every global runtime
+ *   (except the `"gpui"` alias) and `api/ktrlr.d.ts`, plus every global runtime
  *   declaration (`window`, `console`, `fetch`, `localStorage`, `sessionStorage`,
  *   `process`).
  * - Every static method or constructor on exported classes and object-typed
@@ -2176,7 +2176,7 @@ function emitOverloadProbes(
  *
  * Note: This guard checks statically resolved calls/reads via the TypeScript
  * compiler (receiver-accurate), which ensures new APIs cannot land unreferenced
- * or type-broken. Runtime execution of the fixture (render, events, async herdr
+ * or type-broken. Runtime execution of the fixture (render, events, async ktrlr
  * chain, close) is verified separately by `tests/kitchen_sink.rs`.
  */
 export interface CoverageReport {
@@ -2192,13 +2192,13 @@ const VIEW_LIFECYCLE_HOOKS = new Set(["init", "update", "close", "render"]);
 
 export function checkKitchenSinkCoverage(
   kitDts: string,
-  herdrDts: string,
+  ktrlrDts: string,
   fixturePath: string,
   allowlist: ReadonlyMap<string, string>,
 ): CoverageReport {
   return checkKitchenSinkCoverageSource(
     kitDts,
-    herdrDts,
+    ktrlrDts,
     readFileSync(fixturePath, "utf8"),
     allowlist,
   );
@@ -2208,12 +2208,12 @@ export function checkKitchenSinkCoverage(
  * Static, receiver-accurate API coverage guard via the TypeScript compiler.
  * Verifies the kitchen-sink fixture type-checks (`checkJs: true`) and references
  * every non-style API symbol on its actual declaring receiver. Runtime execution
- * (zero shell warnings, real event payloads, async completion, all 49 `herdr`
+ * (zero shell warnings, real event payloads, async completion, all 49 `ktrlr`
  * functions) is enforced separately in `tests/kitchen_sink.rs`.
  */
 export function checkKitchenSinkCoverageSource(
   kitDts: string,
-  herdrDts: string,
+  ktrlrDts: string,
   fixtureSource: string,
   allowlist: ReadonlyMap<string, string>,
 ): CoverageReport {
@@ -2226,14 +2226,14 @@ export function checkKitchenSinkCoverageSource(
   const files = new Map<string, string>([
     ["/runtime-builtins.d.ts", RUNTIME_BUILTINS_DTS],
     ["/gpui-kit.d.ts", normalizedKit],
-    ["/herdr.d.ts", wrapHerdrModule(herdrDts)],
+    ["/ktrlr.d.ts", wrapKtrlrModule(ktrlrDts)],
     ["/fixture.js", fixtureSource],
   ]);
 
   // Match `typings.rs`'s `EDITOR_CONFIG` (`checkJs: true`, `strict: true`,
   // `strictNullChecks: false`) so `main.js` is checked the same way a mod is.
   const program = ts.createProgram(
-    ["/runtime-builtins.d.ts", "/gpui-kit.d.ts", "/herdr.d.ts", "/fixture.js"],
+    ["/runtime-builtins.d.ts", "/gpui-kit.d.ts", "/ktrlr.d.ts", "/fixture.js"],
     {
       ...COMPILER_OPTIONS,
       allowJs: true,
@@ -2295,7 +2295,7 @@ export function checkKitchenSinkCoverageSource(
     }
   }
 
-  // Declared modules (gpui-kit, gpui-base, gpui-fps, herdr, buffer, path, ...)
+  // Declared modules (gpui-kit, gpui-base, gpui-fps, ktrlr, buffer, path, ...)
   for (const modSym of checker.getAmbientModules()) {
     const rawName = modSym.getName();
     const modName = rawName.replace(/^["']|["']$/g, "");
@@ -2543,14 +2543,14 @@ export function checkKitchenSinkCoverageSource(
 
 export function loadRepoApi(root = resolve(".")): {
   releasedKit: string;
-  releasedHerdr: string;
+  releasedKtrlr: string;
   currentKit: string;
-  currentHerdr: string;
+  currentKtrlr: string;
 } {
   return {
     releasedKit: readFileSync(join(root, "api/released/gpui-kit.d.ts"), "utf8"),
-    releasedHerdr: readFileSync(join(root, "api/released/herdr.d.ts"), "utf8"),
+    releasedKtrlr: readFileSync(join(root, "api/released/ktrlr.d.ts"), "utf8"),
     currentKit: readFileSync(join(root, "api/gpui-kit.d.ts"), "utf8"),
-    currentHerdr: readFileSync(join(root, "api/herdr.d.ts"), "utf8"),
+    currentKtrlr: readFileSync(join(root, "api/ktrlr.d.ts"), "utf8"),
   };
 }

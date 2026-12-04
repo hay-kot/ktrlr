@@ -117,11 +117,11 @@ import {
   layoutOptions,
   layouts,
   commands,
-  window as herdrWindow,
+  window as ktrlrWindow,
   setWindowTitle,
   setBadge,
   placement,
-  theme as herdrTheme,
+  theme as ktrlrTheme,
   themes,
   fonts,
   updates,
@@ -138,12 +138,12 @@ import {
   openOverlay,
   closeOverlay,
   notify,
-  props as herdrProps,
+  props as ktrlrProps,
   shared,
   setShared,
   nextCommand,
   watchFolder,
-} from "herdr";
+} from "ktrlr";
 
 class ChildCard extends View {
   /** @param {import("gpui-shell").Props} props */
@@ -427,7 +427,7 @@ export default class KitchenSink extends View {
     void osArch();
     void EOL;
 
-    // Exercise all synchronous `herdr` module functions (against test stub)
+    // Exercise all synchronous `ktrlr` module functions (against test stub)
     void home();
     void appHome();
     void checking();
@@ -445,11 +445,11 @@ export default class KitchenSink extends View {
     void layoutOptions();
     void layouts();
     void commands();
-    void herdrWindow();
+    void ktrlrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
     void placement();
-    void herdrTheme();
+    void ktrlrTheme();
     void themes();
     void fonts();
     void updates();
@@ -464,11 +464,11 @@ export default class KitchenSink extends View {
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
     closeOverlay(overlayId);
     notify({ title: "Kitchen Sink", body: "Loaded", level: "info" });
-    void herdrProps();
+    void ktrlrProps();
     setShared("ks-key", { ok: true });
     void shared("ks-key");
 
-    // Tasks, timers & async `herdr` module functions
+    // Tasks, timers & async `ktrlr` module functions
     const onceTimer = cx.timer.after(1, (tcx) => {
       this.events.push("timer-after");
       tcx.notify();

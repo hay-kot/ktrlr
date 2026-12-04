@@ -126,7 +126,7 @@ test("success refreshes the list and clears the typed target without opening any
   expect(s.overlays).toEqual([]);
 });
 
-// The ssh config reading with real files and a real sh, started the way Herdr
+// The ssh config reading with real files and a real sh, started the way Ktrlr
 // starts programs, so a Windows home (C:\Users\...) behaves as it does there.
 async function hostsUnder(prefix: string) {
   const home = await mkdtemp(join(tmpdir(), prefix));
@@ -155,9 +155,9 @@ async function hostsUnder(prefix: string) {
 }
 
 test("every file a wildcard Include matches is listed", async () => {
-  expect(await hostsUnder("herdr-ssh-")).toEqual([["work", "10.0.0.1"], ["lab", null], ["direct", null]]);
+  expect(await hostsUnder("ktrlr-ssh-")).toEqual([["work", "10.0.0.1"], ["lab", null], ["direct", null]]);
 });
 
 test("a wildcard Include is listed under a home with a space", async () => {
-  expect(await hostsUnder("herdr ssh ")).toEqual([["work", "10.0.0.1"], ["lab", null], ["direct", null]]);
+  expect(await hostsUnder("ktrlr ssh ")).toEqual([["work", "10.0.0.1"], ["lab", null], ["direct", null]]);
 });

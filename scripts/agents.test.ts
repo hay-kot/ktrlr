@@ -26,19 +26,19 @@ test("legacy pins migrate once listed, retaining offline pins until their labels
   agents.migratePins([local]);
   expect(writes).toEqual([["terminal.pin", { terminal: "t1", pinned: true }]]);
   expect(JSON.parse(data.get("pins")!)).toEqual(["t1", "offline/t2"]);
-  agents.migratePins([{ ...local, labels: { "herdr.pinned": "1" } }]);
+  agents.migratePins([{ ...local, labels: { "ktrlr.pinned": "1" } }]);
   expect(JSON.parse(data.get("pins")!)).toEqual(["offline/t2"]);
   const remote = { address: "offline/t2", state: "live", labels: {} };
   agents.migratePins([remote]);
   expect(writes).toHaveLength(2);
-  agents.migratePins([{ ...remote, labels: { "herdr.pinned": "1" } }]);
+  agents.migratePins([{ ...remote, labels: { "ktrlr.pinned": "1" } }]);
   expect(data.has("pins")).toBe(false);
 });
 
 test("already shared pins need no write and pending writes survive restart", () => {
   expect(harness([]).data.has("pins")).toBe(false);
   const { agents, data, writes } = harness(["t1"]);
-  agents.migratePins([{ address: "t1", state: "live", labels: { "herdr.pinned": "1" } }]);
+  agents.migratePins([{ address: "t1", state: "live", labels: { "ktrlr.pinned": "1" } }]);
   expect(writes).toHaveLength(0);
   expect(data.has("pins")).toBe(false);
   const retry = harness(["t2"]);
@@ -51,9 +51,9 @@ test("already shared pins need no write and pending writes survive restart", () 
 
 test("an unnamed tab's row reads its terminal's title, not the tab number", () => {
   const title = new Function("View", "localStorage", "props", "run", `${source}; return title;`)(class {}, {}, () => ({}), () => {});
-  const claude = { program: { name: "claude", key: "claude" }, title: "Herdr session names" };
-  expect(title({ name: "3", named: false }, claude)).toBe("Herdr session names");
-  expect(title({ name: "claude", named: true }, claude)).toBe("Herdr session names");
+  const claude = { program: { name: "claude", key: "claude" }, title: "Ktrlr session names" };
+  expect(title({ name: "3", named: false }, claude)).toBe("Ktrlr session names");
+  expect(title({ name: "claude", named: true }, claude)).toBe("Ktrlr session names");
   expect(title({ name: "fix login", named: true }, claude)).toBe("fix login");
   expect(title({ name: "3", named: false }, { ...claude, title: "claude" })).toBe("3");
 });
@@ -73,12 +73,12 @@ test("an empty OSC title published as the terminal address keeps the tab name", 
 
 test("a title that is a folder never replaces the tab's name", () => {
   const title = new Function("View", "localStorage", "props", "run", `${source}; return title;`)(class {}, {}, () => ({}), () => {});
-  const claude = { program: { name: "claude", key: "claude" }, title: "Herdr session names" };
+  const claude = { program: { name: "claude", key: "claude" }, title: "Ktrlr session names" };
   expect(title({ name: "3", named: false }, { ...claude, title: "~/src/api" })).toBe("3");
   expect(title({ name: "3", named: false }, { ...claude, title: "/tmp" })).toBe("3");
   expect(title({ name: "3", named: false }, { ...claude, title: "\u2733 ~/src/api" })).toBe("3");
   expect(title({ name: "3", named: false }, { ...claude, title: "C:\\src\\api" })).toBe("3");
-  expect(title({ name: "3", named: false }, { ...claude, title: "\u2733 Herdr session names" })).toBe("Herdr session names");
+  expect(title({ name: "3", named: false }, { ...claude, title: "\u2733 Ktrlr session names" })).toBe("Ktrlr session names");
 });
 
 test("tab labels prefer the first agent, then focused terminal, then first terminal", () => {
@@ -309,20 +309,20 @@ test("a title that opens with a bracket keeps it; each agent's own prefix still 
   const title = new Function("View", "localStorage", "props", "run", `${source}; return title;`)(class {}, {}, () => ({}), () => {});
   const clean = new Function("View", "localStorage", "props", "run", `${source}; return clean;`)(class {}, {}, () => ({}), () => {});
   const claude = { program: { name: "claude", key: "claude" }, title: "" };
-  // The reported bug: a Claude Code session renamed "[herdr] config" showed as "herdr] config".
-  expect(title({ name: "3", named: false }, { ...claude, title: "[herdr] config" })).toBe("[herdr] config");
+  // The reported bug: a Claude Code session renamed "[ktrlr] config" showed as "ktrlr] config".
+  expect(title({ name: "3", named: false }, { ...claude, title: "[ktrlr] config" })).toBe("[ktrlr] config");
   // Titles as each agent writes them (from its source).
   const titles: [string, string][] = [
-    ["[herdr] config", "[herdr] config"], // Claude Code: the session name
-    ["⠋ [herdr] config | herdr-app", "[herdr] config | herdr-app"], // Codex working
-    ["[ ! ] Action Required | [herdr] config | herdr-app", "Action Required | [herdr] config | herdr-app"], // Codex needs you
-    ["[ . ] Action Required | [herdr] config | herdr-app", "Action Required | [herdr] config | herdr-app"], // ... its other blink phase
-    ["● [ ! ] Action Required | herdr-app", "Action Required | herdr-app"], // ... with the microphone on
-    ["✦  [herdr] config (herdr-app)", "[herdr] config (herdr-app)"], // Gemini working
-    ["◇  Ready (herdr-app)", "Ready (herdr-app)"], // Gemini idle
-    ["OC | [herdr] config", "OC | [herdr] config"], // OpenCode
-    ["π - [herdr] config - herdr-app", "π - [herdr] config - herdr-app"], // Pi
-    ["⠋ - Thinking - [herdr] config - grok", "Thinking - [herdr] config - grok"], // Grok: the spinner's " - " goes too
+    ["[ktrlr] config", "[ktrlr] config"], // Claude Code: the session name
+    ["⠋ [ktrlr] config | ktrlr", "[ktrlr] config | ktrlr"], // Codex working
+    ["[ ! ] Action Required | [ktrlr] config | ktrlr", "Action Required | [ktrlr] config | ktrlr"], // Codex needs you
+    ["[ . ] Action Required | [ktrlr] config | ktrlr", "Action Required | [ktrlr] config | ktrlr"], // ... its other blink phase
+    ["● [ ! ] Action Required | ktrlr", "Action Required | ktrlr"], // ... with the microphone on
+    ["✦  [ktrlr] config (ktrlr)", "[ktrlr] config (ktrlr)"], // Gemini working
+    ["◇  Ready (ktrlr)", "Ready (ktrlr)"], // Gemini idle
+    ["OC | [ktrlr] config", "OC | [ktrlr] config"], // OpenCode
+    ["π - [ktrlr] config - ktrlr", "π - [ktrlr] config - ktrlr"], // Pi
+    ["⠋ - Thinking - [ktrlr] config - grok", "Thinking - [ktrlr] config - grok"], // Grok: the spinner's " - " goes too
   ];
   for (const [raw, shown] of titles) expect(clean(raw)).toBe(shown);
 });

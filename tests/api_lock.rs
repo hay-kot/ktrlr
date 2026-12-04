@@ -1,4 +1,4 @@
-//! Gate 1 of the mod API lock: ensures `api/gpui-kit.d.ts` and `api/herdr.d.ts`
+//! Gate 1 of the mod API lock: ensures `api/gpui-kit.d.ts` and `api/ktrlr.d.ts`
 //! stay in sync with what the current build generates (ignoring comment-only
 //! edits, which are not API).
 //!
@@ -13,13 +13,13 @@ fn repo_root() -> PathBuf {
 }
 
 fn current_gpui_kit_dts() -> String {
-    herdr_shell::type_declarations(&herdr_shell::FrozenComponentRegistry::default())
+    ktrlr_shell::type_declarations(&ktrlr_shell::FrozenComponentRegistry::default())
         .replace("\r\n", "\n")
 }
 
-fn current_herdr_dts() -> String {
-    std::fs::read_to_string(repo_root().join("defaults/herdr.d.ts"))
-        .expect("read defaults/herdr.d.ts")
+fn current_ktrlr_dts() -> String {
+    std::fs::read_to_string(repo_root().join("defaults/ktrlr.d.ts"))
+        .expect("read defaults/ktrlr.d.ts")
         .replace("\r\n", "\n")
 }
 
@@ -93,7 +93,7 @@ fn api_baseline_matches_generated() {
     let mut stale = Vec::new();
     for (name, current) in [
         ("gpui-kit.d.ts", current_gpui_kit_dts()),
-        ("herdr.d.ts", current_herdr_dts()),
+        ("ktrlr.d.ts", current_ktrlr_dts()),
     ] {
         let path = api_dir.join(name);
         let committed = std::fs::read_to_string(&path)
@@ -120,15 +120,15 @@ fn comment_only_edit_matches_gate_one() {
     assert_ne!(strip_comments(a), strip_comments(c));
 }
 
-/// Regenerates `api/gpui-kit.d.ts` and `api/herdr.d.ts`. Invoked by `just api-update`.
+/// Regenerates `api/gpui-kit.d.ts` and `api/ktrlr.d.ts`. Invoked by `just api-update`.
 #[test]
 #[ignore = "writes api/ baseline files; run via `just api-update`"]
 fn update_api_baseline() {
     let api_dir = repo_root().join("api");
     std::fs::create_dir_all(&api_dir).expect("create api/");
     write_lf(&api_dir.join("gpui-kit.d.ts"), &current_gpui_kit_dts());
-    write_lf(&api_dir.join("herdr.d.ts"), &current_herdr_dts());
-    println!("Updated api/gpui-kit.d.ts and api/herdr.d.ts");
+    write_lf(&api_dir.join("ktrlr.d.ts"), &current_ktrlr_dts());
+    println!("Updated api/gpui-kit.d.ts and api/ktrlr.d.ts");
 }
 
 /// Advances the locked compatibility floor in `api/released/` (requires Can's OK).
@@ -139,10 +139,10 @@ fn bless_api_baseline() {
     let released_dir = api_dir.join("released");
     std::fs::create_dir_all(&released_dir).expect("create api/released/");
     let kit = current_gpui_kit_dts();
-    let herdr = current_herdr_dts();
+    let ktrlr = current_ktrlr_dts();
     write_lf(&api_dir.join("gpui-kit.d.ts"), &kit);
-    write_lf(&api_dir.join("herdr.d.ts"), &herdr);
+    write_lf(&api_dir.join("ktrlr.d.ts"), &ktrlr);
     write_lf(&released_dir.join("gpui-kit.d.ts"), &kit);
-    write_lf(&released_dir.join("herdr.d.ts"), &herdr);
+    write_lf(&released_dir.join("ktrlr.d.ts"), &ktrlr);
     println!("Blessed api/ and api/released/ baselines");
 }

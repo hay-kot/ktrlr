@@ -22,10 +22,10 @@ pub fn install_cli_link() {
     if let Err(e) = std::thread::Builder::new().name("cli-link".into()).spawn(|| {
         let result = std::env::current_exe().and_then(|exe| cli_link::ensure(&crate::mods::home(), &exe));
         if let Err(e) = result {
-            tracing::warn!("cannot install herdr-app CLI link: {e}");
+            tracing::warn!("cannot install ktrlr CLI link: {e}");
         }
     }) {
-        tracing::warn!("cannot start herdr-app CLI setup: {e}");
+        tracing::warn!("cannot start ktrlr CLI setup: {e}");
     }
 }
 
@@ -144,8 +144,8 @@ fn find_host(configured: Option<&str>) -> Option<PathBuf> {
     if let Some(found) = pick(configured.map(|c| vec![expand(c, &home)]).unwrap_or_default()) {
         return Some(found);
     }
-    // Tests: HERDR_CORE_DIRS replaces every place Herdr would look.
-    if let Some(dirs) = std::env::var_os("HERDR_CORE_DIRS") {
+    // Tests: KTRLR_CORE_DIRS replaces every place Ktrlr would look.
+    if let Some(dirs) = std::env::var_os("KTRLR_CORE_DIRS") {
         return pick(std::env::split_paths(&dirs).flat_map(|d| names(&d)).collect());
     }
     // The quick places first; the login shell (slow) only if they have none.
@@ -201,7 +201,7 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
     }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let mut child = crate::spawn::detached_command(shell)
-        .args(["-lc", "printf 'herdr-path[%s]herdr-path' \"$PATH\""])
+        .args(["-lc", "printf 'ktrlr-path[%s]ktrlr-path' \"$PATH\""])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -227,8 +227,8 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
 /// The PATH inside the probe's frame: a chatty profile prints around it, and a shell that
 /// doesn't speak sh (nushell) answers an error, nothing, or `$PATH` literally.
 fn login_path_answer(out: &str) -> Option<std::ffi::OsString> {
-    let (_, rest) = out.split_once("herdr-path[")?;
-    let (path, _) = rest.rsplit_once("]herdr-path")?;
+    let (_, rest) = out.split_once("ktrlr-path[")?;
+    let (path, _) = rest.rsplit_once("]ktrlr-path")?;
     (!path.is_empty() && path != "$PATH").then(|| path.into())
 }
 
@@ -362,11 +362,11 @@ mod tests {
     #[test]
     fn a_login_shell_answer_is_the_path_inside_the_frame() {
         for path in ["/opt/homebrew/bin:/usr/bin::/bin", ".:/custom/agents/bin:/usr/bin", "~/bin:/opt/$x/bin:bin", ":/usr/bin:", ":"] {
-            let framed = format!("Welcome!\nherdr-path[{path}]herdr-path\nbye\n");
+            let framed = format!("Welcome!\nktrlr-path[{path}]ktrlr-path\nbye\n");
             assert_eq!(login_path_answer(&framed).as_deref(), Some(std::ffi::OsStr::new(path)), "{path:?}");
         }
         // What nushell answers, a shell that printed nothing, and an unexpanded PATH.
-        for garbage in ["Error: nu::parser::missing_flag_param", "", "/usr/bin:/bin", "herdr-path[]herdr-path", "herdr-path[$PATH]herdr-path"] {
+        for garbage in ["Error: nu::parser::missing_flag_param", "", "/usr/bin:/bin", "ktrlr-path[]ktrlr-path", "ktrlr-path[$PATH]ktrlr-path"] {
             assert_eq!(login_path_answer(garbage), None, "{garbage:?}");
         }
     }
@@ -385,7 +385,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn setup_can_replace_an_unusable_core_before_reconnecting() {
-        const CHILD: &str = "HERDR_TEST_RESELECT_CORE";
+        const CHILD: &str = "KTRLR_TEST_RESELECT_CORE";
         if std::env::var_os(CHILD).is_none() {
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "core_bin::tests::setup_can_replace_an_unusable_core_before_reconnecting", "--nocapture"])
@@ -479,7 +479,7 @@ mod tests {
 
     /// Folders under a fresh temp root, each holding the named (empty) programs.
     fn bin_dirs(test: &str, dirs: &[(&str, &[&str])]) -> PathBuf {
-        let root = std::env::temp_dir().join(format!("herdr-app-core-path-{test}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("ktrlr-core-path-{test}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (dir, programs) in dirs {
             std::fs::create_dir_all(root.join(dir)).unwrap();

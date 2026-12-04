@@ -1541,14 +1541,14 @@ impl ShellRuntime {
         let runtime = Self::new_isolated()?;
         let (root, dependencies) = prepare_module(&runtime.dependency_store, directory, entry)?;
         let lease = runtime.app_modules.register_with_dependencies(root.clone(), dependencies);
-        let name = module_name(&root, ".herdr-check.js", &lease);
+        let name = module_name(&root, ".ktrlr-check.js", &lease);
         let specifier = serde_json::to_string(&format!("./{entry}"))?;
         let export = serde_json::to_string(export)?;
         // QuickJS links every static import before evaluating the graph. This last
         // import always fails to link, even after the requested export was found.
         // Its name is fresh so an error from the mod cannot be mistaken for ours.
         let nonce = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), &name);
-        let stop = format!("__herdr_link_check_{nonce:016x}__");
+        let stop = format!("__ktrlr_link_check_{nonce:016x}__");
         let expected = format!("Could not find export '{stop}' in module 'gpui-shell'");
         let source = format!("import {{ {export} as entry }} from {specifier};\n\
             import {{ {stop} }} from 'gpui-shell';");
@@ -1612,7 +1612,7 @@ impl ShellRuntime {
         cx: &mut App,
     ) -> Result<impl std::future::Future<Output = Result<String>> + use<>> {
         let runtime = self;
-        let name = module_name(root, ".herdr-call.js", &lease);
+        let name = module_name(root, ".ktrlr-call.js", &lease);
         let specifier = serde_json::to_string(&format!("./{entry}"))?;
         let export = serde_json::to_string(export)?;
         let source = format!(r#"

@@ -122,11 +122,11 @@ jobs:
         run: scripts/package
       - name: Verify release notices
         run: |
-          archive="dist/herdr-app-${{ matrix.target }}.tar.gz"
+          archive="dist/ktrlr-${{ matrix.target }}.tar.gz"
           if [[ '${{ runner.os }}' == macOS ]]; then
-            prefix=Herdr.app/Contents/Resources
+            prefix=Ktrlr.app/Contents/Resources
           else
-            prefix=herdr-app
+            prefix=ktrlr
           fi
           tar -xOf "$archive" "$prefix/THIRD-PARTY-NOTICES" | cmp - THIRD-PARTY-NOTICES
           tar -xOf "$archive" "$prefix/LICENSE" | cmp - LICENSE
@@ -141,8 +141,8 @@ jobs:
           key: release-v2-${{ matrix.target }}-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: herdr-app-${{ matrix.target }}
-          path: dist/herdr-app-${{ matrix.target }}.tar.gz
+          name: ktrlr-${{ matrix.target }}
+          path: dist/ktrlr-${{ matrix.target }}.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -171,7 +171,7 @@ jobs:
             sleep 30
           done
 
-  # Signs herdr-app.exe with Azure Artifact Signing and repacks it, on Can's
+  # Signs ktrlr.exe with Azure Artifact Signing and repacks it, on Can's
   # tag pushes and manual runs (to test signing without publishing). Azure
   # trusts only jobs in the signing environment (v* tags and master). The
   # Azure IDs are signing environment variables; the certificate profile is a
@@ -194,9 +194,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: herdr-app-windows-x86_64
+          name: ktrlr-windows-x86_64
           path: dist
-      - run: tar -xzf dist/herdr-app-windows-x86_64.tar.gz -C dist
+      - run: tar -xzf dist/ktrlr-windows-x86_64.tar.gz -C dist
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -205,22 +205,22 @@ jobs:
       - uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: https://eus.codesigning.azure.net/
-          signing-account-name: herdrsigning
+          signing-account-name: ktrlrsigning
           certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
-          files: ${{ github.workspace }}\dist\herdr-app\herdr-app.exe
-          description: Herdr
+          files: ${{ github.workspace }}\dist\ktrlr\ktrlr.exe
+          description: Ktrlr
           description-url: https://herdr.dev
       - name: Check the signature
         shell: pwsh
         run: |
-          $sig = Get-AuthenticodeSignature dist\herdr-app\herdr-app.exe
+          $sig = Get-AuthenticodeSignature dist\ktrlr\ktrlr.exe
           $sig | Format-List Status, StatusMessage, SignerCertificate
           if ($sig.Status -ne 'Valid') { exit 1 }
-      - run: tar -czf dist/herdr-app-windows-x86_64.tar.gz -C dist herdr-app
+      - run: tar -czf dist/ktrlr-windows-x86_64.tar.gz -C dist ktrlr
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: herdr-app-windows-x86_64
-          path: dist/herdr-app-windows-x86_64.tar.gz
+          name: ktrlr-windows-x86_64
+          path: dist/ktrlr-windows-x86_64.tar.gz
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -237,19 +237,19 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: herdr-app-macos-aarch64
+          name: ktrlr-macos-aarch64
           path: dist
-      - run: tar -xzf dist/herdr-app-macos-aarch64.tar.gz -C dist
+      - run: tar -xzf dist/ktrlr-macos-aarch64.tar.gz -C dist
       - name: Sign macOS app
         env:
           APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-        run: scripts/mac-sign dist/Herdr.app
-      - run: tar -czf dist/herdr-app-macos-aarch64.tar.gz -C dist Herdr.app
+        run: scripts/mac-sign dist/Ktrlr.app
+      - run: tar -czf dist/ktrlr-macos-aarch64.tar.gz -C dist Ktrlr.app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: herdr-app-macos-aarch64
-          path: dist/herdr-app-macos-aarch64.tar.gz
+          name: ktrlr-macos-aarch64
+          path: dist/ktrlr-macos-aarch64.tar.gz
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -268,7 +268,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: herdr-app-macos-aarch64
+          name: ktrlr-macos-aarch64
           path: dist
       - name: Install DMG tools
         run: brew install create-dmg jq awscli
@@ -280,8 +280,8 @@ jobs:
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
-          tar -xzf dist/herdr-app-macos-aarch64.tar.gz -C dist
-          scripts/mac-dmg dist/Herdr.app dist/Herdr.dmg
+          tar -xzf dist/ktrlr-macos-aarch64.tar.gz -C dist
+          scripts/mac-dmg dist/Ktrlr.app dist/Ktrlr.dmg
       - name: Upload website download
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -291,8 +291,8 @@ jobs:
           BUCKET: ${{ vars.R2_BUCKET }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          aws s3 cp --endpoint-url "$ENDPOINT" dist/Herdr.dmg "s3://$BUCKET/app/$version/Herdr.dmg" --cache-control "public, max-age=31536000, immutable" --content-type application/x-apple-diskimage
-          aws s3 cp --endpoint-url "$ENDPOINT" dist/Herdr.dmg "s3://$BUCKET/app/Herdr.dmg" --cache-control "no-cache" --content-type application/x-apple-diskimage
+          aws s3 cp --endpoint-url "$ENDPOINT" dist/Ktrlr.dmg "s3://$BUCKET/app/$version/Ktrlr.dmg" --cache-control "public, max-age=31536000, immutable" --content-type application/x-apple-diskimage
+          aws s3 cp --endpoint-url "$ENDPOINT" dist/Ktrlr.dmg "s3://$BUCKET/app/Ktrlr.dmg" --cache-control "no-cache" --content-type application/x-apple-diskimage
 
   publish:
     needs: [build, sign-macos, sign-windows, ci-passed]
@@ -335,11 +335,11 @@ jobs:
           version, core = sys.argv[1], sys.argv[2]
           base = os.environ["RELEASES_URL"]
           targets = {}
-          for f in sorted(pathlib.Path("dist").glob("herdr-app-*.tar.gz")):
-              t = f.name.removeprefix("herdr-app-").removesuffix(".tar.gz")
+          for f in sorted(pathlib.Path("dist").glob("ktrlr-*.tar.gz")):
+              t = f.name.removeprefix("ktrlr-").removesuffix(".tar.gz")
               targets[t] = {"url": f"{base}/app/{version}/{f.name}", "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}
           # core_min: the oldest core this app works with.
-          doc = {"version": version, "core_min": core, "notes": f"Herdr {version}", "targets": targets}
+          doc = {"version": version, "core_min": core, "notes": f"Ktrlr {version}", "targets": targets}
           pathlib.Path("dist/manifest.json").write_text(json.dumps(doc, indent=2) + "\n")
           print(json.dumps(doc, indent=2))
           PY
@@ -347,7 +347,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           s3() { aws s3 cp --endpoint-url "$ENDPOINT" "$@"; }
-          for f in dist/herdr-app-*.tar.gz dist/manifest.json; do
+          for f in dist/ktrlr-*.tar.gz dist/manifest.json; do
             s3 "$f" "s3://$BUCKET/app/$version/$(basename "$f")" --cache-control "public, max-age=31536000, immutable"
           done
           s3 CHANGELOG.md "s3://$BUCKET/app/$version/changelog.md" --cache-control "public, max-age=31536000, immutable" --content-type text/markdown

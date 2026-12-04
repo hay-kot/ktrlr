@@ -216,8 +216,8 @@ pub fn set_capabilities(capabilities: Capabilities) {
 /// survives a move.
 ///
 /// ```rust,ignore
-/// let data = herdr_shell::set_bundle_id("com.example.notes")?;
-/// herdr_shell::set_capabilities(Capabilities::new().write_roots([data]));
+/// let data = ktrlr_shell::set_bundle_id("com.example.notes")?;
+/// ktrlr_shell::set_capabilities(Capabilities::new().write_roots([data]));
 /// ```
 ///
 /// A host running a directory it was pointed at — a command line, a dev
@@ -276,7 +276,7 @@ pub fn set_development_mode(enabled: bool) {
 /// installed too.
 pub fn init(cx: &mut App) {
     gpui_base::init(cx);
-    // HERDR (H1): pin global layout direction to LTR regardless of system
+    // KTRLR (H1): pin global layout direction to LTR regardless of system
     // locale so sliders, input arrow keys/selection, and rich-text alignment
     // match master. Paragraph BiDi alignment (unicode_bidi::get_base_direction)
     // still derives from each paragraph's own text independently.
@@ -419,9 +419,9 @@ mod init_tests {
 /// the modules registered here, and nothing else (design doc §17.6).
 ///
 /// ```no_run
-/// use herdr_shell::{HostModule, HostValue};
+/// use ktrlr_shell::{HostModule, HostValue};
 ///
-/// herdr_shell::export_module(
+/// ktrlr_shell::export_module(
 ///     HostModule::new("workspace")
 ///         .declarations(
 ///             r#"
@@ -432,7 +432,7 @@ mod init_tests {
 ///         .function("project_name", |_| Ok(HostValue::from("gpui-component")))
 ///         .function("version", |_| Ok(HostValue::from("0.1.0"))),
 /// )?;
-/// # Ok::<(), herdr_shell::HostError>(())
+/// # Ok::<(), ktrlr_shell::HostError>(())
 /// ```
 ///
 /// A script imports that by name, the way it imports `gpui-kit` or `path`:
