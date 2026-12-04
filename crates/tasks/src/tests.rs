@@ -6,28 +6,22 @@ use crate::*;
 fn store() -> TaskStore {
     let counter = Arc::new(AtomicI64::new(0));
     let mut next_id = 0u32;
-    TaskStore::open_in_memory()
-        .unwrap()
-        .with_clock(move || Timestamp(1_000 + counter.fetch_add(1, Ordering::SeqCst)))
-        .with_ids(move |prefix| {
-            next_id += 1;
-            format!("{prefix}{next_id:03}")
-        })
+    TaskStore::open_in_memory().unwrap().with_clock(move || Timestamp(1_000 + counter.fetch_add(1, Ordering::SeqCst))).with_ids(move |prefix| {
+        next_id += 1;
+        format!("{prefix}{next_id:03}")
+    })
 }
 
 fn frozen_store() -> TaskStore {
     let mut next_id = 0u32;
-    TaskStore::open_in_memory()
-        .unwrap()
-        .with_clock(|| Timestamp(5_000))
-        .with_ids(move |prefix| {
-            next_id += 1;
-            format!("{prefix}{next_id:03}")
-        })
+    TaskStore::open_in_memory().unwrap().with_clock(|| Timestamp(5_000)).with_ids(move |prefix| {
+        next_id += 1;
+        format!("{prefix}{next_id:03}")
+    })
 }
 
 fn new(kind: ItemType, title: &str, parent: Option<&str>) -> NewItem {
-    NewItem { kind, title: title.into(), desc: String::new(), parent_id: parent.map(String::from), repo: String::new(), tags: vec![], session_id: String::new() }
+    NewItem { kind, title: title.into(), desc: String::new(), parent_id: parent.map(String::from), repo: String::new(), tags: vec![], session_id: String::new(), props: Default::default() }
 }
 
 fn epic(s: &mut TaskStore, title: &str) -> Item {
@@ -55,7 +49,7 @@ fn ids_use_prefixes_and_random_alphabet() {
     let mut s = TaskStore::open_in_memory().unwrap();
     let e = epic(&mut s, "e");
     let t = task(&mut s, "t", &e);
-    let (c, _) = s.comment(&t.id, "hi").unwrap();
+    let (c, _) = s.comment(&t.id, "hi", Default::default()).unwrap();
     for (id, prefix) in [(&e.id, "t-"), (&t.id, "t-"), (&c.id, "tc-")] {
         let rest = id.strip_prefix(prefix).unwrap();
         assert_eq!(rest.len(), 8);
@@ -205,6 +199,10 @@ fn blocker_cycles_are_refused() {
     s.update(&c.id, add(&b)).unwrap();
     assert!(matches!(s.update(&a.id, add(&c)), Err(TaskError::Cycle { .. })));
     assert!(matches!(s.update(&a.id, add(&b)), Err(TaskError::Cycle { .. })));
+    let a_before = s.get(&a.id).unwrap();
+    let refused = ItemUpdate { status: Some(Status::Done), title: Some("renamed".into()), ..add(&c) };
+    assert!(matches!(s.update(&a.id, refused), Err(TaskError::Cycle { .. })));
+    assert_eq!(s.get(&a.id).unwrap(), a_before, "a refused blocker applies none of the call's changes");
     assert!(matches!(s.update(&a.id, ItemUpdate { add_blocker: Some("t-nope".into()), ..Default::default() }), Err(TaskError::NotFound(_))));
     s.update(&c.id, ItemUpdate { remove_blocker: Some("t-nope".into()), ..Default::default() }).unwrap();
 }
@@ -400,13 +398,13 @@ fn comments_round_trip_without_touching_the_item() {
     let mut s = store();
     let e = epic(&mut s, "e");
     let a = task(&mut s, "a", &e);
-    let (c1, changes) = s.comment(&a.id, "first").unwrap();
+    let (c1, changes) = s.comment(&a.id, "first", Default::default()).unwrap();
     assert_eq!(changes, vec![Change::Commented(c1.clone())]);
-    let (c2, _) = s.comment(&a.id, "second").unwrap();
+    let (c2, _) = s.comment(&a.id, "second", Default::default()).unwrap();
     assert_eq!(s.comments(&a.id).unwrap(), vec![c1, c2]);
     assert_eq!(s.get(&a.id).unwrap().updated_at, a.updated_at);
-    assert!(matches!(s.comment(&a.id, "  "), Err(TaskError::Invalid(_))));
-    assert!(matches!(s.comment("t-nope", "x"), Err(TaskError::NotFound(_))));
+    assert!(matches!(s.comment(&a.id, "  ", Default::default()), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.comment("t-nope", "x", Default::default()), Err(TaskError::NotFound(_))));
     assert!(matches!(s.comments("t-nope"), Err(TaskError::NotFound(_))));
 }
 
@@ -557,4 +555,53 @@ fn open_sets_pragmas() {
     assert_eq!((mode.as_str(), fk, busy), ("wal", true, 5000));
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn props(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    value.as_object().expect("an object").clone()
+}
+
+#[test]
+fn props_round_trip_on_create_get_and_list() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let (t, _) = s.create(NewItem { props: props(serde_json::json!({ "acme.priority": 2, "acme.meta": { "a": [1] } })), ..new(ItemType::Task, "t", Some(&e.id)) }).unwrap();
+    assert_eq!(t.props, props(serde_json::json!({ "acme.priority": 2, "acme.meta": { "a": [1] } })));
+    assert_eq!(s.get(&t.id).unwrap().props, t.props);
+    let listed = s.list(&ListFilter::default()).unwrap();
+    assert_eq!(listed.iter().find(|i| i.id == t.id).unwrap().props, t.props);
+    assert!(s.get(&e.id).unwrap().props.is_empty());
+    assert_eq!(serde_json::to_value(&e).unwrap()["props"], serde_json::json!({}));
+}
+
+#[test]
+fn props_update_merges_top_level_keys_and_null_removes() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let (t, _) = s.create(NewItem { props: props(serde_json::json!({ "a": 1, "b": { "x": 1, "y": 2 }, "c": 3 })), ..new(ItemType::Task, "t", Some(&e.id)) }).unwrap();
+    let patch = props(serde_json::json!({ "a": null, "b": { "x": 9 }, "d": 4, "never": null }));
+    let (updated, _) = s.update(&t.id, ItemUpdate { props: Some(patch), ..Default::default() }).unwrap();
+    assert_eq!(updated.props, props(serde_json::json!({ "b": { "x": 9 }, "c": 3, "d": 4 })));
+    assert_eq!(s.get(&t.id).unwrap().props, updated.props);
+}
+
+#[test]
+fn props_only_update_appears_in_changes() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let t = task(&mut s, "t", &e);
+    let (_, changes) = s.update(&t.id, ItemUpdate { props: Some(props(serde_json::json!({ "k": "v" }))), ..Default::default() }).unwrap();
+    assert_eq!(updated_ids(&changes), vec![t.id.clone()]);
+    assert!(matches!(&changes[0], Change::Updated(item) if item.props["k"] == "v"));
+}
+
+#[test]
+fn props_on_comments_round_trip() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let (c, changes) = s.comment(&e.id, "hi", props(serde_json::json!({ "acme.kind": "note" }))).unwrap();
+    assert!(matches!(&changes[0], Change::Commented(x) if x.props == c.props));
+    assert_eq!(s.comments(&e.id).unwrap()[0].props, props(serde_json::json!({ "acme.kind": "note" })));
+    let (plain, _) = s.comment(&e.id, "no props", Default::default()).unwrap();
+    assert!(plain.props.is_empty());
 }

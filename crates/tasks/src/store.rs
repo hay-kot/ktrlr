@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, Params, named_params, params};
+use serde_json::{Map, Value};
 
 use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, TaskError, Timestamp};
 use crate::tags;
@@ -24,7 +25,7 @@ CREATE TABLE task_items (
   title TEXT NOT NULL, desc TEXT NOT NULL DEFAULT '',
   type TEXT NOT NULL DEFAULT 'task' CHECK (type IN ('epic','task')),
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','done','cancelled')),
-  depth INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]',
+  depth INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]', props TEXT NOT NULL DEFAULT '{}',
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX task_items_repo    ON task_items(repo)       WHERE repo != '';
 CREATE INDEX task_items_epic    ON task_items(epic_id)    WHERE epic_id != '';
@@ -33,7 +34,7 @@ CREATE INDEX task_items_session ON task_items(session_id) WHERE session_id != ''
 CREATE INDEX task_items_status  ON task_items(status);
 CREATE TABLE task_comments (
   id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES task_items(id) ON DELETE CASCADE,
-  message TEXT NOT NULL, created_at INTEGER NOT NULL);
+  message TEXT NOT NULL, props TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
 CREATE INDEX task_comments_item ON task_comments(item_id);
 CREATE TABLE task_blockers (
   blocker_id TEXT NOT NULL REFERENCES task_items(id) ON DELETE CASCADE,
@@ -42,9 +43,9 @@ CREATE TABLE task_blockers (
 CREATE INDEX task_blockers_blocked ON task_blockers(blocked_id);
 ";
 
-const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at";
+const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at, props";
 
-const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at";
+const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at, i.props";
 
 const NO_OPEN_CHILD: &str = "NOT EXISTS (SELECT 1 FROM task_items c WHERE c.parent_id = i.id AND c.status IN ('open', 'in_progress'))";
 const NO_OPEN_BLOCKER: &str = "NOT EXISTS (SELECT 1 FROM task_blockers b JOIN task_items k ON k.id = b.blocker_id WHERE b.blocked_id = i.id AND k.status IN ('open', 'in_progress'))";
@@ -106,9 +107,13 @@ impl TaskStore {
         let before = index_by_id(snapshot(&tx)?);
 
         let (epic_id, parent_id, depth) = match (new.kind, new.parent_id.as_deref().filter(|p| !p.is_empty())) {
-            (ItemType::Epic, Some(_)) => return Err(TaskError::Invalid("an epic cannot have a parent".into())),
+            (ItemType::Epic, Some(_)) => {
+                return Err(TaskError::Invalid("an epic cannot have a parent".into()));
+            }
             (ItemType::Epic, None) => (String::new(), String::new(), 0),
-            (ItemType::Task, None) => return Err(TaskError::Invalid("a task needs a parent_id".into())),
+            (ItemType::Task, None) => {
+                return Err(TaskError::Invalid("a task needs a parent_id".into()));
+            }
             (ItemType::Task, Some(parent_id)) => {
                 let parent = get_item(&tx, parent_id)?;
                 let depth = if parent.kind == ItemType::Epic { 1 } else { parent.depth + 1 };
@@ -134,16 +139,29 @@ impl TaskStore {
             blocked: false,
             blocker_ids: Vec::new(),
             depth,
+            props: new.props,
             created_at: now,
             updated_at: now,
         };
         item.id = insert_with_fresh_id(&mut self.ids, ITEM_PREFIX, |id| {
             tx.execute(
-                "INSERT INTO task_items (id, repo, epic_id, parent_id, session_id, title, desc, type, status, depth, tags, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO task_items (id, repo, epic_id, parent_id, session_id, title, desc, type, status, depth, tags, props, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
-                    id, item.repo, item.epic_id, item.parent_id, item.session_id, item.title, item.desc,
-                    item.kind.as_str(), item.status.as_str(), item.depth, encode_tags(&item.tags), item.created_at.0, item.updated_at.0
+                    id,
+                    item.repo,
+                    item.epic_id,
+                    item.parent_id,
+                    item.session_id,
+                    item.title,
+                    item.desc,
+                    item.kind.as_str(),
+                    item.status.as_str(),
+                    item.depth,
+                    encode_tags(&item.tags),
+                    encode_props(&item.props),
+                    item.created_at.0,
+                    item.updated_at.0
                 ],
             )
         })?;
@@ -208,16 +226,17 @@ impl TaskStore {
         } else {
             old.tags.clone()
         };
+        let mut props = old.props.clone();
+        if let Some(patch) = &update.props {
+            merge_props(&mut props, patch);
+        }
         tx.execute(
-            "UPDATE task_items SET status = ?, session_id = ?, title = ?, desc = ?, tags = ?, updated_at = ? WHERE id = ?",
-            params![status.as_str(), session_id, title, desc, encode_tags(&item_tags), now.0, id],
+            "UPDATE task_items SET status = ?, session_id = ?, title = ?, desc = ?, tags = ?, props = ?, updated_at = ? WHERE id = ?",
+            params![status.as_str(), session_id, title, desc, encode_tags(&item_tags), encode_props(&props), now.0, id],
         )?;
 
         if old.kind == ItemType::Epic && status.is_terminal() && status != old.status {
-            tx.execute(
-                "UPDATE task_items SET status = ?, updated_at = ? WHERE epic_id = ? AND status NOT IN ('done', 'cancelled')",
-                params![status.as_str(), now.0, id],
-            )?;
+            tx.execute("UPDATE task_items SET status = ?, updated_at = ? WHERE epic_id = ? AND status NOT IN ('done', 'cancelled')", params![status.as_str(), now.0, id])?;
         }
 
         if let Some(blocker) = &update.add_blocker {
@@ -237,7 +256,7 @@ impl TaskStore {
         Ok((updated, changes))
     }
 
-    pub fn comment(&mut self, id: &str, message: &str) -> Result<(Comment, Vec<Change>), TaskError> {
+    pub fn comment(&mut self, id: &str, message: &str, props: Map<String, Value>) -> Result<(Comment, Vec<Change>), TaskError> {
         if message.trim().is_empty() {
             return Err(TaskError::Invalid("message must not be empty".into()));
         }
@@ -245,17 +264,20 @@ impl TaskStore {
         let tx = self.conn.transaction()?;
         get_item(&tx, id)?;
         let comment_id = insert_with_fresh_id(&mut self.ids, COMMENT_PREFIX, |comment_id| {
-            tx.execute("INSERT INTO task_comments (id, item_id, message, created_at) VALUES (?, ?, ?, ?)", params![comment_id, id, message, now.0])
+            tx.execute("INSERT INTO task_comments (id, item_id, message, props, created_at) VALUES (?, ?, ?, ?, ?)", params![comment_id, id, message, encode_props(&props), now.0])
         })?;
         tx.commit()?;
-        let comment = Comment { id: comment_id, item_id: id.to_string(), message: message.to_string(), created_at: now };
+        let comment = Comment { id: comment_id, item_id: id.to_string(), message: message.to_string(), props, created_at: now };
         Ok((comment.clone(), vec![Change::Commented(comment)]))
     }
 
     pub fn comments(&self, id: &str) -> Result<Vec<Comment>, TaskError> {
         get_item(&self.conn, id)?;
-        let mut stmt = self.conn.prepare("SELECT id, item_id, message, created_at FROM task_comments WHERE item_id = ? ORDER BY created_at ASC, id ASC")?;
-        let rows = stmt.query_map([id], |row| Ok(Comment { id: row.get(0)?, item_id: row.get(1)?, message: row.get(2)?, created_at: Timestamp(row.get(3)?) }))?;
+        let mut stmt = self.conn.prepare("SELECT id, item_id, message, props, created_at FROM task_comments WHERE item_id = ? ORDER BY created_at ASC, id ASC")?;
+        let rows = stmt.query_map([id], |row| {
+            let raw_props: String = row.get(3)?;
+            Ok(Comment { id: row.get(0)?, item_id: row.get(1)?, message: row.get(2)?, props: decode_props(3, &raw_props)?, created_at: Timestamp(row.get(4)?) })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -283,9 +305,7 @@ impl TaskStore {
                AND (:epic = '' OR i.epic_id = :epic) AND (:repo = '' OR i.repo = :repo) AND {NO_OPEN_CHILD} AND {NO_OPEN_BLOCKER}
              ORDER BY i.depth DESC, i.created_at ASC, i.id ASC LIMIT 1"
         );
-        query_items(&self.conn, &sql, named_params! { ":epic": epic, ":repo": repo })?
-            .pop()
-            .ok_or_else(|| TaskError::NotFound("no task is ready".into()))
+        query_items(&self.conn, &sql, named_params! { ":epic": epic, ":repo": repo })?.pop().ok_or_else(|| TaskError::NotFound("no task is ready".into()))
     }
 }
 
@@ -361,6 +381,24 @@ fn encode_tags(tags: &[String]) -> String {
     serde_json::to_string(tags).expect("a string list serializes")
 }
 
+fn encode_props(props: &Map<String, Value>) -> String {
+    serde_json::to_string(props).expect("a JSON object serializes")
+}
+
+fn decode_props(column: usize, raw: &str) -> rusqlite::Result<Map<String, Value>> {
+    serde_json::from_str(raw).map_err(|err| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, err.to_string().into()))
+}
+
+fn merge_props(props: &mut Map<String, Value>, patch: &Map<String, Value>) {
+    for (key, value) in patch {
+        if value.is_null() {
+            props.remove(key);
+        } else {
+            props.insert(key.clone(), value.clone());
+        }
+    }
+}
+
 fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     fn bad(column: usize, what: String) -> rusqlite::Error {
         rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into())
@@ -368,6 +406,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let kind: String = row.get(1)?;
     let status: String = row.get(2)?;
     let raw_tags: String = row.get(9)?;
+    let raw_props: String = row.get(13)?;
     Ok(Item {
         id: row.get(0)?,
         kind: ItemType::parse(&kind).ok_or_else(|| bad(1, format!("unknown type {kind:?}")))?,
@@ -382,6 +421,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
         blocked: false,
         blocker_ids: Vec::new(),
         depth: row.get(10)?,
+        props: decode_props(13, &raw_props)?,
         created_at: Timestamp(row.get(11)?),
         updated_at: Timestamp(row.get(12)?),
     })
@@ -419,9 +459,7 @@ fn query_items(conn: &Connection, sql: &str, params: impl Params) -> Result<Vec<
 }
 
 fn get_item(conn: &Connection, id: &str) -> Result<Item, TaskError> {
-    query_items(conn, &format!("SELECT {ITEM_COLUMNS} FROM task_items WHERE id = ?"), [id])?
-        .pop()
-        .ok_or_else(|| TaskError::NotFound(format!("task {id:?} not found")))
+    query_items(conn, &format!("SELECT {ITEM_COLUMNS} FROM task_items WHERE id = ?"), [id])?.pop().ok_or_else(|| TaskError::NotFound(format!("task {id:?} not found")))
 }
 
 fn snapshot(conn: &Connection) -> Result<Vec<Item>, TaskError> {

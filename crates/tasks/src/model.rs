@@ -6,6 +6,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{self, Deserializer};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use time::OffsetDateTime;
 use time::format_description::{self, FormatItem};
 
@@ -158,6 +159,8 @@ pub struct Item {
     pub blocked: bool,
     pub blocker_ids: Vec<String>,
     pub depth: u32,
+    /// Client-defined data. The store keeps it as given and never reads it.
+    pub props: Map<String, Value>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -167,6 +170,8 @@ pub struct Comment {
     pub id: String,
     pub item_id: String,
     pub message: String,
+    /// Client-defined data. The store keeps it as given and never reads it.
+    pub props: Map<String, Value>,
     pub created_at: Timestamp,
 }
 
@@ -193,6 +198,7 @@ pub struct NewItem {
     pub repo: String,
     pub tags: Vec<String>,
     pub session_id: String,
+    pub props: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -206,6 +212,8 @@ pub struct ItemUpdate {
     pub remove_tags: Vec<String>,
     pub add_blocker: Option<String>,
     pub remove_blocker: Option<String>,
+    /// A top-level merge patch (RFC 7396): a `null` value removes its key, any other value replaces it.
+    pub props: Option<Map<String, Value>>,
 }
 
 #[derive(Clone, Debug, Default)]
