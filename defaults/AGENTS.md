@@ -75,6 +75,10 @@ screen-recording permission is needed. Ktrlr must be running; before its
 first frame or during GPU recovery it reports an error instead of a PNG.
 `KTRLR_APP_HOME` selects which running window to ask, as with `status`.
 
+`ktrlr record <seconds> [file.mp4] [--fps n]` records the window the same
+way (default 10 fps) and encodes it with ffmpeg, which must be installed. It
+prints the video's path and a poster PNG beside it.
+
 ## The files
 
 | File | What it decides | Applied |

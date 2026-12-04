@@ -71,6 +71,9 @@ fn raise_running_at(path: &std::path::Path) -> bool {
 
 /// The client side; returns the process exit code.
 pub fn client(args: &[String]) -> i32 {
+    if args.first().is_some_and(|v| v == "record") {
+        return crate::record::main(&args[1..]);
+    }
     if args == ["commands"] {
         println!("{}", serde_json::to_string_pretty(&crate::commands::listing()).unwrap());
         return 0;
@@ -94,24 +97,18 @@ pub fn client(args: &[String]) -> i32 {
             Ok(a) => json!({ "do": command, "args": a }),
             Err(e) => return fail(&e),
         },
-        _ => return fail("usage: ktrlr ls | ktrlr commands | ktrlr status | ktrlr shot [file.png] | ktrlr do <command> [--arg value ... | json]"),
+        _ => return fail("usage: ktrlr ls | ktrlr commands | ktrlr status | ktrlr shot [file.png] | ktrlr record <seconds> [file.mp4] [--fps n] | ktrlr do <command> [--arg value ... | json]"),
     };
-    let mut stream = match UnixStream::connect(socket()) {
-        Ok(s) => s,
-        Err(_) if args.first().is_some_and(|v| v == "feedback") => {
+    let reply = match request(&cmd) {
+        Ok(reply) => reply,
+        Err(RequestError::NoWindow(_)) if args.first().is_some_and(|v| v == "feedback") => {
             let body = crate::feedback::draft(&args[1], "", 0, "agent", "other");
             println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
             eprintln!("Ktrlr must be open to review and send this feedback. Nothing was sent; core version and layout will reflect the open window.");
             return 1;
         }
-        Err(e) => return fail(&format!("no Ktrlr window at {}: {e}", socket().display())),
+        Err(e) => return fail(&e.to_string()),
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(35)));
-    let mut line = String::new();
-    if stream.write_all(format!("{cmd}\n").as_bytes()).is_err() || BufReader::new(&stream).read_line(&mut line).is_err() {
-        return fail("the window hung up");
-    }
-    let reply: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
     if args.first().is_some_and(|v| v == "shot") {
         if let Some(error) = reply.get("error") {
             return fail(error.as_str().unwrap_or("screenshot failed"));
@@ -124,6 +121,33 @@ pub fn client(args: &[String]) -> i32 {
         println!("{}", serde_json::to_string_pretty(&reply).unwrap_or_default());
     }
     if reply.get("error").is_some() { 1 } else { 0 }
+}
+
+#[derive(Debug)]
+pub enum RequestError {
+    NoWindow(String),
+    HungUp,
+}
+
+impl std::fmt::Display for RequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoWindow(e) => write!(f, "no Ktrlr window at {}: {e}", socket().display()),
+            Self::HungUp => f.write_str("the window hung up"),
+        }
+    }
+}
+
+/// One round trip with the window on `$KTRLR_APP_HOME/ktrlr.sock`. The reply
+/// may itself carry an `error`.
+pub fn request(cmd: &Value) -> Result<Value, RequestError> {
+    let mut stream = UnixStream::connect(socket()).map_err(|e| RequestError::NoWindow(e.to_string()))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(35)));
+    let mut line = String::new();
+    if stream.write_all(format!("{cmd}\n").as_bytes()).is_err() || BufReader::new(&stream).read_line(&mut line).is_err() {
+        return Err(RequestError::HungUp);
+    }
+    Ok(serde_json::from_str(&line).unwrap_or(Value::Null))
 }
 
 /// `--name api --argv '["pi"]'` (values that parse as JSON are JSON), or one JSON object.
@@ -176,7 +200,7 @@ pub fn save_shot<C: gpui::AppContext>(
     result
 }
 
-fn fail(message: &str) -> i32 {
+pub fn fail(message: &str) -> i32 {
     eprintln!("ktrlr: {message}");
     2
 }

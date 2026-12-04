@@ -26,6 +26,7 @@ mod mods;
 mod mod_files;
 mod process_cwd;
 mod programs;
+mod record;
 mod remote_shell;
 mod settings;
 mod setup;
@@ -56,6 +57,8 @@ Usage:
   ktrlr commands               every command, its arguments, what it does
   ktrlr status                 what the window shows, and any errors
   ktrlr shot [file.png]        save the current window frame (default: ktrlr-shot.png)
+  ktrlr record <secs> [file.mp4] [--fps n]
+                               record the window with ffmpeg, plus a poster .png
   ktrlr check <mod folder>     load a mod once and report what's wrong
   ktrlr --skill                Agent Skill: driving the window, and where hc fits
   ktrlr --version
@@ -147,7 +150,7 @@ fn main() {
         ktrlr_shell::host::main_with_components(ktrlr_shell::FrozenComponentRegistry::default());
         return;
     }
-    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot")) {
+    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot" | "record")) {
         std::process::exit(control::client(&args[1..]));
     }
     // Anything else from a shell answers in the shell; only a bare launch opens the window.

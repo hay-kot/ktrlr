@@ -261,6 +261,12 @@ floats included, even when the window is covered or minimized. No screen
 capture or permissions. It needs a running window that has drawn a frame;
 `KTRLR_APP_HOME` selects the window, as for `status`.
 
+`ktrlr record <seconds> [file.mp4] [--fps n]` takes `shot` frames for that
+long (default 10 fps) and encodes them with ffmpeg, which must be installed.
+It prints the video's path and a poster PNG's path beside it. When a frame
+takes longer than the rate allows, the previous one repeats, so the video
+keeps its length.
+
 ## Problems and safety
 
 If Ktrlr misbehaves, `ktrlr feedback "<what happened>"` drafts a report.

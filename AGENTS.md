@@ -34,6 +34,17 @@ On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do <comman
 
 Never stop, signal or restart someone else's app or core, including a herdr-app install on the same machine. Use an isolated app home and core session for testing.
 
+## Screenshots and videos
+
+`screencapture` does not work in agent sessions: they run without the macOS Screen Recording permission. Capture through the app instead. It renders its own frame back from the GPU, at full Retina size, with no permission:
+
+- `just shot [out.png]`: one frame of the window.
+- `just record <secs> [out.mp4] [fps]`: a video (default 10 fps, needs `ffmpeg`) plus a poster `out.png` beside it. Debug builds take a few frames per second at Retina size; slow frames repeat, so the length stays right.
+
+Both talk to the app on `KTRLR_APP_HOME`. Without it they use a scratch home under `/var/tmp/ktrlr-capture` and start this build there when nothing answers; it says so. Stop that one with `scripts/capture down`. Drive it with `KTRLR_APP_HOME=/var/tmp/ktrlr-capture/home target/debug/ktrlr do ...` while you record. Embedded web views (WKWebView) come out blank: they are not part of GPUI's frame.
+
+Upload with `pra put <file>`, and put the URLs in your hc `CHECKPOINT:` or `DONE:` comment. pra uploads to github.com/hay-kot/ktrlr: they are public and expire after 30 days, so never capture private data (your real window, tokens, other repos).
+
 ## herdr-core
 
 ktrlr runs stock herdr-core. Do not fork or vendor it.

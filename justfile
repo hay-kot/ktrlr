@@ -52,6 +52,18 @@ pre-release: test docs-check
 build:
     cargo build --locked --workspace
 
+# A PNG of the running window, read back from the app (starts a scratch one if needed).
+[unix]
+[no-cd]
+shot out="ktrlr-shot.png":
+    "{{justfile_directory()}}/scripts/capture" shot "{{out}}"
+
+# A video of the running window (ffmpeg) plus a poster PNG beside it.
+[unix]
+[no-cd]
+record secs out="ktrlr-record.mp4" fps="10":
+    "{{justfile_directory()}}/scripts/capture" record "{{secs}}" "{{out}}" "{{fps}}"
+
 # Vendored gpui-base unit tests (Linux only; CI runs this on Linux alongside ktrlr-shell).
 [linux]
 test-base *args:

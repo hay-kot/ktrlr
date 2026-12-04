@@ -9,6 +9,7 @@
 #   scripts/sandbox restart       rebuild and restart the window (terminals live on)
 #   scripts/sandbox do <action> [json]   / status   drive it (ktrlr do / status)
 #   scripts/sandbox shot [file]   screenshot of the window
+#   scripts/sandbox record <secs> [file.mp4]   video of the window (ktrlr record)
 #   scripts/sandbox move|click|drag|type|key|hold|release ...   fake input (window px, see sandbox-input.py)
 #   scripts/sandbox log           the window's log
 #   scripts/sandbox opened        links the window asked to open (logged, never opened)
@@ -100,7 +101,7 @@ case ${1:-} in
     rm -rf "$root"
     echo "sandbox $name is gone"
     ;;
-  do | status) exec "$bin" "$@" ;;
+  do | status | record) exec "$bin" "$@" ;;
   shot)
     out=${2:-$root/shot.png}
     import -display "$DISPLAY" -window Ktrlr "$root/full.png"
@@ -111,5 +112,5 @@ case ${1:-} in
   log) cat "$root/app.log" ;;
   opened) cat "$root/opened" 2>/dev/null || true ;;
   hc) shift; exec hc "$@" ;;
-  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
