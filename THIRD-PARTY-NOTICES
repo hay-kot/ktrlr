@@ -2,8 +2,8 @@ Ktrlr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: fd36806b0bbd7ec5c118bc5c11dc208de3677e376438fda37455712925fa5fe0 Cargo.lock
-Input-SHA256: de84f57897c17366d5e140d4264b73bb1c1e21b2bb597df081bf97bc7d8ec852 Cargo.toml
+Input-SHA256: e98b4d2498ff99fa3b7a34359b69f4a870d13b16a6ba3e5fdaa423ee291baab9 Cargo.lock
+Input-SHA256: d59269ae3c1a070f7c1337853ca5b85e69ebb0bb1078eebe5f16800612a1bf4b Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -11,9 +11,12 @@ Input-SHA256: 30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad a
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: fbc6bf4ca768aadc8a6fed045721777034e8d4e2679af7cac7facac54dbce432 crates/ghostty-sys/build.rs
+Input-SHA256: 342ba942757707176fafaf65b90f2c6275444415700386a780b67a5a463ef54d crates/ktrlr-proto/Cargo.toml
 Input-SHA256: c71670b1aeeb8002aff405055474bf988b0686e3cedd0b91353afc0f5ceaaf60 crates/ktrlr-shell/Cargo.toml
 Input-SHA256: d1b0449e5478c574ba4f686c2656df7fe77d66821a61f8b6ed3378a58ed9a811 crates/ktrlr-shell/LICENSE-APACHE
 Input-SHA256: cd6a0e1b53913eb4f2559b79aae3b7877b41e9c559c56a0231501cbd0fe2ad3a crates/ktrlr-shell/rquickjs-compat/Cargo.toml
+Input-SHA256: 901fec6f0469c2b06487fc8a8a8eaa82f09b2bb7d4462a4382f9f809e29d63a3 crates/tasks/Cargo.toml
+Input-SHA256: c9343673e0849deac450d8ce621bbb1dbe625522ed25d51e93b500c8bb802dfb crates/workspaces/Cargo.toml
 Input-SHA256: add9d7531d1b21646317a8958e38fc727506fa39d24bdecb44154d943c82753a defaults/icons/LICENSE-LobeHub.txt
 Input-SHA256: b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57 defaults/icons/LICENSE-Lucide.txt
 Input-SHA256: 16c45f9d667442781f03fa198914cc39abcaa48ec5ed8f644643e554ca2fbf63 defaults/icons/LICENSE-oh-my-pi.txt
@@ -25,6 +28,7 @@ Input-SHA256: a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499 l
 Input-SHA256: 22c1bd99806822d9b184c4e5079ff3845b1e9fcaaabfd3a6e48dd9f443fd4cff licenses/QuickJS-source.txt
 Input-SHA256: 96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171 licenses/QuickJS.txt
 Input-SHA256: a754355f3b49ef0cd20e2a65f29a45b3164693d1c929474fa90b4e635d9b90a4 licenses/README.md
+Input-SHA256: 06545a6ec25fbbff6c62f205f94a35be49e38f33bea827a8cfb07d7b82e4b083 licenses/SQLite.txt
 Input-SHA256: f97daf1a0124413dccf399a4e6626b4b74acd05282f80b6d64ac82225650b77a licenses/Taffy-LICENSE.txt
 Input-SHA256: e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96 licenses/Unicode.txt
 Input-SHA256: 0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594 licenses/Wuffs-LICENSE-APACHE.txt
@@ -33,7 +37,7 @@ Input-SHA256: f8ac2c75e7f629a87565c80d61ff9fe5aa15cdea0bda997d52a4dc13fdbd19cb l
 Input-SHA256: 5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177 licenses/Zig.txt
 Input-SHA256: d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2 licenses/highway-BSD3.txt
 Input-SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1 licenses/highway.txt
-Input-SHA256: 6f76af9f75ade0a3efa0f9550590d889676c65d79f70521712c0769acee1f1f8 licenses/inventory.json
+Input-SHA256: 22a04f337c0718a673bd5e550ed78bf0f352cd1a87c33523e56019c6b8c88ba0 licenses/inventory.json
 Input-SHA256: f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af licenses/musl.txt
 Input-SHA256: 204bbed08ddeeecb362b4da36d3479a0167b7356a9d6024a24f9833affbe228a licenses/simdutf-TH.txt
 Input-SHA256: fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f licenses/simdutf.txt
@@ -21847,4 +21851,17 @@ Apache License
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+
+----------------------------------------------------------------------
+SQLite (bundled by libsqlite3-sys 0.40.0)
+https://sqlite.org/copyright.html (amalgamation 3.54.1)
+
+--- licenses/SQLite.txt ---
+The author disclaims copyright to this source code.  In place of
+a legal notice, here is a blessing:
+
+   May you do good and not evil.
+   May you find forgiveness for yourself and forgive others.
+   May you share freely, never taking more than you give.
 

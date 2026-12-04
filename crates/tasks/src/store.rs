@@ -1,0 +1,450 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, ErrorCode, Params, named_params, params};
+
+use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, TaskError, Timestamp};
+use crate::tags;
+
+const MAX_DEPTH: u32 = 10;
+const ID_LENGTH: usize = 8;
+const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+
+const ITEM_PREFIX: &str = "t-";
+const COMMENT_PREFIX: &str = "tc-";
+
+/// Each entry upgrades the schema by one `user_version`.
+const MIGRATIONS: &[&str] = &[SCHEMA_V1];
+
+const SCHEMA_V1: &str = "
+CREATE TABLE task_items (
+  id TEXT PRIMARY KEY, repo TEXT NOT NULL DEFAULT '', epic_id TEXT NOT NULL DEFAULT '',
+  parent_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL, desc TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL DEFAULT 'task' CHECK (type IN ('epic','task')),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','done','cancelled')),
+  depth INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX task_items_repo    ON task_items(repo)       WHERE repo != '';
+CREATE INDEX task_items_epic    ON task_items(epic_id)    WHERE epic_id != '';
+CREATE INDEX task_items_parent  ON task_items(parent_id)  WHERE parent_id != '';
+CREATE INDEX task_items_session ON task_items(session_id) WHERE session_id != '';
+CREATE INDEX task_items_status  ON task_items(status);
+CREATE TABLE task_comments (
+  id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES task_items(id) ON DELETE CASCADE,
+  message TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX task_comments_item ON task_comments(item_id);
+CREATE TABLE task_blockers (
+  blocker_id TEXT NOT NULL REFERENCES task_items(id) ON DELETE CASCADE,
+  blocked_id TEXT NOT NULL REFERENCES task_items(id) ON DELETE CASCADE,
+  PRIMARY KEY (blocker_id, blocked_id));
+CREATE INDEX task_blockers_blocked ON task_blockers(blocked_id);
+";
+
+const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at";
+
+const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at";
+
+const NO_OPEN_CHILD: &str = "NOT EXISTS (SELECT 1 FROM task_items c WHERE c.parent_id = i.id AND c.status IN ('open', 'in_progress'))";
+const NO_OPEN_BLOCKER: &str = "NOT EXISTS (SELECT 1 FROM task_blockers b JOIN task_items k ON k.id = b.blocker_id WHERE b.blocked_id = i.id AND k.status IN ('open', 'in_progress'))";
+
+pub struct TaskStore {
+    conn: Connection,
+    clock: Box<dyn Fn() -> Timestamp + Send>,
+    ids: Box<dyn FnMut(&str) -> String + Send>,
+}
+
+impl TaskStore {
+    pub fn open(path: &Path) -> Result<Self, TaskError> {
+        let conn = Connection::open(path)?;
+        // A newer database must be refused before any pragma or write touches it.
+        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let known = MIGRATIONS.len() as u32;
+        if found > known {
+            return Err(TaskError::TooNew { found, known });
+        }
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+        Self::configure(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, TaskError> {
+        Self::configure(Connection::open_in_memory()?)
+    }
+
+    fn configure(mut conn: Connection) -> Result<Self, TaskError> {
+        conn.pragma_update(None, "foreign_keys", true)?;
+        conn.busy_timeout(Duration::from_millis(5000))?;
+        migrate(&mut conn)?;
+        Ok(TaskStore { conn, clock: Box::new(Timestamp::now), ids: Box::new(random_id) })
+    }
+
+    pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + Send + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
+    }
+
+    /// The closure receives the id prefix (`t-` or `tc-`) and returns the full id.
+    pub fn with_ids(mut self, ids: impl FnMut(&str) -> String + Send + 'static) -> Self {
+        self.ids = Box::new(ids);
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn conn_for_test(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn create(&mut self, new: NewItem) -> Result<(Item, Vec<Change>), TaskError> {
+        if new.title.trim().is_empty() {
+            return Err(TaskError::Invalid("title must not be empty".into()));
+        }
+        let item_tags = tags::checked(&new.tags)?;
+        let now = (self.clock)();
+
+        let tx = self.conn.transaction()?;
+        let before = index_by_id(snapshot(&tx)?);
+
+        let (epic_id, parent_id, depth) = match (new.kind, new.parent_id.as_deref().filter(|p| !p.is_empty())) {
+            (ItemType::Epic, Some(_)) => return Err(TaskError::Invalid("an epic cannot have a parent".into())),
+            (ItemType::Epic, None) => (String::new(), String::new(), 0),
+            (ItemType::Task, None) => return Err(TaskError::Invalid("a task needs a parent_id".into())),
+            (ItemType::Task, Some(parent_id)) => {
+                let parent = get_item(&tx, parent_id)?;
+                let depth = if parent.kind == ItemType::Epic { 1 } else { parent.depth + 1 };
+                if depth > MAX_DEPTH {
+                    return Err(TaskError::Invalid(format!("depth {depth} is over the maximum of {MAX_DEPTH}")));
+                }
+                let epic_id = if parent.kind == ItemType::Epic { parent.id.clone() } else { parent.epic_id.clone() };
+                (epic_id, parent.id, depth)
+            }
+        };
+
+        let mut item = Item {
+            id: String::new(),
+            kind: new.kind,
+            status: Status::Open,
+            title: new.title,
+            desc: new.desc,
+            epic_id,
+            parent_id,
+            session_id: new.session_id,
+            repo: new.repo,
+            tags: item_tags,
+            blocked: false,
+            blocker_ids: Vec::new(),
+            depth,
+            created_at: now,
+            updated_at: now,
+        };
+        item.id = insert_with_fresh_id(&mut self.ids, ITEM_PREFIX, |id| {
+            tx.execute(
+                "INSERT INTO task_items (id, repo, epic_id, parent_id, session_id, title, desc, type, status, depth, tags, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    id, item.repo, item.epic_id, item.parent_id, item.session_id, item.title, item.desc,
+                    item.kind.as_str(), item.status.as_str(), item.depth, encode_tags(&item.tags), item.created_at.0, item.updated_at.0
+                ],
+            )
+        })?;
+
+        let created = get_item(&tx, &item.id)?;
+        let changes = collect_changes(&tx, Change::Created(created.clone()), &created.id, &before)?;
+        tx.commit()?;
+        Ok((created, changes))
+    }
+
+    pub fn get(&self, id: &str) -> Result<Item, TaskError> {
+        get_item(&self.conn, id)
+    }
+
+    pub fn list(&self, filter: &ListFilter) -> Result<Vec<Item>, TaskError> {
+        let epic = filter.epic_id.as_deref().unwrap_or("");
+        let session = filter.session_id.as_deref().unwrap_or("");
+        let repo = filter.repo.as_deref().unwrap_or("");
+        let order = if !epic.is_empty() {
+            "depth ASC, created_at ASC, id ASC"
+        } else if !session.is_empty() || !repo.is_empty() {
+            "created_at ASC, id ASC"
+        } else {
+            "created_at DESC, id DESC"
+        };
+        let sql = format!(
+            "SELECT {ITEM_COLUMNS} FROM task_items
+             WHERE (:epic = '' OR epic_id = :epic) AND (:session = '' OR session_id = :session)
+               AND (:repo = '' OR repo = :repo) AND (:status = '' OR status = :status)
+             ORDER BY {order}"
+        );
+        let status = filter.status.map(Status::as_str).unwrap_or("");
+        let items = query_items(&self.conn, &sql, named_params! { ":epic": epic, ":session": session, ":repo": repo, ":status": status })?;
+        Ok(items.into_iter().filter(|item| tags::contains_all(&item.tags, &filter.tags)).collect())
+    }
+
+    /// Every item in snapshot order: oldest first, `id` breaking ties.
+    pub fn all(&self) -> Result<Vec<Item>, TaskError> {
+        snapshot(&self.conn)
+    }
+
+    pub fn update(&mut self, id: &str, update: ItemUpdate) -> Result<(Item, Vec<Change>), TaskError> {
+        if update.add_blocker.is_some() && update.remove_blocker.is_some() {
+            return Err(TaskError::Invalid("add_blocker and remove_blocker are exclusive".into()));
+        }
+        if update.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(TaskError::Invalid("title must not be empty".into()));
+        }
+        let now = (self.clock)();
+
+        let tx = self.conn.transaction()?;
+        let before = index_by_id(snapshot(&tx)?);
+        let old = get_item(&tx, id)?;
+
+        let status = update.status.unwrap_or(old.status);
+        let session_id = update.session_id.as_deref().unwrap_or(&old.session_id);
+        let title = update.title.as_deref().unwrap_or(&old.title);
+        let desc = update.desc.as_deref().unwrap_or(&old.desc);
+        let item_tags = if update.clear_tags || !update.add_tags.is_empty() || !update.remove_tags.is_empty() {
+            let base = if update.clear_tags { Vec::new() } else { old.tags.clone() };
+            tags::edit(&base, &update.add_tags, &update.remove_tags)?
+        } else {
+            old.tags.clone()
+        };
+        tx.execute(
+            "UPDATE task_items SET status = ?, session_id = ?, title = ?, desc = ?, tags = ?, updated_at = ? WHERE id = ?",
+            params![status.as_str(), session_id, title, desc, encode_tags(&item_tags), now.0, id],
+        )?;
+
+        if old.kind == ItemType::Epic && status.is_terminal() && status != old.status {
+            tx.execute(
+                "UPDATE task_items SET status = ?, updated_at = ? WHERE epic_id = ? AND status NOT IN ('done', 'cancelled')",
+                params![status.as_str(), now.0, id],
+            )?;
+        }
+
+        if let Some(blocker) = &update.add_blocker {
+            get_item(&tx, blocker)?;
+            if would_cycle(&blocker_edges(&tx)?, blocker, id) {
+                return Err(TaskError::Cycle { blocker: blocker.clone(), blocked: id.to_string() });
+            }
+            tx.execute("INSERT OR IGNORE INTO task_blockers (blocker_id, blocked_id) VALUES (?, ?)", params![blocker, id])?;
+        }
+        if let Some(blocker) = &update.remove_blocker {
+            tx.execute("DELETE FROM task_blockers WHERE blocker_id = ? AND blocked_id = ?", params![blocker, id])?;
+        }
+
+        let updated = get_item(&tx, id)?;
+        let changes = collect_changes(&tx, Change::Updated(updated.clone()), id, &before)?;
+        tx.commit()?;
+        Ok((updated, changes))
+    }
+
+    pub fn comment(&mut self, id: &str, message: &str) -> Result<(Comment, Vec<Change>), TaskError> {
+        if message.trim().is_empty() {
+            return Err(TaskError::Invalid("message must not be empty".into()));
+        }
+        let now = (self.clock)();
+        let tx = self.conn.transaction()?;
+        get_item(&tx, id)?;
+        let comment_id = insert_with_fresh_id(&mut self.ids, COMMENT_PREFIX, |comment_id| {
+            tx.execute("INSERT INTO task_comments (id, item_id, message, created_at) VALUES (?, ?, ?, ?)", params![comment_id, id, message, now.0])
+        })?;
+        tx.commit()?;
+        let comment = Comment { id: comment_id, item_id: id.to_string(), message: message.to_string(), created_at: now };
+        Ok((comment.clone(), vec![Change::Commented(comment)]))
+    }
+
+    pub fn comments(&self, id: &str) -> Result<Vec<Comment>, TaskError> {
+        get_item(&self.conn, id)?;
+        let mut stmt = self.conn.prepare("SELECT id, item_id, message, created_at FROM task_comments WHERE item_id = ? ORDER BY created_at ASC, id ASC")?;
+        let rows = stmt.query_map([id], |row| Ok(Comment { id: row.get(0)?, item_id: row.get(1)?, message: row.get(2)?, created_at: Timestamp(row.get(3)?) }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Resume the caller's in-progress leaf, else the first claimable leaf. Never assigns and never returns an epic.
+    pub fn next(&self, filter: &NextFilter) -> Result<Item, TaskError> {
+        let epic = filter.epic_id.as_deref().unwrap_or("");
+        let repo = filter.repo.as_deref().unwrap_or("");
+        let session = filter.session_id.as_deref().unwrap_or("");
+
+        if !session.is_empty() {
+            let sql = format!(
+                "SELECT {ALIASED_ITEM_COLUMNS} FROM task_items i
+                 WHERE i.session_id = :session AND i.status = 'in_progress' AND i.type = 'task'
+                   AND (:epic = '' OR i.epic_id = :epic) AND (:repo = '' OR i.repo = :repo) AND {NO_OPEN_CHILD}
+                 ORDER BY i.depth DESC, i.created_at ASC, i.id ASC LIMIT 1"
+            );
+            if let Some(item) = query_items(&self.conn, &sql, named_params! { ":session": session, ":epic": epic, ":repo": repo })?.pop() {
+                return Ok(item);
+            }
+        }
+
+        let sql = format!(
+            "SELECT {ALIASED_ITEM_COLUMNS} FROM task_items i
+             WHERE i.session_id = '' AND i.status = 'open' AND i.type = 'task'
+               AND (:epic = '' OR i.epic_id = :epic) AND (:repo = '' OR i.repo = :repo) AND {NO_OPEN_CHILD} AND {NO_OPEN_BLOCKER}
+             ORDER BY i.depth DESC, i.created_at ASC, i.id ASC LIMIT 1"
+        );
+        query_items(&self.conn, &sql, named_params! { ":epic": epic, ":repo": repo })?
+            .pop()
+            .ok_or_else(|| TaskError::NotFound("no task is ready".into()))
+    }
+}
+
+/// An edge is `(blocker, blocked)`. Adding `blocker -> blocked` makes a cycle when `blocked` already reaches `blocker`.
+pub fn would_cycle(edges: &[(String, String)], blocker: &str, blocked: &str) -> bool {
+    if blocker == blocked {
+        return true;
+    }
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (from, to) in edges {
+        next.entry(from.as_str()).or_default().push(to.as_str());
+    }
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut stack = vec![blocked];
+    while let Some(node) = stack.pop() {
+        if node == blocker {
+            return true;
+        }
+        if seen.insert(node) {
+            stack.extend(next.get(node).into_iter().flatten().copied());
+        }
+    }
+    false
+}
+
+fn migrate(conn: &mut Connection) -> Result<(), TaskError> {
+    let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let known = MIGRATIONS.len() as u32;
+    if found > known {
+        return Err(TaskError::TooNew { found, known });
+    }
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", index as u32 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn random_id(prefix: &str) -> String {
+    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
+    const LIMIT: u8 = 252;
+    let mut id = String::with_capacity(prefix.len() + ID_LENGTH);
+    id.push_str(prefix);
+    let mut chars = 0;
+    while chars < ID_LENGTH {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("the OS random source is available");
+        for byte in bytes.into_iter().filter(|b| *b < LIMIT).take(ID_LENGTH - chars) {
+            id.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
+            chars += 1;
+        }
+    }
+    id
+}
+
+/// Retries once with a new id when the primary key is taken.
+fn insert_with_fresh_id(ids: &mut Box<dyn FnMut(&str) -> String + Send>, prefix: &str, mut insert: impl FnMut(&str) -> rusqlite::Result<usize>) -> Result<String, TaskError> {
+    let id = ids(prefix);
+    match insert(&id) {
+        Ok(_) => Ok(id),
+        Err(rusqlite::Error::SqliteFailure(err, _)) if err.code == ErrorCode::ConstraintViolation && err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => {
+            let id = ids(prefix);
+            insert(&id)?;
+            Ok(id)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn encode_tags(tags: &[String]) -> String {
+    serde_json::to_string(tags).expect("a string list serializes")
+}
+
+fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
+    fn bad(column: usize, what: String) -> rusqlite::Error {
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into())
+    }
+    let kind: String = row.get(1)?;
+    let status: String = row.get(2)?;
+    let raw_tags: String = row.get(9)?;
+    Ok(Item {
+        id: row.get(0)?,
+        kind: ItemType::parse(&kind).ok_or_else(|| bad(1, format!("unknown type {kind:?}")))?,
+        status: Status::parse(&status).ok_or_else(|| bad(2, format!("unknown status {status:?}")))?,
+        title: row.get(3)?,
+        desc: row.get(4)?,
+        epic_id: row.get(5)?,
+        parent_id: row.get(6)?,
+        session_id: row.get(7)?,
+        repo: row.get(8)?,
+        tags: serde_json::from_str(&raw_tags).map_err(|err| bad(9, err.to_string()))?,
+        blocked: false,
+        blocker_ids: Vec::new(),
+        depth: row.get(10)?,
+        created_at: Timestamp(row.get(11)?),
+        updated_at: Timestamp(row.get(12)?),
+    })
+}
+
+/// Runs an item query and fills `blocked` and `blocker_ids`.
+fn query_items(conn: &Connection, sql: &str, params: impl Params) -> Result<Vec<Item>, TaskError> {
+    let mut stmt = conn.prepare(sql)?;
+    let mut items: Vec<Item> = stmt.query_map(params, row_to_item)?.collect::<Result<_, _>>()?;
+    if items.is_empty() {
+        return Ok(items);
+    }
+
+    let mut parents_with_open_children: HashSet<String> = HashSet::new();
+    let mut stmt = conn.prepare("SELECT DISTINCT parent_id FROM task_items WHERE parent_id != '' AND status IN ('open', 'in_progress')")?;
+    for parent in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        parents_with_open_children.insert(parent?);
+    }
+
+    let mut open_blockers: HashMap<String, Vec<String>> = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT b.blocked_id, b.blocker_id FROM task_blockers b JOIN task_items i ON i.id = b.blocker_id
+         WHERE i.status IN ('open', 'in_progress') ORDER BY b.blocker_id",
+    )?;
+    for edge in stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+        let (blocked, blocker) = edge?;
+        open_blockers.entry(blocked).or_default().push(blocker);
+    }
+
+    for item in &mut items {
+        item.blocker_ids = open_blockers.remove(&item.id).unwrap_or_default();
+        item.blocked = parents_with_open_children.contains(&item.id) || !item.blocker_ids.is_empty();
+    }
+    Ok(items)
+}
+
+fn get_item(conn: &Connection, id: &str) -> Result<Item, TaskError> {
+    query_items(conn, &format!("SELECT {ITEM_COLUMNS} FROM task_items WHERE id = ?"), [id])?
+        .pop()
+        .ok_or_else(|| TaskError::NotFound(format!("task {id:?} not found")))
+}
+
+fn snapshot(conn: &Connection) -> Result<Vec<Item>, TaskError> {
+    query_items(conn, &format!("SELECT {ITEM_COLUMNS} FROM task_items ORDER BY created_at ASC, id ASC"), [])
+}
+
+fn index_by_id(items: Vec<Item>) -> HashMap<String, Item> {
+    items.into_iter().map(|item| (item.id.clone(), item)).collect()
+}
+
+fn blocker_edges(conn: &Connection) -> Result<Vec<(String, String)>, TaskError> {
+    let mut stmt = conn.prepare("SELECT blocker_id, blocked_id FROM task_blockers")?;
+    let edges = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+    Ok(edges)
+}
+
+/// The primary change comes first. Other items follow in snapshot order, only when their serialized state moved.
+fn collect_changes(conn: &Connection, primary: Change, primary_id: &str, before: &HashMap<String, Item>) -> Result<Vec<Change>, TaskError> {
+    let mut changes = vec![primary];
+    for item in snapshot(conn)? {
+        if item.id != primary_id && before.get(&item.id).is_some_and(|old| *old != item) {
+            changes.push(Change::Updated(item));
+        }
+    }
+    Ok(changes)
+}

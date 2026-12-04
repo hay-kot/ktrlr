@@ -3,9 +3,13 @@
     "Cargo.lock",
     "Cargo.toml",
     "crates/ghostty-sys/Cargo.toml",
+    "crates/ghostty-sys/build.rs",
+    "crates/ktrlr-proto/Cargo.toml",
     "crates/ktrlr-shell/Cargo.toml",
     "crates/ktrlr-shell/LICENSE-APACHE",
     "crates/ktrlr-shell/rquickjs-compat/Cargo.toml",
+    "crates/tasks/Cargo.toml",
+    "crates/workspaces/Cargo.toml",
     "defaults/icons/LICENSES.md",
     "vendor/gpui-kit/Cargo.toml",
     "vendor/gpui-kit/LICENSE-APACHE",
@@ -31,7 +35,6 @@
     "scripts/notices.hbs",
     "licenses/inventory.json",
     "licenses/README.md",
-    "crates/ghostty-sys/build.rs",
     "vendor/ghostty/build.zig.zon",
     "vendor/ghostty/src/build/GhosttyZig.zig",
     "vendor/ghostty/src/build/GhosttyLibVt.zig",
@@ -202,6 +205,13 @@
       "source": "Ram path adapted from https://github.com/herdrdev/herdr/blob/HEAD/assets/logo.svg (Apache-2.0). Ktrlr 98 artwork is drawn by defaults/mods/win98/art/generate.ts, under the app's Apache-2.0 license.",
       "files": [
         "LICENSE"
+      ]
+    },
+    {
+      "name": "SQLite (bundled by libsqlite3-sys 0.40.0)",
+      "source": "https://sqlite.org/copyright.html (amalgamation 3.54.1)",
+      "files": [
+        "licenses/SQLite.txt"
       ]
     }
   ]

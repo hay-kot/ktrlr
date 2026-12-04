@@ -1,0 +1,560 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use crate::*;
+
+fn store() -> TaskStore {
+    let counter = Arc::new(AtomicI64::new(0));
+    let mut next_id = 0u32;
+    TaskStore::open_in_memory()
+        .unwrap()
+        .with_clock(move || Timestamp(1_000 + counter.fetch_add(1, Ordering::SeqCst)))
+        .with_ids(move |prefix| {
+            next_id += 1;
+            format!("{prefix}{next_id:03}")
+        })
+}
+
+fn frozen_store() -> TaskStore {
+    let mut next_id = 0u32;
+    TaskStore::open_in_memory()
+        .unwrap()
+        .with_clock(|| Timestamp(5_000))
+        .with_ids(move |prefix| {
+            next_id += 1;
+            format!("{prefix}{next_id:03}")
+        })
+}
+
+fn new(kind: ItemType, title: &str, parent: Option<&str>) -> NewItem {
+    NewItem { kind, title: title.into(), desc: String::new(), parent_id: parent.map(String::from), repo: String::new(), tags: vec![], session_id: String::new() }
+}
+
+fn epic(s: &mut TaskStore, title: &str) -> Item {
+    s.create(new(ItemType::Epic, title, None)).unwrap().0
+}
+
+fn task(s: &mut TaskStore, title: &str, parent: &Item) -> Item {
+    s.create(new(ItemType::Task, title, Some(&parent.id))).unwrap().0
+}
+
+fn status(s: Status) -> ItemUpdate {
+    ItemUpdate { status: Some(s), ..Default::default() }
+}
+
+fn updated_ids(changes: &[Change]) -> Vec<String> {
+    changes.iter().filter_map(|c| if let Change::Updated(i) = c { Some(i.id.clone()) } else { None }).collect()
+}
+
+fn ids(items: &[Item]) -> Vec<&str> {
+    items.iter().map(|i| i.id.as_str()).collect()
+}
+
+#[test]
+fn ids_use_prefixes_and_random_alphabet() {
+    let mut s = TaskStore::open_in_memory().unwrap();
+    let e = epic(&mut s, "e");
+    let t = task(&mut s, "t", &e);
+    let (c, _) = s.comment(&t.id, "hi").unwrap();
+    for (id, prefix) in [(&e.id, "t-"), (&t.id, "t-"), (&c.id, "tc-")] {
+        let rest = id.strip_prefix(prefix).unwrap();
+        assert_eq!(rest.len(), 8);
+        assert!(rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()));
+    }
+}
+
+#[test]
+fn primary_key_collision_retries_once() {
+    let mut calls = vec!["t-dup", "t-dup", "t-fresh"].into_iter();
+    let mut s = TaskStore::open_in_memory().unwrap().with_ids(move |_| calls.next().unwrap().to_string());
+    epic(&mut s, "first");
+    let again = s.create(new(ItemType::Epic, "second", None)).unwrap().0;
+    assert_eq!(again.id, "t-fresh");
+}
+
+#[test]
+fn create_infers_epic_and_depth() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    assert_eq!((e.epic_id.as_str(), e.depth, e.status), ("", 0, Status::Open));
+    let a = task(&mut s, "a", &e);
+    assert_eq!((a.epic_id.as_str(), a.parent_id.as_str(), a.depth), (e.id.as_str(), e.id.as_str(), 1));
+    let b = task(&mut s, "b", &a);
+    assert_eq!((b.epic_id.as_str(), b.parent_id.as_str(), b.depth), (e.id.as_str(), a.id.as_str(), 2));
+}
+
+#[test]
+fn create_validates() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    assert!(matches!(s.create(new(ItemType::Task, "", Some(&e.id))), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.create(new(ItemType::Task, "x", None)), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.create(new(ItemType::Epic, "x", Some(&e.id))), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.create(new(ItemType::Task, "x", Some("t-nope"))), Err(TaskError::NotFound(_))));
+    let mut bad = new(ItemType::Task, "x", Some(&e.id));
+    bad.tags = vec!["a,b".into()];
+    assert!(matches!(s.create(bad), Err(TaskError::Invalid(_))));
+}
+
+#[test]
+fn create_refuses_depth_over_ten() {
+    let mut s = store();
+    let mut parent = epic(&mut s, "e");
+    for _ in 0..10 {
+        parent = task(&mut s, "t", &parent);
+    }
+    assert_eq!(parent.depth, 10);
+    assert!(matches!(s.create(new(ItemType::Task, "deep", Some(&parent.id))), Err(TaskError::Invalid(_))));
+}
+
+#[test]
+fn create_emits_parent_blocked_change() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let (child, changes) = s.create(new(ItemType::Task, "a", Some(&e.id))).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0], Change::Created(child.clone()));
+    let Change::Updated(parent) = &changes[1] else { panic!("expected parent update") };
+    assert_eq!(parent.id, e.id);
+    assert!(parent.blocked);
+
+    let (_, changes) = s.create(new(ItemType::Task, "b", Some(&e.id))).unwrap();
+    assert!(updated_ids(&changes).is_empty(), "parent was already blocked");
+}
+
+#[test]
+fn blocked_follows_children_and_blockers() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    assert!(s.get(&e.id).unwrap().blocked);
+
+    s.update(&b.id, ItemUpdate { add_blocker: Some(a.id.clone()), ..Default::default() }).unwrap();
+    let b_now = s.get(&b.id).unwrap();
+    assert!(b_now.blocked);
+    assert_eq!(b_now.blocker_ids, vec![a.id.clone()]);
+
+    s.update(&a.id, status(Status::Done)).unwrap();
+    let b_now = s.get(&b.id).unwrap();
+    assert!(!b_now.blocked);
+    assert!(b_now.blocker_ids.is_empty());
+
+    s.update(&b.id, status(Status::Cancelled)).unwrap();
+    assert!(!s.get(&e.id).unwrap().blocked);
+}
+
+#[test]
+fn list_and_all_fill_blocker_ids() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    s.update(&b.id, ItemUpdate { add_blocker: Some(a.id.clone()), ..Default::default() }).unwrap();
+    let listed = s.list(&ListFilter { epic_id: Some(e.id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(listed.iter().find(|i| i.id == b.id).unwrap().blocker_ids, vec![a.id.clone()]);
+    assert_eq!(s.all().unwrap().iter().find(|i| i.id == b.id).unwrap().blocker_ids, vec![a.id]);
+}
+
+#[test]
+fn status_change_emits_parent_and_blocked_items() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    s.update(&b.id, ItemUpdate { add_blocker: Some(a.id.clone()), ..Default::default() }).unwrap();
+
+    let (_, changes) = s.update(&a.id, status(Status::Done)).unwrap();
+    assert_eq!(updated_ids(&changes)[0], a.id);
+    assert!(updated_ids(&changes).contains(&b.id), "b is no longer blocked");
+    assert!(!updated_ids(&changes).contains(&e.id), "b still keeps the epic blocked");
+
+    let (_, changes) = s.update(&b.id, status(Status::Done)).unwrap();
+    assert_eq!(updated_ids(&changes), vec![b.id.clone(), e.id.clone()]);
+}
+
+#[test]
+fn blocker_add_and_remove_emit_blocked_item() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+
+    let (_, changes) = s.update(&b.id, ItemUpdate { add_blocker: Some(a.id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(updated_ids(&changes), vec![b.id.clone()], "only the blocked item changes, its blocker does not");
+    let Change::Updated(item) = &changes[0] else { unreachable!() };
+    assert_eq!(item.blocker_ids, vec![a.id.clone()]);
+
+    let (_, changes) = s.update(&b.id, ItemUpdate { remove_blocker: Some(a.id.clone()), ..Default::default() }).unwrap();
+    let Change::Updated(item) = &changes[0] else { unreachable!() };
+    assert!(item.blocker_ids.is_empty());
+    assert!(!item.blocked);
+}
+
+#[test]
+fn blocker_cycles_are_refused() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    let c = task(&mut s, "c", &e);
+    let add = |blocker: &Item| ItemUpdate { add_blocker: Some(blocker.id.clone()), ..Default::default() };
+
+    assert!(matches!(s.update(&a.id, add(&a)), Err(TaskError::Cycle { .. })));
+    s.update(&b.id, add(&a)).unwrap();
+    s.update(&c.id, add(&b)).unwrap();
+    assert!(matches!(s.update(&a.id, add(&c)), Err(TaskError::Cycle { .. })));
+    assert!(matches!(s.update(&a.id, add(&b)), Err(TaskError::Cycle { .. })));
+    assert!(matches!(s.update(&a.id, ItemUpdate { add_blocker: Some("t-nope".into()), ..Default::default() }), Err(TaskError::NotFound(_))));
+    s.update(&c.id, ItemUpdate { remove_blocker: Some("t-nope".into()), ..Default::default() }).unwrap();
+}
+
+#[test]
+fn would_cycle_cases() {
+    let e = |pairs: &[(&str, &str)]| pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+    assert!(would_cycle(&[], "A", "A"));
+    assert!(would_cycle(&e(&[("A", "B")]), "B", "A"));
+    assert!(!would_cycle(&e(&[("A", "B")]), "B", "C"));
+    assert!(would_cycle(&e(&[("A", "B"), ("B", "C")]), "C", "A"));
+    assert!(!would_cycle(&e(&[("A", "C"), ("B", "C"), ("A", "B")]), "D", "A"));
+}
+
+#[test]
+fn failed_blocker_add_leaves_status_unchanged() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let result = s.update(&a.id, ItemUpdate { status: Some(Status::Done), title: Some("renamed".into()), add_blocker: Some(a.id.clone()), ..Default::default() });
+    assert!(matches!(result, Err(TaskError::Cycle { .. })));
+    let after = s.get(&a.id).unwrap();
+    assert_eq!((after.status, after.title.as_str()), (Status::Open, "a"));
+}
+
+#[test]
+fn failed_epic_cascade_blocker_add_rolls_back_children() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let result = s.update(&e.id, ItemUpdate { status: Some(Status::Done), add_blocker: Some("t-nope".into()), ..Default::default() });
+    assert!(matches!(result, Err(TaskError::NotFound(_))));
+    assert_eq!(s.get(&a.id).unwrap().status, Status::Open);
+    assert_eq!(s.get(&e.id).unwrap().status, Status::Open);
+}
+
+#[test]
+fn epic_cascade_to_done_and_cancelled() {
+    for target in [Status::Done, Status::Cancelled] {
+        let mut s = store();
+        let e = epic(&mut s, "e");
+        let a = task(&mut s, "a", &e);
+        let b = task(&mut s, "b", &a);
+        let c = task(&mut s, "c", &e);
+        s.update(&c.id, status(Status::Cancelled)).unwrap();
+        let c_before = s.get(&c.id).unwrap();
+
+        let (_, changes) = s.update(&e.id, status(target)).unwrap();
+        assert_eq!(s.get(&a.id).unwrap().status, target);
+        assert_eq!(s.get(&b.id).unwrap().status, target);
+        assert_eq!(s.get(&c.id).unwrap(), c_before, "terminal items are kept as they are");
+        let touched = updated_ids(&changes);
+        assert_eq!(touched[0], e.id);
+        assert!(touched.contains(&a.id) && touched.contains(&b.id) && !touched.contains(&c.id));
+    }
+}
+
+#[test]
+fn no_cascade_without_status_change_or_for_tasks() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &a);
+
+    s.update(&e.id, ItemUpdate { title: Some("renamed".into()), ..Default::default() }).unwrap();
+    assert_eq!(s.get(&a.id).unwrap().status, Status::Open);
+
+    s.update(&e.id, status(Status::Open)).unwrap();
+    assert_eq!(s.get(&a.id).unwrap().status, Status::Open);
+
+    s.update(&e.id, status(Status::InProgress)).unwrap();
+    assert_eq!(s.get(&a.id).unwrap().status, Status::Open);
+
+    s.update(&a.id, status(Status::Done)).unwrap();
+    assert_eq!(s.get(&b.id).unwrap().status, Status::Open, "a task's status never cascades");
+
+    s.update(&e.id, status(Status::Done)).unwrap();
+    s.update(&e.id, status(Status::Done)).unwrap();
+}
+
+#[test]
+fn any_status_moves_to_any_other() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    for st in [Status::Done, Status::Open, Status::Cancelled, Status::InProgress] {
+        assert_eq!(s.update(&a.id, status(st)).unwrap().0.status, st);
+    }
+}
+
+#[test]
+fn update_missing_item_is_not_found() {
+    let mut s = store();
+    assert!(matches!(s.update("t-nope", status(Status::Done)), Err(TaskError::NotFound(_))));
+}
+
+#[test]
+fn update_sets_fields_and_bumps_updated_at() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let (u, _) = s.update(&a.id, ItemUpdate { title: Some("b".into()), desc: Some("d".into()), session_id: Some("s1".into()), ..Default::default() }).unwrap();
+    assert_eq!((u.title.as_str(), u.desc.as_str(), u.session_id.as_str()), ("b", "d", "s1"));
+    assert!(u.updated_at > a.updated_at);
+    assert_eq!(u.created_at, a.created_at);
+}
+
+#[test]
+fn tags_round_trip_and_edits() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let mut n = new(ItemType::Task, "a", Some(&e.id));
+    n.tags = vec!["  Bug ".into(), "bug".into(), "ui".into(), "".into()];
+    let a = s.create(n).unwrap().0;
+    assert_eq!(a.tags, vec!["Bug", "ui"]);
+    assert_eq!(s.get(&a.id).unwrap().tags, vec!["Bug", "ui"]);
+
+    let edit = |s: &mut TaskStore, u: ItemUpdate| s.update(&a.id, u).unwrap().0.tags;
+    assert_eq!(edit(&mut s, ItemUpdate { add_tags: vec!["BUG".into(), "new".into()], ..Default::default() }), vec!["Bug", "ui", "new"]);
+    assert_eq!(edit(&mut s, ItemUpdate { remove_tags: vec!["UI".into()], ..Default::default() }), vec!["Bug", "new"]);
+    assert_eq!(edit(&mut s, ItemUpdate { clear_tags: true, add_tags: vec!["x".into()], ..Default::default() }), vec!["x"]);
+    assert_eq!(edit(&mut s, ItemUpdate { clear_tags: true, ..Default::default() }), Vec::<String>::new());
+    assert!(matches!(s.update(&a.id, ItemUpdate { add_tags: vec!["a,b".into()], ..Default::default() }), Err(TaskError::Invalid(_))));
+}
+
+#[test]
+fn removing_an_invalid_stored_tag_skips_validation() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    s.conn_for_test().execute("UPDATE task_items SET tags = '[\"bad,tag\"]' WHERE id = ?", [&a.id]).unwrap();
+    let (u, _) = s.update(&a.id, ItemUpdate { remove_tags: vec!["bad,tag".into()], ..Default::default() }).unwrap();
+    assert!(u.tags.is_empty());
+}
+
+#[test]
+fn tag_rules() {
+    assert!(tags::validate("ok").is_ok());
+    assert!(tags::validate("  ").is_err());
+    assert!(tags::validate("a,b").is_err());
+    assert!(tags::validate("a\tb").is_err());
+    assert!(tags::validate(&"x".repeat(40)).is_ok());
+    assert!(tags::validate(&"x".repeat(41)).is_err());
+    assert!(tags::validate(&"é".repeat(40)).is_ok(), "length counts characters");
+    let input: Vec<String> = ["A", " a ", "", "b", "B"].map(String::from).to_vec();
+    assert_eq!(tags::normalize(&input), vec!["A", "b"]);
+}
+
+#[test]
+fn list_order_with_equal_timestamps() {
+    let mut s = frozen_store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    let c = task(&mut s, "c", &a);
+
+    let default = s.list(&ListFilter::default()).unwrap();
+    assert_eq!(ids(&default), vec![c.id.as_str(), b.id.as_str(), a.id.as_str(), e.id.as_str()]);
+
+    let in_epic = s.list(&ListFilter { epic_id: Some(e.id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(ids(&in_epic), vec![a.id.as_str(), b.id.as_str(), c.id.as_str()]);
+
+    let mut n = new(ItemType::Task, "r", Some(&e.id));
+    n.repo = "o/r".into();
+    let r1 = s.create(n.clone()).unwrap().0;
+    let r2 = s.create(n).unwrap().0;
+    let by_repo = s.list(&ListFilter { repo: Some("o/r".into()), ..Default::default() }).unwrap();
+    assert_eq!(ids(&by_repo), vec![r1.id.as_str(), r2.id.as_str()]);
+}
+
+#[test]
+fn list_filters() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let mut n = new(ItemType::Task, "a", Some(&e.id));
+    n.tags = vec!["Bug".into(), "ui".into()];
+    n.repo = "o/r".into();
+    n.session_id = "s1".into();
+    let a = s.create(n).unwrap().0;
+    let b = task(&mut s, "b", &e);
+    s.update(&b.id, status(Status::Done)).unwrap();
+
+    let f = |f: ListFilter| ids(&s.list(&f).unwrap()).into_iter().map(String::from).collect::<Vec<_>>();
+    assert_eq!(f(ListFilter { status: Some(Status::Done), ..Default::default() }), vec![b.id.clone()]);
+    assert_eq!(f(ListFilter { session_id: Some("s1".into()), ..Default::default() }), vec![a.id.clone()]);
+    assert_eq!(f(ListFilter { tags: vec!["bug".into(), "UI".into()], ..Default::default() }), vec![a.id.clone()]);
+    assert!(f(ListFilter { tags: vec!["bug".into(), "other".into()], ..Default::default() }).is_empty());
+    assert!(f(ListFilter { repo: Some("x/y".into()), ..Default::default() }).is_empty());
+}
+
+#[test]
+fn comments_round_trip_without_touching_the_item() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let (c1, changes) = s.comment(&a.id, "first").unwrap();
+    assert_eq!(changes, vec![Change::Commented(c1.clone())]);
+    let (c2, _) = s.comment(&a.id, "second").unwrap();
+    assert_eq!(s.comments(&a.id).unwrap(), vec![c1, c2]);
+    assert_eq!(s.get(&a.id).unwrap().updated_at, a.updated_at);
+    assert!(matches!(s.comment(&a.id, "  "), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.comment("t-nope", "x"), Err(TaskError::NotFound(_))));
+    assert!(matches!(s.comments("t-nope"), Err(TaskError::NotFound(_))));
+}
+
+fn next_id(s: &TaskStore, f: NextFilter) -> Result<String, TaskError> {
+    s.next(&f).map(|i| i.id)
+}
+
+#[test]
+fn next_picks_deepest_oldest_leaf() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let leaf = task(&mut s, "leaf", &a);
+    let _b = task(&mut s, "b", &e);
+    assert_eq!(next_id(&s, NextFilter::default()).unwrap(), leaf.id, "a is blocked by its open child");
+    assert!(s.get(&leaf.id).unwrap().session_id.is_empty(), "next never assigns");
+}
+
+#[test]
+fn next_is_empty_and_never_returns_an_epic() {
+    let mut s = store();
+    assert!(matches!(next_id(&s, NextFilter::default()), Err(TaskError::NotFound(_))));
+    let e = epic(&mut s, "childless epic");
+    assert!(matches!(next_id(&s, NextFilter::default()), Err(TaskError::NotFound(_))));
+    s.update(&e.id, ItemUpdate { session_id: Some("s1".into()), status: Some(Status::InProgress), ..Default::default() }).unwrap();
+    let f = NextFilter { session_id: Some("s1".into()), ..Default::default() };
+    assert!(matches!(next_id(&s, f), Err(TaskError::NotFound(_))), "resume skips epics too");
+}
+
+#[test]
+fn next_epic_filter() {
+    let mut s = store();
+    let e1 = epic(&mut s, "e1");
+    let e2 = epic(&mut s, "e2");
+    let _a = task(&mut s, "a", &e1);
+    let b = task(&mut s, "b", &e2);
+    assert_eq!(next_id(&s, NextFilter { epic_id: Some(e2.id.clone()), ..Default::default() }).unwrap(), b.id);
+}
+
+#[test]
+fn next_resumes_the_callers_in_progress_leaf() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    s.update(&b.id, ItemUpdate { status: Some(Status::InProgress), session_id: Some("s1".into()), ..Default::default() }).unwrap();
+    let mine = NextFilter { session_id: Some("s1".into()), ..Default::default() };
+    assert_eq!(next_id(&s, mine).unwrap(), b.id);
+    let other = NextFilter { session_id: Some("s2".into()), ..Default::default() };
+    assert_eq!(next_id(&s, other).unwrap(), a.id, "another session claims the open task");
+    let wrong_epic = NextFilter { session_id: Some("s1".into()), epic_id: Some("t-other".into()), ..Default::default() };
+    assert!(matches!(next_id(&s, wrong_epic), Err(TaskError::NotFound(_))));
+}
+
+#[test]
+fn next_skips_assigned_and_blocked_items() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    let c = task(&mut s, "c", &e);
+    s.update(&a.id, ItemUpdate { session_id: Some("s9".into()), ..Default::default() }).unwrap();
+    s.update(&b.id, ItemUpdate { add_blocker: Some(c.id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(next_id(&s, NextFilter::default()).unwrap(), c.id);
+    s.update(&c.id, status(Status::Done)).unwrap();
+    assert_eq!(next_id(&s, NextFilter::default()).unwrap(), b.id);
+}
+
+#[test]
+fn next_finds_a_repo_match_past_the_first_row() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let _first = task(&mut s, "first", &e);
+    let mut n = new(ItemType::Task, "match", Some(&e.id));
+    n.repo = "o/r".into();
+    let want = s.create(n).unwrap().0;
+    assert_eq!(next_id(&s, NextFilter { repo: Some("o/r".into()), ..Default::default() }).unwrap(), want.id);
+    assert!(matches!(next_id(&s, NextFilter { repo: Some("x/y".into()), ..Default::default() }), Err(TaskError::NotFound(_))));
+
+    s.update(&want.id, ItemUpdate { status: Some(Status::InProgress), session_id: Some("s1".into()), ..Default::default() }).unwrap();
+    let resume = NextFilter { session_id: Some("s1".into()), repo: Some("o/r".into()), ..Default::default() };
+    assert_eq!(next_id(&s, resume).unwrap(), want.id);
+    let resume_other = NextFilter { session_id: Some("s1".into()), repo: Some("x/y".into()), ..Default::default() };
+    assert!(matches!(next_id(&s, resume_other), Err(TaskError::NotFound(_))));
+}
+
+#[test]
+fn timestamp_wire_format() {
+    let ts = Timestamp(1_764_882_000_123_456_789);
+    let json = serde_json::to_string(&ts).unwrap();
+    assert_eq!(json, "\"2025-12-04T21:00:00.123456789Z\"");
+    assert_eq!(serde_json::from_str::<Timestamp>(&json).unwrap(), ts);
+    assert_eq!(serde_json::to_string(&Timestamp(0)).unwrap(), "\"1970-01-01T00:00:00.000000000Z\"");
+    let schema = serde_json::to_value(schemars::schema_for!(Timestamp)).unwrap();
+    assert_eq!(schema["type"], "string");
+    assert_eq!(schema["format"], "date-time");
+}
+
+#[test]
+fn item_wire_shape() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let value = serde_json::to_value(&a).unwrap();
+    assert_eq!(value["type"], "task");
+    assert_eq!(value["status"], "open");
+    assert_eq!(value["blocker_ids"], serde_json::json!([]));
+    assert_eq!(serde_json::to_value(Status::InProgress).unwrap(), "in_progress");
+    assert_eq!(serde_json::from_value::<Item>(value).unwrap(), a);
+}
+
+#[test]
+fn status_filter_maps_to_status() {
+    assert_eq!(StatusFilter::All.status(), None);
+    assert_eq!(StatusFilter::InProgress.status(), Some(Status::InProgress));
+}
+
+#[test]
+fn reopening_a_file_keeps_data_and_refuses_a_newer_version() {
+    let dir = std::env::temp_dir().join(format!("ktrlr-tasks-test-{}-{}", std::process::id(), Timestamp::now().0));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tasks.db");
+
+    let id = {
+        let mut s = TaskStore::open(&path).unwrap();
+        epic(&mut s, "persisted").id
+    };
+    let s = TaskStore::open(&path).unwrap();
+    assert_eq!(s.get(&id).unwrap().title, "persisted");
+    drop(s);
+
+    rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
+    match TaskStore::open(&path) {
+        Err(TaskError::TooNew { found: 99, known: 1 }) => {}
+        other => panic!("expected TooNew, got {:?}", other.map(|_| ())),
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn open_sets_pragmas() {
+    let dir = std::env::temp_dir().join(format!("ktrlr-tasks-pragma-{}-{}", std::process::id(), Timestamp::now().0));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = TaskStore::open(&dir.join("tasks.db")).unwrap();
+    let mode: String = s.conn_for_test().pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
+    let fk: bool = s.conn_for_test().pragma_query_value(None, "foreign_keys", |r| r.get(0)).unwrap();
+    let busy: i64 = s.conn_for_test().pragma_query_value(None, "busy_timeout", |r| r.get(0)).unwrap();
+    assert_eq!((mode.as_str(), fk, busy), ("wal", true, 5000));
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
