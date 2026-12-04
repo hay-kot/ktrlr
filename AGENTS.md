@@ -1,120 +1,79 @@
-# Ktrlr app
+# ktrlr
 
-The Ktrlr 2 desktop app (`ktrlr`): a native GPUI client of
-[herdr-core](https://github.com/ktrlrdev/herdr-core). Can (`ogulcancelik`)
-maintains it.
+ktrlr is a desktop control plane for coding agents: a native GPUI app (`ktrlr`) on top of stock [herdr-core](https://github.com/herdrdev/herdr-core). It is a hard fork of [herdr-app](https://github.com/herdrdev/herdr-app) and a personal tool, kept in a public repo.
 
-If AGENTS.local.md exists, read it too: the maintainer's local rules.
+Read `.hive/design-docs/ktrlr-architecture.md` before you change anything structural. It explains the plan (app, `ktrl` CLI and daemon, crates, UI model, mods) and the build order. If `AGENTS.local.md` exists, read it too.
 
-## Compatibility
+## Delivery
 
-Preserve compatibility with released versions and installed user data.
-Discuss breaking changes and removal of compatibility code with the maintainer
-before changing documented behavior.
+ktrlr is in rapid-iteration mode. There are no PRs, and GitHub Actions is disabled.
 
-The mod API (`gpui-kit.d.ts` and `defaults/ktrlr.d.ts`) is locked in `api/` and
-`api/released/`. After adding to it, run `just api-update` so the new
-declarations show up in the PR diff; a breaking change fails the TypeScript
-compatibility check and needs Can's OK (`just api-bless`) before landing. Before
-tagging a release, run `just api-bless` so shipped additions advance the
-`api/released/` compatibility floor (`just pre-release` fails if `api/released/`
-is behind `api/`).
+1. Work on `main`.
+2. Before every push, run `git pull --rebase origin main`.
+3. Then run `just build` and `just test`. Push only when both are green.
+4. Push fast-forward only: no merge commits, no force pushes.
 
-## Before you grow the app's core: ask Can
+Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. Do not enable Actions. Commits are signed.
 
-The app's core (the model, machine layout documents, commands, and shared mod APIs)
-stays small; everything else is mods. Before adding anything to it, answer
-these three, then discuss with Can and wait for his go:
-
-1. Does the app itself act on it (it changes what the app does, not only
-   how something looks)?
-2. Can only the app see it (e.g. a change that happens while no mod is
-   watching)?
-3. Can mods not do it correctly, even with care?
-
-If all three are no, it belongs in mods (their shared storage, their own
-code), even at the price of some repetition. Same for herdr-core: what the
-app asks of it goes through Can too.
-
-`ktrlr --skill` prints the window manual in `src/SKILL.md`.
-Keep it current when changing agent-facing behavior.
-
-## The guide users' agents read
-
-`defaults/AGENTS.md` is written into every user's `~/.config/ktrlr` on
-every start: it's how their agents learn what the app can do. A change to
-what users or agents can do (a command, a setting, a layout or mod
-feature, a file) updates it in the same commit. `cargo test` checks that it
-names every command and settings.json key; the rest is on you. Keep it a
-map with rules and short examples: the `.d.ts` files are generated and are
-the full API.
-
-## What ships in the box
-
-`defaults/` is built into the app: mods, `layouts/*.json`, `keys.json`
-(Linux, Windows) and `keys.macos.json` (Mac). Shipped layouts and mods are
-replaced on start; edited versions are moved to personal copies. Layout
-clicks are kept separately. `keys.json` is installed when missing; files matching
-an earlier shipped original byte-for-byte are upgraded to the current defaults.
-Edited keys files are never replaced. Keep release originals in
-`src/keys/shipped/` when changing defaults.
-
-## Platform differences
-
-Gate per OS only where the OS really behaves differently. A one-line
-`cfg!(windows)` next to the quirk is fine, with a comment saying why; anything
-bigger goes behind one small module per concern rather than `#[cfg]` spread
-through shared code. Give the quirk a test on its platform and keep the other
-platforms' behavior unchanged (and tested). Windows and macOS changes are
-checked on those systems, not only by cross-compiling.
+Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Add a body that says why when the change is not mechanical.
 
 ## Building and testing
 
-`just build`, `just test` (what CI runs, on Linux), `just check` (the tests).
-`just install` builds and installs the desktop app using the platform installer.
-On Windows it updates `%LOCALAPPDATA%\Programs\ktrlr` and the Start menu;
-quit and reopen Ktrlr to use the new build. Windows recipes use PowerShell by default;
-`just --shell pwsh --shell-arg -Command <recipe>` uses pwsh.
+`mise install` sets up Zig 0.16.0 (the only version `ghostty-sys` builds with) and `just`. Rust is 1.95.0 or newer. Init the submodule once: `git submodule update --init vendor/ghostty`.
 
-Never run a bare `target/*/ktrlr` (no arguments) on a machine where you
-also use the app without `KTRLR_APP_HOME` pointing at a scratch home: it
-opens a second window on your real setup. Subcommands and `--help` only
-talk.
+- `just build`: debug build.
+- `just test`: Bun script tests plus the Rust tests. On macOS and Windows it skips the `ktrlr-shell` tests, as CI does, because some of them fail there and predate the fork.
+- `just install`: release build, installed with the platform installer.
+- `just notices`: regenerates `THIRD-PARTY-NOTICES` after a dependency or bundled-asset change (needs `cargo-about` 0.9.3: `cargo install cargo-about --version 0.9.3 --locked --features cli`). `cargo test` fails until you do.
 
-On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do
-<command> [json]`, `status`, `shot` (screenshot), `move|click|drag`
-(pointer input, window px), `type`, `key <keysym> [Control_L ...]`, `hc
-...`, `restart`, `down`. It has its own core, home and a headless display
-(Weston + Xwayland) under `/var/tmp/ktrlr-sandbox`, so nothing pops up
-on your screen. Never fake input on a real display. Run `scripts/sandbox
-down` when done.
+Never run a bare `target/*/ktrlr` (no arguments) without `KTRLR_APP_HOME` pointing at a scratch home: it opens a second window on your real setup. Set `KTRLR_HC_SESSION` to a test name as well, so the test uses its own core session. Subcommands and `--help` only talk.
 
-## Contributing
+On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do <command> [json]`, `status`, `shot` (screenshot), `move|click|drag` (pointer input, window px), `type`, `key <keysym> [Control_L ...]`, `hc ...`, `restart`, `down`. It has its own core session, home and headless display (Weston + Xwayland) under `/var/tmp/ktrlr-sandbox`. Never fake input on a real display. Run `scripts/sandbox down` when done.
 
-Work on a branch and open a pull request to `master`. CI must pass and Can
-approves; merges are squashed. Commit messages: lowercase conventional
-commits, single line, no AI co-author lines. Only Can releases (a `v*` tag, after `just api-bless` and `just pre-release`).
+Never stop, signal or restart someone else's app or core, including a herdr-app install on the same machine. Use an isolated app home and core session for testing.
 
-CHANGELOG.md: every release gets a `## [x.y.z] - YYYY-MM-DD` section
-(`### New` / `### Fixed`), written at release time from the commits since the
-last tag; Ktrlr shows it as the update notes. One line per change, in user
-words (what a person notices, not code), with the issue or PR number and
-`thanks @name` for contributors. Leave out internal changes and fixes for bugs
-that never shipped.
+## herdr-core
 
-Add `<!-- spotlight -->` below a version heading to open What's New once
-when users update to it (including skipped versions). Use `<!-- spotlight macos -->`
-or a space-separated list such as `<!-- spotlight macos linux -->` to open it
-only on those platforms: `macos`, `linux`, `windows`. Other platforms keep the
-normal corner update note and can still read the full notes manually. Without
-platforms, a spotlight applies everywhere. Keep the marker in CHANGELOG.md:
-the release uploads the file unchanged to `releases.herdr.dev/app/<v>/changelog.md`,
-and `scripts/notes-media.ts check <v>` checks images without rewriting notes.
+ktrlr runs stock herdr-core. Do not fork or vendor it.
 
-Put `<!-- only windows -->` on the line immediately after an item to show
-that item and its media only on Windows. Put media below the marker. The
-marker accepts the same platform list as `spotlight`. This applies both to
-What’s New and to the notes under Settings → Updates.
+- One version: `distribution/core-pin`. The app installs it into `~/.local/share/ktrlr/bin` with core's own installer and never takes an `hc` from PATH (`src/core_bin.rs`). `distribution/core-version` is the oldest core the app accepts.
+- One session: the app sets `HC_SESSION=ktrlr`, so its terminals never mix with another herdr-core client. `KTRLR_HC_SESSION` overrides it for tests, the sandbox and the bench.
+- To move the pin, change `distribution/core-pin`, run the tests, and check the app against the new core.
 
-Never stop, signal, or restart someone else's app or core. Use an isolated
-app home and core session for testing.
+Keep the names that belong to core: `herdr-core`, `hc`, `HC_*`, `HERDR_RELEASES_URL`, and the OSC protocols.
+
+## Upstream
+
+`UPSTREAM.md` records the fork point, the herdr-to-ktrlr name mapping, the names kept on purpose, and every ported change. `git merge` from upstream does not work after the rename. To port:
+
+1. Add the remote once: `git remote add upstream https://github.com/herdrdev/herdr-app.git`.
+2. Run `git fetch upstream`, then read `git log <last reviewed>..upstream/master`.
+3. Port each change you want by hand, with the name mapping. Use one commit per port, and put the upstream sha in the message.
+4. Add a row to "Ported changes" and move "Last reviewed upstream commit" forward, also when you skip everything.
+
+## Where code goes
+
+The app keeps view state (tabs, splits, focus). The daemon owns everything else (sessions, tasks, Drive, diffs, config). First-party views are Rust. Mods are the plugin layer: they render into slots that ktrlr declares and do not rebuild the window. When a change does not fit that split, ask Hayden before you build it.
+
+The mod API (`gpui-kit.d.ts` and `defaults/ktrlr.d.ts`) is locked in `api/` and `api/released/`. After you add to it, run `just api-update` so the new declarations show in the diff. ktrlr has no releases, so a breaking change is allowed: make it on purpose, update the shipped mods and layouts that use it, and accept it with `just api-bless`.
+
+`ktrlr --skill` prints the window manual in `src/SKILL.md`. Keep it current when you change agent-facing behavior.
+
+## The guide users' agents read
+
+`defaults/AGENTS.md` is written into `~/.config/ktrlr` on every start: it is how agents learn what the app can do. A change to what people or agents can do (a command, a setting, a layout or mod feature, a file) updates it in the same commit. `cargo test` checks that it names every command and settings.json key; the rest is on you. Keep it a map with rules and short examples: the `.d.ts` files are generated and are the full API.
+
+## What ships in the box
+
+`defaults/` is built into the app: mods, `layouts/*.json`, `keys.json` (Linux, Windows) and `keys.macos.json` (Mac). Shipped layouts and mods are replaced on start; edited versions move to personal copies. Layout clicks are kept separately. `keys.json` is installed when missing, and a file that matches an earlier shipped original byte for byte is upgraded to the current defaults. Edited keys files are never replaced. Keep shipped originals in `src/keys/shipped/` when you change the defaults.
+
+## Platform differences
+
+Gate per OS only where the OS really behaves differently. A one-line `cfg!(windows)` next to the quirk is fine, with a comment that says why. Anything bigger goes behind one small module per concern, not `#[cfg]` spread through shared code. Give the quirk a test on its platform and keep the other platforms' behavior unchanged and tested. Check macOS and Linux changes on those systems, not only by cross-compiling.
+
+## Code
+
+- Comment the why, never the what. Patches to vendored crates carry `HERDR:` markers, and `vendor/PATCHES.md` is their ledger; keep both up to date when you change `vendor/`.
+- Delete obsolete code instead of keeping shims. ktrlr has no installed users to stay compatible with yet.
+- Tests that change process environment run in a child process (see `setup_can_replace_an_unusable_core_before_reconnecting` in `src/core_bin.rs`).
+- When dependencies or bundled assets change, update their licenses (`licenses/README.md`) and run `just notices`.

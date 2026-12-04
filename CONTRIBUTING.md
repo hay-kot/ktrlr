@@ -1,25 +1,14 @@
 # Contributing
 
-Ktrlr is built to be changed by your agent. If what you want can be done with a mod or a layout, build it, there is no need to wait for us.
+ktrlr is a personal tool, kept in a public repo. It does not take outside pull requests right now. Issues for bugs are welcome.
 
-Issues that ask for a custom mod, or for a feature a mod can already do, get closed.
+ktrlr is a fork of [herdr-app](https://github.com/herdrdev/herdr-app). Report bugs that also happen in herdr-app upstream; ktrlr ports their fixes (see [UPSTREAM.md](UPSTREAM.md)).
 
-The same goes for pull requests: the layouts and mods Ktrlr ships take fixes only. Build the features you want as your own mod.
+## Working on ktrlr
 
-Please open an issue for:
-- bugs in Ktrlr itself or in the layouts and mods it ships with;
-- things a mod cannot do yet (a missing API, an event, a setting).
+[AGENTS.md](AGENTS.md) has the rules for people and agents who change this repo: delivery, build and test, the herdr-core pin, upstream ports and code conventions. In short:
 
-Show what you built in [Discord](https://discord.gg/PsgRfzmUDg) or share it as a layout ([GitHub topic `ktrlr-layout`](https://github.com/topics/ktrlr-layout), see [herdr.dev/layouts](https://herdr.dev/layouts)).
-
-## Code contributions
-
-Discuss bigger changes in an issue first. Keep PRs small and focused.
-
-See [build from source](README.md#build-from-source) for setup. Run `just build` and `just check` (or `cargo test --locked`). On Linux, test UI changes with `scripts/sandbox up`, `scripts/sandbox shot` and `scripts/sandbox down`; it uses its own app home, core and display. Don't test against someone else's running app or core.
-
-Keep OS-specific code only where the OS really differs. Keep small quirks near their use; put larger differences behind one small module per concern. Test Windows and macOS changes on those systems.
-
-The mod API (`gpui-kit.d.ts` and `defaults/ktrlr.d.ts`) is locked in `api/` and `api/released/`. After adding to it, run `just api-update` so the additions appear in your PR diff; breaking changes fail CI and need Can's OK (`just api-bless`).
-
-When dependencies or bundled assets change, update their licenses and run `just notices`. See [licenses](licenses/README.md).
+- `mise install`, `git submodule update --init vendor/ghostty`, then `just build` and `just test`.
+- Before every push to `main`: `git pull --rebase origin main`, then `just build` and `just test` green, then a fast-forward push.
+- Test with a scratch `KTRLR_APP_HOME` and `KTRLR_HC_SESSION`, never against a running app or core.
+- When dependencies or bundled assets change, update their licenses and run `just notices`. See [licenses](licenses/README.md).
