@@ -3563,82 +3563,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "ktrlr"
-version = "0.1.20"
-dependencies = [
- "anyhow",
- "async-channel",
- "base64",
- "fancy-regex 0.19.2",
- "ghostty-sys",
- "gpui-base",
- "gpui-pre",
- "gpui-pre-linux",
- "gpui-pre-macos",
- "gpui-pre-platform",
- "gpui-pre-wgpu",
- "gpui-pre-windows",
- "ktrlr-shell",
- "image",
- "libc",
- "notify",
- "objc2 0.6.4",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "png 0.17.16",
- "raw-window-handle",
- "regex",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "skrifa 0.44.0",
- "smallvec",
- "swash",
- "tiny-skia",
- "tracing",
- "tracing-subscriber",
- "ttf-parser",
- "uds_windows",
- "unicode-bidi",
- "windows-sys 0.61.2",
- "winresource",
-]
-
-[[package]]
-name = "ktrlr-shell"
-version = "0.7.1"
-dependencies = [
- "anyhow",
- "async-channel",
- "cap-std",
- "gpui-base",
- "gpui-fps",
- "gpui-pre",
- "gpui-pre-platform",
- "image",
- "jiff",
- "libc",
- "quickjs-jit",
- "quickjs-jit-runtime",
- "quickjs-jit-stdlib",
- "reqwest",
- "schemars",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "smallvec",
- "smol",
- "syntect",
- "tempfile",
- "tracing",
- "tungstenite",
- "usvg",
- "wait-timeout",
- "windows 0.58.0",
-]
-
-[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4338,6 +4262,91 @@ checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
  "bitflags 2.13.1",
  "libc",
+]
+
+[[package]]
+name = "ktrlr"
+version = "0.1.20"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "base64",
+ "fancy-regex 0.19.2",
+ "ghostty-sys",
+ "gpui-base",
+ "gpui-pre",
+ "gpui-pre-linux",
+ "gpui-pre-macos",
+ "gpui-pre-platform",
+ "gpui-pre-wgpu",
+ "gpui-pre-windows",
+ "image",
+ "ktrlr-shell",
+ "libc",
+ "notify",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "png 0.17.16",
+ "raw-window-handle",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "skrifa 0.44.0",
+ "smallvec",
+ "swash",
+ "tiny-skia",
+ "tracing",
+ "tracing-subscriber",
+ "ttf-parser",
+ "uds_windows",
+ "unicode-bidi",
+ "windows-sys 0.61.2",
+ "winresource",
+]
+
+[[package]]
+name = "ktrlr-proto"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "ktrlr-shell"
+version = "0.7.1"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "cap-std",
+ "gpui-base",
+ "gpui-fps",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "jiff",
+ "libc",
+ "quickjs-jit",
+ "quickjs-jit-runtime",
+ "quickjs-jit-stdlib",
+ "reqwest",
+ "schemars",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smallvec",
+ "smol",
+ "syntect",
+ "tempfile",
+ "tracing",
+ "tungstenite",
+ "usvg",
+ "wait-timeout",
+ "windows 0.58.0",
 ]
 
 [[package]]

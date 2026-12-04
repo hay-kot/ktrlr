@@ -1,5 +1,8 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
+# The daemon, CLI and their crates: headless, tested on every OS.
+ktrl_pkgs := "-p ktrlr-proto"
+
 default:
     @just --list
 
@@ -45,7 +48,7 @@ pre-release: test docs-check
     echo "review: the mod guide (defaults/AGENTS.md), README.md and docs/ describe the changes above."
 
 build:
-    cargo build --locked
+    cargo build --locked --workspace
 
 # Vendored gpui-base unit tests (Linux only; CI runs this on Linux alongside ktrlr-shell).
 [linux]
@@ -56,7 +59,7 @@ test-base *args:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p ktrlr -p ktrlr-shell
+    cargo test --locked -p ktrlr -p ktrlr-shell {{ktrl_pkgs}}
     bash scripts/test-base
 
 # ktrlr-shell tests run on Linux only, as in CI: some fail on macOS and
@@ -66,7 +69,7 @@ test:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p ktrlr
+    cargo test --locked -p ktrlr {{ktrl_pkgs}}
 
 docs-generate: build
     bun scripts/docs.ts generate

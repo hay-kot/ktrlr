@@ -1,0 +1,338 @@
+//! The ktrl daemon's wire format: JSON-RPC 2.0, one JSON value per line.
+//!
+//! It is a subset of herdr-core's plain mode (its `schema/README.md`): the
+//! same framing, error shape and codes, `hello` with a protocol generation,
+//! and `events.subscribe` with a snapshot, `seq`, and `missed` for a
+//! subscriber that fell behind.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::io::{self, BufRead, Write};
+
+mod paths;
+pub use paths::Paths;
+
+/// The protocol generation. The API only grows inside a generation; a
+/// breaking change moves it.
+pub const GENERATION: u32 = 1;
+
+/// The longest line either side accepts, in bytes.
+pub const MAX_LINE: usize = 16 << 20;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    Request { id: Value, method: String, params: Value },
+    Notification { method: String, params: Value },
+    Response { id: Value, result: Result<Value, RpcError> },
+}
+
+impl Message {
+    /// Classifies one line. An object with `method` and an `id` key is a
+    /// request even when the id is null; `method` without `id` is a
+    /// notification. Missing or null params become `{}`.
+    pub fn parse(line: &str) -> Result<Message, RpcError> {
+        let value: Value = serde_json::from_str(line).map_err(|e| RpcError::new(ErrorKind::ParseError, e.to_string()))?;
+        let Value::Object(mut object) = value else {
+            return Err(RpcError::new(ErrorKind::InvalidRequest, "a message must be a JSON object"));
+        };
+        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(RpcError::new(ErrorKind::InvalidRequest, "jsonrpc must be \"2.0\""));
+        }
+        if let Some(method) = object.remove("method") {
+            let Value::String(method) = method else {
+                return Err(RpcError::new(ErrorKind::InvalidRequest, "method must be a string"));
+            };
+            let params = match object.remove("params") {
+                None | Some(Value::Null) => Value::Object(Map::new()),
+                Some(params @ Value::Object(_)) => params,
+                Some(_) => return Err(RpcError::new(ErrorKind::InvalidRequest, "params must be an object")),
+            };
+            return Ok(match object.remove("id") {
+                Some(id) => Message::Request { id, method, params },
+                None => Message::Notification { method, params },
+            });
+        }
+        let id = object.remove("id").ok_or_else(|| RpcError::new(ErrorKind::InvalidRequest, "a message needs a method or an id"))?;
+        let result = match (object.remove("result"), object.remove("error")) {
+            (Some(result), None) => Ok(result),
+            (None, Some(error)) => Err(serde_json::from_value(error).map_err(|e| RpcError::new(ErrorKind::InvalidRequest, format!("bad error object: {e}")))?),
+            _ => return Err(RpcError::new(ErrorKind::InvalidRequest, "a response needs exactly one of result and error")),
+        };
+        Ok(Message::Response { id, result })
+    }
+}
+
+pub fn request(id: Value, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+pub fn reply(id: Value, result: Result<Value, RpcError>) -> Value {
+    match result {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+    }
+}
+
+pub fn notification(method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+/// Error kinds and their codes, as herdr-core's `rpc.rs` has them. Every
+/// domain kind shares -32000; clients branch on `kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    ParseError,
+    InvalidRequest,
+    UnknownMethod,
+    InvalidParams,
+    Internal,
+    Invalid,
+    NotFound,
+    Conflict,
+    Unavailable,
+    UnsupportedGeneration,
+}
+
+impl ErrorKind {
+    pub fn code(self) -> i64 {
+        match self {
+            ErrorKind::ParseError => -32700,
+            ErrorKind::InvalidRequest => -32600,
+            ErrorKind::UnknownMethod => -32601,
+            ErrorKind::InvalidParams => -32602,
+            ErrorKind::Internal => -32603,
+            _ => -32000,
+        }
+    }
+
+    /// The `ktrl` exit code for an error of this kind (Hive's table).
+    pub fn exit_code(self) -> u8 {
+        match self {
+            ErrorKind::Invalid | ErrorKind::InvalidParams => 2,
+            ErrorKind::NotFound => 3,
+            ErrorKind::Conflict => 4,
+            ErrorKind::Unavailable => 5,
+            _ => 1,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ErrorKind::ParseError => "parse_error",
+            ErrorKind::InvalidRequest => "invalid_request",
+            ErrorKind::UnknownMethod => "unknown_method",
+            ErrorKind::InvalidParams => "invalid_params",
+            ErrorKind::Internal => "internal",
+            ErrorKind::Invalid => "invalid",
+            ErrorKind::NotFound => "not_found",
+            ErrorKind::Conflict => "conflict",
+            ErrorKind::Unavailable => "unavailable",
+            ErrorKind::UnsupportedGeneration => "unsupported_generation",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error, Serialize, Deserialize)]
+#[error("{message}")]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    pub data: ErrorData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ErrorData {
+    pub kind: ErrorKind,
+    /// Always present on the wire, empty when there is no hint, as in herdr-core.
+    #[serde(default)]
+    pub hint: String,
+}
+
+impl RpcError {
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+        RpcError { code: kind.code(), message: message.into(), data: ErrorData { kind, hint: String::new() } }
+    }
+
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.data.hint = hint.into();
+        self
+    }
+
+    pub fn kind(&self) -> ErrorKind {
+        self.data.kind
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HelloParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    /// Who this connection acts for: the agent session, from `KTRLR_SESSION`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HelloResult {
+    pub generation: u32,
+    pub version: String,
+    pub methods: Vec<String>,
+    pub features: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    Tasks,
+}
+
+impl Topic {
+    pub const ALL: &'static [Topic] = &[Topic::Tasks];
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SubscribeParams {
+    /// Empty means every topic.
+    #[serde(default)]
+    pub topics: Vec<Topic>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubscribeResult {
+    /// Events after this seq follow.
+    pub seq: u64,
+    pub snapshot: Snapshot,
+}
+
+/// The state of each subscribed topic. Items stay JSON values so this crate
+/// does not depend on the domain crates.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tasks: Option<Vec<Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    pub seq: u64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub data: Value,
+}
+
+/// Sent in place of the events a slow subscriber lost. The client replaces
+/// its state and drops events whose seq is not above this one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Missed {
+    pub seq: u64,
+    pub snapshot: Snapshot,
+}
+
+/// Reads one line into `buf` (without the newline). Returns `Ok(false)` at
+/// end of input. A line longer than [`MAX_LINE`] fails with `InvalidData`
+/// before it is buffered whole.
+pub fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<bool> {
+    buf.clear();
+    loop {
+        let available = match r.fill_buf() {
+            Ok(available) => available,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(!buf.is_empty());
+        }
+        let (taken, done) = match available.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (available.len(), false),
+        };
+        let line_part = if done { &available[..taken - 1] } else { available };
+        if buf.len() + line_part.len() > MAX_LINE {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("line longer than {MAX_LINE} bytes")));
+        }
+        buf.extend_from_slice(line_part);
+        r.consume(taken);
+        if done {
+            return Ok(true);
+        }
+    }
+}
+
+/// Writes `msg` and a newline in one `write_all`, then flushes, so lines
+/// from one writer never interleave.
+pub fn write_line(w: &mut impl Write, msg: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(msg).map_err(io::Error::other)?;
+    line.push(b'\n');
+    w.write_all(&line)?;
+    w.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_null_id_is_still_a_request() {
+        let message = Message::parse(r#"{"jsonrpc":"2.0","id":null,"method":"hello"}"#).unwrap();
+        assert_eq!(message, Message::Request { id: Value::Null, method: "hello".into(), params: json!({}) });
+    }
+
+    #[test]
+    fn a_message_without_id_is_a_notification_and_null_params_are_empty() {
+        let message = Message::parse(r#"{"jsonrpc":"2.0","method":"ping","params":null}"#).unwrap();
+        assert_eq!(message, Message::Notification { method: "ping".into(), params: json!({}) });
+    }
+
+    #[test]
+    fn responses_carry_results_and_errors() {
+        let ok = Message::parse(r#"{"jsonrpc":"2.0","id":3,"result":{"a":1}}"#).unwrap();
+        assert_eq!(ok, Message::Response { id: json!(3), result: Ok(json!({"a": 1})) });
+        let line = serde_json::to_string(&reply(json!(4), Err(RpcError::new(ErrorKind::NotFound, "no task t-1")))).unwrap();
+        let Message::Response { result: Err(error), .. } = Message::parse(&line).unwrap() else { panic!("not an error response") };
+        assert_eq!((error.code, error.kind(), error.message.as_str(), error.data.hint.as_str()), (-32000, ErrorKind::NotFound, "no task t-1", ""));
+    }
+
+    #[test]
+    fn bad_messages_are_classified() {
+        assert_eq!(Message::parse("{").unwrap_err().kind(), ErrorKind::ParseError);
+        assert_eq!(Message::parse("[]").unwrap_err().kind(), ErrorKind::InvalidRequest);
+        assert_eq!(Message::parse(r#"{"jsonrpc":"1.0","method":"x"}"#).unwrap_err().kind(), ErrorKind::InvalidRequest);
+        assert_eq!(Message::parse(r#"{"jsonrpc":"2.0","id":1,"method":"x","params":[1]}"#).unwrap_err().kind(), ErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn error_codes_and_exit_codes_follow_herdr_and_hive() {
+        assert_eq!(ErrorKind::UnknownMethod.code(), -32601);
+        assert_eq!(ErrorKind::UnsupportedGeneration.code(), -32000);
+        assert_eq!(ErrorKind::InvalidParams.exit_code(), 2);
+        assert_eq!(ErrorKind::NotFound.exit_code(), 3);
+        assert_eq!(ErrorKind::Internal.exit_code(), 1);
+        assert_eq!(serde_json::to_value(ErrorKind::UnsupportedGeneration).unwrap(), json!(ErrorKind::UnsupportedGeneration.as_str()));
+    }
+
+    #[test]
+    fn lines_round_trip_and_end_at_eof() {
+        let mut out = Vec::new();
+        write_line(&mut out, &json!({"a": 1})).unwrap();
+        write_line(&mut out, &json!({"b": 2})).unwrap();
+        out.extend_from_slice(b"{\"c\":3}");
+        let mut reader = io::BufReader::with_capacity(4, &out[..]);
+        let mut buf = Vec::new();
+        let mut lines = Vec::new();
+        while read_line(&mut reader, &mut buf).unwrap() {
+            lines.push(String::from_utf8(buf.clone()).unwrap());
+        }
+        assert_eq!(lines, [r#"{"a":1}"#, r#"{"b":2}"#, r#"{"c":3}"#]);
+    }
+
+    #[test]
+    fn an_overlong_line_is_refused() {
+        let long = vec![b'x'; MAX_LINE + 1];
+        let mut buf = Vec::new();
+        let error = read_line(&mut &long[..], &mut buf).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
