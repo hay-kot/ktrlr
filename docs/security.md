@@ -20,7 +20,7 @@ Mods may store sensitive data here. Ktrlr does not encrypt this folder.
 The [installed guide's file map](../defaults/AGENTS.md#the-files) explains the files.
 
 Spaces, tabs and splits are stored in each machine's core document, not in the app home.
-Terminals and their output belong to [herdr-core](https://github.com/ktrlrdev/herdr-core).
+Terminals and their output belong to [herdr-core](https://github.com/herdrdev/herdr-core).
 Removing the app home does not stop the core or erase its data.
 
 The app exposes a local control socket in its home so agents can inspect and drive the window.
