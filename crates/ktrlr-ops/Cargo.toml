@@ -1,0 +1,15 @@
+[package]
+name = "ktrlr-ops"
+version = "0.1.0"
+description = "The ktrl op catalog: each op declared once, used by the CLI, the daemon RPC and MCP."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+ktrlr-proto = { path = "../ktrlr-proto" }
+ktrlr-tasks = { path = "../tasks" }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

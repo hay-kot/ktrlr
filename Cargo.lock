@@ -4322,6 +4322,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrlr-ops"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ktrlr-proto",
+ "ktrlr-tasks",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ktrlr-proto"
 version = "0.1.0"
 dependencies = [

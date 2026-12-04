@@ -1,0 +1,191 @@
+//! The op catalog. An op is declared once as a type: its `In` struct drives the
+//! clap CLI, the RPC params and the MCP input schema.
+
+pub mod cli;
+pub mod core;
+pub mod mcp;
+
+#[cfg(test)]
+mod tests;
+
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Read,
+    Write,
+}
+
+/// Which layer an op belongs to. Core ops are domain-agnostic; agent ops build on core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Core,
+    Agent,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 2] = [Layer::Core, Layer::Agent];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Layer::Core => "core",
+            Layer::Agent => "agent",
+        }
+    }
+}
+
+impl Effect {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effect::Read => "read",
+            Effect::Write => "write",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Spec {
+    /// `<resource>.<verb>`: the RPC method. The MCP tool name replaces `.` with `_`.
+    pub name: &'static str,
+    pub effect: Effect,
+    pub layer: Layer,
+    pub toolset: &'static str,
+    /// One line, no period: the CLI `about` and the start of the MCP description.
+    pub summary: &'static str,
+    /// The CLI `long_about` and the end of the MCP description. May be empty.
+    pub guidance: &'static str,
+}
+
+/// One op. `In` is the single declaration of its arguments: serde for RPC,
+/// schemars for MCP, clap::Args for the CLI. Doc comments on its fields feed
+/// both clap help and the JSON schema.
+pub trait Op: 'static {
+    const SPEC: Spec;
+    type In: Serialize + DeserializeOwned + JsonSchema + clap::Args + Validate;
+    type Out: Serialize + DeserializeOwned + JsonSchema;
+}
+
+pub trait Validate {
+    fn validate(&self) -> Result<(), RpcError> {
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub struct OpInfo {
+    pub spec: Spec,
+    pub input_schema: fn() -> Value,
+    pub output_schema: fn() -> Value,
+    pub cli_args: fn(clap::Command) -> clap::Command,
+    pub cli_input: fn(&clap::ArgMatches) -> Result<Value, RpcError>,
+}
+
+fn schema_value<T: JsonSchema>() -> Value {
+    serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
+}
+
+fn cli_input<I>(matches: &clap::ArgMatches) -> Result<Value, RpcError>
+where
+    I: Serialize + clap::FromArgMatches + Validate,
+{
+    let input = I::from_arg_matches(matches)
+        .map_err(|e| RpcError::new(ErrorKind::Invalid, e.to_string()))?;
+    input.validate()?;
+    serde_json::to_value(&input).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))
+}
+
+pub fn info<O: Op>() -> OpInfo {
+    OpInfo {
+        spec: O::SPEC,
+        input_schema: schema_value::<O::In>,
+        output_schema: schema_value::<O::Out>,
+        cli_args: <O::In as clap::Args>::augment_args,
+        cli_input: cli_input::<O::In>,
+    }
+}
+
+pub struct Catalog {
+    ops: Vec<OpInfo>,
+}
+
+impl Catalog {
+    pub fn all() -> Self {
+        Catalog {
+            ops: vec![
+                info::<core::tasks::TaskCreate>(),
+                info::<core::tasks::TaskList>(),
+                info::<core::tasks::TaskShow>(),
+                info::<core::tasks::TaskUpdate>(),
+                info::<core::tasks::TaskComment>(),
+                info::<core::tasks::TaskNext>(),
+            ],
+        }
+    }
+
+    /// Keeps the ops of the named toolsets or layers. An unknown name is an error so a typo in `--tools` fails at startup.
+    pub fn select(&self, names: &[String]) -> Result<Catalog, RpcError> {
+        let is_layer = |name: &str| Layer::ALL.iter().any(|layer| layer.as_str() == name);
+        for name in names {
+            if !is_layer(name) && !self.ops.iter().any(|op| op.spec.toolset == name) {
+                return Err(RpcError::new(
+                    ErrorKind::Invalid,
+                    format!("unknown toolset {name:?}"),
+                ));
+            }
+        }
+        let wanted = |op: &&OpInfo| {
+            names
+                .iter()
+                .any(|n| n == op.spec.toolset || n == op.spec.layer.as_str())
+        };
+        Ok(Catalog {
+            ops: self.ops.iter().filter(wanted).cloned().collect(),
+        })
+    }
+
+    pub fn layer(&self, layer: Layer) -> Catalog {
+        Catalog {
+            ops: self
+                .ops
+                .iter()
+                .filter(|op| op.spec.layer == layer)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    /// The whole catalog as JSON, sorted by op name. Clients and the checked-in catalog file read this,
+    /// so the output must stay deterministic: schemars sorts nothing, and serde_json keeps object keys sorted.
+    pub fn describe(&self) -> Value {
+        let mut ops: Vec<&OpInfo> = self.ops.iter().collect();
+        ops.sort_by_key(|op| op.spec.name);
+        Value::Array(
+            ops.into_iter()
+                .map(|op| {
+                    serde_json::json!({
+                        "name": op.spec.name,
+                        "layer": op.spec.layer.as_str(),
+                        "toolset": op.spec.toolset,
+                        "effect": op.spec.effect.as_str(),
+                        "summary": op.spec.summary,
+                        "guidance": op.spec.guidance,
+                        "input_schema": (op.input_schema)(),
+                        "output_schema": (op.output_schema)(),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub fn get(&self, name: &str) -> Option<&OpInfo> {
+        self.ops.iter().find(|op| op.spec.name == name)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &OpInfo> {
+        self.ops.iter()
+    }
+}
