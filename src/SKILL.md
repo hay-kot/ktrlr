@@ -67,6 +67,9 @@ with each session's terminals and agent status. Repos and the sessions
 in each sort by name, A-Z, case-insensitive and natural (hive-2 before
 hive-10). Terminals of any other
 space show under Terminals. `sessions.focus` hands it the keyboard.
+A session's agent, branch, copied files and extra terminals can come from
+the daemon's per-repo rules (`rules` in `daemon.json`; `ktrl rules resolve`
+shows what applies to a repo).
 
 Sessions of the machines the daemon links to (`ktrl machine list`) show in the
 same tree under a heading for their machine. Their ids carry the machine,

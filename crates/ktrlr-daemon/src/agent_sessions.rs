@@ -23,7 +23,7 @@ use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
-use sessions::{Kind, Risk, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
+use sessions::{Kind, Risk, remote, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
 
 use crate::chats;
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
@@ -254,9 +254,40 @@ pub(crate) fn command_argv(shell: &str, command: &str) -> Vec<String> {
     }
 }
 
+/// The first word of a command line that is not a `NAME=value` assignment. A quoted value (`K='a b' pi`) is one word.
+fn program_word(command: &str) -> Option<&str> {
+    let mut rest = command.trim_start();
+    while !rest.is_empty() {
+        let mut quote = None;
+        let end = rest
+            .char_indices()
+            .find(|(_, c)| match quote {
+                Some(q) => {
+                    if *c == q {
+                        quote = None;
+                    }
+                    false
+                }
+                None if *c == '\'' || *c == '"' => {
+                    quote = Some(*c);
+                    false
+                }
+                None => c.is_whitespace(),
+            })
+            .map_or(rest.len(), |(i, _)| i);
+        let (word, tail) = rest.split_at(end);
+        let assignment = word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        if !assignment {
+            return Some(word);
+        }
+        rest = tail.trim_start();
+    }
+    None
+}
+
 /// The terminal name an agent command goes by: its program's file name.
 pub(crate) fn agent_name(agent: &str) -> String {
-    let program = agent.split_whitespace().find(|w| !w.contains('=')).unwrap_or(DEFAULT_AGENT);
+    let program = program_word(agent).unwrap_or(DEFAULT_AGENT);
     let base = Path::new(program).file_name().and_then(|s| s.to_str()).unwrap_or(program);
     let name: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
     if name.is_empty() { "agent".into() } else { name }
@@ -351,7 +382,10 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     if let Some(agent) = &session.launch.agent {
         specs.push(run_spec(session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
     }
-    specs.extend(session.launch.terminals.iter().map(|name| run_spec(session, Some(&token), name, Role::Shell, Vec::new())));
+    specs.extend(session.launch.terminals.iter().map(|name| {
+        let argv = session.launch.commands.get(name).map(|command| agent_argv(&shell, command, None)).unwrap_or_default();
+        run_spec(session, Some(&token), name, Role::Shell, argv)
+    }));
     let mut failed = Vec::new();
     for spec in &specs {
         let name = &spec.labels[TERMINAL_LABEL];
@@ -662,7 +696,7 @@ pub(crate) fn wants(filter: StateFilter, state: SessionState) -> bool {
     }
 }
 
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     match path.strip_prefix('~') {
         Some("") => std::env::home_dir().unwrap_or_else(|| "/".into()),
         Some(rest) if rest.starts_with('/') => std::env::home_dir().unwrap_or_else(|| "/".into()).join(rest.trim_start_matches('/')),
@@ -683,6 +717,17 @@ fn list_repos(inner: &Inner, machine: Option<&str>) -> Result<RepoListOut, RpcEr
     let mut repos = discover::merge(configured, scan.repos, &stored);
     repos.retain(|r| machine.is_none_or(|m| r.machine == m));
     Ok(RepoListOut { repos, machines: Vec::new() })
+}
+
+/// The repository's main folder on this machine, where a rule's `copy` reads from: the folder of its `repos` entry, else a checkout under `workspaces`.
+/// A checkout of a session is not it: the daemon resets those.
+pub(crate) fn main_folder(inner: &Inner, remote: &str) -> Option<PathBuf> {
+    let config = lock(&inner.config).clone();
+    let configured = config.repos.iter().filter(|r| remote::equivalent(&r.remote, remote)).filter_map(|r| r.path.as_deref()).map(expand_home).find(|p| p.is_dir());
+    configured.or_else(|| {
+        let roots: Vec<PathBuf> = config.workspaces.iter().map(|r| expand_home(r)).collect();
+        discover::scan_roots(&roots).repos.into_iter().filter(|r| remote::equivalent(&r.remote, remote)).filter_map(|r| r.path).map(PathBuf::from).find(|p| p.is_dir())
+    })
 }
 
 pub fn session_handlers(router: &mut Router) {
@@ -770,5 +815,6 @@ mod tests {
         assert_eq!(agent_name("claude --dangerously-skip-permissions"), "claude");
         assert_eq!(agent_name("FOO=1 /usr/local/bin/codex"), "codex");
         assert_eq!(agent_name("..."), "agent");
+        assert_eq!(agent_name("K='a b' A=\"x y\" pi --fast"), "pi", "a quoted value is one word");
     }
 }

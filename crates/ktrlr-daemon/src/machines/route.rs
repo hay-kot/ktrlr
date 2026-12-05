@@ -32,7 +32,7 @@ use crate::{Caller, Inner, State, op_ids};
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library"];
+const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve"];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
@@ -54,6 +54,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "run.list" => list_runs(inner, caller, params),
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
+        "rules.resolve" => rules_resolve(inner, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
@@ -220,6 +221,19 @@ fn exec(inner: &Arc<Inner>, mut params: Value) -> Routed {
     }
     params["machine"] = json!(LOCAL);
     Routed::Done(forward(inner, &machine, "run.exec", params, Duration::ZERO))
+}
+
+/// `rules.resolve` with `machine: box` reads box's rules, which are box's own config: each daemon applies its own to the sessions it creates.
+fn rules_resolve(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    let machine = match params["machine"].as_str() {
+        None | Some(LOCAL) => return Routed::Here(params),
+        Some(machine) => machine.to_owned(),
+    };
+    if !linked(inner, &machine) {
+        return Routed::Done(Err(not_linked(&machine)));
+    }
+    params["machine"] = json!(LOCAL);
+    Routed::Done(forward(inner, &machine, "rules.resolve", params, Duration::ZERO))
 }
 
 /// The one machine a list is narrowed to by its `machine` filter and the machine parts of the ids it filters by, if any.

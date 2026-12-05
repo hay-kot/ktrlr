@@ -1117,6 +1117,212 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Answer with the merged result of the machine's `rules` and `agents` (daemon.json) for a remote or a folder, and the rules that matched, as session.create would apply them. Scalar fields (agent, branch_template, clone_strategy) come from the last matching rule, setup and copy are appended in file order, and terminals come from the last rule that sets them. Setup commands are shown, not run.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose rules to apply. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "path": {
+            "description": "A folder on that machine; its origin is the remote.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remote": {
+            "description": "A git remote, or `owner/repo`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "RulesResolveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "rules.resolve",
+      "output_schema": {
+        "$defs": {
+          "AgentSource": {
+            "description": "Where the agent of a resolution came from.",
+            "oneOf": [
+              {
+                "enum": [
+                  "rule"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "default",
+                "description": "`agents.default`.",
+                "type": "string"
+              },
+              {
+                "const": "builtin",
+                "description": "Neither a rule nor `agents.default` names one: claude.",
+                "type": "string"
+              }
+            ]
+          },
+          "CloneStrategy": {
+            "description": "How a session checks out its remote.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "A clone of its own. Recycling resets it for the next session of the repository.",
+                "type": "string"
+              },
+              {
+                "const": "worktree",
+                "description": "A worktree on a new branch off one shared clone per repository. Recycling removes the\nworktree and its branch.",
+                "type": "string"
+              }
+            ]
+          },
+          "MatchedRule": {
+            "properties": {
+              "index": {
+                "description": "Position in the `rules` list of daemon.json, from 0.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "index",
+              "pattern"
+            ],
+            "type": "object"
+          },
+          "ResolvedAgent": {
+            "properties": {
+              "command": {
+                "description": "The command line the agent terminal runs.",
+                "type": "string"
+              },
+              "name": {
+                "description": "A profile name or a command line, as the rule or the default gives it.",
+                "type": "string"
+              },
+              "profile": {
+                "description": "`name` is a profile of `agents.profiles`.",
+                "type": "boolean"
+              },
+              "source": {
+                "$ref": "#/$defs/AgentSource"
+              }
+            },
+            "required": [
+              "name",
+              "source",
+              "command",
+              "profile"
+            ],
+            "type": "object"
+          },
+          "RuleTerminal": {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "description": "Run in the login shell in the checkout; the shell stays open when it exits. Default: a plain shell.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "Letters, digits, `-` and `_`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "$ref": "#/$defs/ResolvedAgent"
+          },
+          "branch_template": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clone_strategy": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CloneStrategy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "copy": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "matched": {
+            "description": "The rules that matched, in file order.",
+            "items": {
+              "$ref": "#/$defs/MatchedRule"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "description": "The canonical `owner/repo`; empty for a repository with no remote.",
+            "type": "string"
+          },
+          "setup": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "terminals": {
+            "description": "None: no matching rule sets terminals, so session.create's own or the default shell apply.",
+            "items": {
+              "$ref": "#/$defs/RuleTerminal"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "repo",
+          "matched",
+          "agent",
+          "setup",
+          "copy"
+        ],
+        "title": "RulesResolveOut",
+        "type": "object"
+      },
+      "summary": "Show which setup rules apply to a repository on a machine",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Stop the process group of the step that runs. The call answers at once with the run as it is; its status becomes cancelled within seconds. A run that has ended is a conflict.",
       "input_schema": {
@@ -2520,6 +2726,13 @@
                   "null"
                 ]
               },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
+              },
               "terminals": {
                 "description": "The shell terminals, by name.",
                 "items": {
@@ -3052,6 +3265,13 @@
                   "null"
                 ]
               },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
+              },
               "terminals": {
                 "description": "The shell terminals, by name.",
                 "items": {
@@ -3552,6 +3772,13 @@
                   "null"
                 ]
               },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
+              },
               "terminals": {
                 "description": "The shell terminals, by name.",
                 "items": {
@@ -3959,6 +4186,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -4438,6 +4672,13 @@
                   "null"
                 ]
               },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
+              },
               "terminals": {
                 "description": "The shell terminals, by name.",
                 "items": {
@@ -4758,6 +4999,13 @@
                   "null"
                 ]
               },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
+              },
               "terminals": {
                 "description": "The shell terminals, by name.",
                 "items": {
@@ -5077,6 +5325,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
               },
               "terminals": {
                 "description": "The shell terminals, by name.",
@@ -5433,6 +5688,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
               },
               "terminals": {
                 "description": "The shell terminals, by name.",

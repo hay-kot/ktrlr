@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use core_client::types::Terminal;
+use ktrlr_ops::agent::rules::{AgentSource, RulesResolveOut};
 use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionSpec};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_tasks::Timestamp;
@@ -23,7 +24,9 @@ use sessions::view::SessionView;
 use sessions::{Launch, Session, SessionError, State as SessionState, remote, worktree};
 
 use crate::chats;
-use crate::agent_sessions::{self, DEFAULT_AGENT, DEFAULT_SHELL, added_worktree, agent_name, kill_terminals, live_terminals, owned_clone_folder, publish, refuse_at_risk, remove_worktree, resolve, session_error, spawn_terminals, update_record, worktree_branch, wrong_state};
+use crate::rules::{self, BranchParts};
+use crate::rules_copy::copy_matching;
+use crate::agent_sessions::{self, DEFAULT_SHELL, added_worktree, main_folder, agent_name as agent_name_of, kill_terminals, live_terminals, owned_clone_folder, publish, refuse_at_risk, remove_worktree, resolve, session_error, spawn_terminals, update_record, worktree_branch, wrong_state};
 use crate::run_service::{ExecError, RunHandle, RunSpec, StepHandle, start};
 use crate::{Inner, lock};
 
@@ -98,46 +101,105 @@ struct Create {
     /// A retry finds the failed attempt's leftovers in the checkout's place.
     retrying: bool,
     prompt: Option<String>,
+    rules: RuleWork,
+}
+
+/// What the matching rules ask of one create, decided before any state changes so a bad template refuses the call.
+struct RuleWork {
+    /// What the "Apply rules" step logs. Empty when no rule matched and no agent profile applies.
+    notes: Vec<String>,
+    /// The branch a full clone moves to. A worktree gets its own in `Checkout::Worktree`; an adopted folder keeps its branch.
+    branch: Option<String>,
+    copy: Vec<String>,
+    setup: Vec<String>,
+}
+
+fn rule_work(resolved: &RulesResolveOut, name: &str, slug: &str, agent_note: Option<String>) -> Result<RuleWork, RpcError> {
+    let (owner, repo) = resolved.repo.split_once('/').unwrap_or_default();
+    let branch = resolved
+        .branch_template
+        .as_deref()
+        .map(|template| rules::render_branch(template, &BranchParts { slug, name, owner, repo }))
+        .transpose()
+        .map_err(|e| RpcError::new(ErrorKind::Invalid, format!("the rules for {}: {e}", resolved.repo)))?;
+    let mut notes = Vec::new();
+    if !resolved.matched.is_empty() {
+        let matched: Vec<String> = resolved.matched.iter().map(|m| format!("#{} {}", m.index, if m.pattern.is_empty() { "(all)" } else { &m.pattern })).collect();
+        notes.push(format!("matched rules for {}: {}", if resolved.repo.is_empty() { "a remote with no owner/repo" } else { &resolved.repo }, matched.join(", ")));
+    }
+    notes.extend(agent_note);
+    if notes.is_empty() {
+        return Ok(RuleWork { notes, branch, copy: Vec::new(), setup: Vec::new() });
+    }
+    notes.extend(branch.as_ref().map(|b| format!("branch: {b}")));
+    notes.extend((!resolved.copy.is_empty()).then(|| format!("copy: {}", resolved.copy.join(", "))));
+    notes.extend((!resolved.setup.is_empty()).then(|| format!("setup: {}", resolved.setup.join("; "))));
+    Ok(RuleWork { notes, branch, copy: resolved.copy.clone(), setup: resolved.setup.clone() })
+}
+
+/// The rules of a stored session, for a retry.
+fn rule_work_for(inner: &Inner, session: &Session) -> Result<RuleWork, RpcError> {
+    let config = lock(&inner.config).clone();
+    let resolved = rules::resolve(&config.rules, &config.agents, sessions::LOCAL_MACHINE, &session.remote);
+    rule_work(&resolved, &session.name, &session.slug, None)
 }
 
 /// What a create decides from its input before it touches any state: the checkout, and where it goes.
 struct Plan {
+    /// The agent's command line, profile expanded.
     agent: Option<String>,
     shells: Vec<String>,
+    /// The command of each shell a rule gave one.
+    commands: std::collections::BTreeMap<String, String>,
     checkout: Checkout,
     remote: String,
     path: PathBuf,
+    rules: RuleWork,
 }
 
 /// Checks everything about one entry that does not depend on the other entries or on a name claim.
 fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
-    let agent = (!spec.no_agent).then(|| spec.agent.clone().unwrap_or_else(|| DEFAULT_AGENT.into()));
-    let shells = if spec.terminals.is_empty() { vec![DEFAULT_SHELL.to_owned()] } else { spec.terminals.clone() };
-    if let Some(name) = agent.as_deref().map(agent_name).filter(|n| shells.contains(n)) {
+    let config = lock(&inner.config).clone();
+    let adopted = match &spec.path {
+        Some(path) => Some(std::fs::canonicalize(path).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?),
+        None => None,
+    };
+    let origin = adopted.as_ref().map(|path| git::origin(&SYSTEM, path).unwrap_or_default());
+    let resolved = rules::resolve(&config.rules, &config.agents, sessions::LOCAL_MACHINE, spec.remote.as_deref().or(origin.as_deref()).unwrap_or_default());
+
+    let agent_name = (!spec.no_agent).then(|| spec.agent.as_deref().map_or_else(|| resolved.agent.name.clone(), |explicit| explicit.trim().to_owned()));
+    let agent = agent_name.as_deref().map(|name| rules::agent_command(&config.agents, name));
+    let agent_note = agent_name.as_deref().filter(|name| config.agents.profiles.contains_key(*name) || (spec.agent.is_none() && resolved.agent.source != AgentSource::Builtin)).map(|name| {
+        let from = if spec.agent.is_some() { "session.create" } else if resolved.agent.source == AgentSource::Rule { "a rule" } else { "agents.default" };
+        format!("agent: {name} from {from}: {}", agent.as_deref().unwrap_or_default())
+    });
+    let (shells, commands) = rules::launch_terminals(&spec.terminals, resolved.terminals.as_deref(), DEFAULT_SHELL);
+    if let Some(name) = agent.as_deref().map(agent_name_of).filter(|n| shells.contains(n)) {
         return Err(RpcError::new(ErrorKind::Invalid, format!("terminal {name:?} is the agent's name; give the shell another")));
+    }
+    if agent.is_none() && shells.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, "nothing to start: no agent and no terminals").hint("a rule with an empty terminals list starts none; give terminal or leave no_agent out"));
     }
 
     let strategy = match &spec.remote {
-        Some(r) => spec.clone.or_else(|| lock(&inner.config).repos.iter().find(|e| remote::equivalent(&e.remote, r)).and_then(|e| e.clone)).unwrap_or_default(),
+        Some(r) => spec.clone.or_else(|| config.repos.iter().find(|e| remote::equivalent(&e.remote, r)).and_then(|e| e.clone)).or(resolved.clone_strategy).unwrap_or_default(),
         None => CloneStrategy::Full,
     };
     let wanted = spec.name.trim();
-    let (checkout, remote, path) = match (&spec.path, &spec.remote) {
-        (Some(path), _) => {
-            let path = std::fs::canonicalize(path).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?;
-            let origin = git::origin(&SYSTEM, &path).unwrap_or_default();
-            (Checkout::Adopt, origin, path)
-        }
+    let slug = sessions::name::slugify(wanted);
+    let rules = rule_work(&resolved, wanted, &slug, agent_note)?;
+    let (checkout, remote, path) = match (adopted, &spec.remote) {
+        (Some(path), _) => (Checkout::Adopt, origin.unwrap_or_default(), path),
         (None, Some(remote)) if strategy == CloneStrategy::Worktree => {
             let id = sessions::random_chars(6);
             let dest = inner.repos_dir.join(format!("{}-wt-{id}", remote::repo_name(remote)));
-            let branch = worktree_branch(&sessions::name::slugify(wanted), &id);
+            let branch = rules.branch.clone().unwrap_or_else(|| worktree_branch(&slug, &id));
             (Checkout::Worktree { base: worktree::base_dir(&inner.repos_dir, remote), branch }, remote.clone(), dest)
         }
         (None, Some(remote)) => (Checkout::Clone { reuse: None }, remote.clone(), inner.repos_dir.join(format!("{}-{}", remote::repo_name(remote), sessions::random_chars(6)))),
         (None, None) => unreachable!("validate requires remote or path"),
     };
-    Ok(Plan { agent, shells, checkout, remote, path })
+    Ok(Plan { agent, shells, commands, checkout, remote, path, rules })
 }
 
 /// A session saved as `creating` with its run started, and the pipeline that finishes it.
@@ -149,7 +211,7 @@ struct Accepted {
 
 /// Claims the name, saves the session as `creating` and starts its `session.create` run. The pipeline has not started.
 fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&str>) -> Result<Accepted, RpcError> {
-    let Plan { agent, shells, mut checkout, remote, mut path } = plan;
+    let Plan { agent, shells, commands, mut checkout, remote, mut path, rules } = plan;
     let owned = !matches!(checkout, Checkout::Adopt);
     let remote_wanted = spec.remote.clone();
 
@@ -172,7 +234,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         let mut session = sessions::new_session(id.clone(), name, path.to_string_lossy().into_owned(), remote, owned, spec.props.clone().unwrap_or_default(), Timestamp::now());
         session.tags = sessions::tags::check(&spec.tags).map_err(session_error)?;
         session.state = SessionState::Creating;
-        session.launch = Launch { agent: agent.clone(), terminals: shells };
+        session.launch = Launch { agent: agent.clone(), terminals: shells, commands };
         match &recyclable {
             Some(old) => state.sessions.replace(&old.id, &session),
             None => state.sessions.save(&session),
@@ -195,7 +257,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
         }
     };
     let created = publish(&mut inner.state(), &session, "session.created");
-    let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout, retrying: false, prompt: spec.prompt };
+    let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout, retrying: false, prompt: spec.prompt, rules };
     Ok(Accepted { created, pipeline, handle })
 }
 
@@ -434,6 +496,7 @@ impl Create {
 
     fn execute(&self, run: &RunHandle) -> Result<(), RpcError> {
         let session = self.load()?;
+        self.log_rules(run)?;
         match &self.checkout {
             Checkout::Adopt => {}
             Checkout::Clone { reuse } => self.check_out_clone(run, &session, reuse.as_ref())?,
@@ -441,6 +504,9 @@ impl Create {
         }
         check_cancel(run)?;
         let session = self.load()?;
+        self.create_branch(run, &session)?;
+        self.copy_files(run, &session)?;
+        self.show_setup(run)?;
         let terminals = self.start_terminals(run, &session)?;
         if run.is_cancelled() {
             if let Err(e) = kill_terminals(&self.inner, &session) {
@@ -449,6 +515,76 @@ impl Create {
             return Err(cancelled());
         }
         update_record(&self.inner, &session.id, Some(terminals), |s| s.state = SessionState::Active)?;
+        Ok(())
+    }
+
+    /// Writes what the rules decided to the run, so a person reading it sees what was applied and why.
+    fn log_rules(&self, run: &RunHandle) -> Result<(), RpcError> {
+        if self.rules.notes.is_empty() {
+            return Ok(());
+        }
+        in_step(run, "Apply rules", |step| {
+            self.rules.notes.iter().for_each(|note| step.log(note));
+            match &self.checkout {
+                Checkout::Adopt if self.rules.branch.is_some() => step.log("the branch is not applied: an adopted folder keeps its branch"),
+                Checkout::Adopt if !self.rules.copy.is_empty() => step.log("copy is not applied: an adopted folder is used as it is"),
+                _ => {}
+            }
+            Ok::<_, RpcError>(())
+        })
+    }
+
+    /// A full clone moves to the rules' branch. A worktree already started on its own.
+    fn create_branch(&self, run: &RunHandle, session: &Session) -> Result<(), RpcError> {
+        let (Checkout::Clone { .. }, Some(branch)) = (&self.checkout, &self.rules.branch) else { return Ok(()) };
+        check_cancel(run)?;
+        in_step(run, &format!("Create branch {branch}"), |step| {
+            // -B so a retry over a clone that already moved to the branch is not an error.
+            StepGit(step).run(Some(Path::new(&session.path)), &["checkout", "-B", branch]).map(drop).map_err(session_error)
+        })
+    }
+
+    /// Copies the rules' `copy` files from the repository's main folder into a checkout the daemon made.
+    fn copy_files(&self, run: &RunHandle, session: &Session) -> Result<(), RpcError> {
+        if self.rules.copy.is_empty() || matches!(self.checkout, Checkout::Adopt) {
+            return Ok(());
+        }
+        check_cancel(run)?;
+        let step = run.step("Copy files");
+        let outcome = match main_folder(&self.inner, &session.remote) {
+            None => {
+                step.log(&format!("no main folder of {} on this machine, so nothing is copied; set its path in the repos of daemon.json or put it under workspaces", session.repo));
+                step.finish(StepStatus::Skipped);
+                return Ok(());
+            }
+            Some(source) => {
+                step.log(&format!("from {} into {}", source.display(), session.path));
+                copy_matching(&source, Path::new(&session.path), &self.rules.copy)
+            }
+        };
+        match outcome {
+            Ok(report) => {
+                report.lines.iter().for_each(|line| step.log(line));
+                step.finish(StepStatus::Succeeded);
+                Ok(())
+            }
+            Err(e) => {
+                step.log(&format!("copy failed: {e}"));
+                step.finish(if run.is_cancelled() { StepStatus::Cancelled } else { StepStatus::Failed });
+                Err(RpcError::new(ErrorKind::Unavailable, format!("cannot copy the rules' files into {}: {e}", session.path)))
+            }
+        }
+    }
+
+    /// Lists the setup commands that matched. They are not run yet.
+    fn show_setup(&self, run: &RunHandle) -> Result<(), RpcError> {
+        if self.rules.setup.is_empty() {
+            return Ok(());
+        }
+        let step = run.step("Setup commands");
+        step.log("setup commands are listed, not run: running them is not built yet");
+        self.rules.setup.iter().for_each(|command| step.log(&format!("$ {command}")));
+        step.finish(StepStatus::Skipped);
         Ok(())
     }
 
@@ -584,6 +720,7 @@ pub(crate) fn retry_create(inner: &Arc<Inner>, old: &Run) -> Result<Run, RpcErro
     let Some(id) = old.links.session_id.clone() else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("run {} is not linked to a session", old.id)));
     };
+    let rules = rule_work_for(inner, &inner.state().sessions.get(&id).map_err(session_error)?)?;
     let session = {
         let mut state = inner.state();
         let mut session = state.sessions.get(&id).map_err(session_error)?;
@@ -605,7 +742,7 @@ pub(crate) fn retry_create(inner: &Arc<Inner>, old: &Run) -> Result<Run, RpcErro
     };
     let run = handle.run().clone();
     publish(&mut inner.state(), &session, "session.updated");
-    let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout: checkout_of(inner, &session), retrying: true, prompt: None };
+    let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout: checkout_of(inner, &session), retrying: true, prompt: None, rules };
     spawn(pipeline, handle)?;
     Ok(run)
 }

@@ -525,6 +525,27 @@ fn two_machines_run_list() {
 }
 
 #[test]
+fn two_machines_rules_resolve() {
+    let machines = Machines::new();
+    let rules = |setup: &str| json!({"rules": [{"pattern": "acme/*", "setup": [setup], "branch_template": format!("{setup}/{{slug}}")}]});
+    machines.remote.write_daemon_json(&rules("box"));
+    machines.local.list_machine_in_core(REMOTE);
+    let mut local = rules("here");
+    local["machines"] = json!({REMOTE: {"argv": machines.remote.stdio_argv()}});
+    machines.local.write_daemon_json(&local);
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let there = machines.local.json(&["rules", "resolve", "--machine", REMOTE, "--remote", "git@github.com:acme/app.git"]);
+    assert_eq!((there["machine"].as_str(), there["setup"].clone(), there["branch_template"].as_str()), (Some(REMOTE), json!(["box"]), Some("box/{slug}")), "the remote's own rules answer: {there}");
+    let here = machines.local.json(&["rules", "resolve", "--remote", "acme/app"]);
+    assert_eq!((here["machine"].as_str(), here["setup"].clone()), (Some("local"), json!(["here"])), "{here}");
+    assert_eq!(machines.remote.json(&["rules", "resolve", "--remote", "acme/app"])["setup"], json!(["box"]), "the remote reads the same on its own daemon");
+
+    let nowhere = machines.local.run(&["rules", "resolve", "--machine", "nowhere", "--remote", "acme/app"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+}
+
+#[test]
 fn two_machines_repo_list() {
     let machines = Machines::new();
     let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();

@@ -154,6 +154,7 @@ impl Catalog {
                 info::<agent::sessions::SessionRead>(),
                 info::<agent::sessions::SessionSend>(),
                 info::<agent::repos::RepoList>(),
+                info::<agent::rules::RulesResolve>(),
                 info::<agent::pins::AgentPin>(),
                 info::<agent::pins::AgentPins>(),
                 info::<agent::workspaces::WorkspaceList>(),

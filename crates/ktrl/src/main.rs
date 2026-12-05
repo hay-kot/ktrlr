@@ -61,6 +61,14 @@ fn root() -> Command {
     let writes = catalog.iter().filter(|op| op.spec.effect == Effect::Write).map(|op| cli::cli_path(op.spec.name));
     writes
         .fold(cli::command(&catalog, root), |root, path| with_op_id(root, &path))
+        .mut_subcommand("rules", |rules| {
+            rules.subcommand(
+                Command::new("import-hive")
+                    .about("Translate the agents and rules of a Hive config.yaml into daemon.json keys")
+                    .long_about("Reads only the `agents:` and `rules:` sections of a Hive config.yaml and prints the ktrlr `agents` and `rules` as JSON under `config`, and what it dropped or could not map under `dropped`. It never writes config: copy `config` into daemon.json yourself.")
+                    .arg(Arg::new("file").long("file").value_name("PATH").help("The Hive config (default: ~/.config/hive/config.yaml)")),
+            )
+        })
         .mut_subcommand("session", |session| session.mut_subcommand("create", input::add_input_flag))
         .mut_subcommand("run", |run| {
         run.mut_subcommand("logs", |logs| {
@@ -138,6 +146,11 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
             _ => unreachable!("clap requires a daemon subcommand"),
         };
     }
+    if let Some(("rules", rules)) = matches.subcommand()
+        && let Some(("import-hive", import)) = rules.subcommand()
+    {
+        return import_hive(import.get_one::<String>("file").map(String::as_str)).map(|()| None);
+    }
     let catalog = Catalog::all();
     if matches.subcommand_name() == Some("ops") {
         return Ok(Some(catalog.document()));
@@ -182,6 +195,23 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     let (op, input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     connect(&paths, caller)?.call(op.spec.name, with_key(input, matches)).map(Some)
+}
+
+/// Prints the translation of a Hive config. Nothing is written.
+fn import_hive(file: Option<&str>) -> Result<(), RpcError> {
+    let path = match file {
+        Some(file) => std::path::PathBuf::from(file),
+        None => std::env::home_dir().map(|home| home.join(".config/hive/config.yaml")).ok_or_else(|| RpcError::new(ErrorKind::Invalid, "no home folder: give --file"))?,
+    };
+    let text = std::fs::read_to_string(&path).map_err(|e| RpcError::new(ErrorKind::NotFound, format!("cannot read {}: {e}", path.display())))?;
+    let translation = ktrlr_daemon::hive_import::translate(&text).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{}: {e}", path.display())))?;
+    let report = json!({"config": {"agents": translation.agents, "rules": translation.rules}, "dropped": translation.dropped});
+    println!("{}", serde_json::to_string_pretty(&report).map_err(internal_error)?);
+    Ok(())
+}
+
+fn internal_error(e: serde_json::Error) -> RpcError {
+    RpcError::new(ErrorKind::Internal, e.to_string())
 }
 
 fn with_key(mut input: Value, matches: &clap::ArgMatches) -> Value {

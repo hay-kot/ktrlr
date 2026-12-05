@@ -1928,6 +1928,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
   `KTRLR_SESSION=<id>` and the `ktrlr.space` label, so the window shows
   the session as a space, and the sidebar tree lists it.
+- Per-repo setup rules (`rules` and `agents` in `daemon.json`, see below) give
+  a session of a matching repo its agent, branch, copied files and terminals
+  with no flags. `ktrl rules resolve --remote acme/app [--machine box]` shows
+  what applies and which rules matched. `ktrl rules import-hive [--file PATH]`
+  prints the rules and agents of a Hive `config.yaml` as JSON to paste into
+  `daemon.json`; it writes nothing.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`
@@ -2097,7 +2103,21 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `agent_workspaces` (`{ "root": "~/workspaces", "schedules": true, "external": { "gtm": { "command": "claude ...", "schedules": false } } }`:
   `root` defaults to `workspaces` in this folder and `~` expands, `schedules`
   is whether this machine runs schedules, and `external` holds this machine's
-  overrides of an external workspace, keyed by its folder path or folder name). Edits apply live; a bad edit keeps the last good
+  overrides of an external workspace, keyed by its folder path or folder name),
+  `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
+  named agent launches; `agent` of `session.create` or of a rule names a
+  profile, and a name that is no profile is a command line) and `rules`
+  (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }] }`).
+  A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
+  segment; `""` or `*/*` matches every repo). Every matching rule applies in
+  file order: `agent`, `branch_template` and `clone_strategy` come from the
+  last match that sets them, `setup` and `copy` append, and `terminals` come
+  from the last match that sets them. `branch_template` takes `{slug}`,
+  `{name}`, `{owner}` and `{repo}`. `copy` globs are relative to the repo's
+  main folder (the `path` of its `repos` entry, else a checkout under
+  `workspaces`) and copy into the new checkout, never over a file that
+  exists and never outside it. `setup` commands are listed in the create run
+  but not run yet. Edits apply live; a bad edit keeps the last good
   config, writes the reason to `daemon.error` and sends a `config.invalid`
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the

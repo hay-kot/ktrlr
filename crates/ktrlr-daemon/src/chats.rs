@@ -71,7 +71,7 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         session.kind = Kind::Chat;
         session.workspace = Some(key.clone());
         session.agent_session_id = Some(agent_session_id);
-        session.launch = Launch { agent: None, terminals: Vec::new() };
+        session.launch = Launch { agent: None, terminals: Vec::new(), commands: Default::default() };
         state.sessions.save(&session).map_err(session_error)?;
         session
     };

@@ -137,3 +137,24 @@ fn daemon_status_and_stop() {
     assert_eq!(s.json(&["daemon", "stop"]), json!({"stopped": true}));
     assert_eq!(s.run(&["daemon", "status"]).status.code(), Some(5));
 }
+
+#[test]
+fn rules_import_hive_prints_the_translation_and_writes_nothing() {
+    let s = Scratch::new();
+    s.write_file(
+        "hive.yaml",
+        "agents:\n  default: claude\n  claude:\n    command: claude\n    flags: [\"--x\"]\nrules:\n  - pattern: \".*[:/]acme/.*\"\n    commands: [\"mise trust\"]\n    max_recycled: 2\n",
+    );
+    let file = s.path("hive.yaml");
+    let out = s.run(&["rules", "import-hive", "--file", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(printed["config"]["rules"][0], json!({"pattern": "acme/*", "setup": ["mise trust"]}));
+    assert_eq!(printed["config"]["agents"]["profiles"]["claude"]["flags"], json!(["--x"]));
+    assert!(printed["dropped"][0].as_str().unwrap().contains("max_recycled"), "{printed}");
+    assert!(!s.dir.path().join("s.sock").exists(), "no daemon starts for a translation");
+    assert!(!s.path("config/daemon.json").exists());
+
+    let missing = s.run(&["rules", "import-hive", "--file", "/nonexistent/hive.yaml"]);
+    assert_eq!(missing.status.code(), Some(3));
+}

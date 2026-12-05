@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -96,12 +98,15 @@ pub struct Launch {
     pub agent: Option<String>,
     /// The shell terminals, by name.
     pub terminals: Vec<String>,
+    /// The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<String, String>,
 }
 
 impl Default for Launch {
     /// What sessions started with before the record kept it.
     fn default() -> Self {
-        Launch { agent: Some("claude".into()), terminals: vec!["shell".into()] }
+        Launch { agent: Some("claude".into()), terminals: vec!["shell".into()], commands: BTreeMap::new() }
     }
 }
 

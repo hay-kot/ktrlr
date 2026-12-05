@@ -2056,3 +2056,146 @@ fn a_code_session_start_after_a_stop_mints_a_new_token() {
     conn_as(&h, Some(&id), Some(&second)).call("session.end", json!({"delay_s": 0})).unwrap();
     wait_for_state(&mut conn, &id, "stopped");
 }
+
+/// Writes `daemon.json` and waits until the daemon has applied it (or refused it).
+fn set_config(h: &Harness, sub: &mut Conn, config: Value) -> Value {
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed" || kind == "config.invalid")
+}
+
+fn config_sub(h: &Harness) -> Conn {
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    sub
+}
+
+#[test]
+fn rules_and_agents_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = config_sub(&h);
+    let resolved = |conn: &mut Conn| conn.call("rules.resolve", json!({"remote": "git@github.com:acme/app.git"})).unwrap();
+    assert_eq!(resolved(&mut conn)["matched"], json!([]));
+
+    let changed = set_config(&h, &mut sub, json!({"agents": {"default": "pi", "profiles": {"pi": {"command": "pi", "flags": ["--fast"]}}}, "rules": [{"pattern": "acme/*", "setup": ["mise trust"]}, {"pattern": "", "setup": ["hive drive init"], "branch_template": "me/{slug}"}]}));
+    assert_eq!(changed["error"], Value::Null);
+    let got = resolved(&mut conn);
+    assert_eq!(got["repo"], "acme/app");
+    assert_eq!(got["setup"], json!(["mise trust", "hive drive init"]), "{got}");
+    assert_eq!(got["matched"], json!([{"index": 0, "pattern": "acme/*"}, {"index": 1, "pattern": ""}]));
+    assert_eq!((got["agent"]["command"].as_str(), got["agent"]["source"].as_str(), got["branch_template"].as_str()), (Some("pi --fast"), Some("default"), Some("me/{slug}")), "{got}");
+
+    for bad in [r#"{"rules": [{"pattern": "", "branch_template": "{bogus}"}]}"#, r#"{"rules": [{"setup": ["x"]}]}"#, r#"{"agents": {"profiles": {"x": {"command": " "}}}}"#] {
+        std::fs::write(h.paths.config_home.join("daemon.json"), bad).unwrap();
+        let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+        assert!(invalid["error"].as_str().unwrap().contains("daemon.json"), "{invalid}");
+        assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("daemon.json"));
+        assert_eq!(resolved(&mut conn), got, "the last good rules stay: {bad}");
+    }
+
+    set_config(&h, &mut sub, json!({}));
+    assert!(!h.paths.config_home.join("daemon.error").exists());
+    assert_eq!(resolved(&mut conn)["matched"], json!([]));
+}
+
+#[test]
+fn rules_resolve_takes_a_remote_or_a_folder_and_refuses_the_rest() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = config_sub(&h);
+    set_config(&h, &mut sub, json!({"rules": [{"pattern": "acme/app", "setup": ["a"]}, {"pattern": "", "setup": ["b"]}]}));
+
+    assert_eq!(kind(&conn.call("rules.resolve", json!({"remote": ""})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("rules.resolve", json!({})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("rules.resolve", json!({"remote": "a/b", "path": "/x"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("rules.resolve", json!({"path": "/nonexistent/folder"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("rules.resolve", json!({"remote": "acme/app", "machine": "box"})).unwrap_err()), "not_found", "another machine goes through the hub, and none is linked");
+
+    let folder = h.folder("work");
+    git(Path::new(&folder), &["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    let by_path = conn.call("rules.resolve", json!({"path": folder})).unwrap();
+    assert_eq!((by_path["repo"].as_str(), by_path["machine"].as_str(), by_path["setup"].clone()), (Some("acme/app"), Some("local"), json!(["a", "b"])));
+    let no_remote = conn.call("rules.resolve", json!({"path": h.folder("bare")})).unwrap();
+    assert_eq!((no_remote["repo"].as_str(), no_remote["setup"].clone()), (Some(""), json!(["b"])), "a folder with no origin matches only the catch-all");
+}
+
+#[test]
+fn a_create_applies_the_agent_profile_branch_copies_and_terminals_of_the_matching_rules() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = config_sub(&h);
+    let remote = origin(&h);
+    let main_folder = h.dir.path().join("seed");
+    std::fs::write(main_folder.join(".env"), "TOKEN=1\n").unwrap();
+    set_config(
+        &h,
+        &mut sub,
+        json!({
+            "repos": [{"remote": remote, "path": main_folder.to_str().unwrap()}],
+            "agents": {"default": "pi", "profiles": {"pi": {"command": "pi", "flags": ["--fast"], "env": {"K": "a b"}}, "codex": {"command": "codex"}}},
+            "rules": [
+                {"pattern": "", "branch_template": "me/{slug}", "copy": [".env", "missing.txt"], "setup": ["echo one"], "terminals": [{"name": "dev", "command": "make dev"}]},
+                {"pattern": "*/*", "setup": ["echo two"]}
+            ]
+        }),
+    );
+
+    let view = create(&mut conn, json!({"name": "Fix menu", "remote": remote, "prompt": "go"})).unwrap();
+    let path = PathBuf::from(view["path"].as_str().unwrap());
+    assert_eq!(view["branch"], "me/fix-menu", "a full clone moves to the rules' branch");
+    assert_eq!(std::fs::read_to_string(path.join(".env")).unwrap(), "TOKEN=1\n");
+    assert_eq!(names(&view), [("pi".into(), "agent".into()), ("dev".into(), "shell".into())]);
+    let terminals = h.fake.terminals();
+    let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert!(agent.argv.iter().any(|a| a.starts_with("K='a b' pi --fast ")), "the profile's env and flags reach the agent: {:?}", agent.argv);
+    let dev = terminals.iter().find(|t| t.labels["ktrlr.terminal"] == "dev").unwrap();
+    assert!(dev.argv.iter().any(|a| a.starts_with("make dev ")), "a rule terminal runs its command: {:?}", dev.argv);
+
+    let detail = wait_for_run(&mut conn, view["run_id"].as_str().unwrap());
+    assert_eq!(step_titles(&detail), ["Apply rules", "Clone", "Create branch me/fix-menu", "Copy files", "Setup commands", "Start terminals"]);
+    let setup = detail["steps"].as_array().unwrap().iter().find(|s| s["title"] == "Setup commands").unwrap();
+    assert_eq!(setup["status"], "skipped", "setup commands are listed, not run");
+    let log = log_lines(&mut conn, view["run_id"].as_str().unwrap()).join("\n");
+    for line in ["#0 (all), #1 */*", "agent: pi from agents.default: K='a b' pi --fast", "copied .env", "no file matches missing.txt", "$ echo one", "$ echo two"] {
+        assert!(log.contains(line), "{line:?} in:\n{log}");
+    }
+
+    let explicit = create(&mut conn, json!({"name": "second", "remote": remote, "agent": "codex", "terminal": ["x"], "clone": "worktree"})).unwrap();
+    assert_eq!(names(&explicit), [("codex".into(), "agent".into()), ("x".into(), "shell".into())], "session.create beats the rules and the default");
+    assert_eq!(explicit["branch"], "me/second", "a worktree starts on the rules' branch");
+    assert!(PathBuf::from(explicit["path"].as_str().unwrap()).join(".env").is_file(), "copy applies to a worktree too");
+
+    let adopted = create(&mut conn, json!({"name": "folder", "path": h.folder("adopt"), "no_agent": true})).unwrap();
+    assert_eq!(adopted["branch"], "main", "an adopted folder keeps its branch");
+    let adopt_run = wait_for_run(&mut conn, adopted["run_id"].as_str().unwrap());
+    assert_eq!(step_titles(&adopt_run), ["Apply rules", "Setup commands", "Start terminals"]);
+}
+
+#[test]
+fn a_branch_template_that_cannot_make_a_branch_refuses_the_create() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = config_sub(&h);
+    let remote = origin(&h);
+    set_config(&h, &mut sub, json!({"rules": [{"pattern": "", "branch_template": "{owner}/{slug}"}]}));
+    let error = create(&mut conn, json!({"name": "x", "remote": remote, "no_agent": true})).unwrap_err();
+    assert_eq!(kind(&error), "invalid");
+    assert!(error["message"].as_str().unwrap().contains("branch"), "{error}");
+    assert_eq!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"], json!([]), "nothing was made");
+}
+
+#[test]
+fn a_restarted_session_keeps_the_rule_terminals_it_was_created_with() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = config_sub(&h);
+    set_config(&h, &mut sub, json!({"rules": [{"pattern": "", "terminals": [{"name": "dev", "command": "make dev"}]}]}));
+    let created = create(&mut conn, json!({"name": "s", "path": h.folder("work"), "no_agent": true})).unwrap();
+    conn.call("session.stop", json!({"session": "s"})).unwrap();
+    set_config(&h, &mut sub, json!({}));
+    let started = conn.call("session.start", json!({"session": created["id"]})).unwrap();
+    assert_eq!(names(&started), [("dev".into(), "shell".into())]);
+    let dev = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.terminal"] == "dev").unwrap();
+    assert!(dev.argv.iter().any(|a| a.starts_with("make dev ")), "{:?}", dev.argv);
+}

@@ -198,7 +198,7 @@ impl Scratch {
         let mut store = sessions::SessionStore::open(&self.path("data/sessions.db")).unwrap();
         let mut session = sessions::new_session(id.into(), name.into(), path.into(), String::new(), false, Default::default(), sessions::Timestamp::now());
         session.state = state;
-        session.launch = sessions::Launch { agent: None, terminals: Vec::new() };
+        session.launch = sessions::Launch { agent: None, terminals: Vec::new(), commands: Default::default() };
         store.save(&session).unwrap();
     }
 

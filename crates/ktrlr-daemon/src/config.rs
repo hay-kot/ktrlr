@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use ktrlr_ops::agent::rules::{AgentsConfig, Rule};
 use notify::{RecursiveMode, Watcher};
 use serde::Deserialize;
 use tracing_subscriber::EnvFilter;
@@ -32,6 +33,10 @@ pub struct Config {
     pub link: LinkConfig,
     /// This machine's agent workspaces: where they live and what this machine does with them.
     pub agent_workspaces: AgentWorkspacesConfig,
+    /// Per-repo setup rules for the sessions this machine creates, merged in file order.
+    pub rules: Vec<Rule>,
+    /// The agents a session can run: named profiles and the default.
+    pub agents: AgentsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -139,7 +144,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default() }
     }
 }
 
@@ -195,6 +200,7 @@ fn read(home: &Path) -> Result<Config, String> {
         return Err(format!("{}: link times must be above zero, and backoff_ms needs at least one", path.display()));
     }
     validate_agent_workspaces(&config.agent_workspaces).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    crate::rules::validate(&config.rules, &config.agents).map_err(|reason| format!("{}: {reason}", path.display()))?;
     Ok(config)
 }
 
@@ -422,6 +428,21 @@ mod tests {
         for text in [r#"{"agent_workspaces": {"root": "relative/ws"}}"#, r#"{"agent_workspaces": {"nope": 1}}"#, r#"{"agent_workspaces": {"external": {"gtm": {"nope": 1}}}}"#, r#"{"agent_workspaces": {"external": {" ": {}}}}"#, r#"{"agent_workspaces": {"external": {"gtm": {"command": "{{ range .X }}"}}}}"#] {
             write(dir.path(), text);
             assert_eq!(load(dir.path(), &config).agent_workspaces, config.agent_workspaces, "{text}");
+            assert!(error_file(dir.path()).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn rules_and_agents_parse_and_bad_ones_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"agents": {"default": "claude", "profiles": {"claude": {"command": "claude", "flags": ["--x"], "env": {"A": "b"}}}}, "rules": [{"pattern": "", "setup": ["hive drive init"]}, {"pattern": "grafana/*", "branch_template": "hay-kot/{slug}", "clone_strategy": "worktree", "terminals": [{"name": "dev", "command": "make dev"}]}]}"#);
+        let config = load(dir.path(), &Config::default());
+        assert_eq!((config.rules.len(), config.agents.profiles["claude"].flags.clone(), config.agents.default.as_deref()), (2, vec!["--x".to_owned()], Some("claude")));
+        assert_eq!(error_file(dir.path()), None);
+
+        for text in [r#"{"rules": [{"setup": ["x"]}]}"#, r#"{"rules": [{"pattern": "", "nope": 1}]}"#, r#"{"rules": [{"pattern": "", "branch_template": "{bogus}"}]}"#, r#"{"rules": [{"pattern": "", "copy": ["../x"]}]}"#, r#"{"rules": [{"pattern": "", "clone_strategy": "sideways"}]}"#, r#"{"agents": {"profiles": {"x": {"command": ""}}}}"#, r#"{"agents": {"nope": 1}}"#] {
+            write(dir.path(), text);
+            assert_eq!(load(dir.path(), &config), config, "{text}");
             assert!(error_file(dir.path()).is_some(), "{text}");
         }
     }
