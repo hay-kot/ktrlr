@@ -131,7 +131,6 @@ export class SidebarMenu {
       ...(this.git && modEnabled("worktree") ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" && modEnabled("worktree") ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
-      ...(spaces().find(s => s.id === id)?.color ? [{ label: "Remove color", icon: "ban", action: () => this.chooseColor(null) }] : []),
       { label: "Notify me", icon: "bell", checked: spaces().find(s => s.id === id)?.notify === true, action: () => {
         closeOverlay(props().overlay);
         run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
