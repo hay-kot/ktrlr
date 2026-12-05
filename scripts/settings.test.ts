@@ -77,18 +77,12 @@ function control(tree: Rendered | string, id: string) {
   return Array.from(renderedItems(tree)).find((item): item is Rendered => typeof item !== "string" && item.id === id);
 }
 
-function activeLayout(tree: Rendered, name: string) {
-  const tile = `st-l-${name}`;
-  const section = tree.items.find((item) => control(item, tile));
-  expect(section).toBeDefined();
-  return section!;
-}
-
 let record = false;
 let platform = "linux";
 let wslList: { code: number; stdout: string; stderr: string } | Error;
 const commands: string[] = [];
 let otherLayouts: Record<string, { title?: string }> = {};
+let pageList: { layout: string }[] = [];
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
 const values: Record<string, any> = {
@@ -107,6 +101,8 @@ const values: Record<string, any> = {
   },
   layout: () => otherLayouts[shown.name] ?? shown,
   layouts: () => ["example", ...Object.keys(otherLayouts)],
+  pages: () => pageList,
+  pageKinds: () => pageList,
   features: () => [],
   run: (cmd: string, args: { name: string }) => {
     commands.push(cmd);
@@ -214,41 +210,30 @@ function layoutChoice(view: InstanceType<typeof Settings>) {
   return captureChoice(view, () => view.layoutOptionRows({}));
 }
 
-test("the Layout card follows a pick and brings its options with it", () => {
+test("Look shows the shown page's own options, and nothing for a page without any", () => {
   resetDisk(null);
-  otherLayouts = Object.fromEntries(Array.from({ length: 11 }, (_, i) => [
-    `other-${i}`, { title: `Other ${i}` },
-  ]));
+  pageList = [{ layout: "example" }, { layout: "other-0" }];
+  otherLayouts = { "other-0": { title: "Other 0" } };
   record = true;
   try {
     const view = new Settings();
-    view.previews = {};
-    view.layoutTitles = Object.fromEntries(Object.entries(otherLayouts).map(([name, { title }]) => [name, title]));
-    const cx = { spawn() {}, notify() {} };
-    const first = view.layoutPicker({}, cx);
-    const firstActive = activeLayout(first, "example");
-    expect(Array.from(renderedItems(firstActive))).toContain("Zebra");
-    expect(control(firstActive, "st-opt-zebra")).toBeDefined();
-    expect(control(firstActive, "st-l-other-0")).toBeUndefined();
-    expect(Array.from(renderedItems(first))).toContain("11");
-    const next = control(first, "st-l-other-0");
-    expect(next).toBeDefined();
-    next!.click!(null, cx);
+    const group = view.pageOptions({});
+    expect(group).not.toBeNull();
+    const items = Array.from(renderedItems(group));
+    expect(items).toContain("example");
+    expect(items).toContain("Only affects this page.");
+    expect(control(group, "st-opt-zebra")).toBeDefined();
 
-    const second = view.layoutPicker({}, cx);
-    const active = activeLayout(second, "other-0");
-    expect(Array.from(renderedItems(active))).toContain("Other 0");
-    expect(Array.from(renderedItems(active))).toContain("This layout has no options.");
-    expect(control(second, "st-opt-zebra")).toBeUndefined();
-    expect(control(active, "st-l-example")).toBeUndefined();
-    expect(Array.from(renderedItems(second))).toContain("11");
+    shown.name = "other-0";
+    expect(view.pageOptions({})).toBeNull();
 
-    otherLayouts = { "other-0": otherLayouts["other-0"], "other-1": otherLayouts["other-1"] };
-    const third = Array.from(renderedItems(view.layoutPicker({}, cx)));
-    expect(third).toContain("2");
+    shown.name = "example";
+    pageList = [];
+    expect(Array.from(renderedItems(view.pageOptions({})))).toContain("Only affects this layout.");
   } finally {
     record = false;
     otherLayouts = {};
+    pageList = [];
   }
 });
 
