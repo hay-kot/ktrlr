@@ -20,7 +20,8 @@ const ICON: &[u8] = include_bytes!("../assets/icons/ktrlr.png");
 #[cfg(not(windows))]
 const APP_INSTALL: &str = "curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh";
 #[cfg(windows)]
-const APP_INSTALL: &str = "powershell -c \"irm https://releases.herdr.dev/app/install.ps1 | iex\"";
+// ktrlr ships no Windows build yet.
+const APP_INSTALL: &str = "build it from source, https://github.com/hay-kot/ktrlr#build-from-source";
 const LINUX_CORE_INSTALL: &str = "curl -fsSL https://releases.herdr.dev/core/install.sh | sh";
 
 /// What's missing before the main window can open.
