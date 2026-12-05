@@ -126,3 +126,42 @@ debug = 0
 # Workspace members are excluded from `"*"`; keep the mod runtime optimized in dev/sandbox builds.
 [profile.dev.package.ktrlr-shell]
 opt-level = 2
+
+# Vendored path crates get incremental data like workspace crates, one copy
+# per feature set (build, test, a -p subset, check): 5 to 10 copies each,
+# about 9G per checkout. They are rarely edited, so incremental buys nothing.
+[profile.dev.package.gpui-base]
+incremental = false
+
+[profile.dev.package.gpui-fps]
+incremental = false
+
+[profile.dev.package.gpui-pre]
+incremental = false
+
+[profile.dev.package.gpui-pre-apple]
+incremental = false
+
+[profile.dev.package.gpui-pre-linux]
+incremental = false
+
+[profile.dev.package.gpui-pre-macos]
+incremental = false
+
+[profile.dev.package.gpui-pre-wgpu]
+incremental = false
+
+[profile.dev.package.gpui-pre-windows]
+incremental = false
+
+[profile.dev.package.quickjs-jit-runtime]
+incremental = false
+
+[profile.dev.package.rquickjs]
+incremental = false
+
+[profile.dev.package.xim-ctext]
+incremental = false
+
+[profile.dev.package.zed-xim]
+incremental = false

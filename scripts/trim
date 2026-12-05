@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Drops this checkout's stale build output and prints target/ before and after:
+#
+#   scripts/trim             (or: just trim)
+#
+# Every release bumps the shared workspace version, which gives every
+# workspace crate a new artifact hash, and different commands (build, test,
+# a -p subset, check) build different feature sets. The old copies stay in
+# target/ until something removes them: tens of GB per checkout. This removes
+# the workspace crates' artifacts in every version and profile, all
+# incremental data and target/release. Dependencies stay built, so the next
+# build recompiles only the workspace crates.
+#
+# ghostty-sys keeps its build output: its zig build is slow and its copies are
+# small. KTRLR_TRIM_KEEP_RELEASE=1 keeps target/release (the gate releases from
+# it).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[[ -d target ]] || { echo "trim: no target/ yet"; exit 0; }
+before=$(du -sh target | cut -f1)
+
+members=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name' | grep -vx ghostty-sys)
+args=()
+for member in $members; do args+=(-p "$member"); done
+cargo clean --quiet "${args[@]}"
+
+# cargo clean -p leaves older hashes in cargo's per-package build directories.
+for profile_dir in target/*/; do
+  for member in $members; do
+    if [[ -d $profile_dir/build/$member ]]; then rm -r "$profile_dir/build/$member"; fi
+  done
+  if [[ -d $profile_dir/incremental ]]; then rm -r "$profile_dir/incremental"; fi
+done
+if [[ ${KTRLR_TRIM_KEEP_RELEASE:-} != 1 && -d target/release ]]; then rm -r target/release; fi
+
+echo "trim: target/ $before -> $(du -sh target | cut -f1)"

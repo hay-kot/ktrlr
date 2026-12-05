@@ -40,9 +40,12 @@ Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Ad
 - `just test`: Bun script tests plus the Rust tests. On macOS and Windows it skips the `ktrlr-shell` tests, as CI does, because some of them fail there and predate the fork.
 - `just install`: release build, installed with the platform installer.
 - `just target-size`: how much disk this checkout's `target/` takes.
+- `just trim`: drops stale build output (see below).
 - `just notices`: regenerates `THIRD-PARTY-NOTICES` after a dependency or bundled-asset change (needs `cargo-about` 0.9.3: `cargo install cargo-about --version 0.9.3 --locked --features cli`). `cargo test` fails until you do.
 
-Every session checkout builds into its own `target/`, and together they filled the disk once. Dev and test builds keep only line tables for workspace crates and no debug info for dependencies; set `debug = true` locally when you need a debugger. sccache (`~/.cargo/config.toml`, 20 GiB cap) shares dependency builds across checkouts, but it cannot cache workspace crates, whose incremental data is most of `target/`. In a long-lived session, check `just target-size` now and then. Run `cargo clean -p <crate>` for workspace crates you no longer build, or delete `target/debug/incremental` when it grows past a few GB.
+Every session checkout builds into its own `target/`, and together they filled the disk once. Dev and test builds keep only line tables for workspace crates and no debug info for dependencies; set `debug = true` locally when you need a debugger. sccache (`~/.cargo/config.toml`, 20 GiB cap) shares dependency builds across checkouts, but it cannot cache workspace crates, whose incremental data is most of `target/`. Vendored path crates build without incremental data.
+
+Run `just trim` after each slice you push. Every release bumps the workspace version, so each pull of `main` builds every workspace crate again under a new hash, and the old copies stay in `target/` (one checkout reached 70G). `just trim` removes the workspace crates' artifacts, all incremental data and `target/release`; dependencies stay built, so the next build only recompiles the workspace crates. Do not build release in a session: the gate builds and releases it.
 
 Never run a bare `target/*/ktrlr` (no arguments) without `KTRLR_APP_HOME` pointing at a scratch home: it opens a second window on your real setup. Set `KTRLR_HC_SESSION` to a test name as well, so the test uses its own core session. Subcommands and `--help` only talk.
 

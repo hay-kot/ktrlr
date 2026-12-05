@@ -19,6 +19,11 @@ check: test
 notices:
     bun scripts/notices.ts
 
+# Drop stale build output: workspace crates in every version, incremental data, target/release.
+[unix]
+trim:
+    scripts/trim
+
 # How much disk this checkout's build output takes, biggest parts first.
 [unix]
 target-size:
