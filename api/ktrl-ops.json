@@ -706,7 +706,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Runs `hc machine rename` and moves the link and the machine's id to the new name. A daemon.json entry under machines.<old name> does not move; edit it by hand.",
+      "guidance": "Runs `hc machine rename` and moves the link and the machine's id to the new name. It moves a daemon.json entry under machines.<old name> to the new name first; a failed write fails the rename with nothing changed.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

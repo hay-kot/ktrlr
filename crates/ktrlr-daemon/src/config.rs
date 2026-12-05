@@ -173,6 +173,129 @@ pub fn load_with_error(home: &Path, previous: &Config) -> (Config, Option<String
     }
 }
 
+/// Moves the `machines.<from>` key of `daemon.json` text to `machines.<to>`, byte for byte except the key.
+/// Returns `None` when the text has no entry for `from`.
+/// A `machines.<to>` entry that already exists is an error, because one of the two would be lost.
+pub fn renamed_machine_key(text: &str, from: &str, to: &str) -> Result<Option<String>, String> {
+    let keys = machine_key_spans(text).ok_or("daemon.json is not valid JSON")?;
+    let Some((_, span)) = keys.iter().find(|(key, _)| key == from) else { return Ok(None) };
+    if keys.iter().any(|(key, _)| key == to) {
+        return Err(format!("daemon.json already has machines.{to}"));
+    }
+    let key = serde_json::to_string(to).expect("a string is JSON");
+    Ok(Some(format!("{}{key}{}", &text[..span.start], &text[span.end..])))
+}
+
+/// The keys of the top-level `machines` object, each with the byte range of its quoted text.
+fn machine_key_spans(text: &str) -> Option<Vec<(String, std::ops::Range<usize>)>> {
+    let mut scan = Scan { bytes: text.as_bytes(), at: 0 };
+    let mut found = Vec::new();
+    scan.object(&mut |scan, key, _| {
+        if key == "machines" && scan.peek()? == b'{' {
+            scan.object(&mut |scan, key, span| {
+                found.push((key, span));
+                scan.skip_value()
+            })
+        } else {
+            scan.skip_value()
+        }
+    })?;
+    Some(found)
+}
+
+struct Scan<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+type Member<'f> = &'f mut dyn FnMut(&mut Scan, String, std::ops::Range<usize>) -> Option<()>;
+
+impl Scan<'_> {
+    fn peek(&mut self) -> Option<u8> {
+        while self.bytes.get(self.at).is_some_and(u8::is_ascii_whitespace) {
+            self.at += 1;
+        }
+        self.bytes.get(self.at).copied()
+    }
+
+    fn expect(&mut self, byte: u8) -> Option<()> {
+        (self.peek()? == byte).then(|| self.at += 1)
+    }
+
+    fn string(&mut self) -> Option<(String, std::ops::Range<usize>)> {
+        self.expect(b'"')?;
+        let start = self.at - 1;
+        while let Some(&b) = self.bytes.get(self.at) {
+            self.at += 1;
+            match b {
+                b'\\' => self.at += 1,
+                b'"' => {
+                    let span = start..self.at;
+                    let key = serde_json::from_slice(&self.bytes[span.clone()]).ok()?;
+                    return Some((key, span));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Walks an object and calls `member` with the scan at the start of each value. `member` must consume the value.
+    fn object(&mut self, member: Member) -> Option<()> {
+        self.expect(b'{')?;
+        if self.peek()? == b'}' {
+            self.at += 1;
+            return Some(());
+        }
+        loop {
+            let (key, span) = self.string()?;
+            self.expect(b':')?;
+            self.peek()?;
+            member(self, key, span)?;
+            match self.peek()? {
+                b',' => self.at += 1,
+                b'}' => {
+                    self.at += 1;
+                    return Some(());
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn skip_value(&mut self) -> Option<()> {
+        match self.peek()? {
+            b'"' => self.string().map(|_| ()),
+            b'{' => self.object(&mut |scan, _, _| scan.skip_value()),
+            b'[' => {
+                self.at += 1;
+                if self.peek()? == b']' {
+                    self.at += 1;
+                    return Some(());
+                }
+                loop {
+                    self.skip_value()?;
+                    match self.peek()? {
+                        b',' => self.at += 1,
+                        b']' => {
+                            self.at += 1;
+                            return Some(());
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            _ => {
+                let start = self.at;
+                while self.bytes.get(self.at).is_some_and(|b| !matches!(b, b',' | b'}' | b']') && !b.is_ascii_whitespace()) {
+                    self.at += 1;
+                }
+                (self.at > start).then_some(())
+            }
+        }
+    }
+}
+
 fn read(home: &Path) -> Result<Config, String> {
     let path = home.join(FILE);
     let text = match fs::read_to_string(&path) {
@@ -395,6 +518,18 @@ mod tests {
             assert_eq!(load(dir.path(), &Config::default()), Config::default(), "{text}");
             assert!(error_file(dir.path()).is_some(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_machine_key_moves_and_the_rest_of_the_text_stays_as_written() {
+        let text = "{\n  \"log\": \"debug\",\n  \"machines\": {\n    \"box\": { \"argv\": [\"ssh\", \"a \\\"b\\\" box\"] },\n    \"other\": {}\n  },\n  \"repos\": [{\"remote\": \"box\"}]\n}\n";
+        let moved = renamed_machine_key(text, "box", "crate").unwrap().unwrap();
+        assert_eq!(moved, text.replacen("\"box\": {", "\"crate\": {", 1));
+        assert_eq!(renamed_machine_key(text, "gone", "crate"), Ok(None));
+        assert!(renamed_machine_key(text, "box", "other").is_err());
+        assert_eq!(renamed_machine_key(r#"{"log": "info"}"#, "box", "crate"), Ok(None));
+        assert_eq!(renamed_machine_key(r#"{"repos": [{"machines": {"box": 1}}]}"#, "box", "crate"), Ok(None));
+        assert!(renamed_machine_key("{not json", "box", "crate").is_err());
     }
 
     #[test]

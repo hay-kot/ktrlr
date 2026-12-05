@@ -289,13 +289,37 @@ fn machine_rename_moves_the_link_and_keeps_the_machine_id() {
     let machines = Machines::new();
     box_listed(&machines.local);
     let argv = fake_remote(&machines.local, "m-rename", "", 1);
-    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": argv}, "crate": {"argv": argv}}}));
+    machines.local.write_daemon_json(&json!({"log": "info", "machines": {REMOTE: {"argv": argv}}}));
     wait_for_link(&machines.local, REMOTE, "connected");
     machines.local.write_file("after-rename.json", &json!({"machines": [{"name": "crate", "target": "box.example", "state": "connected"}]}).to_string());
 
     let renamed = machines.local.json(&["machine", "rename", REMOTE, "crate"]);
     assert_eq!((renamed["machine"]["name"].as_str(), renamed["machine"]["link"].as_str(), renamed["machine"]["machine_id"].as_str()), (Some("crate"), Some("connected"), Some("m-rename")), "{renamed}");
     assert_eq!(machine(&machines.local, REMOTE), Value::Null);
+    let written: Value = serde_json::from_str(&std::fs::read_to_string(machines.local.path("config/daemon.json")).unwrap()).unwrap();
+    assert_eq!(written, json!({"log": "info", "machines": {"crate": {"argv": argv}}}));
+}
+
+#[test]
+fn machine_rename_fails_with_nothing_changed_when_daemon_json_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-readonly", "", 1);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": argv}}}));
+    wait_for_link(&machines.local, REMOTE, "connected");
+    let file = machines.local.path("config/daemon.json");
+    let before = std::fs::read_to_string(&file).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    machines.local.write_file("after-rename.json", &json!({"machines": [{"name": "crate", "target": "box.example", "state": "connected"}]}).to_string());
+
+    let renamed = machines.local.run(&["machine", "rename", REMOTE, "crate"]);
+    assert!(!renamed.status.success(), "{}", String::from_utf8_lossy(&renamed.stdout));
+    assert!(String::from_utf8_lossy(&renamed.stderr).contains("nothing changed"), "{}", String::from_utf8_lossy(&renamed.stderr));
+    assert!(!machines.local.hc_calls().contains("machine rename"), "{}", machines.local.hc_calls());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert_eq!(machine(&machines.local, REMOTE)["link"], "connected");
+    assert_eq!(machine(&machines.local, "crate"), Value::Null);
 }
 
 #[test]

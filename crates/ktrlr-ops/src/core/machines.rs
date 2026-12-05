@@ -376,7 +376,7 @@ impl Op for MachineRename {
         toolset: TOOLSET,
         summary: "Give a machine a new name",
         guidance: "Runs `hc machine rename` and moves the link and the machine's id to the new name. \
-                   A daemon.json entry under machines.<old name> does not move; edit it by hand.",
+                   It moves a daemon.json entry under machines.<old name> to the new name first; a failed write fails the rename with nothing changed.",
     };
     type In = MachineRenameIn;
     type Out = MachineRenameOut;

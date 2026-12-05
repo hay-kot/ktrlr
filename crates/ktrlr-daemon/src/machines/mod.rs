@@ -567,12 +567,58 @@ fn connect(inner: &Arc<Inner>, input: MachineConnectIn) -> Result<MachineConnect
     Ok(MachineConnectOut { machine: view_of(inner, &input.machine)? })
 }
 
+/// `daemon.json` as it was before a machine's entry moved.
+struct MovedEntry {
+    path: PathBuf,
+    text: String,
+}
+
+impl MovedEntry {
+    fn restore(&self, inner: &Inner) {
+        if let Err(e) = std::fs::write(&self.path, &self.text) {
+            tracing::error!(error = %e, path = %self.path.display(), "cannot put daemon.json back after core refused a rename");
+        }
+        reload_config(inner);
+    }
+}
+
+fn reload_config(inner: &Inner) {
+    let mut config = lock(&inner.config);
+    *config = crate::config::load(&inner.options.paths.config_home, &config);
+}
+
+/// Moves `machines.<from>` of daemon.json to `machines.<to>` and applies the result to the live config at once,
+/// so the link of the new name starts with the override. Runs before core renames: a write that fails then
+/// leaves core and the file as they were. A file with no entry for `from` stays untouched.
+fn move_config_entry(inner: &Inner, from: &str, to: &str) -> Result<Option<MovedEntry>, RpcError> {
+    let path = inner.options.paths.config_home.join(crate::config::FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(RpcError::new(ErrorKind::Unavailable, format!("cannot read {}: {e}; nothing changed", path.display()))),
+    };
+    let refused = |reason: String| RpcError::new(ErrorKind::Invalid, format!("{reason}; nothing changed")).hint(format!("edit {} first", path.display()));
+    let Some(moved) = crate::config::renamed_machine_key(&text, from, to).map_err(refused)? else { return Ok(None) };
+    // In place, not through a temporary file: a file the person made read-only stays unchanged.
+    std::fs::write(&path, &moved).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot write {}: {e}; nothing changed", path.display())))?;
+    reload_config(inner);
+    Ok(Some(MovedEntry { path, text }))
+}
+
 fn rename(inner: &Arc<Inner>, input: MachineRenameIn) -> Result<MachineRenameOut, RpcError> {
     let catalog = needs_core(inner)?;
     require_listed(inner, &input.machine)?;
-    let output = catalog.hc(&["machine", "rename", &input.machine, &input.name, "--json"], CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
-    if output.code != 0 {
-        return Err(hc_error(&output));
+    let moved = move_config_entry(inner, &input.machine, &input.name)?;
+    let renamed = match catalog.hc(&["machine", "rename", &input.machine, &input.name, "--json"], CHANGE_TIMEOUT) {
+        Ok(output) if output.code == 0 => Ok(()),
+        Ok(output) => Err(hc_error(&output)),
+        Err(e) => Err(RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}"))),
+    };
+    if let Err(e) = renamed {
+        if let Some(before) = moved {
+            before.restore(inner);
+        }
+        return Err(e);
     }
     inner.machines.peers.rename(&input.machine, &input.name);
     if let Err(e) = inner.state().sessions.rename_snapshots(&input.machine, &input.name) {
