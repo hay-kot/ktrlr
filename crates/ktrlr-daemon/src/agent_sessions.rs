@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
-use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
+use ktrlr_ops::agent::repos::{RepoInfo, RepoList, RepoListOut};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
@@ -756,6 +756,7 @@ pub(crate) fn main_folder(inner: &Inner, remote: &str) -> Option<PathBuf> {
 
 pub fn session_handlers(router: &mut Router) {
     router.bind_free::<RepoList>(|inner, _, input| list_repos(inner, input.machine.as_deref()));
+    router.bind_free::<RepoInfo>(|_, _, input| crate::repo_info::read(input));
 
     router.bind_free::<SessionCreate>(|inner, _, input| session_runs::create(inner, input));
 

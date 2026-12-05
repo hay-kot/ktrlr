@@ -228,7 +228,7 @@ const GIT_CALLS: &[(&str, usize, &str)] = &[
     ("defaults/mods/spaces/main.js", 4, "hc-b988hobu"),
     ("defaults/mods/worktree/main.js", 2, "hc-b988hobu"),
     ("src/files.rs", 2, "home-only: watchFolder watches a folder on this computer"),
-    ("src/window.rs", 3, "hc-b988hobu: folder_info"),
+    ("src/folder_git.rs", 3, "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj"),
 ];
 
 fn git_calls(text: &str) -> usize {
@@ -269,6 +269,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/desktop_notify.rs", "home-only: notifications on the computer the user sits at"),
     ("src/features.rs", "app state: features.json"),
     ("src/files.rs", "home-only: watchFolder for mods, this computer only"),
+    ("src/folder_git.rs", "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj"),
     ("src/keys.rs", "app state: keys.json"),
     ("src/links.rs", "home-only: opens links on this computer; guarded for remote terminals"),
     ("src/macos_check.rs", "home-only: the app's launchd job"),
@@ -289,7 +290,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/terminal.rs", "home-only: drop and paste staging on this computer"),
     ("src/update.rs", "app state: self-update of the app bundle"),
     ("src/update_notes.rs", "app state: notes cache"),
-    ("src/window.rs", "app state: layouts; hc-b988hobu: folder_info runs git"),
+    ("src/window.rs", "app state: layouts"),
     ("src/window/movable.rs", "app state: movable window state"),
     ("src/wsl.rs", "home-only: the Windows host"),
 ];

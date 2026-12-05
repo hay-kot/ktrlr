@@ -3746,7 +3746,7 @@ impl AppWindow {
                 moved |= self.cwds.get(addr) != Some(&cwd);
                 self.cwds.insert(addr.clone(), cwd.clone());
                 let repo = last.as_ref().is_none_or(|l| l.cwd != cwd || l.repo); // until git says otherwise
-                self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, repo });
+                self.folders_checked.insert(addr.clone(), FolderCheck { at: Instant::now(), cwd: cwd.clone(), busy, repo, retry: false });
                 // Another machine's terminal (`vps/t7`): git runs there.
                 todo.entry((addr.split_once('/').map(|(m, _)| m.to_owned()), cwd)).or_insert_with(Vec::new).push(addr.clone());
             } else if let Some(last) = last {
@@ -3763,13 +3763,14 @@ impl AppWindow {
             let home = home.clone();
             cx.spawn(async move |this, cx| {
                 let asked = cwd.clone();
-                let (info, repo) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
+                let (info, repo, retry) = cx.background_executor().spawn(async move { folder_info(&asked, &home, on.as_deref()) }).await;
                 let _ = this.update(cx, |this, cx| {
                     let mut changed = false;
                     // Not one that moved on meanwhile: its own answer is coming.
                     for addr in addrs.into_iter().filter(|a| this.cwds.get(a) == Some(&cwd)) {
                         if let Some(check) = this.folders_checked.get_mut(&addr) {
                             check.repo = repo;
+                            check.retry = retry;
                         }
                         if this.model.folder_info.get(&addr) != Some(&info) {
                             this.model.folder_info.insert(addr, info.clone());
@@ -8251,11 +8252,16 @@ struct FolderCheck {
     busy: bool,
     /// A repo, or git couldn't say (a machine unreachable): worth a look again.
     repo: bool,
+    /// The daemon couldn't be reached (it is still starting): ask again soon.
+    retry: bool,
 }
 
 /// Changes made outside Ktrlr (a commit in another app): looked for this often,
 /// in repos, while the window is in front.
 const FOLDER_FALLBACK: Duration = Duration::from_secs(60);
+
+/// How soon to ask again when the daemon could not be reached.
+const FOLDER_RETRY: Duration = Duration::from_secs(2);
 
 /// An agent working, or a program other than the shell in front (an agent
 /// between turns isn't, even started from a shell).
@@ -8269,7 +8275,7 @@ fn busy(rec: &Value) -> bool {
 /// ended there (a checkout, a commit), or a repo's fallback is due.
 fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> bool {
     let Some(last) = last else { return true };
-    last.cwd != cwd || (last.busy && !busy) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
+    last.cwd != cwd || (last.busy && !busy) || (last.retry && last.at.elapsed() > FOLDER_RETRY) || (active && last.repo && last.at.elapsed() > FOLDER_FALLBACK)
 }
 
 /// Set once the app starts quitting, the OS ending the session included: the
@@ -8277,35 +8283,29 @@ fn recheck(last: Option<&FolderCheck>, cwd: &str, busy: bool, active: bool) -> b
 pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The repo a folder is in (a worktree counts as its main checkout's), else the
-/// folder itself, and the branch; and whether it is a repo (or git couldn't say).
-fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool) {
+/// folder itself, and the branch; whether it is a repo (or git couldn't say);
+/// and whether the daemon couldn't be reached, which is worth asking again soon.
+fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool, bool) {
     let none = model::FolderInfo { top: cwd.into(), branch: None, repo: None, origin: None };
     if on.is_none() && cwd == home {
-        return (none, false);
+        return (none, false, false);
     }
-    let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD", "--path-format=absolute", "--git-common-dir"].map(str::to_owned);
-    let git = |args: &[String]| match on {
-        Some(m) => mods::run_remote(m, "git", args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
-        None if crate::wsl::active().is_some() => crate::wsl::command("git", None).args(args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
-        None => crate::spawn::command("git").args(args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
-    };
-    let ran = git(&args);
-    let Some((true, out, _)) = ran else {
-        // Only git's own "no" means no repo; a failed run, a repo without commits
-        // or one git won't read are asked again.
-        let no = ran.is_some_and(|(_, _, err)| String::from_utf8_lossy(&err).to_lowercase().contains("not a git repository"));
-        return (none, !no);
-    };
-    let out: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
-    let [top, head, rest @ ..] = out.as_slice() else { return (none, true) };
-    let branch = (head != "HEAD").then(|| head.clone());
-    // git before 2.31 (an old remote) echoes --path-format back and gives a relative common dir.
-    let repo = rest.last().filter(|common| common.starts_with('/') || common.get(1..2) == Some(":")).cloned();
-    let origin = git(&["-C", cwd, "remote", "get-url", "origin"].map(str::to_owned))
-        .filter(|(ok, _, _)| *ok)
-        .map(|(_, out, _)| String::from_utf8_lossy(&out).trim().to_owned())
-        .filter(|url| !url.is_empty());
-    (model::FolderInfo { top: top.clone(), branch, repo, origin }, true)
+    if cfg!(windows) {
+        let (info, repo) = crate::folder_git::folder_info(cwd, on);
+        return (info, repo, false);
+    }
+    let asked = crate::daemon::call("repo.info", json!({ "path": cwd, "machine": on.unwrap_or("local") }));
+    // Soon again only while this app's own daemon is not up yet: a machine that refuses waits for the fallback.
+    let Ok(reply) = asked else { return (none, true, crate::daemon::status().state != "connected") };
+    let text = |key: &str| reply[key].as_str().map(str::to_owned);
+    match reply["status"].as_str() {
+        Some("repo") => match text("top") {
+            Some(top) => (model::FolderInfo { top, branch: text("branch"), repo: text("common_dir"), origin: text("origin") }, true, false),
+            None => (none, true, false),
+        },
+        Some("folder") => (none, false, false),
+        _ => (none, true, false),
+    }
 }
 
 fn terminal_block<'a>(chrome: &'a Node, focused: Option<&str>) -> Option<&'a Node> {
@@ -14911,9 +14911,9 @@ export default class Probe extends View { render() { return div().child("probe")
 
     #[test]
     fn a_folder_is_asked_again_only_when_its_answer_could_have_changed() {
-        use super::{FOLDER_FALLBACK, FolderCheck, recheck};
+        use super::{FOLDER_FALLBACK, FOLDER_RETRY, FolderCheck, recheck};
         use std::time::{Duration, Instant};
-        let checked = |busy, repo, ago: Duration| FolderCheck { at: Instant::now() - ago, cwd: "/src".into(), busy, repo };
+        let checked = |busy, repo, ago: Duration| FolderCheck { at: Instant::now() - ago, cwd: "/src".into(), busy, repo, retry: false };
         let (now, later) = (Duration::ZERO, FOLDER_FALLBACK + Duration::from_secs(1));
         assert!(recheck(None, "/src", false, false), "never asked");
         assert!(!recheck(Some(&checked(false, true, now)), "/src", false, true), "nothing happened");
@@ -14923,6 +14923,9 @@ export default class Probe extends View { render() { return div().child("probe")
         assert!(recheck(Some(&checked(false, true, later)), "/src", false, true), "a repo, a minute on, in front");
         assert!(!recheck(Some(&checked(false, true, later)), "/src", false, false), "not while the window is behind");
         assert!(!recheck(Some(&checked(false, false, later)), "/src", false, true), "not a repo: never on a timer");
+        let down = |ago| FolderCheck { retry: true, ..checked(false, true, ago) };
+        assert!(!recheck(Some(&down(now)), "/src", false, false), "the daemon was just asked");
+        assert!(recheck(Some(&down(FOLDER_RETRY + Duration::from_secs(1))), "/src", false, false), "the daemon was down: soon again, in front or not");
     }
 
     #[test]

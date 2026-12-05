@@ -11,6 +11,7 @@ mod daemon;
 mod desktop_notify;
 mod events;
 mod files;
+mod folder_git;
 mod history;
 mod keys;
 mod layout;

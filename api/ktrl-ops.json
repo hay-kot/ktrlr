@@ -1595,6 +1595,107 @@
     },
     {
       "effect": "read",
+      "guidance": "The facts are read with git on that machine, about a folder on that machine. status is repo, folder (git says it is no repository) or unknown (git could not say). When status is unknown, ask again later. A linked worktree gives its own top and branch, and the main checkout's common_dir.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine the folder is on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "path": {
+            "description": "A folder on the machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "RepoInfoIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo.info",
+      "output_schema": {
+        "$defs": {
+          "FolderStatus": {
+            "oneOf": [
+              {
+                "const": "repo",
+                "description": "The folder is in a git repository (a linked worktree counts).",
+                "type": "string"
+              },
+              {
+                "const": "folder",
+                "description": "git says the folder is not in a repository.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "git could not say: it is missing, it failed, or the repository has no commits yet.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "branch": {
+            "default": null,
+            "description": "The checked-out branch. None on a detached HEAD.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "common_dir": {
+            "default": null,
+            "description": "The repository's common git folder: the same for a main checkout and its linked worktrees. None when git is too old to give an absolute path.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "origin": {
+            "default": null,
+            "description": "The URL of the `origin` remote. None when there is none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/FolderStatus"
+          },
+          "top": {
+            "default": null,
+            "description": "The working tree's top folder. Set when status is repo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "status"
+        ],
+        "title": "RepoInfoOut",
+        "type": "object"
+      },
+      "summary": "Say which git repository and branch a folder is in",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
       "guidance": "Answer with the repositories from the daemon.json repos entries, the folders under its workspaces (daemon.json), and the checkouts of stored sessions, one per remote. Pass a repo's remote (or its path when the remote is empty) to session.create. last_used is the time of its newest session, and source says where the entry came from. Every repository names its machine; a path is a folder on that machine. Every linked machine answers; machines says which did, and a machine that is offline lists from the daemon's copy, marked stale.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

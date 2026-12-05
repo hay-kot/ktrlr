@@ -596,6 +596,26 @@ fn two_machines_machine_which() {
 }
 
 #[test]
+fn two_machines_repo_info() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().to_str().unwrap();
+    let here = machines.local.json(&["repo", "info", path]);
+    assert!(here["machine"] == "local" && here["path"] == path && here["status"] != "repo", "{here}");
+    let there = machines.local.json(&["repo", "info", path, "--machine", REMOTE]);
+    assert!(there["machine"] == REMOTE && there["path"] == path && there["status"] != "repo", "the hub names the machine that answered: {there}");
+
+    let nowhere = machines.local.run(&["repo", "info", path, "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["repo", "info", " "]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn two_machines_repo_list() {
     let machines = Machines::new();
     let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();

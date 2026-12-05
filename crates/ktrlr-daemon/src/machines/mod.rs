@@ -37,6 +37,7 @@ use serde_json::Value;
 
 pub use catalog::{HcMachines, HcOutput, MachineCatalog};
 pub use install::{CoreInstaller, GithubReleases, Installer, ReleaseSource};
+pub(crate) use catalog::capture_command;
 use catalog::{CHANGE_TIMEOUT, CoreMachine, hc_error, host_of, transport_argv};
 use conn::Conn;
 use link::{Progress, Wake};

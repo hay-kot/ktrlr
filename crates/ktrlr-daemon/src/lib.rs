@@ -13,6 +13,7 @@ mod logging;
 mod machines;
 mod op_ids;
 mod pins;
+mod repo_info;
 mod platform;
 mod router;
 pub mod rules;

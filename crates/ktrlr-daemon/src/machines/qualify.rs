@@ -240,7 +240,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if method == "rules.resolve" || method == "machine.which" {
+    } else if method == "rules.resolve" || method == "machine.which" || method == "repo.info" {
         if let Some(slot) = reply.get_mut("machine") {
             *slot = Value::String(machine.to_owned());
         }

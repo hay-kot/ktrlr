@@ -2178,6 +2178,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (`local` today), `remote` (empty when it has no origin), `path`,
   `source` (`workspace`, `config` or `session`) and `last_used`. Pass
   `remote`, or `path` when the remote is empty, to `ktrl session create`.
+- `ktrl repo info <path> [--machine box]` says which repo and branch a folder on that
+  machine is in (`status`: `repo`, `folder` or `unknown`: ask again later).
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command
