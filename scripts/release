@@ -4,13 +4,16 @@
 #   scripts/release 0.1.1      (or: just release 0.1.1)
 #
 # 1. Needs a clean main. Pulls origin/main with rebase.
-# 2. Sets the version in Cargo.toml and Cargo.lock, commits
-#    "chore: release v<version>" and pushes it to main (rebases and retries
-#    when another session pushed first).
+# 2. Sets the version in Cargo.toml and Cargo.lock, adds the version's entry
+#    to CHANGELOG.md (commits since the last tag; an entry written by hand is
+#    kept), commits "chore: release v<version>" and pushes it to main
+#    (rebases and retries when another session pushed first). The app ships
+#    CHANGELOG.md as What's New, and a test checks its top entry is the
+#    Cargo version.
 # 3. Builds the release app with scripts/package (KTRLR_APP_RELEASE set,
 #    ad hoc signed), then tags v<version> and pushes the tag.
 # 4. Writes dist/release/v<version>/: the tarball, latest.json (the updater's
-#    manifest), changelog.md (commits since the last tag) and install.sh.
+#    manifest), changelog.md (the version's CHANGELOG.md entry) and install.sh.
 # 5. Creates the GitHub release with those files, or uploads them again with
 #    --clobber when the release exists but is incomplete.
 #
@@ -74,7 +77,22 @@ else
     sed -i '' "1,/^version = \".*\"/s/^version = \".*\"/version = \"$version\"/" Cargo.toml
     # Only the ktrlr package changes, so this never touches a dependency.
     cargo update --offline --quiet -p ktrlr
-    git add Cargo.toml Cargo.lock
+  fi
+  if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+    say "adding $version to CHANGELOG.md"
+    entry=$(mktemp)
+    {
+      printf '## [%s] - %s\n\n' "$version" "$(date -u +%F)"
+      git log --no-merges --format='- %s' "${last:+$last..}HEAD" | grep -v '^- chore: release v' || true
+      echo
+    } > "$entry"
+    awk -v entry="$entry" '!done && /^## \[/ { while ((getline line < entry) > 0) print line; done=1 } { print } END { if (!done) while ((getline line < entry) > 0) print line }' CHANGELOG.md > CHANGELOG.md.new
+    mv CHANGELOG.md.new CHANGELOG.md
+    rm -f "$entry"
+  fi
+  [[ $(sed -n 's/^## \[\(.*\)\] - .*/\1/p' CHANGELOG.md | head -1) == "$version" ]] || fail "CHANGELOG.md's top entry must be $version"
+  if [[ -n $(git status --porcelain Cargo.toml Cargo.lock CHANGELOG.md) ]]; then
+    git add Cargo.toml Cargo.lock CHANGELOG.md
     git commit --quiet -m "chore: release $tag"
   fi
   for attempt in 1 2 3 4 5; do
@@ -85,17 +103,9 @@ else
     git pull --rebase --quiet origin main
   done
 
-  # Changelog before the tag exists, so `last..HEAD` is the new release.
   rm -rf "$out"
   mkdir -p "$out"
-  {
-    printf '## [%s] - %s\n\n' "$version" "$(date -u +%F)"
-    if [[ -n $last ]]; then
-      git log --no-merges --format='- %s' "$last..HEAD" | grep -v '^- chore: release v' || true
-    else
-      echo "- The first ktrlr release."
-    fi
-  } > "$out/changelog.md"
+  awk -v v="## [$version]" 'index($0, v) == 1 { on=1; print; next } on && /^## \[/ { exit } on { print }' CHANGELOG.md > "$out/changelog.md"
 
   scripts/package
   cp "dist/$tarball" "$out/$tarball"
