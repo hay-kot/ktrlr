@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::SessionError;
-use crate::git::{default_branch, git, origin};
+use crate::git::{GitRunner, default_branch, git, origin};
 use crate::remote;
 
 /// The shared clone of `remote` under `repos`: `.base/<host>/<path>`.
@@ -34,58 +34,58 @@ pub fn lock(base: &Path) -> Arc<Mutex<()>> {
 /// default branch. A failed first clone leaves nothing behind; a failed fetch
 /// after a new spelling of the remote restores the old one, so the worktrees
 /// that work keep working.
-pub fn ensure_base(base: &Path, remote: &str) -> Result<String, SessionError> {
+pub fn ensure_base(runner: &dyn GitRunner, base: &Path, remote: &str) -> Result<String, SessionError> {
     if !base.join("HEAD").is_file() {
         if let Some(parent) = base.parent() {
             std::fs::create_dir_all(parent).map_err(|e| SessionError::Git(format!("cannot create {}: {e}", parent.display())))?;
         }
-        let made = git(None, &["clone", "--bare", "--", remote, &base.to_string_lossy()])
-            .and_then(|_| git(Some(base), &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]))
-            .and_then(|_| git(Some(base), &["fetch", "--prune", "origin"]))
-            .and_then(|_| git(Some(base), &["remote", "set-head", "origin", "--auto"]));
+        let made = git(runner, None, &["clone", "--bare", "--", remote, &base.to_string_lossy()])
+            .and_then(|_| git(runner, Some(base), &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]))
+            .and_then(|_| git(runner, Some(base), &["fetch", "--prune", "origin"]))
+            .and_then(|_| git(runner, Some(base), &["remote", "set-head", "origin", "--auto"]));
         if let Err(e) = made {
             let _ = std::fs::remove_dir_all(base);
             return Err(e);
         }
-        return Ok(default_branch(base));
+        return Ok(default_branch(runner, base));
     }
-    let old = origin(base).unwrap_or_default();
+    let old = origin(runner, base).unwrap_or_default();
     let rewritten = old != remote;
     if rewritten {
-        git(Some(base), &["remote", "set-url", "origin", remote])?;
+        git(runner, Some(base), &["remote", "set-url", "origin", remote])?;
     }
-    if let Err(e) = git(Some(base), &["fetch", "--prune", "origin"]) {
+    if let Err(e) = git(runner, Some(base), &["fetch", "--prune", "origin"]) {
         if rewritten && !old.is_empty() {
-            let _ = git(Some(base), &["remote", "set-url", "origin", &old]);
+            let _ = git(runner, Some(base), &["remote", "set-url", "origin", &old]);
         }
         return Err(e);
     }
-    let _ = git(Some(base), &["remote", "set-head", "origin", "--auto"]);
-    Ok(default_branch(base))
+    let _ = git(runner, Some(base), &["remote", "set-head", "origin", "--auto"]);
+    Ok(default_branch(runner, base))
 }
 
 /// Adds a worktree at `path` on the new branch `branch`, from origin's `start`.
-pub fn add(base: &Path, path: &Path, branch: &str, start: &str) -> Result<(), SessionError> {
-    git(Some(base), &["worktree", "prune"])?;
-    git(Some(base), &["worktree", "add", "-b", branch, &path.to_string_lossy(), &format!("origin/{start}")]).map(drop)
+pub fn add(runner: &dyn GitRunner, base: &Path, path: &Path, branch: &str, start: &str) -> Result<(), SessionError> {
+    git(runner, Some(base), &["worktree", "prune"])?;
+    git(runner, Some(base), &["worktree", "add", "-b", branch, &path.to_string_lossy(), &format!("origin/{start}")]).map(drop)
 }
 
 /// Removes the worktree at `path` and deletes `branch`, unpushed commits
 /// included. A folder already gone still has its branch deleted.
-pub fn remove(base: &Path, path: &Path, branch: Option<&str>) -> Result<(), SessionError> {
-    git(Some(base), &["worktree", "prune"])?;
+pub fn remove(runner: &dyn GitRunner, base: &Path, path: &Path, branch: Option<&str>) -> Result<(), SessionError> {
+    git(runner, Some(base), &["worktree", "prune"])?;
     if path.exists() {
         // git refuses a worktree it no longer knows (its metadata lost some other
         // way than a deleted folder); the folder is still ours to delete.
-        if git(Some(base), &["worktree", "remove", "--force", &path.to_string_lossy()]).is_err() {
+        if git(runner, Some(base), &["worktree", "remove", "--force", &path.to_string_lossy()]).is_err() {
             std::fs::remove_dir_all(path).map_err(|e| SessionError::Git(format!("cannot remove {}: {e}", path.display())))?;
-            git(Some(base), &["worktree", "prune"])?;
+            git(runner, Some(base), &["worktree", "prune"])?;
         }
     }
     if let Some(branch) = branch
-        && git(Some(base), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+        && git(runner, Some(base), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
     {
-        git(Some(base), &["branch", "-D", branch])?;
+        git(runner, Some(base), &["branch", "-D", branch])?;
     }
     Ok(())
 }
@@ -98,10 +98,10 @@ pub fn is_worktree(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::branch;
+    use crate::git::{SYSTEM, branch};
 
     fn run(dir: &Path, args: &[&str]) {
-        git(Some(dir), &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat()).unwrap();
+        git(&SYSTEM, Some(dir), &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat()).unwrap();
     }
 
     /// An origin with one commit on main.
@@ -111,7 +111,7 @@ mod tests {
         run(&seed, &["init", "-q", "-b", "main"]);
         run(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
         let bare = root.join("origin.git");
-        git(None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
+        git(&SYSTEM, None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
         bare.to_string_lossy().into_owned()
     }
 
@@ -129,20 +129,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let remote = origin_repo(root.path());
         let base = base_dir(&root.path().join("repos"), &remote);
-        let default = ensure_base(&base, &remote).unwrap();
+        let default = ensure_base(&SYSTEM, &base, &remote).unwrap();
         assert_eq!(default, "main");
         let (one, two) = (root.path().join("repos/app-wt-1"), root.path().join("repos/app-wt-2"));
-        add(&base, &one, "ktrlr/one", &default).unwrap();
-        assert_eq!(ensure_base(&base, &remote).unwrap(), "main", "a second create fetches the same clone");
-        add(&base, &two, "ktrlr/two", &default).unwrap();
+        add(&SYSTEM, &base, &one, "ktrlr/one", &default).unwrap();
+        assert_eq!(ensure_base(&SYSTEM, &base, &remote).unwrap(), "main", "a second create fetches the same clone");
+        add(&SYSTEM, &base, &two, "ktrlr/two", &default).unwrap();
         assert!(is_worktree(&one) && is_worktree(&two));
         assert_eq!(branch(&one).as_deref(), Some("ktrlr/one"));
-        assert_eq!(crate::git::default_branch(&one), "main", "a worktree sees origin's branches");
+        assert_eq!(crate::git::default_branch(&SYSTEM, &one), "main", "a worktree sees origin's branches");
 
         run(&one, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
-        remove(&base, &one, Some("ktrlr/one")).unwrap();
+        remove(&SYSTEM, &base, &one, Some("ktrlr/one")).unwrap();
         assert!(!one.exists());
-        assert!(git(Some(&base), &["rev-parse", "--verify", "--quiet", "refs/heads/ktrlr/one"]).is_err(), "the branch goes too");
+        assert!(git(&SYSTEM, Some(&base), &["rev-parse", "--verify", "--quiet", "refs/heads/ktrlr/one"]).is_err(), "the branch goes too");
         assert_eq!(branch(&two).as_deref(), Some("ktrlr/two"));
     }
 
@@ -151,12 +151,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let remote = origin_repo(root.path());
         let base = base_dir(&root.path().join("repos"), &remote);
-        let default = ensure_base(&base, &remote).unwrap();
+        let default = ensure_base(&SYSTEM, &base, &remote).unwrap();
         let path = root.path().join("repos/app-wt-1");
-        add(&base, &path, "ktrlr/one", &default).unwrap();
+        add(&SYSTEM, &base, &path, "ktrlr/one", &default).unwrap();
         std::fs::remove_dir_all(&path).unwrap();
-        remove(&base, &path, Some("ktrlr/one")).unwrap();
-        add(&base, &path, "ktrlr/one", &default).unwrap();
+        remove(&SYSTEM, &base, &path, Some("ktrlr/one")).unwrap();
+        add(&SYSTEM, &base, &path, "ktrlr/one", &default).unwrap();
     }
 
     #[test]
@@ -164,13 +164,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let missing = root.path().join("missing.git").to_string_lossy().into_owned();
         let base = base_dir(&root.path().join("repos"), &missing);
-        assert!(ensure_base(&base, &missing).is_err());
+        assert!(ensure_base(&SYSTEM, &base, &missing).is_err());
         assert!(!base.exists());
 
         let remote = origin_repo(root.path());
         let base = base_dir(&root.path().join("repos"), &remote);
-        ensure_base(&base, &remote).unwrap();
-        assert!(ensure_base(&base, &missing).is_err());
-        assert_eq!(origin(&base).as_deref(), Some(remote.as_str()));
+        ensure_base(&SYSTEM, &base, &remote).unwrap();
+        assert!(ensure_base(&SYSTEM, &base, &missing).is_err());
+        assert_eq!(origin(&SYSTEM, &base).as_deref(), Some(remote.as_str()));
     }
 }

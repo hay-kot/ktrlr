@@ -9,6 +9,7 @@ mod logging;
 mod platform;
 mod router;
 mod run_service;
+mod session_runs;
 #[cfg(unix)]
 mod server;
 mod tasks;
@@ -122,9 +123,10 @@ impl Daemon {
     pub fn open(options: DaemonOptions) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&options.paths.data_home)?;
         let tasks = TaskStore::open(&options.paths.database())?;
-        let sessions = SessionStore::open(&options.paths.data_home.join("sessions.db"))?;
+        let mut sessions = SessionStore::open(&options.paths.data_home.join("sessions.db"))?;
         let mut runs = RunStore::open(&options.paths.data_home.join("runs.db"))?;
         run_service::fail_leftovers(&mut runs);
+        agent_sessions::fail_leftovers(&mut sessions);
         let (initial, initial_error) = config::load_with_error(&options.paths.config_home, &Config::default());
         let on_config = options.on_config.clone();
         if let Some(on_config) = &on_config {

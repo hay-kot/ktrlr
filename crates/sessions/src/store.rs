@@ -35,6 +35,21 @@ INSERT INTO sessions_next (id, name, slug, remote, repo, path, owned, state, pro
 DROP TABLE sessions;
 ALTER TABLE sessions_next RENAME TO sessions;
 CREATE INDEX sessions_state ON sessions(state);
+",
+// The state CHECK widens again, for 'creating' and 'failed'.
+"
+CREATE TABLE sessions_next (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
+  remote TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
+  owned INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL CHECK (state IN ('active','stopped','recycled','corrupted','creating','failed')),
+  props TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  launch TEXT NOT NULL DEFAULT '{\"agent\":\"claude\",\"terminals\":[\"shell\"]}');
+INSERT INTO sessions_next (id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch)
+  SELECT id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_next RENAME TO sessions;
+CREATE INDEX sessions_state ON sessions(state);
 "];
 
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch";
@@ -140,6 +155,19 @@ impl SessionStore {
         session.updated_at = now;
         self.save(&session)?;
         Ok(session)
+    }
+
+    /// Marks every session still `creating` as `failed`. A create runs on a thread of the
+    /// daemon that started it, so one left from before a restart will never finish.
+    pub fn fail_creating(&mut self, now: Timestamp) -> Result<Vec<Session>, SessionError> {
+        let mut failed = Vec::new();
+        for mut session in self.list()?.into_iter().filter(|s| s.state == State::Creating) {
+            session.state = State::Failed;
+            session.updated_at = now;
+            self.save(&session)?;
+            failed.push(session);
+        }
+        Ok(failed)
     }
 
     /// A session by id first, then one that holds its name, by name or slug, so a name
@@ -356,6 +384,59 @@ mod tests {
         assert_eq!(store.resolve("fix-menu").unwrap().id, "s-a");
         assert!(matches!(store.update("s-b", Some("fix menu"), &Map::new(), Timestamp(3)), Err(SessionError::Conflict(_))));
         assert_eq!(store.get("s-a").unwrap().state, State::Stopped);
+    }
+
+    #[test]
+    fn a_creating_or_failed_session_keeps_its_name() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "Building", State::Creating, 1)).unwrap();
+        store.save(&session("s-b", "Broken", State::Failed, 2)).unwrap();
+        assert!(State::Creating.holds_name() && State::Failed.holds_name());
+        assert!(matches!(store.claim_name("building", None), Err(SessionError::Conflict(_))));
+        assert!(matches!(store.claim_name("BROKEN", None), Err(SessionError::Conflict(_))));
+        assert_eq!(store.resolve("broken").unwrap().id, "s-b");
+    }
+
+    #[test]
+    fn fail_creating_turns_only_creating_sessions_into_failed() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "a", State::Creating, 1)).unwrap();
+        store.save(&session("s-b", "b", State::Active, 1)).unwrap();
+        let failed = store.fail_creating(Timestamp(9)).unwrap();
+        assert_eq!(failed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["s-a"]);
+        let a = store.get("s-a").unwrap();
+        assert_eq!((a.state, a.updated_at), (State::Failed, Timestamp(9)));
+        assert_eq!(store.get("s-b").unwrap().state, State::Active);
+        assert!(store.fail_creating(Timestamp(10)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_version_two_database_upgrades_and_can_hold_creating_and_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(MIGRATIONS[1]).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch) VALUES ('s-old', 'Old', 'old', '', '', '/w', 0, 'stopped', '{}', 5, 6, '{\"agent\":null,\"terminals\":[\"a\"]}')",
+                [],
+            )
+            .unwrap();
+            let refused = conn.execute("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-x', 'x', 'x', '/w', 'creating', 1, 1)", []);
+            assert!(refused.is_err(), "version 2 does not know creating");
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        let old = store.get("s-old").unwrap();
+        assert_eq!((old.state, old.launch.clone()), (State::Stopped, Launch { agent: None, terminals: vec!["a".into()] }));
+        store.save(&session("s-c", "c", State::Creating, 7)).unwrap();
+        store.save(&session("s-f", "f", State::Failed, 8)).unwrap();
+        drop(store);
+        let again = SessionStore::open(&path).unwrap();
+        assert_eq!(again.list().unwrap().len(), 3);
+        let version: u32 = again.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, 3);
     }
 
     #[test]

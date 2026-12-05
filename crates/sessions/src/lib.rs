@@ -18,6 +18,6 @@ pub mod worktree;
 /// carry that machine's name once the local daemon reaches remote daemons.
 pub const LOCAL_MACHINE: &str = "local";
 
-pub use git::Risk;
+pub use git::{GitRunner, Risk};
 pub use model::{Launch, Session, SessionError, State, Timestamp};
 pub use store::{SessionStore, new_id, new_session, random_chars};

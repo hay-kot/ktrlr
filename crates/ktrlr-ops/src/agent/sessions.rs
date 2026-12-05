@@ -63,6 +63,10 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_props)]
     pub props: Option<Map<String, Value>>,
+    /// Answer when the create has ended: the active session, or the error that failed it. Default: answer at once with the session still creating.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub wait: bool,
 }
 
 impl Validate for SessionCreateIn {
@@ -106,7 +110,12 @@ impl Op for SessionCreate {
         guidance: "Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
                    Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. \
-                   It can take minutes for a large clone. Answer with the session and its terminals.",
+                   The input is checked and the name taken before anything else: those errors answer at once. \
+                   Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). \
+                   Follow it with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. \
+                   A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), \
+                   and session.delete removes it. Cancel a creating session with run.cancel. \
+                   With wait the call holds until the run ends and answers the active session, or the error that failed the create, as a synchronous create did.",
     };
     type In = SessionCreateIn;
     type Out = SessionView;
@@ -131,12 +140,14 @@ pub enum StateFilter {
     Stopped,
     Recycled,
     Corrupted,
+    Creating,
+    Failed,
     All,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionListIn {
-    /// Only sessions in this state, or all. Default: active and stopped.
+    /// Only sessions in this state, or all. Default: every session that holds its name: active, stopped, creating and failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub state: Option<StateFilter>,
@@ -163,7 +174,8 @@ impl Op for SessionList {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List coding sessions with their terminals and agent status",
-        guidance: "List active and stopped sessions by default. Each carries its terminals with the agent's status: \
+        guidance: "List the sessions that hold their name by default: active, stopped, creating and failed. \
+                   A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: \
                    blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, \
                    and the session's status is the most urgent of them.",
     };
@@ -260,10 +272,11 @@ impl Op for SessionRecycle {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "End a coding session and keep its clone for the next one",
-        guidance: "Works on an active or stopped session. \
+        guidance: "Works on an active or stopped session; a creating or failed one fails with kind conflict. \
                    A checkout the daemon made is checked first for uncommitted files (untracked ones too) and commits no remote has: \
                    with any, and no force, the call fails with kind conflict and error data.detail carries the risk as session.risk answers it. \
-                   Then end the session's terminals and mark it recycled, which frees its name. \
+                   Then the work runs as a run (kind session.recycle, linked to the session, steps Stop terminals and Reset clone or Remove worktree) and the call answers when it ends: \
+                   end the session's terminals and mark it recycled, which frees its name. If the run fails the call fails with its error and the run stays to read. \
                    A clone the daemon made is reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), \
                    which drops uncommitted and unpushed work, and the next session of that repository reuses it. \
                    A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. \
@@ -284,7 +297,7 @@ impl Op for SessionStop {
         summary: "Stop a coding session's terminals and keep its checkout",
         guidance: "End the terminals of an active session (the agent and the shells) and mark it stopped. \
                    The checkout and the record stay and the session keeps its name; session.start runs it again. \
-                   A session that is not active fails with kind conflict.",
+                   A session that is not active, a creating or failed one included, fails with kind conflict.",
     };
     type In = SessionRef;
     type Out = SessionView;
@@ -349,7 +362,8 @@ impl Op for SessionDelete {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Delete a coding session and the checkout the daemon made for it",
-        guidance: "Works on a session in any state. A checkout the daemon made is checked first as session.recycle does: \
+        guidance: "Works on a session in any state except creating (cancel its run first, or wait for it): a failed session is deleted with its partial checkout. \
+                   A checkout the daemon made is checked first as session.recycle does: \
                    with uncommitted or unpushed work and no force the call fails with kind conflict and the risk in error data.detail. \
                    Then end the terminals, remove the clone's folder (or the worktree and its branch), forget the record and free the name. \
                    A folder given by path is never touched, only forgotten. Answer with the id and whether a folder was removed.",

@@ -90,7 +90,7 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     std::fs::write(&agent, AGENT).unwrap();
     let agent_command = format!("sh {}", agent.display());
 
-    let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", &agent_command]);
+    let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", &agent_command, "--wait"]);
     let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["sh", "shell"]);
 

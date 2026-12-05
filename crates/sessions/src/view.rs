@@ -43,6 +43,9 @@ pub struct SessionView {
     pub status: Option<String>,
     /// Agents first, then by name.
     pub terminals: Vec<SessionTerminal>,
+    /// The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.
+    #[serde(default)]
+    pub run_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -99,7 +102,7 @@ impl SessionView {
     pub fn new(session: Session, branch: Option<String>, mut terminals: Vec<SessionTerminal>) -> Self {
         terminals.sort_by(|a, b| (a.role != Role::Agent, &a.name, &a.address).cmp(&(b.role != Role::Agent, &b.name, &b.address)));
         let status = rollup(terminals.iter().map(|t| t.status.as_deref()));
-        SessionView { session, machine: crate::LOCAL_MACHINE.into(), branch, status, terminals }
+        SessionView { session, machine: crate::LOCAL_MACHINE.into(), branch, status, terminals, run_id: None }
     }
 
     /// The named terminal, else the first agent, else the first terminal.

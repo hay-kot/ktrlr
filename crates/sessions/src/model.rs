@@ -15,6 +15,10 @@ pub enum State {
     Recycled,
     /// Its checkout failed a check; it is never reused.
     Corrupted,
+    /// A create is still checking it out and starting its terminals. It holds its name.
+    Creating,
+    /// A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.
+    Failed,
 }
 
 impl State {
@@ -24,12 +28,14 @@ impl State {
             State::Stopped => "stopped",
             State::Recycled => "recycled",
             State::Corrupted => "corrupted",
+            State::Creating => "creating",
+            State::Failed => "failed",
         }
     }
 
     /// Whether a session in this state keeps its name from every other session.
     pub fn holds_name(self) -> bool {
-        matches!(self, State::Active | State::Stopped)
+        matches!(self, State::Active | State::Stopped | State::Creating | State::Failed)
     }
 
     pub(crate) fn parse(s: &str) -> Option<Self> {
@@ -38,6 +44,8 @@ impl State {
             "stopped" => Some(State::Stopped),
             "recycled" => Some(State::Recycled),
             "corrupted" => Some(State::Corrupted),
+            "creating" => Some(State::Creating),
+            "failed" => Some(State::Failed),
             _ => None,
         }
     }

@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,6 +33,8 @@ struct Core {
 struct Fake {
     core: Mutex<Core>,
     stream: Mutex<Option<Receiver<Vec<Change>>>>,
+    /// While set, starting a terminal waits: a session create stays in its last step.
+    hold: AtomicBool,
 }
 
 struct Stream(Receiver<Vec<Change>>);
@@ -45,7 +48,7 @@ impl ChangeStream for Stream {
 impl Fake {
     fn new() -> (Arc<Fake>, Sender<Vec<Change>>) {
         let (tx, rx) = channel();
-        (Arc::new(Fake { core: Mutex::default(), stream: Mutex::new(Some(rx)) }), tx)
+        (Arc::new(Fake { core: Mutex::default(), stream: Mutex::new(Some(rx)), hold: AtomicBool::new(false) }), tx)
     }
 
     fn terminals(&self) -> Vec<Terminal> {
@@ -59,6 +62,9 @@ fn missing(terminal: &str) -> RpcError {
 
 impl Terminals for Fake {
     fn run(&self, spec: &RunSpec) -> Result<String, RpcError> {
+        while self.hold.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut core = self.core.lock().unwrap();
         core.next += 1;
         let address = format!("t{}", core.next);
@@ -114,9 +120,18 @@ struct Harness {
 
 impl Harness {
     fn start() -> Self {
+        Self::start_seeded(|_, _| {})
+    }
+
+    /// Starts a daemon after `prepare` has written session records, as an earlier daemon would have left them.
+    fn start_seeded(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore)) -> Self {
         let dir = tempfile::Builder::new().prefix("ks").tempdir_in("/tmp").unwrap();
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
+        std::fs::create_dir_all(&paths.data_home).unwrap();
+        let mut store = sessions::SessionStore::open(&paths.data_home.join("sessions.db")).unwrap();
+        prepare(&paths, &mut store);
+        drop(store);
         let (fake, changes) = Fake::new();
         let mut options = DaemonOptions::new(paths.clone());
         options.terminals = Some(fake.clone());
@@ -191,6 +206,47 @@ impl Conn {
     }
 }
 
+/// `session.create` that answers when the create has ended, as it did before it was async.
+fn create(conn: &mut Conn, mut params: Value) -> Result<Value, Value> {
+    params["wait"] = json!(true);
+    conn.call("session.create", params)
+}
+
+fn wait_for_state(conn: &mut Conn, session: &str, state: &str) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let view = conn.call("session.show", json!({"session": session})).unwrap();
+        if view["state"] == state {
+            return view;
+        }
+        assert!(Instant::now() < deadline, "session {session} stays {}", view["state"]);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The run once it has ended, with its steps.
+fn wait_for_run(conn: &mut Conn, run: &str) -> Value {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let detail = conn.call("run.show", json!({"run": run})).unwrap();
+        if !matches!(detail["run"]["status"].as_str(), Some("queued" | "running")) {
+            return detail;
+        }
+        assert!(Instant::now() < deadline, "run {run} does not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn step_titles(detail: &Value) -> Vec<&str> {
+    detail["steps"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect()
+}
+
+/// Every log line of the run as `stream: text`.
+fn log_lines(conn: &mut Conn, run: &str) -> Vec<String> {
+    let logs = conn.call("run.logs", json!({"run": run})).unwrap();
+    logs["lines"].as_array().unwrap().iter().map(|l| format!("{}: {}", l["stream"].as_str().unwrap(), l["text"].as_str().unwrap())).collect()
+}
+
 fn kind(error: &Value) -> &str {
     error["data"]["kind"].as_str().unwrap()
 }
@@ -204,7 +260,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("work");
-    let view = conn.call("session.create", json!({"name": "Fix menu", "path": folder, "agent": "codex --yolo", "prompt": "it's broken", "terminal": ["api", "ui"]})).unwrap();
+    let view = create(&mut conn, json!({"name": "Fix menu", "path": folder, "agent": "codex --yolo", "prompt": "it's broken", "terminal": ["api", "ui"]})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     assert_eq!((view["slug"].as_str(), view["path"].as_str(), view["owned"].as_bool(), view["branch"].as_str()), (Some("fix-menu"), Some(folder.as_str()), Some(false), Some("main")));
     assert_eq!(names(&view), [("codex".into(), "agent".into()), ("api".into(), "shell".into()), ("ui".into(), "shell".into())]);
@@ -221,7 +277,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     assert_eq!(env["KTRLR_SESSION"], id);
     assert!(terminals.iter().filter(|t| t.labels["ktrlr.role"] == "shell").all(|t| t.argv.is_empty()), "shells run the core's own shell");
 
-    let error = conn.call("session.create", json!({"name": "fix MENU", "path": folder})).unwrap_err();
+    let error = create(&mut conn, json!({"name": "fix MENU", "path": folder})).unwrap_err();
     assert_eq!(kind(&error), "conflict");
     let listed = conn.call("session.list", json!({})).unwrap();
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
@@ -233,7 +289,7 @@ fn status_from_core_reaches_views_and_subscribers() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("w");
-    let view = conn.call("session.create", json!({"name": "s", "path": folder})).unwrap();
+    let view = create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
     assert_eq!(view["status"], Value::Null, "nothing reported yet");
 
@@ -267,7 +323,7 @@ fn an_orchestrator_reads_and_types_into_a_session() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("w");
-    conn.call("session.create", json!({"name": "s", "path": folder})).unwrap();
+    create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
 
     let read = conn.call("session.read", json!({"session": "s"})).unwrap();
     assert_eq!((read["terminal"].as_str(), read["text"].as_str()), (Some("claude"), Some("claude says hi (200)")));
@@ -294,8 +350,8 @@ fn an_orchestrator_reads_and_types_into_a_session() {
 fn updating_a_session_renames_it_merges_props_and_tells_subscribers() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let created = conn.call("session.create", json!({"name": "s", "path": h.folder("w"), "no_agent": true, "props": {"a": 1, "b": 2}})).unwrap();
-    conn.call("session.create", json!({"name": "other", "path": h.folder("o"), "no_agent": true})).unwrap();
+    let created = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true, "props": {"a": 1, "b": 2}})).unwrap();
+    create(&mut conn, json!({"name": "other", "path": h.folder("o"), "no_agent": true})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
 
     let mut sub = h.conn();
@@ -315,7 +371,7 @@ fn recycling_a_folder_ends_its_terminals_and_never_resets_it() {
     let mut conn = h.conn();
     let folder = h.folder("mine");
     std::fs::write(Path::new(&folder).join("work.txt"), "keep me").unwrap();
-    conn.call("session.create", json!({"name": "s", "path": folder})).unwrap();
+    create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
     let view = conn.call("session.recycle", json!({"session": "s"})).unwrap();
     assert_eq!((view["state"].as_str(), view["terminals"].as_array().unwrap().len()), (Some("recycled"), 0));
     assert!(h.fake.terminals().is_empty());
@@ -323,7 +379,7 @@ fn recycling_a_folder_ends_its_terminals_and_never_resets_it() {
     assert_eq!(kind(&conn.call("session.recycle", json!({"session": view["id"]})).unwrap_err()), "conflict");
     assert!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().is_empty());
     assert_eq!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().len(), 1);
-    conn.call("session.create", json!({"name": "s", "path": folder, "no_agent": true})).expect("the name is free again");
+    create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true})).expect("the name is free again");
 }
 
 #[test]
@@ -337,14 +393,14 @@ fn a_recycled_clone_is_reset_and_reused_by_the_next_session_of_its_repo() {
     assert!(status.success());
     let remote = origin.to_string_lossy().into_owned();
 
-    let first = conn.call("session.create", json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
+    let first = create(&mut conn, json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
     let path = first["path"].as_str().unwrap().to_owned();
     assert!(first["owned"].as_bool().unwrap() && path.starts_with(h.paths.data_home.join("repos").to_string_lossy().as_ref()));
     std::fs::write(Path::new(&path).join("stray.txt"), "x").unwrap();
     conn.call("session.recycle", json!({"session": "one", "force": true})).unwrap();
     assert!(!Path::new(&path).join("stray.txt").exists(), "recycling cleans the clone");
 
-    let second = conn.call("session.create", json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
+    let second = create(&mut conn, json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
     assert_eq!(second["path"].as_str(), Some(path.as_str()), "the clone is reused");
     assert_ne!(second["id"], first["id"]);
     let all = conn.call("session.list", json!({"state": "all"})).unwrap();
@@ -379,8 +435,8 @@ fn worktree_sessions_share_one_clone_and_recycling_one_removes_only_its_worktree
     std::fs::write(&file, json!({"repos": [{"remote": remote, "clone": "worktree"}]}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
 
-    let one = conn.call("session.create", json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
-    let two = conn.call("session.create", json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
+    let one = create(&mut conn, json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
+    let two = create(&mut conn, json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
     let (one_path, two_path) = (PathBuf::from(one["path"].as_str().unwrap()), PathBuf::from(two["path"].as_str().unwrap()));
     assert_ne!(one_path, two_path);
     for (view, path) in [(&one, &one_path), (&two, &two_path)] {
@@ -403,9 +459,9 @@ fn worktree_sessions_share_one_clone_and_recycling_one_removes_only_its_worktree
     assert!(two_path.join(".git").is_file());
     assert_eq!(conn.call("session.show", json!({"session": "two"})).unwrap()["state"], "active");
 
-    let three = conn.call("session.create", json!({"name": "three", "remote": remote, "no_agent": true, "clone": "full"})).unwrap();
+    let three = create(&mut conn, json!({"name": "three", "remote": remote, "no_agent": true, "clone": "full"})).unwrap();
     assert!(Path::new(three["path"].as_str().unwrap()).join(".git").is_dir(), "the input wins over daemon.json");
-    let four = conn.call("session.create", json!({"name": "four", "remote": remote, "no_agent": true})).unwrap();
+    let four = create(&mut conn, json!({"name": "four", "remote": remote, "no_agent": true})).unwrap();
     assert_ne!(four["path"], one["path"], "a recycled worktree is never reused");
 }
 
@@ -421,7 +477,7 @@ fn stopping_a_session_ends_its_terminals_and_keeps_its_name_and_checkout() {
     let mut conn = h.conn();
     let mut sub = h.conn();
     let folder = h.folder("work");
-    let created = conn.call("session.create", json!({"name": "Fix menu", "path": folder})).unwrap();
+    let created = create(&mut conn, json!({"name": "Fix menu", "path": folder})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
 
@@ -431,7 +487,7 @@ fn stopping_a_session_ends_its_terminals_and_keeps_its_name_and_checkout() {
     assert!(Path::new(&folder).is_dir());
     sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "stopped");
 
-    assert_eq!(kind(&conn.call("session.create", json!({"name": "FIX menu", "path": folder})).unwrap_err()), "conflict", "a stopped session keeps its name");
+    assert_eq!(kind(&create(&mut conn, json!({"name": "FIX menu", "path": folder})).unwrap_err()), "conflict", "a stopped session keeps its name");
     assert_eq!(kind(&conn.call("session.update", json!({"id": "s-nope", "name": "x"})).unwrap_err()), "not_found");
     assert_eq!(conn.call("session.show", json!({"session": "fix-menu"})).unwrap()["id"], id.as_str(), "its name still resolves");
     let listed = conn.call("session.list", json!({})).unwrap();
@@ -449,7 +505,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("work");
-    let created = conn.call("session.create", json!({"name": "s", "path": folder, "agent": "codex --yolo", "prompt": "first message", "terminal": ["api", "ui"]})).unwrap();
+    let created = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex --yolo", "prompt": "first message", "terminal": ["api", "ui"]})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict", "an active session is not started");
 
@@ -471,7 +527,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
 fn a_session_without_an_agent_restarts_with_its_shells_only() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let created = conn.call("session.create", json!({"name": "plain", "path": h.folder("w"), "no_agent": true, "terminal": ["one", "two"]})).unwrap();
+    let created = create(&mut conn, json!({"name": "plain", "path": h.folder("w"), "no_agent": true, "terminal": ["one", "two"]})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
     conn.call("session.stop", json!({"session": id})).unwrap();
     conn.call("session.start", json!({"session": id})).unwrap();
@@ -484,7 +540,7 @@ fn a_stopped_session_whose_folder_is_gone_cannot_start_but_can_be_deleted() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("doomed");
-    let id = conn.call("session.create", json!({"name": "gone", "path": folder, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create(&mut conn, json!({"name": "gone", "path": folder, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
     conn.call("session.stop", json!({"session": id})).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     let error = conn.call("session.start", json!({"session": id})).unwrap_err();
@@ -499,7 +555,7 @@ fn risk_lists_dirty_files_and_unpushed_commits_of_a_checkout() {
     let h = Harness::start();
     let mut conn = h.conn();
     let remote = origin(&h);
-    let view = conn.call("session.create", json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
+    let view = create(&mut conn, json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
     let path = PathBuf::from(view["path"].as_str().unwrap());
 
     let clean = conn.call("session.risk", json!({"session": "r"})).unwrap();
@@ -511,7 +567,7 @@ fn risk_lists_dirty_files_and_unpushed_commits_of_a_checkout() {
     assert_eq!(risk["dirty"], json!(["?? new.txt"]));
     assert!(risk["unpushed"][0].as_str().unwrap().ends_with("local work"), "{risk}");
 
-    let adopted = conn.call("session.create", json!({"name": "mine", "path": h.folder("adopted"), "no_agent": true})).unwrap();
+    let adopted = create(&mut conn, json!({"name": "mine", "path": h.folder("adopted"), "no_agent": true})).unwrap();
     std::fs::write(Path::new(adopted["path"].as_str().unwrap()).join("f.txt"), "x").unwrap();
     let info = conn.call("session.risk", json!({"session": "mine"})).unwrap();
     assert_eq!((info["owned"].as_bool(), info["dirty"].clone()), (Some(false), json!(["?? f.txt"])));
@@ -523,7 +579,7 @@ fn recycle_refuses_a_checkout_with_work_in_it_until_forced() {
     let h = Harness::start();
     let mut conn = h.conn();
     let remote = origin(&h);
-    let view = conn.call("session.create", json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
+    let view = create(&mut conn, json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
     let path = PathBuf::from(view["path"].as_str().unwrap());
 
     std::fs::write(path.join("wip.txt"), "x").unwrap();
@@ -551,7 +607,7 @@ fn recycle_refuses_a_checkout_with_work_in_it_until_forced() {
 fn a_stopped_session_can_be_recycled() {
     let h = Harness::start();
     let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
     conn.call("session.stop", json!({"session": id})).unwrap();
     assert_eq!(conn.call("session.recycle", json!({"session": id})).unwrap()["state"], "recycled");
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
@@ -564,7 +620,7 @@ fn deleting_a_full_clone_removes_its_folder_ends_its_terminals_and_frees_the_nam
     let mut conn = h.conn();
     let mut sub = h.conn();
     let remote = origin(&h);
-    let view = conn.call("session.create", json!({"name": "gone soon", "remote": remote})).unwrap();
+    let view = create(&mut conn, json!({"name": "gone soon", "remote": remote})).unwrap();
     let (id, path) = (view["id"].as_str().unwrap().to_owned(), PathBuf::from(view["path"].as_str().unwrap()));
     assert!(path.is_dir() && !h.fake.terminals().is_empty());
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
@@ -581,7 +637,7 @@ fn deleting_a_full_clone_removes_its_folder_ends_its_terminals_and_frees_the_nam
     assert_eq!(sub.event_until(|kind, _| kind == "session.deleted"), json!({"id": id}));
     assert_eq!(kind(&conn.call("session.show", json!({"session": id})).unwrap_err()), "not_found");
     assert!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().is_empty());
-    conn.call("session.create", json!({"name": "gone soon", "path": h.folder("again"), "no_agent": true})).expect("the name is free");
+    create(&mut conn, json!({"name": "gone soon", "path": h.folder("again"), "no_agent": true})).expect("the name is free");
 }
 
 #[test]
@@ -589,8 +645,8 @@ fn deleting_a_worktree_session_removes_the_worktree_and_its_branch_only() {
     let h = Harness::start();
     let mut conn = h.conn();
     let remote = origin(&h);
-    let one = conn.call("session.create", json!({"name": "one", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
-    let two = conn.call("session.create", json!({"name": "two", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
+    let one = create(&mut conn, json!({"name": "one", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
+    let two = create(&mut conn, json!({"name": "two", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
     let (one_path, two_path) = (PathBuf::from(one["path"].as_str().unwrap()), PathBuf::from(two["path"].as_str().unwrap()));
     let base = PathBuf::from(git_out(&one_path, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
     let branch = one["branch"].as_str().unwrap().to_owned();
@@ -614,7 +670,7 @@ fn deleting_an_adopted_folder_only_forgets_it() {
     let folder = h.folder("mine");
     std::fs::write(Path::new(&folder).join("work.txt"), "keep me").unwrap();
     git(Path::new(&folder), &["commit", "-q", "--allow-empty", "-m", "mine"]);
-    let id = conn.call("session.create", json!({"name": "adopted", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = create(&mut conn, json!({"name": "adopted", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
 
     let out = conn.call("session.delete", json!({"session": id})).unwrap();
     assert_eq!(out, json!({"id": id, "removed": false}), "no risk check and no removal for a folder the daemon did not make");
@@ -628,7 +684,7 @@ fn a_recycled_clone_can_be_deleted_too() {
     let h = Harness::start();
     let mut conn = h.conn();
     let remote = origin(&h);
-    let view = conn.call("session.create", json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
+    let view = create(&mut conn, json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
     let path = PathBuf::from(view["path"].as_str().unwrap());
     conn.call("session.recycle", json!({"session": "r"})).unwrap();
     let out = conn.call("session.delete", json!({"session": view["id"]})).unwrap();
@@ -641,11 +697,11 @@ fn a_recycled_clone_can_be_deleted_too() {
 fn bad_input_is_refused_before_any_work() {
     let h = Harness::start();
     let mut conn = h.conn();
-    assert_eq!(kind(&conn.call("session.create", json!({"name": "x"})).unwrap_err()), "invalid");
-    assert_eq!(kind(&conn.call("session.create", json!({"name": "x", "path": "/nope/not/here"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&create(&mut conn, json!({"name": "x"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&create(&mut conn, json!({"name": "x", "path": "/nope/not/here"})).unwrap_err()), "invalid");
     let folder = h.folder("w");
-    assert_eq!(kind(&conn.call("session.create", json!({"name": "x", "path": folder, "terminal": ["claude"]})).unwrap_err()), "invalid");
-    assert_eq!(kind(&conn.call("session.create", json!({"name": "x", "path": folder, "clone": "worktree"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&create(&mut conn, json!({"name": "x", "path": folder, "terminal": ["claude"]})).unwrap_err()), "invalid");
+    assert_eq!(kind(&create(&mut conn, json!({"name": "x", "path": folder, "clone": "worktree"})).unwrap_err()), "invalid");
     assert_eq!(kind(&conn.call("session.show", json!({"session": "nope"})).unwrap_err()), "not_found");
     assert!(h.fake.terminals().is_empty());
 }
@@ -679,7 +735,7 @@ fn repo_list_merges_config_roots_and_session_checkouts_and_follows_config_edits(
     assert_eq!(summary, [("acme/app", "config", Some("/src/app")), ("acme/lib", "workspace", Some(roots.join("lib").to_str().unwrap())), ("team/tool", "config", None)]);
 
     let folder = h.folder("work");
-    conn.call("session.create", json!({"name": "s", "path": folder})).unwrap();
+    create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
     let repos = conn.call("repo.list", json!({})).unwrap()["repos"].clone();
     assert_eq!(repos[0]["name"], "work", "a session folder with no remote is listed and used last: {repos}");
     assert!(repos[0]["last_used"].is_string());
@@ -691,12 +747,12 @@ fn repos_and_sessions_name_their_machine_and_other_machines_are_unavailable() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("work");
-    let view = conn.call("session.create", json!({"name": "s", "path": folder, "machine": "local"})).unwrap();
+    let view = create(&mut conn, json!({"name": "s", "path": folder, "machine": "local"})).unwrap();
     assert_eq!(view["machine"], "local");
     let repos = conn.call("repo.list", json!({})).unwrap()["repos"].clone();
     assert!(repos.as_array().unwrap().iter().all(|r| r["machine"] == "local"), "{repos}");
     assert_eq!(conn.call("repo.list", json!({"machine": "box"})).unwrap()["repos"], json!([]));
-    assert_eq!(kind(&conn.call("session.create", json!({"name": "t", "path": folder, "machine": "box"})).unwrap_err()), "unavailable");
+    assert_eq!(kind(&create(&mut conn, json!({"name": "t", "path": folder, "machine": "box"})).unwrap_err()), "unavailable");
 }
 
 #[test]
@@ -726,4 +782,178 @@ fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     sub.event_until(|kind, _| kind == "config.changed");
     assert!(!h.paths.config_home.join("daemon.error").exists());
     assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"], json!([]));
+}
+
+#[test]
+fn an_async_create_answers_creating_then_becomes_active_with_its_run() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let folder = h.folder("w");
+
+    let view = conn.call("session.create", json!({"name": "async", "path": folder, "no_agent": true})).unwrap();
+    assert_eq!((view["state"].as_str(), view["terminals"].as_array().unwrap().len()), (Some("creating"), 0));
+    let (id, run_id) = (view["id"].as_str().unwrap().to_owned(), view["run_id"].as_str().expect("the run is named at once").to_owned());
+
+    let created = sub.event_until(|kind, data| kind == "session.created" && data["id"] == id.as_str());
+    assert_eq!((created["state"].as_str(), created["run_id"].as_str()), (Some("creating"), Some(run_id.as_str())));
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "active");
+
+    let detail = wait_for_run(&mut conn, &run_id);
+    assert_eq!((detail["run"]["kind"].as_str(), detail["run"]["status"].as_str(), detail["run"]["links"]["session_id"].as_str()), (Some("session.create"), Some("succeeded"), Some(id.as_str())));
+    assert_eq!(step_titles(&detail), ["Start terminals"]);
+    assert!(log_lines(&mut conn, &run_id).contains(&"system: started terminal shell".to_owned()));
+    let shown = conn.call("session.show", json!({"session": "async"})).unwrap();
+    assert_eq!((shown["state"].as_str(), shown["run_id"].as_str(), names(&shown).len()), (Some("active"), Some(run_id.as_str()), 1));
+}
+
+#[test]
+fn a_creating_session_keeps_its_name_refuses_lifecycle_ops_and_a_cancel_fails_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.fake.hold.store(true, Ordering::SeqCst);
+    let view = conn.call("session.create", json!({"name": "slow", "path": h.folder("w"), "no_agent": true})).unwrap();
+    let (id, run_id) = (view["id"].as_str().unwrap().to_owned(), view["run_id"].as_str().unwrap().to_owned());
+
+    assert_eq!(kind(&conn.call("session.create", json!({"name": "SLOW", "path": h.folder("o")})).unwrap_err()), "conflict");
+    for op in ["session.stop", "session.start", "session.recycle"] {
+        assert_eq!(kind(&conn.call(op, json!({"session": "slow"})).unwrap_err()), "conflict", "{op}");
+    }
+    let refused = conn.call("session.delete", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict");
+    assert!(refused["data"]["hint"].as_str().unwrap().contains(&run_id), "{refused}");
+    let listed = conn.call("session.list", json!({})).unwrap();
+    assert_eq!(listed["sessions"][0]["state"], "creating");
+    assert_eq!(conn.call("session.list", json!({"state": "creating"})).unwrap()["sessions"].as_array().unwrap().len(), 1);
+
+    conn.call("run.cancel", json!({"run": run_id})).unwrap();
+    h.fake.hold.store(false, Ordering::SeqCst);
+    wait_for_state(&mut conn, "slow", "failed");
+    assert_eq!(wait_for_run(&mut conn, &run_id)["run"]["status"], "cancelled");
+    assert!(h.fake.terminals().is_empty(), "the terminals a cancelled create started are ended");
+    assert_eq!(kind(&conn.call("session.create", json!({"name": "slow", "path": h.folder("p")})).unwrap_err()), "conflict", "a failed session keeps its name");
+}
+
+#[test]
+fn a_bad_remote_fails_the_session_with_the_git_output_and_a_retry_after_the_fix_makes_it_active() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = h.dir.path().join("origin.git").to_string_lossy().into_owned();
+
+    let error = create(&mut conn, json!({"name": "late", "remote": remote, "no_agent": true})).unwrap_err();
+    assert_eq!(kind(&error), "unavailable", "wait answers the create's own error");
+    let failed = conn.call("session.show", json!({"session": "late"})).unwrap();
+    assert_eq!(failed["state"], "failed");
+    let run_id = failed["run_id"].as_str().unwrap().to_owned();
+    let detail = conn.call("run.show", json!({"run": run_id})).unwrap();
+    assert_eq!((detail["run"]["status"].as_str(), step_titles(&detail), detail["steps"][0]["status"].as_str()), (Some("failed"), vec!["Clone"], Some("failed")));
+    assert!(detail["run"]["error"].as_str().unwrap().contains("git clone"), "{detail}");
+    let log = log_lines(&mut conn, &run_id);
+    assert!(log.iter().any(|l| l.starts_with("system: $ git clone")), "{log:?}");
+    assert!(log.iter().any(|l| l.starts_with("stderr: ")), "git's own output is in the log: {log:?}");
+
+    assert_eq!(kind(&create(&mut conn, json!({"name": "late", "path": h.folder("w")})).unwrap_err()), "conflict", "a failed session keeps its name");
+    assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"][0]["state"], "failed");
+    assert_eq!(conn.call("session.list", json!({"state": "failed"})).unwrap()["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(kind(&conn.call("session.recycle", json!({"session": "late"})).unwrap_err()), "conflict");
+
+    let created = origin(&h);
+    assert_eq!(created, remote);
+    let path = PathBuf::from(failed["path"].as_str().unwrap());
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("junk.txt"), "left by the failed attempt").unwrap();
+
+    let retried = conn.call("run.retry", json!({"run": run_id})).unwrap();
+    let new_run = retried["run"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(new_run, run_id);
+    assert_eq!(retried["run"]["links"]["retry_of"], run_id.as_str());
+    let active = wait_for_state(&mut conn, "late", "active");
+    assert_eq!(active["run_id"].as_str(), Some(new_run.as_str()));
+    let detail = wait_for_run(&mut conn, &new_run);
+    assert_eq!((detail["run"]["status"].as_str(), step_titles(&detail)), (Some("succeeded"), vec!["Clone", "Start terminals"]));
+    assert!(log_lines(&mut conn, &new_run).iter().any(|l| l.contains("removing the incomplete checkout")));
+    assert!(path.join(".git").is_dir() && !path.join("junk.txt").exists());
+    assert_eq!(kind(&conn.call("run.retry", json!({"run": run_id})).unwrap_err()), "conflict", "only a failed session starts its create again");
+}
+
+#[test]
+fn a_session_left_creating_by_an_earlier_daemon_is_failed_and_a_failed_one_is_deleted_with_its_partial_checkout() {
+    let partial = std::cell::RefCell::new(PathBuf::new());
+    let h = Harness::start_seeded(|paths, store| {
+        let dir = paths.data_home.join("repos/app-abc123");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("half.txt"), "x").unwrap();
+        *partial.borrow_mut() = dir.clone();
+        let make = |id: &str, name: &str, state: sessions::State, path: &Path, owned: bool| {
+            let mut s = sessions::new_session(id.into(), name.into(), path.to_string_lossy().into_owned(), "git@example.com:a/app.git".into(), owned, Default::default(), sessions::Timestamp(1));
+            s.state = state;
+            s
+        };
+        store.save(&make("s-mid", "Midway", sessions::State::Creating, &paths.data_home.join("repos/none"), true)).unwrap();
+        store.save(&make("s-bad", "Broken", sessions::State::Failed, &dir, true)).unwrap();
+    });
+    let mut conn = h.conn();
+    assert_eq!(conn.call("session.show", json!({"session": "Midway"})).unwrap()["state"], "failed");
+    let snapshot = h.conn().call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    assert_eq!(snapshot["snapshot"]["sessions"].as_array().unwrap().len(), 2, "creating and failed sessions are in the snapshot");
+
+    let out = conn.call("session.delete", json!({"session": "Broken"})).unwrap();
+    assert_eq!(out, json!({"id": "s-bad", "removed": true}));
+    assert!(!partial.borrow().exists());
+    assert_eq!(kind(&conn.call("session.show", json!({"session": "s-bad"})).unwrap_err()), "not_found");
+    create(&mut conn, json!({"name": "Broken", "path": h.folder("w"), "no_agent": true})).expect("the name is free");
+}
+
+#[test]
+fn recycling_is_a_run_with_steps_and_a_failed_one_leaves_the_run_to_read() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+
+    let clone = create(&mut conn, json!({"name": "c", "remote": remote, "no_agent": true})).unwrap();
+    let recycled = conn.call("session.recycle", json!({"session": "c"})).unwrap();
+    assert_eq!(recycled["state"], "recycled");
+    let run_id = recycled["run_id"].as_str().expect("the recycle run").to_owned();
+    assert_ne!(Some(run_id.as_str()), clone["run_id"].as_str());
+    let detail = wait_for_run(&mut conn, &run_id);
+    assert_eq!((detail["run"]["kind"].as_str(), detail["run"]["status"].as_str(), detail["run"]["links"]["session_id"].as_str()), (Some("session.recycle"), Some("succeeded"), clone["id"].as_str()));
+    assert_eq!(step_titles(&detail), ["Stop terminals", "Reset clone"]);
+    let log = log_lines(&mut conn, &run_id);
+    assert!(log.contains(&"system: $ git fetch origin".to_owned()) || log.iter().any(|l| l.contains("git -C") && l.contains("fetch origin")), "{log:?}");
+
+    let tree = create(&mut conn, json!({"name": "t", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
+    let recycled = conn.call("session.recycle", json!({"session": "t"})).unwrap();
+    assert_eq!(step_titles(&wait_for_run(&mut conn, recycled["run_id"].as_str().unwrap())), ["Stop terminals", "Remove worktree"]);
+    assert_ne!(tree["run_id"], recycled["run_id"]);
+
+    let folder = create(&mut conn, json!({"name": "f", "path": h.folder("w"), "no_agent": true})).unwrap();
+    let recycled = conn.call("session.recycle", json!({"session": "f"})).unwrap();
+    assert_eq!(step_titles(&wait_for_run(&mut conn, recycled["run_id"].as_str().unwrap())), ["Stop terminals"]);
+    assert_eq!(recycled["id"], folder["id"]);
+
+    let broken = create(&mut conn, json!({"name": "b", "remote": remote, "no_agent": true})).unwrap();
+    std::fs::remove_dir_all(Path::new(broken["path"].as_str().unwrap()).join(".git")).unwrap();
+    let error = conn.call("session.recycle", json!({"session": "b"})).unwrap_err();
+    assert_eq!(kind(&error), "conflict");
+    let failed = conn.call("run.list", json!({"session": broken["id"], "kind": "session.recycle"})).unwrap();
+    assert_eq!(failed["runs"][0]["status"], "failed");
+    assert_eq!(conn.call("session.show", json!({"session": broken["id"]})).unwrap()["state"], "corrupted");
+}
+
+#[test]
+fn two_async_creates_never_take_the_same_recycled_clone() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    create(&mut conn, json!({"name": "first", "remote": remote, "no_agent": true})).unwrap();
+    let recycled = conn.call("session.recycle", json!({"session": "first"})).unwrap();
+    let reusable = recycled["path"].as_str().unwrap().to_owned();
+
+    let one = conn.call("session.create", json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
+    let two = conn.call("session.create", json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
+    assert_ne!(one["path"], two["path"]);
+    assert!(one["path"] == reusable.as_str() || two["path"] == reusable.as_str(), "one of them reuses the recycled clone");
+    wait_for_state(&mut conn, "one", "active");
+    wait_for_state(&mut conn, "two", "active");
 }

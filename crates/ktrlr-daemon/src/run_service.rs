@@ -49,6 +49,7 @@ impl Runs {
     pub(crate) fn new() -> Self {
         let runs = Runs { active: Mutex::default(), retry: Mutex::default() };
         runs.register_retry(COMMAND_KIND, Arc::new(retry_command));
+        runs.register_retry(crate::session_runs::CREATE_KIND, Arc::new(crate::session_runs::retry_create));
         runs
     }
 
@@ -279,6 +280,14 @@ pub(crate) enum ExecError {
     Failed(String),
 }
 
+/// What `StepHandle::exec_capture` read from the process, line by line with `\n` after each.
+#[derive(Debug, Default)]
+pub(crate) struct Captured {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
 pub(crate) struct StepHandle {
     sink: Arc<Sink>,
     control: Arc<Control>,
@@ -288,7 +297,6 @@ pub(crate) struct StepHandle {
 
 impl StepHandle {
     /// Writes a `system` line to the step's log. Producers that run no process use it for what they do.
-    #[allow(dead_code)] // The producers of session create and recycle (the next slice) call it.
     pub(crate) fn log(&self, text: &str) {
         self.sink.push(lock(&self.step).idx, Stream::System, text.to_owned());
     }
@@ -298,6 +306,18 @@ impl StepHandle {
     /// and recorded on the step; the daemon's own variables are not recorded.
     /// Returns the exit code, or -1 when a signal ended the process.
     pub(crate) fn exec(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)]) -> Result<i32, ExecError> {
+        self.run_process(argv, cwd, env, None)
+    }
+
+    /// Like `exec`, and also returns what the process wrote, for callers that parse it
+    /// or put its error in their own. The log gets every line as it does for `exec`.
+    pub(crate) fn exec_capture(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)]) -> Result<Captured, ExecError> {
+        let mut captured = Captured::default();
+        let code = self.run_process(argv, cwd, env, Some(&mut captured))?;
+        Ok(Captured { code, ..captured })
+    }
+
+    fn run_process(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)], mut capture: Option<&mut Captured>) -> Result<i32, ExecError> {
         let Some((program, args)) = argv.split_first() else { return Err(ExecError::Failed("no command to run".into())) };
         let idx = {
             let mut step = lock(&self.step);
@@ -332,7 +352,7 @@ impl StepHandle {
             std::thread::spawn(move || copy_lines(err, Stream::Stderr, tx));
         }
         drop(tx);
-        let status = self.watch(&mut child, &rx, idx).map_err(|e| ExecError::Failed(e.to_string()))?;
+        let status = self.watch(&mut child, &rx, idx, &mut capture).map_err(|e| ExecError::Failed(e.to_string()))?;
 
         let cancelled = self.control.cancelled.load(Ordering::SeqCst);
         let code = status.code();
@@ -346,9 +366,18 @@ impl StepHandle {
         if cancelled { Err(ExecError::Cancelled) } else { Ok(code.unwrap_or(-1)) }
     }
 
+    fn record(&self, idx: u32, stream: Stream, text: String, capture: &mut Option<&mut Captured>) {
+        if let Some(captured) = capture {
+            let into = if stream == Stream::Stderr { &mut captured.stderr } else { &mut captured.stdout };
+            into.push_str(&text);
+            into.push('\n');
+        }
+        self.sink.push(idx, stream, text);
+    }
+
     /// Feeds the log until the process and both of its pipes have ended, and
     /// stops the process group when the run is cancelled.
-    fn watch(&self, child: &mut Child, lines: &Receiver<(Stream, String)>, idx: u32) -> std::io::Result<ExitStatus> {
+    fn watch(&self, child: &mut Child, lines: &Receiver<(Stream, String)>, idx: u32, capture: &mut Option<&mut Captured>) -> std::io::Result<ExitStatus> {
         let mut exited: Option<(ExitStatus, Instant)> = None;
         let mut pipes_open = true;
         let mut stop_sent: Option<Instant> = None;
@@ -356,7 +385,7 @@ impl StepHandle {
         loop {
             if pipes_open {
                 match lines.recv_timeout(POLL_INTERVAL) {
-                    Ok((stream, text)) => self.sink.push(idx, stream, text),
+                    Ok((stream, text)) => self.record(idx, stream, text, capture),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => pipes_open = false,
                 }
@@ -394,7 +423,7 @@ impl StepHandle {
             }
             if at.elapsed() >= PIPE_GRACE {
                 for (stream, text) in lines.try_iter() {
-                    self.sink.push(idx, stream, text);
+                    self.record(idx, stream, text, capture);
                 }
                 return Ok(status);
             }

@@ -157,6 +157,14 @@ impl RunStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The id of the newest run of one of `kinds` linked to the session. One indexed lookup, cheap enough for every session view.
+    pub fn latest_for_session(&self, session_id: &str, kinds: &[&str]) -> Result<Option<String>, RunError> {
+        let marks = vec!["?"; kinds.len()].join(",");
+        let mut stmt = self.conn.prepare_cached(&format!("SELECT id FROM runs WHERE session_id = ? AND kind IN ({marks}) ORDER BY created_at DESC, id DESC LIMIT 1"))?;
+        let args = std::iter::once(session_id).chain(kinds.iter().copied());
+        Ok(stmt.query_row(params_from_iter(args), |row| row.get(0)).optional()?)
+    }
+
     /// Runs that have not ended, oldest first.
     pub fn active(&self) -> Result<Vec<Run>, RunError> {
         let mut stmt = self.conn.prepare(&format!("SELECT {RUN_COLUMNS} FROM runs WHERE status IN ('queued','running') ORDER BY created_at ASC, id ASC"))?;
@@ -449,6 +457,24 @@ mod tests {
         assert_eq!(ids(RunFilter { machine: Some("box".into()), ..Default::default() }), ["r-c"]);
         assert_eq!(ids(RunFilter { limit: Some(2), ..Default::default() }), ["r-c", "r-b"]);
         assert_eq!(store.active().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_newest_run_of_the_given_kinds_for_a_session_is_found_by_index() {
+        let mut store = RunStore::open_in_memory().unwrap();
+        let linked = |id: &str, kind: &str, session: &str, at: i64| {
+            let mut r = run(id, Status::Succeeded, at);
+            r.kind = kind.into();
+            r.links.session_id = Some(session.into());
+            r
+        };
+        for r in [linked("r-a", "session.create", "s-1", 1), linked("r-b", "session.recycle", "s-1", 2), linked("r-c", "command", "s-1", 3), linked("r-d", "session.create", "s-2", 4)] {
+            store.insert_run(&r).unwrap();
+        }
+        let kinds = ["session.create", "session.recycle"];
+        assert_eq!(store.latest_for_session("s-1", &kinds).unwrap().as_deref(), Some("r-b"));
+        assert_eq!(store.latest_for_session("s-2", &kinds).unwrap().as_deref(), Some("r-d"));
+        assert_eq!(store.latest_for_session("s-9", &kinds).unwrap(), None);
     }
 
     #[test]

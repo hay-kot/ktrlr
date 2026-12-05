@@ -1106,7 +1106,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. It can take minutes for a large clone. Answer with the session and its terminals.",
+      "guidance": "Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. The input is checked and the name taken before anything else: those errors answer at once. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). Follow it with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create, as a synchronous create did.",
       "input_schema": {
         "$defs": {
           "CloneStrategy": {
@@ -1195,6 +1195,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "wait": {
+            "description": "Answer when the create has ended: the active session, or the error that failed it. Default: answer at once with the session still creating.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1333,6 +1337,16 @@
                 "const": "corrupted",
                 "description": "Its checkout failed a check; it is never reused.",
                 "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
               }
             ]
           },
@@ -1388,6 +1402,14 @@
             "description": "owner/repo from the remote, empty when there is none.",
             "type": "string"
           },
+          "run_id": {
+            "default": null,
+            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
@@ -1437,7 +1459,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Works on a session in any state. A checkout the daemon made is checked first as session.recycle does: with uncommitted or unpushed work and no force the call fails with kind conflict and the risk in error data.detail. Then end the terminals, remove the clone's folder (or the worktree and its branch), forget the record and free the name. A folder given by path is never touched, only forgotten. Answer with the id and whether a folder was removed.",
+      "guidance": "Works on a session in any state except creating (cancel its run first, or wait for it): a failed session is deleted with its partial checkout. A checkout the daemon made is checked first as session.recycle does: with uncommitted or unpushed work and no force the call fails with kind conflict and the risk in error data.detail. Then end the terminals, remove the clone's folder (or the worktree and its branch), forget the record and free the name. A folder given by path is never touched, only forgotten. Answer with the id and whether a folder was removed.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1481,7 +1503,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List active and stopped sessions by default. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them.",
+      "guidance": "List the sessions that hold their name by default: active, stopped, creating and failed. A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them.",
       "input_schema": {
         "$defs": {
           "StateFilter": {
@@ -1490,6 +1512,8 @@
               "stopped",
               "recycled",
               "corrupted",
+              "creating",
+              "failed",
               "all"
             ],
             "type": "string"
@@ -1513,7 +1537,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only sessions in this state, or all. Default: active and stopped."
+            "description": "Only sessions in this state, or all. Default: every session that holds its name: active, stopped, creating and failed."
           }
         },
         "title": "SessionListIn",
@@ -1675,6 +1699,14 @@
                 "description": "owner/repo from the remote, empty when there is none.",
                 "type": "string"
               },
+              "run_id": {
+                "default": null,
+                "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "slug": {
                 "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
@@ -1738,6 +1770,16 @@
               {
                 "const": "corrupted",
                 "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
                 "type": "string"
               }
             ]
@@ -1835,7 +1877,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Works on an active or stopped session. A checkout the daemon made is checked first for uncommitted files (untracked ones too) and commits no remote has: with any, and no force, the call fails with kind conflict and error data.detail carries the risk as session.risk answers it. Then end the session's terminals and mark it recycled, which frees its name. A clone the daemon made is reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), which drops uncommitted and unpushed work, and the next session of that repository reuses it. A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. A folder given by path is never checked or reset. A clone that fails the git check is marked corrupted and is not recycled.",
+      "guidance": "Works on an active or stopped session; a creating or failed one fails with kind conflict. A checkout the daemon made is checked first for uncommitted files (untracked ones too) and commits no remote has: with any, and no force, the call fails with kind conflict and error data.detail carries the risk as session.risk answers it. Then the work runs as a run (kind session.recycle, linked to the session, steps Stop terminals and Reset clone or Remove worktree) and the call answers when it ends: end the session's terminals and mark it recycled, which frees its name. If the run fails the call fails with its error and the run stays to read. A clone the daemon made is reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), which drops uncommitted and unpushed work, and the next session of that repository reuses it. A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. A folder given by path is never checked or reset. A clone that fails the git check is marked corrupted and is not recycled.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1984,6 +2026,16 @@
                 "const": "corrupted",
                 "description": "Its checkout failed a check; it is never reused.",
                 "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
               }
             ]
           },
@@ -2038,6 +2090,14 @@
           "repo": {
             "description": "owner/repo from the remote, empty when there is none.",
             "type": "string"
+          },
+          "run_id": {
+            "default": null,
+            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -2391,6 +2451,16 @@
                 "const": "corrupted",
                 "description": "Its checkout failed a check; it is never reused.",
                 "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
               }
             ]
           },
@@ -2445,6 +2515,14 @@
           "repo": {
             "description": "owner/repo from the remote, empty when there is none.",
             "type": "string"
+          },
+          "run_id": {
+            "default": null,
+            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -2640,6 +2718,16 @@
                 "const": "corrupted",
                 "description": "Its checkout failed a check; it is never reused.",
                 "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
               }
             ]
           },
@@ -2695,6 +2783,14 @@
             "description": "owner/repo from the remote, empty when there is none.",
             "type": "string"
           },
+          "run_id": {
+            "default": null,
+            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
@@ -2744,7 +2840,7 @@
     },
     {
       "effect": "write",
-      "guidance": "End the terminals of an active session (the agent and the shells) and mark it stopped. The checkout and the record stay and the session keeps its name; session.start runs it again. A session that is not active fails with kind conflict.",
+      "guidance": "End the terminals of an active session (the agent and the shells) and mark it stopped. The checkout and the record stay and the session keeps its name; session.start runs it again. A session that is not active, a creating or failed one included, fails with kind conflict.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -2889,6 +2985,16 @@
                 "const": "corrupted",
                 "description": "Its checkout failed a check; it is never reused.",
                 "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
               }
             ]
           },
@@ -2943,6 +3049,14 @@
           "repo": {
             "description": "owner/repo from the remote, empty when there is none.",
             "type": "string"
+          },
+          "run_id": {
+            "default": null,
+            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",
@@ -3153,6 +3267,16 @@
                 "const": "corrupted",
                 "description": "Its checkout failed a check; it is never reused.",
                 "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
               }
             ]
           },
@@ -3207,6 +3331,14 @@
           "repo": {
             "description": "owner/repo from the remote, empty when there is none.",
             "type": "string"
+          },
+          "run_id": {
+            "default": null,
+            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "slug": {
             "description": "The name as a slug: unique among active and stopped sessions.",

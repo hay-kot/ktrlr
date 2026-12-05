@@ -21,55 +21,91 @@ pub fn recycle_commands(default_branch: &str) -> Vec<Vec<String>> {
     ]
 }
 
-pub(crate) fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
-    git_untrimmed(dir, args).map(|out| out.trim().to_owned())
+/// Runs `git` for the functions below. The system runner is a plain process;
+/// the daemon's runs git through a run step so its output reaches the step's log.
+pub trait GitRunner {
+    /// Runs `git <args>` in `dir` (`git -C dir`) when given, and answers its stdout untouched.
+    /// A failure answers `SessionError::Git` with git's own message.
+    fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError>;
 }
 
-/// Like `git`, but keeps the output's leading whitespace, which `status --porcelain` uses.
-fn git_untrimmed(dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
-    let mut command = Command::new("git");
+/// The environment every git call gets. The daemon has no terminal to ask for
+/// a password on: git must fail instead of hanging.
+pub const GIT_ENV: [(&str, &str); 1] = [("GIT_TERMINAL_PROMPT", "0")];
+
+/// The argv of `git <args>` in `dir`.
+pub fn git_argv(dir: Option<&Path>, args: &[&str]) -> Vec<String> {
+    let mut argv = vec!["git".to_owned()];
     if let Some(dir) = dir {
-        command.arg("-C").arg(dir);
+        argv.push("-C".to_owned());
+        argv.push(dir.to_string_lossy().into_owned());
     }
-    // The daemon has no terminal to ask for a password on: fail instead of hanging.
-    let out = command
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| SessionError::Git(format!("cannot run git: {e}")))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(SessionError::Git(format!("git {}: {err}", args.join(" "))));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    argv.extend(args.iter().map(|a| (*a).to_owned()));
+    argv
 }
 
-pub fn clone(remote: &str, dest: &Path) -> Result<(), SessionError> {
+/// The error for a git call that exited non-zero.
+pub fn git_failure(args: &[&str], stderr: &str) -> SessionError {
+    SessionError::Git(format!("git {}: {}", args.join(" "), stderr.trim()))
+}
+
+/// Git as a child process of the caller.
+pub struct SystemGit;
+
+/// The runner for callers that have no log to write to.
+pub const SYSTEM: SystemGit = SystemGit;
+
+impl GitRunner for SystemGit {
+    fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
+        let argv = git_argv(dir, args);
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .envs(GIT_ENV)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| SessionError::Git(format!("cannot run git: {e}")))?;
+        if !out.status.success() {
+            return Err(git_failure(args, &String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+}
+
+/// Runs git and trims the output.
+pub(crate) fn git(runner: &dyn GitRunner, dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
+    runner.run(dir, args).map(|out| out.trim().to_owned())
+}
+
+pub fn clone(runner: &dyn GitRunner, remote: &str, dest: &Path) -> Result<(), SessionError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| SessionError::Git(format!("cannot create {}: {e}", parent.display())))?;
     }
-    git(None, &["clone", "--", remote, &dest.to_string_lossy()]).map(drop)
+    git(runner, None, &["clone", "--", remote, &dest.to_string_lossy()]).map(drop)
 }
 
-pub fn pull(path: &Path) -> Result<(), SessionError> {
-    git(Some(path), &["pull", "--ff-only"]).map(drop)
+pub fn pull(runner: &dyn GitRunner, path: &Path) -> Result<(), SessionError> {
+    git(runner, Some(path), &["pull", "--ff-only"]).map(drop)
 }
 
-pub fn set_remote_url(path: &Path, remote: &str) -> Result<(), SessionError> {
-    git(Some(path), &["remote", "set-url", "origin", remote]).map(drop)
+pub fn set_remote_url(runner: &dyn GitRunner, path: &Path, remote: &str) -> Result<(), SessionError> {
+    git(runner, Some(path), &["remote", "set-url", "origin", remote]).map(drop)
 }
 
 pub fn is_valid_repo(path: &Path) -> Result<(), SessionError> {
     if !path.is_dir() {
         return Err(SessionError::Git(format!("{} is gone", path.display())));
     }
-    git(Some(path), &["rev-parse", "--git-dir"]).map(drop)
+    git(&SYSTEM, Some(path), &["rev-parse", "--git-dir"]).map(drop)
+}
+
+/// Whether `path` is a checkout with at least one commit: a clone that was cut short is not.
+pub fn has_commits(path: &Path) -> bool {
+    is_valid_repo(path).is_ok() && git(&SYSTEM, Some(path), &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok()
 }
 
 /// The remote's default branch, or `main` when origin has no HEAD.
-pub fn default_branch(path: &Path) -> String {
-    git(Some(path), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+pub fn default_branch(runner: &dyn GitRunner, path: &Path) -> String {
+    git(runner, Some(path), &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
         .ok()
         .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
         .filter(|b| !b.is_empty())
@@ -77,16 +113,16 @@ pub fn default_branch(path: &Path) -> String {
 }
 
 /// The origin remote of a folder, if it is a git checkout with one.
-pub fn origin(path: &Path) -> Option<String> {
-    git(Some(path), &["remote", "get-url", "origin"]).ok().filter(|r| !r.is_empty())
+pub fn origin(runner: &dyn GitRunner, path: &Path) -> Option<String> {
+    git(runner, Some(path), &["remote", "get-url", "origin"]).ok().filter(|r| !r.is_empty())
 }
 
 /// Runs the recycle commands in order and stops at the first failure.
-pub fn recycle(path: &Path) -> Result<(), SessionError> {
-    let branch = default_branch(path);
+pub fn recycle(runner: &dyn GitRunner, path: &Path) -> Result<(), SessionError> {
+    let branch = default_branch(runner, path);
     for args in recycle_commands(&branch) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        git(Some(path), &args)?;
+        git(runner, Some(path), &args)?;
     }
     Ok(())
 }
@@ -131,7 +167,7 @@ pub fn risk(path: &Path) -> Risk {
         return Risk::default();
     }
     let lines = |args: &[&str]| -> Vec<String> {
-        git_untrimmed(Some(path), args).map(|out| out.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+        SYSTEM.run(Some(path), args).map(|out| out.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()).unwrap_or_default()
     };
     Risk { branch: branch(path), dirty: lines(&["status", "--porcelain"]), unpushed: lines(&["log", "--oneline", "HEAD", "--not", "--remotes"]) }
 }
@@ -141,7 +177,7 @@ mod tests {
     use super::*;
 
     fn run(dir: &Path, args: &[&str]) {
-        git(Some(dir), args).unwrap();
+        git(&SYSTEM, Some(dir), args).unwrap();
     }
 
     /// A bare origin with one commit on main, and a clone of it.
@@ -152,9 +188,9 @@ mod tests {
         run(&seed, &["init", "-q", "-b", "main"]);
         run(&seed, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one"]);
         let bare = root.path().join("origin.git");
-        git(None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
+        git(&SYSTEM, None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
         let checkout = root.path().join("repos/app-1");
-        clone(&bare.to_string_lossy(), &checkout).unwrap();
+        clone(&SYSTEM, &bare.to_string_lossy(), &checkout).unwrap();
         (root, bare, checkout)
     }
 
@@ -162,8 +198,8 @@ mod tests {
     fn a_clone_reads_its_branch_and_default_branch() {
         let (_root, bare, checkout) = origin_and_clone();
         assert_eq!(branch(&checkout).as_deref(), Some("main"));
-        assert_eq!(default_branch(&checkout), "main");
-        assert_eq!(origin(&checkout).as_deref(), Some(bare.to_string_lossy().as_ref()));
+        assert_eq!(default_branch(&SYSTEM, &checkout), "main");
+        assert_eq!(origin(&SYSTEM, &checkout).as_deref(), Some(bare.to_string_lossy().as_ref()));
         is_valid_repo(&checkout).unwrap();
         assert!(is_valid_repo(&checkout.join("nope")).is_err());
     }
@@ -173,10 +209,10 @@ mod tests {
         let (_root, _bare, checkout) = origin_and_clone();
         run(&checkout, &["checkout", "-q", "-b", "feature"]);
         std::fs::write(checkout.join("stray.txt"), "x").unwrap();
-        recycle(&checkout).unwrap();
+        recycle(&SYSTEM, &checkout).unwrap();
         assert_eq!(branch(&checkout).as_deref(), Some("main"));
         assert!(!checkout.join("stray.txt").exists());
-        pull(&checkout).unwrap();
+        pull(&SYSTEM, &checkout).unwrap();
     }
 
     #[test]

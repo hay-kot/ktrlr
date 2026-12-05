@@ -302,7 +302,7 @@ fn a_command_that_cannot_start_fails_the_run_with_the_reason() {
 #[test]
 fn runs_left_running_by_an_earlier_daemon_are_failed_and_kinds_without_a_producer_do_not_retry() {
     let h = Harness::start_with(|store| {
-        store.insert_run(&old_run("r-left", "session.create", Status::Running, 1, Some("s-1"))).unwrap();
+        store.insert_run(&old_run("r-left", "session.recycle", Status::Running, 1, Some("s-1"))).unwrap();
         store
             .save_step(&Step { run_id: "r-left".into(), idx: 0, title: "clone".into(), command: None, cwd: None, env: Default::default(), status: StepStatus::Running, exit_code: None, started_at: Some(Timestamp(1)), ended_at: None })
             .unwrap();
@@ -322,7 +322,7 @@ fn runs_left_running_by_an_earlier_daemon_are_failed_and_kinds_without_a_produce
 
     let error = conn.call("run.retry", json!({"run": "r-left"})).unwrap_err();
     assert_eq!(kind(&error), "invalid");
-    assert!(error["message"].as_str().unwrap().contains("session.create"), "{error}");
+    assert!(error["message"].as_str().unwrap().contains("session.recycle"), "{error}");
 
     let sub_reply = h.conn().call("events.subscribe", json!({})).unwrap();
     assert_eq!(sub_reply["snapshot"]["runs"], json!([]));
