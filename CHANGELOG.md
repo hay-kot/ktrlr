@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.8] - 2026-12-05
+
+- feat: start sessions as git worktrees off one shared clone per repo
+- fix: keep the keyboard in a select's search and give its rows room
+- fix: resolve THIRD-PARTY-NOTICES conflicts when the release rebases
+- fix: close the task detail panel with X, Esc, a second click and tasks.detail
+- fix: match Hive's session tree indent, guides and group headings
+- fix: drop the folder and branch from the terminal pane header
+- feat: notify the desktop when a chosen agent or session needs you
+
 ## [0.1.7] - 2026-12-05
 
 - feat: start a terminal from + in the plain terminals space
