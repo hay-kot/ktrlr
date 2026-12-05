@@ -33,7 +33,7 @@ Builds share one machine with other sessions. Several checkouts that built at on
 
 Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. Do not enable Actions. Commits are signed.
 
-Releases: `just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). It pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
+Releases: `KTRLR_RELEASE_NOTES=<file> just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). The notes are for people: `### Features`, `### Fixes`, `### Improvements`, plain sentences, internal chores left out. It pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
 
 Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Add a body that says why when the change is not mechanical.
 

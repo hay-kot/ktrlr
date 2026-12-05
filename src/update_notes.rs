@@ -50,7 +50,7 @@ fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
             if let Some(platforms) = line.strip_prefix("<!-- spotlight ").and_then(|s| s.strip_suffix("-->")) {
                 note.spotlight |= applies(platforms);
             } else if line.starts_with("### ") {
-                fixed = line == "### Fixed";
+                fixed = matches!(line, "### Fixes" | "### Fixed");
             } else if let Some(url) = line.strip_prefix("![").and_then(|s| s.split_once("](")).and_then(|(_, s)| s.strip_suffix(')')) {
                 if item_visible && url.starts_with("https://") && let Some(item) = note.items.last_mut() {
                     item.media.push(Media { path: url.into(), ..Media::default() });
@@ -433,6 +433,14 @@ mod tests {
         assert!(!notes[1].items[0].fixed);
         assert_eq!(notes[1].items[0].detail, "Plain item.");
     }
+    #[test]
+    fn fixes_and_fixed_both_mark_fixes() {
+        let notes = parse("## [1.9.0] - 2026-12-05\n### Features\n- A feature.\n### Fixes\n- A fix.\n### Improvements\n- A polish.\n## [1.8.0] - 2026-10-23\n### Fixed\n- An older fix.\n");
+        let fixed: Vec<bool> = notes[0].items.iter().map(|item| item.fixed).collect();
+        assert_eq!(fixed, [false, true, false]);
+        assert!(notes[1].items[0].fixed);
+    }
+
     #[test]
     fn curated_markdown_and_remote_media() {
         let notes = fixture();

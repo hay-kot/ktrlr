@@ -2,14 +2,18 @@
 
 ## [0.1.32] - 2026-12-05
 
-- feat: install ktrl on a machine through core, with a release for other platforms
-- feat: share badge, chip, label, button and code roles across views and mods
-- feat: fold the sessions search behind an icon in the Sessions header
-- fix: open the page tab rename field from a command, not in render
-- chore: remove the shipped worktree mod and its space menu items
-- feat: split the session menus into configure and start, scope tasks and runs
-- feat: serve each machine's Drive root through drive.* ops
-- feat: seed a built-in ktrlr config workspace with ktrlr-* skills
+### Features
+- A built-in Ktrlr agent workspace comes with ktrlr. A chat started there has the ktrl tools and skills that know how ktrlr is configured, so it can help you set things up.
+- Adding a machine installs ktrl on it through herdr-core, so machines that core reaches with --via work too. A machine of the same OS and CPU as yours gets your copy; other platforms still need ktrl installed by hand until releases include their builds.
+- A session's + button now starts things: its agent, a terminal, and the session's own Tasks and Runs. Right-click or the more button configures the session. Tasks and Runs opened from a session show only that session's work.
+
+### Improvements
+- The Sessions search hides behind a search icon in the Sessions header. Click it, or press / or Cmd+F in the list, to search. Esc clears the search and closes the field.
+- Badges, chips, labels, buttons and code blocks look the same across every view and mod, and code blocks are easier to read.
+- The New, Open and Remove worktree items are gone from the space menu. A ktrlr session is already its own checkout.
+
+### Fixes
+- Renaming a page tab from its menu puts the cursor in the name field. Before, the name you typed went to the terminal.
 
 ## [0.1.31] - 2026-12-05
 

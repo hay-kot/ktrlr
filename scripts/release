@@ -6,8 +6,8 @@
 #
 # 1. Needs a clean main. Pulls origin/main with rebase.
 # 2. Sets the version in Cargo.toml and Cargo.lock, adds the version's entry
-#    to CHANGELOG.md (commits since the last tag; an entry written by hand is
-#    kept), commits "chore: release v<version>" and pushes it to main
+#    to CHANGELOG.md from KTRLR_RELEASE_NOTES (an entry already in
+#    CHANGELOG.md is kept), commits "chore: release v<version>" and pushes it to main
 #    (rebases and retries when another session pushed first). The app ships
 #    CHANGELOG.md as What's New, and a test checks its top entry is the
 #    Cargo version. Regenerates THIRD-PARTY-NOTICES, which records the
@@ -23,6 +23,13 @@
 # that tested <sha> can release it after main moved on. The version commit
 # is built and tagged on a side branch from <sha>, then cherry-picked onto
 # main after the upload (THIRD-PARTY-NOTICES regenerated if Cargo.toml moved).
+#
+# Release notes are for people, not commit subjects. KTRLR_RELEASE_NOTES names
+# a file with the entry's body: "### Features", "### Fixes" and
+# "### Improvements" sections (only those that apply) of plain "- " sentences,
+# with no feat:/fix: prefixes and no internal chores. The release stops when
+# the entry has no notes or reads like commit subjects. `git log <last tag>..`
+# lists what to write about.
 #
 # Run it again after a failure: a version already on main is not bumped twice,
 # and a tag that exists is reused when dist/release/v<version>/ holds its
@@ -45,6 +52,12 @@ fail() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
 version=${1:-}
 from=${2:-}
+notes=${KTRLR_RELEASE_NOTES:-}
+if [[ -n $notes ]]; then
+  [[ -s $notes ]] || fail "KTRLR_RELEASE_NOTES names $notes, which is missing or empty"
+  # The script checks out other commits, so a relative path must not move with it.
+  notes=$(cd "$(dirname "$notes")" && pwd)/$(basename "$notes")
+fi
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "usage: scripts/release <major.minor.patch> [sha]"
 tag="v$version"
 out="dist/release/$tag"
@@ -64,6 +77,21 @@ if [[ -n $from ]]; then
   git merge-base --is-ancestor "$from" origin/main || fail "$2 is not on origin/main"
   git checkout --quiet --detach "$from"
 fi
+
+# The version's CHANGELOG.md entry, without its "## [version]" line.
+version_entry() { awk -v v="## [$version]" 'index($0, v) == 1 { on=1; next } on && /^## \[/ { exit } on { print }' CHANGELOG.md; }
+
+check_notes() {
+  local body
+  body=$(version_entry)
+  grep -q '^- ' <<<"$body" || fail "CHANGELOG.md's $version entry has no notes"
+  if grep -Eq '^- (feat|fix|chore|refactor|docs|test|perf|build|ci)(\(.*\))?!?: ' <<<"$body"; then
+    fail "CHANGELOG.md's $version entry reads like commit subjects: write notes for people (see the top of scripts/release)"
+  fi
+  if grep -E '^###' <<<"$body" | grep -Evq '^### (Features|Fixes|Improvements)$'; then
+    fail "CHANGELOG.md's $version entry may only use ### Features, ### Fixes and ### Improvements"
+  fi
+}
 
 cargo_version() { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1; }
 newer() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; }
@@ -156,11 +184,12 @@ else
     cargo update --offline --quiet --workspace
   fi
   if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+    [[ -n $notes ]] || fail "write the release notes for people and pass them as KTRLR_RELEASE_NOTES=<file> (see the top of scripts/release)"
     say "adding $version to CHANGELOG.md"
     entry=$(mktemp)
     {
       printf '## [%s] - %s\n\n' "$version" "$(date -u +%F)"
-      git log --no-merges --format='- %s' "${last:+$last..}HEAD" | grep -v '^- chore: release v' || true
+      cat "$notes"
       echo
     } > "$entry"
     awk -v entry="$entry" '!done && /^## \[/ { while ((getline line < entry) > 0) print line; done=1 } { print } END { if (!done) while ((getline line < entry) > 0) print line }' CHANGELOG.md > CHANGELOG.md.new
@@ -168,6 +197,7 @@ else
     rm -f "$entry"
   fi
   [[ $(sed -n 's/^## \[\(.*\)\] - .*/\1/p' CHANGELOG.md | head -1) == "$version" ]] || fail "CHANGELOG.md's top entry must be $version"
+  check_notes
   # THIRD-PARTY-NOTICES records the Cargo.toml hash and the workspace
   # version, so a bump without it leaves the notices test red on main.
   bun scripts/notices.ts >/dev/null
