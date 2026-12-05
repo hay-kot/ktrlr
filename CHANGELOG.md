@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.40] - 2026-12-05
+
+### Features
+- The Code tree shows an age badge, such as 9d, on sessions that are a week old or more, so old checkouts are easy to spot. Set the threshold with `session_age_days` in settings.json, or 0 to turn it off.
+- What's New shows release notes as sections, with a badge on items that have no UI yet.
+- Drive documents show their front matter as a small table above the text, and `drive.reader` in settings.json sets the text size, line spacing and width, applied at once. Drive is off by default: turn it on in features.json.
+- [CLI only] The repo and branch of a folder are read by the machine that has the folder, ready for grouping the sidebar by repo. Try it: `ktrl repo info <path> --machine <name>`.
+
+### Fixes
+- Drive says when there are no projects yet instead of loading forever.
+
 ## [0.1.39] - 2026-12-05
 
 ### Features
