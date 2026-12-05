@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.34] - 2026-12-05
+
+### Features
+- Each schedule runs on one machine, even when several machines share a workspaces folder. A schedule you add belongs to the machine you added it on, and `ktrl schedule own` moves it to another.
+- The workspace editor has a Schedules section with each schedule's cron, next and last run, and state. You can pause, resume or run a schedule from there.
+- Adding a Linux machine (x86_64 or arm64) from a Mac installs ktrl on it. Releases now include Linux builds of ktrl, shortly after the Mac release is published.
+
+### Fixes
+- Linking a Linux machine works. Before, the connection timed out.
+- Adding a machine whose SSH host key is unknown, or whose login is refused, tells you which one it is and how to fix it.
+
 ## [0.1.33] - 2026-12-05
 
 ### Features
