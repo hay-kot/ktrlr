@@ -16,6 +16,8 @@
     "cmd-alt-[": "space.prev",
     "cmd-]": "agent.next",
     "cmd-[": "agent.prev",
+    "cmd-ctrl-[": "nav.back",
+    "cmd-ctrl-]": "nav.forward",
     "cmd-shift-l": "layout.switch",
     "cmd-n": "session.new",
     "cmd-shift-n": "space.new",

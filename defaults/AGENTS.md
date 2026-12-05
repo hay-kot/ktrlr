@@ -966,6 +966,7 @@ The main ones:
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
+- History: `nav.back` and `nav.forward` move through what the shown page tab showed (the selected task, the shown session); each page tab keeps its own. The mouse's back and forward buttons do the same, and the keys are Cmd+Ctrl+[ / ] on macOS, Ctrl+Alt+[ / ] elsewhere.
 - Sessions: `sessions.focus` gives the sessions tree the keyboard (arrows move,
   right and left open and close, Enter shows a session or focuses a terminal,
   Escape goes back to the pane).

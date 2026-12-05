@@ -243,6 +243,10 @@ impl TasksView {
         cx.notify();
     }
 
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id.clone());
         self.load_detail(id, cx);

@@ -44,6 +44,8 @@
     "ctrl-shift-pageup": "space.prev",
     "alt-down": "agent.next",
     "alt-up": "agent.prev",
+    "ctrl-alt-[": "nav.back",
+    "ctrl-alt-]": "nav.forward",
     "ctrl-?": "app.help",
     "ctrl-shift-/": "app.help",
     "ctrl-shift-?": "app.help",

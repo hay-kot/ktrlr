@@ -702,6 +702,8 @@ pub struct AppWindow {
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
     session_tree: crate::sessions::tree::TreeState,
+    /// Back and forward for each page tab (or layout off pages), `nav.back`.
+    histories: HashMap<String, crate::history::History>,
     session_tree_focus: FocusHandle,
     /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
     code_filter: Entity<crate::ui::QueryField>,
@@ -851,6 +853,7 @@ impl AppWindow {
             place_write: None,
             _visibility: None,
             session_tree: Default::default(),
+            histories: HashMap::new(),
             session_tree_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
             code_filter_events: None,
@@ -1765,6 +1768,49 @@ impl AppWindow {
     }
 
     /// The tasks view of the page tab shown, or the window's own off pages.
+    /// Whose history the shown page writes: its page tab, else the layout.
+    fn history_key(&self) -> String {
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        tabs.active_tab().filter(|t| t.kind == self.layout_name).map_or_else(|| self.layout_name.clone(), |t| t.id.clone())
+    }
+
+    /// The tasks view people look at now: the focused tasks pane, else one the layout shows.
+    fn visible_tasks_view(&self) -> Option<Entity<crate::tasks_view::TasksView>> {
+        if let Some(view) = self.model.focused_pane().and_then(|p| self.pane_views.get(&p)) {
+            return Some(view.clone());
+        }
+        let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::tasks_view::VIEW));
+        shown.then(|| self.shown_tasks_view())
+    }
+
+    fn location(&self, cx: &App) -> crate::history::Location {
+        let task = self.visible_tasks_view().and_then(|v| v.read(cx).selected().map(str::to_owned));
+        crate::history::Location { space: self.model.active.clone(), task }
+    }
+
+    /// Notes where the shown page is, once a frame: every way of selecting a
+    /// task or showing a session ends up here, so none has to call it.
+    fn note_location(&mut self, cx: &App) {
+        let at = self.location(cx);
+        if at.space.is_some() || at.task.is_some() {
+            self.histories.entry(self.history_key()).or_default().visit(at);
+        }
+    }
+
+    /// `nav.back` / `nav.forward`: shows the session and selects the task the page had then.
+    fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_location(cx);
+        let history = self.histories.entry(self.history_key()).or_default();
+        let Some(to) = (if back { history.back() } else { history.forward() }) else { return };
+        if let Some(space) = to.space.filter(|s| self.model.space(s).is_some() && self.model.active.as_deref() != Some(s.as_str())) {
+            self.run_as("space.select", json!({ "id": space }), false, window, cx);
+        }
+        if let (Some(task), Some(view)) = (to.task, self.visible_tasks_view()) {
+            view.update(cx, |v, cx| v.select(task, cx));
+        }
+        cx.notify();
+    }
+
     pub(super) fn shown_tasks_view(&self) -> Entity<crate::tasks_view::TasksView> {
         let kinds = crate::pages::kinds();
         let tabs = crate::pages::load(&kinds);
@@ -4899,6 +4945,10 @@ impl AppWindow {
                 }
                 self.focus_agent(&t);
             }
+            "nav.back" | "nav.forward" => {
+                self.navigate(name == "nav.back", window, cx);
+                return;
+            }
             "agent.next" | "agent.prev" => {
                 let order = self.agent_order();
                 if order.is_empty() {
@@ -7827,6 +7877,7 @@ impl Render for AppWindow {
         crate::bench::frame_start();
         crate::terminal::next_frame();
         window.set_rem_size(px(settings::ui_font_size()));
+        self.note_location(cx);
         // A terminal the person clicked into becomes the focused pane.
         let clicked = self
             .terms
@@ -7937,7 +7988,14 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.pointer = ev.position;
+                // The mouse's back and forward buttons, wherever the pointer is (a terminal included).
+                if let MouseButton::Navigate(direction) = ev.button {
+                    this.run(if direction == NavigationDirection::Back { "nav.back" } else { "nav.forward" }, json!({}), window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -9130,6 +9188,46 @@ mod tests {
             assert!(!this.pane_views.contains_key(&split), "closing the pane drops its view");
             assert!(this.pane_views.contains_key(&pane));
         });
+    }
+
+    #[test]
+    fn the_mouse_back_button_returns_to_the_task_before() {
+        in_own_process("nav_history");
+    }
+
+    /// hc-7i3y36lb: open a task, follow a link to another, and the mouse's
+    /// back button selects the first again; forward goes back to the second.
+    #[gpui::test]
+    fn nav_history(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, NavigationDirection};
+        use serde_json::json;
+        if !running_alone("nav_history") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"list","type":"block","content":{"view":"tasks"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_tasks_for_test(vec![
+            json!({"id": "t-1", "title": "First", "status": "open", "type": "task", "tags": [], "repo": "a/b"}),
+            json!({"id": "t-2", "title": "Second", "status": "open", "type": "task", "tags": [], "repo": "a/b"}),
+        ]);
+        let selected = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.visible_tasks_view().and_then(|v| v.read(cx).selected().map(str::to_owned)));
+        let frame = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        for id in ["t-1", "t-2"] {
+            view.update_in(cx, |this, window, cx| { this.run_as("tasks.open", json!({ "id": id }), false, window, cx); });
+            frame(cx);
+        }
+        assert_eq!(selected(cx).as_deref(), Some("t-2"));
+        let press = |cx: &mut gpui::VisualTestContext, direction| {
+            cx.simulate_event(MouseDownEvent { button: MouseButton::Navigate(direction), position: gpui::point(gpui::px(50.0), gpui::px(50.0)), modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+            frame(cx);
+        };
+        press(cx, NavigationDirection::Back);
+        assert_eq!(selected(cx).as_deref(), Some("t-1"), "back selects the first task");
+        press(cx, NavigationDirection::Forward);
+        assert_eq!(selected(cx).as_deref(), Some("t-2"), "forward returns");
+        view.update_in(cx, |this, window, cx| { this.run_as("nav.back", json!({}), false, window, cx); });
+        assert_eq!(selected(cx).as_deref(), Some("t-1"), "the command does the same");
     }
 
     #[test]
