@@ -266,3 +266,44 @@ fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core()
     let leftovers = the_box.exec(&["sh", "-c", &format!("ls {}.part-* 2>/dev/null | wc -l", the_box.remote_ktrl())]);
     assert_eq!(String::from_utf8_lossy(&leftovers.stdout).trim(), "0", "no part file stays");
 }
+
+/// hc-r17pphiz, as on lab-agent-01: core already knows the box (an `hc machine
+/// add` from a terminal, in the box's default session) and ktrl is not there
+/// yet. Core keeps one entry per machine and session, so the add in session
+/// ktrlr makes `box-2`; it takes the name `box` over from the old entry. The link starts as soon as
+/// the daemon reads core's list and fails with ktrl missing. machine.add still
+/// installs ktrl, and its link step waits for an attempt after the install.
+#[test]
+#[ignore = "needs scripts/box up; run with just box-test"]
+fn machine_add_installs_and_links_a_machine_core_already_knows() {
+    let the_box = the_box();
+    the_box.trust_host_key();
+    let uname = String::from_utf8(the_box.exec(&["uname", "-m"]).stdout).unwrap();
+    let platform = format!("linux-{}", if uname.trim() == "x86_64" { "x86_64" } else { "aarch64" });
+    let releases = Releases::serving(&the_box.ssh.parent().unwrap().join("ktrl-linux"), &platform);
+    let kept = format!("{}.kept", the_box.remote_ktrl());
+    assert!(the_box.exec(&["mv", &the_box.remote_ktrl(), &kept]).status.success());
+    struct PutBack<'a>(&'a TheBox, String);
+    impl Drop for PutBack<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.exec(&["sh", "-c", &format!("rm -f {0}.part-*; mv -f {1} {0}", self.0.remote_ktrl(), self.1)]);
+        }
+    }
+    let _put_back = PutBack(&the_box, kept);
+
+    let mut hub = Hub::new(&the_box);
+    hub.env.push(("KTRLR_RELEASES_URL".into(), releases.url.clone()));
+    let known = hub.hc(&["machine", "add", BOX, "--install", "--json"]);
+    assert!(known.status.success(), "hc machine add --install: {}", String::from_utf8_lossy(&known.stderr));
+    let tried = hub.run(&["machine", "add", BOX, "--wait"]);
+    if !tried.status.success() {
+        let runs = hub.json(&["run", "list"]);
+        let id = runs["runs"][0]["id"].as_str().unwrap_or_default().to_owned();
+        panic!("{}\n{}", String::from_utf8_lossy(&tried.stderr), hub.json(&["run", "logs", &id]));
+    }
+    let added = common::parse_line(&tried.stdout);
+    assert_eq!(added["machine"]["link"], "connected", "{added}");
+    let logs = serde_json::to_string(&hub.json(&["run", "logs", added["run_id"].as_str().unwrap()])).unwrap();
+    assert!(logs.contains("core reached box in session default: box-2 replaces it") && logs.contains(&format!("installed ktrl {VERSION}")), "{logs}");
+    assert_eq!(hub.core_row()["session"], "ktrlr", "{}", hub.core_row());
+}

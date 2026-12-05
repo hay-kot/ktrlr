@@ -533,6 +533,13 @@ fn install_step(inner: &Arc<Inner>, run: &RunHandle, name: &str) -> Result<(), R
     })
 }
 
+/// The link attempts started so far. The link step waits for one that starts
+/// after the install: an attempt from before it (the link starts as soon as core
+/// lists the machine) failed with ktrl not there yet.
+fn attempts_so_far(inner: &Inner, name: &str) -> u64 {
+    inner.machines.progress(name).map_or(0, |p| p.started.load(std::sync::atomic::Ordering::SeqCst))
+}
+
 fn open_link_step(inner: &Arc<Inner>, run: &RunHandle, name: &str, before: u64, kick: bool) -> Result<(), RpcError> {
     in_step(run, "Open the link", |step| {
         let progress = inner.machines.progress(name).ok_or_else(|| no_machine(name))?;
@@ -559,11 +566,36 @@ fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcErro
     let (run_id, outcome) = run_in_thread(inner, ADD_KIND, format!("Add machine {}", input.target), move |run| {
         let inner = &worker_inner;
         in_step(run, "Add to herdr-core", |step| {
-            hc_step(catalog.as_ref(), step, &add_args(&target, false, input.name.as_deref()))?;
+            let added = hc_step(catalog.as_ref(), step, &add_args(&target, false, input.name.as_deref()));
             let listed = sync(inner)?;
             let host = host_of(&target);
-            let m = listed.iter().find(|m| m.name == wanted).or_else(|| input.name.is_none().then(|| listed.iter().find(|m| m.target.as_deref() == Some(target.as_str()) || m.host.as_deref() == Some(host.as_str()))).flatten()).ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core did not list {wanted} after adding it")))?;
-            *lock(&resolved) = m.name.clone();
+            let same_machine = |m: &&CoreMachine| m.target.as_deref() == Some(target.as_str()) || m.host.as_deref() == Some(host.as_str());
+            let session = core_client::pin::SESSION;
+            let name = match added {
+                Ok(out) => serde_json::from_str::<serde_json::Value>(out.stdout.trim()).ok().and_then(|v| v["name"].as_str().map(str::to_owned)).or_else(|| listed.iter().find(|m| m.name == wanted).map(|m| m.name.clone())),
+                // Core has this machine in ktrl's session already: the rest of the add still has to happen.
+                Err(e) if e.kind() == ErrorKind::Conflict => match listed.iter().filter(same_machine).find(|m| m.session.as_deref() == Some(session)) {
+                    Some(m) => {
+                        step.log(&format!("core already has {}: going on with it", m.name));
+                        Some(m.name.clone())
+                    }
+                    None => return Err(e),
+                },
+                Err(e) => return Err(e),
+            }
+            .ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core did not list {wanted} after adding it")))?;
+            // Core keeps one entry per machine and session, so an earlier entry in another session (an
+            // `hc machine add` from a terminal) holds the name the person asked for: it gives the name up.
+            let old = listed.iter().filter(same_machine).find(|m| m.name == wanted && m.name != name && m.session.as_deref() != Some(session));
+            if let Some(old) = old {
+                step.log(&format!("core reached {wanted} in session {}: {name} replaces it", old.session.as_deref().unwrap_or("default")));
+                hc_step(catalog.as_ref(), step, &["machine", "rm", &wanted, "--json"])?;
+                hc_step(catalog.as_ref(), step, &["machine", "rename", &name, &wanted, "--json"])?;
+                sync(inner)?;
+                *lock(&resolved) = wanted.clone();
+            } else {
+                *lock(&resolved) = name;
+            }
             Ok(())
         })?;
         let name = lock(&resolved).clone();
@@ -572,7 +604,7 @@ fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcErro
         }
         session_step(inner, catalog.as_ref(), run, &name)?;
         install_step(inner, run, &name)?;
-        open_link_step(inner, run, &name, 0, false)
+        open_link_step(inner, run, &name, attempts_so_far(inner, &name), true)
     })?;
     if input.wait {
         outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
@@ -594,8 +626,7 @@ fn update_machine(inner: &Arc<Inner>, input: MachineUpdateIn) -> Result<MachineU
             in_step(run, "Update herdr-core", |step| hc_step(catalog.as_ref(), step, &["machine", "update", &name, "--json"]).map(|_| ()))?;
             sync(inner)?;
             install_step(inner, run, &name)?;
-            let before = inner.machines.progress(&name).map_or(0, |p| p.started.load(std::sync::atomic::Ordering::SeqCst));
-            open_link_step(inner, run, &name, before, true)
+            open_link_step(inner, run, &name, attempts_so_far(inner, &name), true)
         }
     })?;
     if input.wait {

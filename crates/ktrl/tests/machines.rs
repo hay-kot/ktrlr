@@ -272,6 +272,20 @@ fn machine_add_adds_to_core_then_links_and_the_run_records_the_steps() {
     assert_eq!(steps, ["Add to herdr-core", "Check the core session", "Install ktrl", "Open the link"]);
 }
 
+/// hc-r17pphiz: core knew the machine from an `hc machine add` in a terminal. Its
+/// add is a conflict, and machine.add goes on to install and link anyway.
+#[test]
+fn machine_add_goes_on_when_core_already_knows_the_machine() {
+    let machines = Machines::new();
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+    box_listed(&machines.local);
+    machines.local.write_file("fail-add.json", r#"{"error":{"kind":"conflict","message":"that core is already added"}}"#);
+    let added = machines.local.json(&["machine", "add", "box.example", "--name", REMOTE, "--wait"]);
+    assert_eq!(added["machine"]["link"], "connected", "{added}");
+    let logs = serde_json::to_string(&machines.local.json(&["run", "logs", added["run_id"].as_str().unwrap()])).unwrap();
+    assert!(logs.contains("core already has box: going on with it"), "{logs}");
+}
+
 /// hc-llh8imex: core added the machine in its default herdr-core session, where
 /// ktrl there runs no terminals. The list says so, and machine update adds it
 /// again in ktrl's session.
