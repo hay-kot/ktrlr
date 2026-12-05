@@ -206,7 +206,7 @@ impl Op for MachineAdd {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Add a machine reached with ssh and link its daemon",
-        guidance: "Runs `hc machine add` so core knows the machine, copies this daemon's ktrl beside hc on the machine, then opens the link and waits for hello. \
+        guidance: "Runs `hc machine add --session ktrlr` so core knows the machine, installs ktrl in ~/.local/share/ktrlr/bin there and links hc and herdr-core beside it to that machine's core, then opens the link and waits for hello. \
                    The work is a run of kind machine.add; follow it with run.show or run.logs. \
                    A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. \
                    With wait the call holds until the run ends and answers the machine or the error. \
@@ -253,7 +253,7 @@ impl Op for MachineUpdate {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Update herdr-core and ktrl on a machine to this daemon's versions",
-        guidance: "Runs `hc machine update`, copies this daemon's ktrl beside hc on the machine, then reconnects the link. \
+        guidance: "Moves core's entry to the ktrlr session when it is in another, runs `hc machine update`, installs ktrl in ~/.local/share/ktrlr/bin there with hc and herdr-core linked beside it, then reconnects the link. \
                    Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running.",
     };
     type In = MachineUpdateIn;

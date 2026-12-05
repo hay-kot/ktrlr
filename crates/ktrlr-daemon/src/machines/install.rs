@@ -135,6 +135,42 @@ impl Installer for CoreInstaller {
     fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
         let lock = self.machine_lock(machine);
         let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.install_ktrl(machine, log)?;
+        self.link_core(machine, log)
+    }
+}
+
+/// Links `hc` and `herdr-core` beside ktrl, in `~/.local/share/ktrlr/bin`, the
+/// folder a ktrl daemon takes its core from (`pin::pinned_dir`), to the
+/// herdr-core core runs there. Links that already work stay. The exec's
+/// parent is that machine's core server, so `/proc/$PPID/exe` names its
+/// binary on Linux; elsewhere the `hc` or `herdr-core` on PATH, or core's own
+/// install folder, `~/.local/bin`.
+const LINK_CORE: &str = r#"dir="$HOME/.local/share/ktrlr/bin"
+if test -x "$dir/hc" && test -x "$dir/herdr-core"; then echo "kept $(readlink "$dir/hc" || echo "$dir/hc")"; exit 0; fi
+core=""
+for found in "$(readlink -f "/proc/$PPID/exe" 2>/dev/null)" "$(command -v herdr-core 2>/dev/null)" "$(command -v hc 2>/dev/null)" "$HOME/.local/bin/herdr-core"; do
+  case "$found" in "") continue ;; esac
+  found=$(readlink -f "$found" 2>/dev/null || echo "$found")
+  case "$found" in */herdr-core) if test -x "$found"; then core=$found; break; fi ;; esac
+done
+if test -z "$core"; then echo "found no herdr-core on this machine" >&2; exit 3; fi
+mkdir -p "$dir" && ln -sfn "$core" "$dir/herdr-core" && ln -sfn "$core" "$dir/hc" && echo "linked $core""#;
+
+impl CoreInstaller {
+    fn link_core(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
+        let linked = self.sh(machine, LINK_CORE, None, PROBE_SECS)?;
+        if linked.code != Some(0) {
+            return Err(install_failed(format!(
+                "cannot link hc beside ktrl on {machine}: {}; link it by hand: ln -s <herdr-core> ~/.local/share/ktrlr/bin/hc",
+                linked.stderr.trim()
+            )));
+        }
+        log(&format!("hc on {machine}: {}", linked.stdout.trim()));
+        Ok(())
+    }
+
+    fn install_ktrl(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
         let path = remote_ktrl();
         let probe = self.sh(machine, &format!("uname -sm; test -x \"{path}\" && echo present; exit 0"), None, PROBE_SECS)?;
         let mut lines = probe.stdout.lines();
@@ -248,6 +284,7 @@ mod tests {
         present: Mutex<bool>,
         fail_piece: Option<usize>,
         rm_fails: bool,
+        no_core: bool,
         part: Mutex<Vec<u8>>,
         installed: Mutex<Option<Vec<u8>>>,
         calls: Mutex<Vec<String>>,
@@ -300,6 +337,9 @@ mod tests {
             }
             if script.starts_with("rm -f ") {
                 return Ok(exec_json(if self.rm_fails { 1 } else { 0 }, ""));
+            }
+            if script == LINK_CORE {
+                return Ok(if self.no_core { exec_json(3, "") } else { exec_json(0, "linked /home/can/.local/bin/herdr-core") });
             }
             panic!("unexpected script {script}");
         }
@@ -407,7 +447,21 @@ mod tests {
 
         let machine = Arc::new(FakeMachine { uname: own_uname().into(), present: Mutex::new(true), ..Default::default() });
         install(&machine, FakeReleases::default()).0.unwrap();
-        assert_eq!(machine.calls.lock().unwrap().len(), 1);
+        assert_eq!(machine.calls.lock().unwrap().as_slice()[1..], [LINK_CORE.to_owned()], "an installed ktrl still gets hc beside it");
+    }
+
+    /// hc-2ya1sqfz: a ktrl daemon takes its core from the folder ktrl is in, so the install links hc there.
+    #[test]
+    fn the_install_links_hc_beside_ktrl_and_fails_when_the_machine_has_no_core() {
+        let machine = Arc::new(FakeMachine { uname: own_uname().into(), present: Mutex::new(true), ..Default::default() });
+        let (result, _, lines) = install(&machine, FakeReleases::default());
+        result.unwrap();
+        assert!(lines.iter().any(|l| l == "hc on box: linked /home/can/.local/bin/herdr-core"), "{lines:?}");
+
+        let machine = Arc::new(FakeMachine { uname: own_uname().into(), present: Mutex::new(true), no_core: true, ..Default::default() });
+        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        assert!(error.message.contains("cannot link hc beside ktrl on box"), "{}", error.message);
+        assert_eq!(error.data.detail.as_ref().unwrap()["reason"], "install_failed");
     }
 
     #[test]

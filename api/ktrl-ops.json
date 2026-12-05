@@ -358,7 +358,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Runs `hc machine add` so core knows the machine, copies this daemon's ktrl beside hc on the machine, then opens the link and waits for hello. The work is a run of kind machine.add; follow it with run.show or run.logs. A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. With wait the call holds until the run ends and answers the machine or the error. The install is skipped for a machine whose daemon.json entry sets machines.<name>.argv.",
+      "guidance": "Runs `hc machine add --session ktrlr` so core knows the machine, installs ktrl in ~/.local/share/ktrlr/bin there and links hc and herdr-core beside it to that machine's core, then opens the link and waits for hello. The work is a run of kind machine.add; follow it with run.show or run.logs. A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. With wait the call holds until the run ends and answers the machine or the error. The install is skipped for a machine whose daemon.json entry sets machines.<name>.argv.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1085,7 +1085,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Runs `hc machine update`, copies this daemon's ktrl beside hc on the machine, then reconnects the link. Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running.",
+      "guidance": "Moves core's entry to the ktrlr session when it is in another, runs `hc machine update`, installs ktrl in ~/.local/share/ktrlr/bin there with hc and herdr-core linked beside it, then reconnects the link. Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

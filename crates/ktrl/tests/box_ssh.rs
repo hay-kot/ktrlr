@@ -141,7 +141,7 @@ fn the_box() -> TheBox {
     let the_box = TheBox::from_env();
     std::fs::write(the_box.known_hosts(), "").unwrap();
     let ktrl = the_box.remote_ktrl();
-    let reset = the_box.exec(&["sh", "-c", &format!("\"{ktrl}\" daemon stop >/dev/null 2>&1; pkill -u can herdr-core; rm -rf ~/.local/bin/hc ~/.local/bin/herdr-core ~/.local/state/herdr-core ~/.local/share/herdr-core; exit 0")]);
+    let reset = the_box.exec(&["sh", "-c", &format!("\"{ktrl}\" daemon stop >/dev/null 2>&1; pkill -u can herdr-core; rm -rf ~/.local/bin/hc ~/.local/bin/herdr-core ~/.local/share/ktrlr/bin/hc ~/.local/share/ktrlr/bin/herdr-core ~/.local/state/herdr-core ~/.local/share/herdr-core; exit 0")]);
     assert!(reset.status.success(), "resetting the box: {}", String::from_utf8_lossy(&reset.stderr));
     the_box
 }
@@ -181,6 +181,21 @@ fn machine_add_over_real_ssh_refuses_an_unknown_host_key_then_links_once_it_is_k
     // A person's `hc machine add --install` used the box's default core session; update moved it to ktrl's (hc-llh8imex).
     assert_eq!(hub.core_row()["session"], "ktrlr", "{}", hub.core_row());
     assert!(linked["warning"].is_null(), "{linked}");
+
+    // hc-2ya1sqfz: the box's daemon takes its core from the folder ktrl is in.
+    let links = the_box.exec(&["sh", "-c", "cd ~/.local/share/ktrlr/bin && test -x hc && test -x herdr-core && readlink hc herdr-core"]);
+    let shown = String::from_utf8_lossy(&links.stdout).into_owned();
+    assert!(links.status.success() && shown.lines().count() == 2 && shown.lines().all(|l| l.ends_with("/herdr-core")), "{shown}");
+
+    // hc-llh8imex: a session's terminals on the box are in the core session the hub reaches.
+    // Its own name: the box's daemon keeps its sessions from run to run.
+    let name = format!("boxed-{}", std::process::id());
+    let created = hub.json(&["session", "create", &name, "--machine", BOX, "--path", "/home/can", "--agent", "sh", "--wait"]);
+    let terminal = created["terminals"].as_array().and_then(|t| t.first()).and_then(|t| t["address"].as_str()).unwrap_or_else(|| panic!("{created}")).to_owned();
+    assert!(terminal.starts_with("box/"), "{created}");
+    let got = hub.hc(&["get", &terminal, "--json"]);
+    assert!(got.status.success(), "hc get {terminal} from the hub: {}", String::from_utf8_lossy(&got.stderr));
+    hub.json(&["session", "delete", created["id"].as_str().unwrap(), "--force"]);
 
     let status = the_box.exec(&[&the_box.remote_ktrl(), "daemon", "status"]);
     let remote: Value = serde_json::from_slice(&status.stdout).unwrap_or_else(|_| panic!("ktrl on the box: {}", String::from_utf8_lossy(&status.stderr)));

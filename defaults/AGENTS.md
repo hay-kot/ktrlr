@@ -2065,8 +2065,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `incompatible`, `identity_changed`, `needs_login`, `host_key` or
   `not_installed`), `version`, `core_version`, `machine_id`, `last_seen` and
   the `error` that explains a link that is not connected. `ktrl machine add
-  <ssh target> [--name n] [--wait]` adds it to core, copies ktrl beside hc
-  there and opens the link, as a `machine.add` run (`ktrl run show <run_id>`).
+  <ssh target> [--name n] [--wait]` adds it to core (in herdr-core session
+  `ktrlr`), installs ktrl in `~/.local/share/ktrlr/bin` there with `hc` and
+  `herdr-core` linked beside it, and opens the link, as a `machine.add` run (`ktrl run show <run_id>`).
   `ktrl machine update|remove|rename <machine> ...` wrap `hc machine`, and
   `ktrl machine connect <machine> [--accept]` reconnects now. `--accept` takes
   a new machine id after a machine was rebuilt; without it the link stays in
