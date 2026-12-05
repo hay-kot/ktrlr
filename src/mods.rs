@@ -1115,6 +1115,19 @@ fn exec_limit(options: Option<&HostValue>) -> Result<Duration, HostError> {
     }
 }
 
+fn exec_env(options: Option<&HostValue>) -> Result<Vec<(String, String)>, HostError> {
+    let bad = || HostError::new("env must be an object of strings");
+    match options.and_then(|o| o.get("env")) {
+        None | Some(HostValue::Null) => Ok(Vec::new()),
+        Some(HostValue::Object(map)) => map.iter().map(|(k, v)| {
+            let v = v.as_str().ok_or_else(bad)?;
+            if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') { return Err(bad()); }
+            Ok((k.clone(), v.to_owned()))
+        }).collect(),
+        Some(_) => Err(bad()),
+    }
+}
+
 fn wsl_host_command(args: &[String], cwd: Option<&str>) -> Result<std::process::Command, String> {
     let cwd = match cwd {
         Some(path) => crate::wsl::host_path_if_active(Path::new(path))?,
@@ -1129,9 +1142,32 @@ fn exec_output(bytes: &[u8], wsl_list: bool) -> String {
     if wsl_list { crate::wsl::decode_output(bytes) } else { String::from_utf8_lossy(bytes).into_owned() }
 }
 
+/// How a mod's `exec` runs one program.
+pub(crate) struct ExecOptions {
+    pub cwd: Option<String>,
+    pub limit: Duration,
+    pub stdin: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
+impl ExecOptions {
+    pub fn new(cwd: Option<String>, limit: Duration) -> Self {
+        Self { cwd, limit, stdin: None, env: Vec::new() }
+    }
+}
+
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
-    use std::io::Read;
+    run_with(command, args, ExecOptions::new(cwd, limit))
+}
+
+pub(crate) fn run_with(command: &str, args: &[String], opts: ExecOptions) -> Result<(i32, String, String), String> {
+    use std::io::{Read, Write};
+    let ExecOptions { cwd, limit, stdin, env } = opts;
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
+    let wsl = wsl_host || crate::wsl::active().is_some();
+    if wsl && (stdin.is_some() || !env.is_empty()) {
+        return Err("exec's stdin and env are not supported with WSL yet".into());
+    }
     // The core may have no `hc` link beside it (a Windows zip has only herdr-core.exe).
     let program = if command == "hc" { crate::core_bin::path() } else { PathBuf::from(command) };
     let mut cmd = if wsl_host {
@@ -1142,18 +1178,26 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
         c
     } else {
         let mut c = crate::spawn::detached_command(program);
-        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home));
+        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home)).envs(env);
         c
     };
     // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
     // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
     let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {command}: {e}"))?;
+    // Its own thread: a child that writes before it reads would fill its output
+    // pipe while we block on a full stdin pipe. A child that exits without
+    // reading everything is not an error, so a broken pipe is dropped.
+    if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(text.as_bytes());
+        });
+    }
     // Bounded: a chatty command can't fill memory; the rest is drained and dropped.
     let drain = move |r: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
@@ -1184,20 +1228,34 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
 
 /// Runs a program on another machine through the core's exec: its exact output.
 pub fn run_remote(machine: &str, command: &str, args: &[String], cwd: Option<String>) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    run_remote_with_limit(machine, command, args, cwd, EXEC_LIMIT)
+    run_remote_with(machine, command, args, ExecOptions::new(cwd, EXEC_LIMIT))
 }
 
-fn run_remote_with_limit(machine: &str, command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    use base64::Engine;
-    let mut hc_args: Vec<String> = vec!["exec".into(), "--json".into(), "--on".into(), machine.into(), "--timeout".into(), limit.as_secs_f64().to_string()];
-    if let Some(c) = cwd {
-        hc_args.extend(["--cwd".into(), c]);
+/// The `hc exec` arguments that run `command` on `machine`: stdin goes through `-i`, env through `--env`.
+fn remote_exec_args(machine: &str, command: &str, args: &[String], opts: &ExecOptions) -> Vec<String> {
+    let mut hc_args: Vec<String> = vec!["exec".into(), "--json".into(), "--on".into(), machine.into(), "--timeout".into(), opts.limit.as_secs_f64().to_string()];
+    if let Some(c) = &opts.cwd {
+        hc_args.extend(["--cwd".into(), c.clone()]);
+    }
+    for (k, v) in &opts.env {
+        hc_args.extend(["--env".into(), format!("{k}={v}")]);
+    }
+    if opts.stdin.is_some() {
+        hc_args.push("--stdin".into());
     }
     hc_args.push("--".into());
     hc_args.push(command.into());
     hc_args.extend(args.iter().cloned());
+    hc_args
+}
+
+fn run_remote_with(machine: &str, command: &str, args: &[String], opts: ExecOptions) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    use base64::Engine;
+    let limit = opts.limit;
+    let hc_args = remote_exec_args(machine, command, args, &opts);
     // Let the remote timeout end the program and deliver its result before the wrapper expires.
-    let (_, out, err) = run_blocking("hc", &hc_args, None, limit + Duration::from_secs(5))?;
+    let hc = ExecOptions { stdin: opts.stdin, ..ExecOptions::new(None, limit + Duration::from_secs(5)) };
+    let (_, out, err) = run_with("hc", &hc_args, hc)?;
     let v: Value = serde_json::from_str(out.trim()).or_else(|_| serde_json::from_str(err.trim())).map_err(|_| format!("hc exec: {}", err.trim()))?;
     if let Some(e) = v.get("error") {
         return Err(e.get("message").and_then(Value::as_str).unwrap_or("hc exec failed").to_owned());
@@ -1357,12 +1415,12 @@ fn read_remote_with(
     Ok(Some(String::from_utf8_lossy(&out).into_owned()))
 }
 
-fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Option<String>, limit: Duration) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+fn exec_future(command: String, args: Vec<String>, on: Option<String>, opts: ExecOptions) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
     let (tx, rx) = async_channel::bounded(1);
     let run = move || {
         let r = match on {
-            Some(m) => run_remote_with_limit(&m, &command, &args, cwd, limit).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
-            None => run_blocking(&command, &args, cwd, limit),
+            Some(m) => run_remote_with(&m, &command, &args, opts).map(|(c, o, e)| (c, String::from_utf8_lossy(&o).into_owned(), String::from_utf8_lossy(&e).into_owned())),
+            None => run_with(&command, &args, opts),
         };
         let _ = tx.send_blocking(r);
     };
@@ -1421,7 +1479,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .async_function("exec", |a| {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
-            Ok(exec_future(command, strings(a.get(1)), opt_str(a.get(2), "cwd"), opt_str(a.get(2), "on"), exec_limit(a.get(2))?))
+            let options = a.get(2);
+            let opts = ExecOptions { stdin: opt_str(options, "stdin"), env: exec_env(options)?, ..ExecOptions::new(opt_str(options, "cwd"), exec_limit(options)?) };
+            Ok(exec_future(command, strings(a.get(1)), opt_str(options, "on"), opts))
         })
         .async_function("readTextFile", |a| {
             let path = a.string(0)?.to_owned();
@@ -1443,7 +1503,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .async_function("hc", |a| {
             if checking() { tracing::warn!("check: mod called hc; it runs for real"); }
-            Ok(exec_future("hc".into(), strings(a.get(0)), None, None, EXEC_LIMIT))
+            Ok(exec_future("hc".into(), strings(a.get(0)), None, ExecOptions::new(None, EXEC_LIMIT)))
         })
         .function("checking", |_| Ok(HostValue::Bool(checking())))
         .function("home", |_| Ok(home().to_string_lossy().into_owned().into()))
@@ -2096,6 +2156,42 @@ mod tests {
         assert!(exec_limit(Some(&HostObject::new().field("timeout", "30").into())).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn exec_feeds_stdin_and_sets_env() {
+        let big = "x".repeat(1 << 20);
+        let opts = ExecOptions { stdin: Some(big.clone()), ..ExecOptions::new(None, Duration::from_secs(10)) };
+        let (code, stdout, _) = run_with("cat", &[], opts).unwrap();
+        assert_eq!((code, stdout.len()), (0, big.len()), "stdin larger than a pipe buffer must arrive whole");
+        let opts = ExecOptions { env: vec![("KTRLR_TEST_EXEC_ENV".into(), "a b=c".into())], ..ExecOptions::new(None, Duration::from_secs(5)) };
+        let (_, stdout, _) = run_with("sh", &["-c".into(), "printf %s \"$KTRLR_TEST_EXEC_ENV\"".into()], opts).unwrap();
+        assert_eq!(stdout, "a b=c");
+        let opts = ExecOptions { stdin: Some("ignored".into()), ..ExecOptions::new(None, Duration::from_secs(5)) };
+        assert_eq!(run_with("true", &[], opts).unwrap().0, 0, "a child that never reads its stdin still finishes");
+    }
+
+    #[test]
+    fn remote_exec_passes_stdin_and_env_to_hc_exec() {
+        let plain = remote_exec_args("box", "ls", &["-la".into()], &ExecOptions::new(None, Duration::from_secs(30)));
+        assert_eq!(plain, ["exec", "--json", "--on", "box", "--timeout", "30", "--", "ls", "-la"]);
+        let opts = ExecOptions { stdin: Some("in".into()), env: vec![("A".into(), "1".into()), ("B".into(), "x=y".into())], ..ExecOptions::new(Some("/srv".into()), Duration::from_millis(1500)) };
+        assert_eq!(
+            remote_exec_args("box", "orc", &[], &opts),
+            ["exec", "--json", "--on", "box", "--timeout", "1.5", "--cwd", "/srv", "--env", "A=1", "--env", "B=x=y", "--stdin", "--", "orc"]
+        );
+    }
+
+    #[test]
+    fn exec_env_takes_only_an_object_of_strings() {
+        let env = |v: HostValue| exec_env(Some(&HostObject::new().field("env", v).into()));
+        assert_eq!(env(HostObject::new().field("A", "1").into()).unwrap(), [("A".to_owned(), "1".to_owned())]);
+        assert!(env(HostValue::Null).unwrap().is_empty());
+        assert!(env(HostObject::new().field("A", 1.0).into()).is_err());
+        assert!(env(HostObject::new().field("A=B", "1").into()).is_err());
+        assert!(env(HostObject::new().field("", "1").into()).is_err());
+        assert!(env("A=1".into()).is_err());
+    }
+
     #[test]
     fn hc_runs_the_core_the_app_uses_even_without_an_hc_link() {
         const CHILD: &str = "KTRLR_TEST_HC_IS_THE_CORE";
@@ -2184,12 +2280,12 @@ mod tests {
     #[cfg(unix)]
     #[gpui::test]
     async fn exec_returns_real_output_and_errors_under_the_test_scheduler(_cx: &mut gpui::TestAppContext) {
-        let result = exec_future("sh".into(), vec!["-c".into(), "printf out; printf err >&2; exit 7".into()], None, None, EXEC_LIMIT).await.unwrap();
+        let result = exec_future("sh".into(), vec!["-c".into(), "printf out; printf err >&2; exit 7".into()], None, ExecOptions::new(None, EXEC_LIMIT)).await.unwrap();
         assert!(matches!(result.get("code"), Some(HostValue::Number(7.0))));
         assert!(matches!(result.get("stdout"), Some(HostValue::Str(s)) if s == "out"));
         assert!(matches!(result.get("stderr"), Some(HostValue::Str(s)) if s == "err"));
-        assert!(exec_future("ktrlr_test_missing_command_638".into(), vec![], None, None, EXEC_LIMIT).await.is_err());
-        let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, None, Duration::from_millis(30)).await.unwrap_err();
+        assert!(exec_future("ktrlr_test_missing_command_638".into(), vec![], None, ExecOptions::new(None, EXEC_LIMIT)).await.is_err());
+        let error = exec_future("sh".into(), vec!["-c".into(), "sleep 0.15; printf late".into()], None, ExecOptions::new(None, Duration::from_millis(30))).await.unwrap_err();
         assert!(error.to_string().contains("0.03 s"), "{error}");
     }
 
