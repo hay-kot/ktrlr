@@ -8275,6 +8275,58 @@ mod tests {
     }
 
     #[test]
+    fn a_session_label_never_clips_its_start() {
+        in_own_process("label_start");
+    }
+
+    /// Hayden saw "hive-1" drawn as "ive-1". A label starts where its row's
+    /// text starts, before, during and after a rename, and a long one ends in
+    /// an ellipsis inside the row.
+    #[gpui::test]
+    fn label_start(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("label_start") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":220},"content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "hive-1", "/r/hive", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("s-2", "a-session-name-far-too-long-for-any-sidebar-at-all", "/r/hive", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "hive-1", "state": "active", "path": "/r/hive", "repo": "colonyops/hive", "terminals": []}),
+            json!({"id": "s-2", "name": "a-session-name-far-too-long-for-any-sidebar-at-all", "state": "active", "path": "/r/hive", "repo": "colonyops/hive", "terminals": []}),
+        ]);
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let start = |cx: &mut gpui::VisualTestContext, key: &str| {
+            let name = |kind: &str| -> &'static str { Box::leak(format!("sessions-{kind}-{key}").into_boxed_str()) };
+            let (label, row) = (cx.debug_bounds(name("label")).expect("label"), cx.debug_bounds(name("row")).expect("row"));
+            (label.left() - row.left(), row.right() - label.right())
+        };
+        draw(cx);
+        let (before, _) = start(cx, "s\0s-1");
+        assert!(before > gpui::px(0.0), "the label starts inside its row: {before:?}");
+        let (long, room) = start(cx, "s\0s-2");
+        assert_eq!(long, before, "a long name starts where a short one does");
+        assert!(room >= gpui::px(0.0), "a long name ends inside its row, in an ellipsis");
+        let row = view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)).into_iter().find(|r| r.label == "hive-1").expect("row"));
+        view.update_in(cx, |this, window, cx| this.start_tree_rename(&row, window, cx));
+        draw(cx);
+        draw(cx);
+        let input = view.update(cx, |this, _| this.tree_rename.as_ref().map(|r| r.input.clone()).expect("renaming"));
+        assert_eq!(input.read_with(cx, |i, _| i.scroll_offset().x), gpui::px(0.0), "the field shows its first letter");
+        let (text, field) = (cx.debug_bounds("inline-edit-text").unwrap(), cx.debug_bounds("inline-edit-field").unwrap());
+        // gpui-kit's input scrolls once text + 10 px passes its width: that hid the "h".
+        assert!(field.size.width >= text.size.width + gpui::px(12.0), "the field has room past its text: {text:?} {field:?}");
+        assert_eq!(start(cx, "s\0s-1").0, before, "the field sits where the label was");
+        view.update_in(cx, |this, window, cx| this.finish_tree_rename(false, window, cx));
+        draw(cx);
+        assert_eq!(start(cx, "s\0s-1").0, before, "after the rename the label starts where it did");
+    }
+
+    #[test]
     fn tasks_open_in_a_split_or_a_tab_each_with_its_own_view() {
         in_own_process("view_panes");
     }

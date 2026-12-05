@@ -79,7 +79,7 @@ impl Render for Tip {
 /// (`ui::inline_edit`). Enter or a click elsewhere saves, Esc keeps the old name.
 pub(super) struct TreeRename {
     node: NodeId,
-    input: Entity<InputState>,
+    pub(super) input: Entity<InputState>,
     _events: Subscription,
 }
 
@@ -355,8 +355,10 @@ impl AppWindow {
 
     /// The row's label, or the field that renames it.
     fn row_label(&self, row: &Row, mono: bool, cx: &mut Context<Self>) -> AnyElement {
+        let key = row.id.key();
         if let Some(r) = self.tree_rename.as_ref().filter(|r| r.node == row.id) {
             return ui::inline_edit(&r.input, cx)
+                .debug_selector(move || format!("sessions-label-{key}"))
                 .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(12.5)))
                 // Ahead of the input, which takes Esc and Enter as its own actions.
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -371,6 +373,7 @@ impl AppWindow {
                 .into_any_element();
         }
         div()
+            .debug_selector(move || format!("sessions-label-{key}"))
             .min_w_0()
             .truncate()
             .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(12.5)))
@@ -378,7 +381,7 @@ impl AppWindow {
             .into_any_element()
     }
 
-    fn start_tree_rename(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_tree_rename(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         if self.tree_rename_command(&row.id, String::new()).is_none() {
             return;
         }
@@ -405,7 +408,7 @@ impl AppWindow {
     }
 
     /// Enter saves and Esc cancels; either gives the keyboard back to the pane.
-    fn finish_tree_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_tree_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.tree_rename.take() else { return };
         if save {
             self.save_tree_rename(&rename, window, cx);

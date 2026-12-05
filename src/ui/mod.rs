@@ -247,10 +247,13 @@ pub fn inline_edit(input: &Entity<InputState>, cx: &App) -> Div {
     div()
         .relative()
         .min_w_0()
-        .overflow_hidden()
         // Room for the cursor after the last letter, and for an empty name.
-        .child(div().invisible().whitespace_nowrap().pr(px(2.0)).child(if text.is_empty() { " ".to_owned() } else { text }))
-        .child(div().absolute().inset_0().child(gpui_base::input::Input::new(input)))
+        .child(div().debug_selector(|| "inline-edit-text".into()).invisible().whitespace_nowrap().overflow_hidden().pr(px(2.0)).child(if text.is_empty() { " ".to_owned() } else { text }))
+        // The field scrolls once its text plus a 10 px right margin
+        // (gpui-kit's RIGHT_MARGIN) passes its width, which hid the first
+        // letter ("hive-1" as "ive-1"). It reaches past the text into the
+        // row's gap instead, so the row doesn't move.
+        .child(div().debug_selector(|| "inline-edit-field".into()).absolute().top_0().bottom_0().left_0().right(px(-14.0)).child(gpui_base::input::Input::new(input)))
 }
 
 /// A list row in hand during a drag: the row itself, lifted, with a `drag`
