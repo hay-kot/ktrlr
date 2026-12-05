@@ -87,6 +87,7 @@ const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("run.logs", "hc-aceg60lv: run ids are bare"),
     ("run.retry", "hc-aceg60lv: run ids are bare"),
     ("run.show", "hc-aceg60lv: run ids are bare"),
+    ("session.end", "acts on the token-verified caller's own session, on the daemon the caller is connected to"),
 ];
 
 #[test]

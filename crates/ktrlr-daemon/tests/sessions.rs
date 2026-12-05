@@ -1913,3 +1913,144 @@ fn workspace_add_registers_a_good_folder_and_refuses_the_rest() {
     assert_eq!(kind(&conn.call("workspace.add", json!({"path": "relative/dir"})).unwrap_err()), "invalid");
     assert_eq!(kind(&conn.call("workspace.add", json!({"machine": "box", "path": "/x"})).unwrap_err()), "not_found", "box is no linked machine");
 }
+
+/// A connection whose `hello` names `session` and sends `token`.
+fn conn_as(h: &Harness, session: Option<&str>, token: Option<&str>) -> Conn {
+    let stream = UnixStream::connect(&h.paths.socket).unwrap();
+    stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
+    let mut params = json!({});
+    if let Some(session) = session {
+        params["caller"] = json!(session);
+    }
+    if let Some(token) = token {
+        params["token"] = json!(token);
+    }
+    conn.call("hello", params).unwrap();
+    conn
+}
+
+/// The `KTRLR_TOKEN` of the session's newest agent terminal.
+fn token_of(h: &Harness, session: &str) -> String {
+    let core = h.fake.core.lock().unwrap();
+    let newest = core.terminals.values().filter(|t| t.labels["ktrlr.session"] == session).max_by_key(|t| t.address[1..].parse::<u32>().unwrap()).unwrap();
+    core.env[&newest.address]["KTRLR_TOKEN"].clone()
+}
+
+fn stored_hash(h: &Harness, session: &str) -> Option<String> {
+    sessions::SessionStore::open(&h.paths.data_home.join("sessions.db")).unwrap().get(session).unwrap().token_hash
+}
+
+fn sha256_hex(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn every_terminal_of_a_session_gets_the_same_token_and_the_store_keeps_its_hash() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("work");
+    let view = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex", "terminal": ["api"]})).unwrap();
+    let id = view["id"].as_str().unwrap();
+    let core = h.fake.core.lock().unwrap();
+    let tokens: Vec<&str> = core.env.values().map(|env| env["KTRLR_TOKEN"].as_str()).collect();
+    assert_eq!(tokens.len(), 2);
+    assert_eq!(tokens[0], tokens[1]);
+    assert_eq!(tokens[0].len(), 64);
+    assert!(tokens[0].bytes().all(|b| b.is_ascii_hexdigit()));
+    let token = tokens[0].to_owned();
+    drop(core);
+    assert_eq!(stored_hash(&h, id), Some(sha256_hex(&token)));
+    assert!(view.get("token_hash").is_none() && !view.to_string().contains(&token));
+}
+
+#[test]
+fn session_end_stops_the_callers_own_session_when_its_token_verifies() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let token = token_of(&h, &id);
+    assert_eq!(stored_hash(&h, &id), Some(sha256_hex(&token)));
+
+    let mut agent = conn_as(&h, Some(&id), Some(&token));
+    let reply = agent.call("session.end", json!({"delay_s": 0})).unwrap();
+    assert_eq!((reply["session"].as_str(), reply["delay_s"].as_u64()), (Some(id.as_str()), Some(0)));
+    wait_for_state(&mut conn, &id, "stopped");
+    assert!(chat_terminals(&h).is_empty(), "the chat's terminal ended");
+    assert_eq!(stored_hash(&h, &id), None, "a stopped session has no token");
+}
+
+#[test]
+fn session_end_waits_for_its_delay() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let token = token_of(&h, &id);
+    let reply = conn_as(&h, Some(&id), Some(&token)).call("session.end", json!({"delay_s": 2})).unwrap();
+    assert_eq!(reply["delay_s"], 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["state"], "active");
+    wait_for_state(&mut conn, &id, "stopped");
+}
+
+#[test]
+fn session_end_refuses_a_caller_without_a_valid_token() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let token = token_of(&h, &id);
+    let wrong = "0".repeat(64);
+
+    let anonymous = conn_as(&h, None, None).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&anonymous), "invalid");
+    let claim_only = conn_as(&h, Some(&id), None).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&claim_only), "invalid");
+    let wrong_token = conn_as(&h, Some(&id), Some(&wrong)).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&wrong_token), "invalid");
+    let other_session = conn_as(&h, Some("s-nope"), Some(&token)).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&other_session), "invalid");
+    let without_hello_caller = conn_as(&h, None, Some(&token)).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&without_hello_caller), "invalid");
+
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["state"], "active", "no refused call ended it");
+}
+
+#[test]
+fn a_restart_mints_a_new_token_and_the_old_one_stops_verifying() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let first = token_of(&h, &id);
+
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    let stopped = conn_as(&h, Some(&id), Some(&first)).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&stopped), "invalid", "a stopped session's token is dead");
+
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    let second = token_of(&h, &id);
+    assert_ne!(first, second);
+    assert_eq!(stored_hash(&h, &id), Some(sha256_hex(&second)));
+    let old = conn_as(&h, Some(&id), Some(&first)).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&old), "invalid");
+    conn_as(&h, Some(&id), Some(&second)).call("session.end", json!({"delay_s": 0})).unwrap();
+    wait_for_state(&mut conn, &id, "stopped");
+}
+
+#[test]
+fn a_code_session_start_after_a_stop_mints_a_new_token() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("work");
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let first = token_of(&h, &id);
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    conn.call("session.start", json!({"session": &id})).unwrap();
+    let second = token_of(&h, &id);
+    assert_ne!(first, second);
+    assert_eq!(kind(&conn_as(&h, Some(&id), Some(&first)).call("session.end", json!({"delay_s": 0})).unwrap_err()), "invalid");
+    conn_as(&h, Some(&id), Some(&second)).call("session.end", json!({"delay_s": 0})).unwrap();
+    wait_for_state(&mut conn, &id, "stopped");
+}

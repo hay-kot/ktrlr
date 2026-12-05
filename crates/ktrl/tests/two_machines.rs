@@ -32,6 +32,7 @@ const PENDING: &[(&str, &str)] = &[
     ("machine.update", "acts on this hub's machine list and the install on the machine; covered in tests/machines.rs"),
     ("agent.pin", "hc-jtfeobb8"),
     ("agent.pins", "hc-jtfeobb8"),
+    ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.read", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
     ("session.send", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
     ("session.open", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),

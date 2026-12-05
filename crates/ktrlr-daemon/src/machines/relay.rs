@@ -179,7 +179,7 @@ pub(super) fn reply_to(inbox: &Receiver<Input>, stream: Stream, id: u64, deadlin
 
 /// `hello` with the protocol generation, id 1.
 pub(super) fn hello(relay: &Relay, inbox: &Receiver<Input>, connect: Duration, write: Duration, stop: &dyn Fn() -> bool) -> Result<Hello, HandshakeError> {
-    let params = HelloParams { generation: Some(GENERATION), client: Some(format!("ktrl hub {}", env!("CARGO_PKG_VERSION"))), caller: None };
+    let params = HelloParams { generation: Some(GENERATION), client: Some(format!("ktrl hub {}", env!("CARGO_PKG_VERSION"))), caller: None, token: None };
     let sent = relay.send(&request(json!(1), "hello", serde_json::to_value(params).expect("hello params are JSON")), write);
     sent.map_err(HandshakeError::Transport)?;
     let (result, noise) = reply_to(inbox, relay.stream, 1, connect, stop).map_err(HandshakeError::Transport)?;

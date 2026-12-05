@@ -20,9 +20,9 @@ use serde_json::{Value, json};
 use super::qualify;
 use super::remote::cached_tasks;
 use super::route::{Merge, Routed, Target, forward, linked, merged, split};
-use crate::Inner;
+use crate::{Caller, Inner};
 
-pub(super) fn route(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Value) -> Routed {
+pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
     match method {
         "task.list" => list(inner, caller, params),
         "task.create" => forward_single(inner, method, "parent_id", params),
@@ -132,7 +132,7 @@ fn by_id(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
     Routed::Done(forward(inner, &machine, method, params, Duration::ZERO))
 }
 
-fn list(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
+fn list(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<TaskListIn>(params.clone()) else { return Routed::Here(params) };
     let references = [("epic_id", input.epic_id.as_deref()), ("session_id", input.session_id.as_deref())];
     let (target, own) = match resolve(inner, input.machine.as_deref(), &references) {

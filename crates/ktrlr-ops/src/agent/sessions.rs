@@ -638,6 +638,45 @@ impl Op for SessionStop {
     type Out = SessionView;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionEndIn {
+    /// Seconds to wait before the session ends, so the agent can finish its reply first. Defaults to 10.
+    #[arg(long)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_s: Option<u32>,
+}
+
+impl Validate for SessionEndIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionEndOut {
+    pub session: String,
+    /// The delay the end waits, in seconds.
+    pub delay_s: u32,
+    /// When the session ends, in milliseconds since the Unix epoch.
+    pub ends_at: i64,
+}
+
+pub struct SessionEnd;
+
+impl Op for SessionEnd {
+    const SPEC: Spec = Spec {
+        name: "session.end",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "End the calling agent's own session",
+        guidance: "End the session the caller runs in, after delay_s seconds (default 10): its terminals end and it becomes stopped, as session.stop does. \
+                   For a chat that is the chat ending. A scheduled chat uses it to finish when its work is done. \
+                   The caller is the session whose KTRLR_SESSION and KTRLR_TOKEN the connection sent in hello. \
+                   The call answers at once with when the session ends. \
+                   Fails with kind invalid when there is no caller, the token is missing or wrong, or the session is gone; and with kind conflict when the session is not active. \
+                   It always acts on the daemon the caller is connected to and is never forwarded to another machine.",
+    };
+    type In = SessionEndIn;
+    type Out = SessionEndOut;
+}
+
 pub struct SessionStart;
 
 impl Op for SessionStart {

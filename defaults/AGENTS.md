@@ -1885,6 +1885,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`.
   Without it, assign fails. `update --assign-session <id>` assigns
   someone else.
+- Every session terminal also has `KTRLR_TOKEN`, a secret the daemon checks when
+  `ktrl` connects. It proves the call comes from that session's own terminal.
+  `ktrl session end [--delay-s 10]` uses it: the session ends itself after the
+  delay (its terminals end and it becomes `stopped`). An agent in a chat, such
+  as a scheduled one, runs it when its work is done. It fails without a valid
+  token, and always acts on the machine `ktrl` runs on. Starting the session
+  again makes a new token, so do not copy the old one.
 - `--props '{"acme.key": 1}'` keeps your own data on an item or comment.
   Namespace keys. On update, keys merge and `null` removes one.
 - A coding session is a checkout plus its terminals in herdr-core: an

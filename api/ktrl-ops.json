@@ -2918,6 +2918,56 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "End the session the caller runs in, after delay_s seconds (default 10): its terminals end and it becomes stopped, as session.stop does. For a chat that is the chat ending. A scheduled chat uses it to finish when its work is done. The caller is the session whose KTRLR_SESSION and KTRLR_TOKEN the connection sent in hello. The call answers at once with when the session ends. Fails with kind invalid when there is no caller, the token is missing or wrong, or the session is gone; and with kind conflict when the session is not active. It always acts on the daemon the caller is connected to and is never forwarded to another machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "delay_s": {
+            "description": "Seconds to wait before the session ends, so the agent can finish its reply first. Defaults to 10.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "SessionEndIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.end",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "delay_s": {
+            "description": "The delay the end waits, in seconds.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ends_at": {
+            "description": "When the session ends, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "delay_s",
+          "ends_at"
+        ],
+        "title": "SessionEndOut",
+        "type": "object"
+      },
+      "summary": "End the calling agent's own session",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "List the sessions that hold their name by default: active, stopped, creating and failed. A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them. Each session carries its tags. With tags, only sessions that have every given tag are listed. The list merges every linked machine: each session names its machine, and the id of a session on another machine starts with its name (box/s-1a2b); give that id to the other session ops. machines says how each machine answered. A machine that is offline answers from the hub's last copy of its sessions with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
       "input_schema": {

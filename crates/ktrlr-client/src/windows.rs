@@ -35,6 +35,7 @@ pub fn connect(
     _launcher: Option<&Launcher>,
     _client: &str,
     _caller: Option<String>,
+    _token: Option<String>,
 ) -> Result<(Client, Connected), RpcError> {
     Err(unsupported())
 }

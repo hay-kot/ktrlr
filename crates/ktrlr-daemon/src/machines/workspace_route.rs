@@ -13,9 +13,9 @@ use serde_json::{Value, json};
 use super::qualify;
 use super::remote::cached_workspaces;
 use super::route::{Merge, Routed, forward, linked, merged, not_linked};
-use crate::Inner;
+use crate::{Caller, Inner};
 
-pub(super) fn route(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Value) -> Routed {
+pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
     match method {
         "workspace.list" => list(inner, caller, params),
         "workspace.show" | "workspace.update" | "workspace.delete" => by_id(inner, method, params),
@@ -24,7 +24,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&str>, method: &str, para
     }
 }
 
-fn list(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
+fn list(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<WorkspaceListIn>(params.clone()) else { return Routed::Here(params) };
     let mut local_params = params;
     local_params["machine"] = json!(LOCAL);

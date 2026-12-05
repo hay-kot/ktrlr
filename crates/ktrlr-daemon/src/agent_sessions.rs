@@ -17,7 +17,7 @@ use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
+use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
@@ -28,7 +28,7 @@ use sessions::{Kind, Risk, Session, TagChanges, SessionError, State as SessionSt
 use crate::chats;
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
-use crate::{Inner, Router, State, lock};
+use crate::{Caller, Inner, Router, State, lock, session_token};
 
 pub(crate) const DEFAULT_AGENT: &str = "claude";
 pub(crate) const DEFAULT_SHELL: &str = "shell";
@@ -262,10 +262,24 @@ pub(crate) fn agent_name(agent: &str) -> String {
     if name.is_empty() { "agent".into() } else { name }
 }
 
-pub(crate) fn run_spec(session: &Session, name: &str, role: Role, argv: Vec<String>) -> RunSpec {
+/// Gives the session a new token and answers it for the terminals about to start. The previous token stops working.
+/// Stores the hash on the current record, not a caller's copy, so a stale `Session` does not bring the old hash back.
+pub(crate) fn issue_token(inner: &Arc<Inner>, id: &str) -> Result<String, RpcError> {
+    let token = session_token::mint();
+    let mut state = inner.state();
+    let mut session = state.sessions.get(id).map_err(session_error)?;
+    session.token_hash = Some(session_token::hash(&token));
+    state.sessions.save(&session).map_err(session_error)?;
+    Ok(token)
+}
+
+pub(crate) fn run_spec(session: &Session, token: Option<&str>, name: &str, role: Role, argv: Vec<String>) -> RunSpec {
     let mut spec = RunSpec::new(argv);
     spec.cwd = Some(session.path.clone());
     spec.env.insert("KTRLR_SESSION".into(), session.id.clone());
+    if let Some(token) = token {
+        spec.env.insert("KTRLR_TOKEN".into(), token.to_owned());
+    }
     // ktrlr.space and ktrlr.tab make the app adopt the terminal into a space
     // named for the session, one tab per terminal.
     let labels = [
@@ -283,6 +297,9 @@ pub(crate) fn run_spec(session: &Session, name: &str, role: Role, argv: Vec<Stri
 pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> SessionView {
     let mut next = session.clone();
     next.state = to;
+    if to != SessionState::Active {
+        next.token_hash = None;
+    }
     next.updated_at = Timestamp::now();
     let mut state = inner.state();
     if let Err(e) = state.sessions.save(&next) {
@@ -325,12 +342,16 @@ pub(crate) fn login_shell() -> String {
 /// Starts the agent and the shells the session was launched with, in its checkout.
 /// Each terminal's outcome goes to `log`. Answers what failed to start, as `name: error`.
 pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Option<&str>, log: &mut dyn FnMut(String)) -> Vec<String> {
+    let token = match issue_token(inner, &session.id) {
+        Ok(token) => token,
+        Err(e) => return vec![format!("token: {}", e.message)],
+    };
     let shell = login_shell();
     let mut specs = Vec::new();
     if let Some(agent) = &session.launch.agent {
-        specs.push(run_spec(session, &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
+        specs.push(run_spec(session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
     }
-    specs.extend(session.launch.terminals.iter().map(|name| run_spec(session, name, Role::Shell, Vec::new())));
+    specs.extend(session.launch.terminals.iter().map(|name| run_spec(session, Some(&token), name, Role::Shell, Vec::new())));
     let mut failed = Vec::new();
     for spec in &specs {
         let name = &spec.labels[TERMINAL_LABEL];
@@ -452,6 +473,37 @@ fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     Ok(mark(inner, &session, SessionState::Stopped))
 }
 
+const DEFAULT_END_DELAY_S: u32 = 10;
+
+/// Ends the caller's own session after `delay_s`, so the agent can finish its reply first.
+/// The caller is the session its connection proved with `KTRLR_TOKEN`: a plain `KTRLR_SESSION` claim could end someone else's session.
+fn end(inner: &Arc<Inner>, caller: Option<&Caller>, delay_s: u32) -> Result<SessionEndOut, RpcError> {
+    let Some(caller) = caller else {
+        return Err(RpcError::new(ErrorKind::Invalid, "session.end needs the calling session").hint("run it from a session's terminal, where KTRLR_SESSION and KTRLR_TOKEN are set"));
+    };
+    if !caller.verified {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} is not proved by a valid KTRLR_TOKEN", caller.id)).hint("run it from the session's own terminal; a session that was stopped and started again has a new token, so restart the ktrl process"));
+    }
+    let session = inner.state().sessions.get(&caller.id).map_err(|_| RpcError::new(ErrorKind::Invalid, format!("session {} does not exist", caller.id)))?;
+    if session.state != SessionState::Active {
+        return Err(wrong_state(&session));
+    }
+    let id = session.id.clone();
+    let inner = Arc::downgrade(inner);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(u64::from(delay_s)));
+        let Some(inner) = inner.upgrade() else { return };
+        match stop(&inner, &id) {
+            Ok(_) => {}
+            // The session ended another way during the delay.
+            Err(e) if e.kind() == ErrorKind::Conflict || e.kind() == ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(session = %id, error = %e.message, "session.end could not stop the session"),
+        }
+    });
+    let ends_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) + i64::from(delay_s) * 1000;
+    Ok(SessionEndOut { session: session.id, delay_s, ends_at })
+}
+
 fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     if session.state != SessionState::Stopped {
@@ -509,7 +561,18 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     if was_stopped {
         mark(inner, &session, SessionState::Active);
     }
-    let mut spec = run_spec(&active, &name, role, argv);
+    let token = if was_stopped {
+        match issue_token(inner, &active.id) {
+            Ok(token) => Some(token),
+            Err(e) => {
+                mark(inner, &active, SessionState::Stopped);
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
+    let mut spec = run_spec(&active, token.as_deref(), &name, role, argv);
     if let Some(tab) = &input.tab {
         spec.labels.insert("ktrlr.tab".into(), tab.clone());
     }
@@ -656,6 +719,8 @@ pub fn session_handlers(router: &mut Router) {
     });
 
     router.bind_free::<SessionStop>(|inner, _, input| stop(inner, &input.session));
+
+    router.bind_free::<SessionEnd>(|inner, caller, input| end(inner, caller, input.delay_s.unwrap_or(DEFAULT_END_DELAY_S)));
 
     router.bind_free::<SessionStart>(|inner, _, input| start(inner, &input.session));
 

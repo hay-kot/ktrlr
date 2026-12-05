@@ -76,7 +76,14 @@ pub(crate) fn create(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<SessionVi
         session
     };
 
-    let terminal = run_spec(&session, &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
+    let token = match agent_sessions::issue_token(inner, &session.id) {
+        Ok(token) => token,
+        Err(e) => {
+            let _ = inner.state().sessions.delete(&session.id);
+            return Err(e);
+        }
+    };
+    let terminal = run_spec(&session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
     if let Err(e) = inner.terminals.run(&terminal) {
         let _ = inner.state().sessions.delete(&session.id);
         return Err(e);
@@ -124,7 +131,14 @@ pub(crate) fn start(inner: &Arc<Inner>, session: &Session) -> Result<SessionView
         })?
     };
 
-    let terminal = run_spec(&active.session, &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
+    let token = match agent_sessions::issue_token(inner, &active.session.id) {
+        Ok(token) => token,
+        Err(e) => {
+            agent_sessions::mark(inner, &active.session, SessionState::Stopped);
+            return Err(e);
+        }
+    };
+    let terminal = run_spec(&active.session, Some(&token), &agent_name(&command), Role::Agent, command_argv(&login_shell(), &line));
     if let Err(e) = inner.terminals.run(&terminal) {
         agent_sessions::mark(inner, &active.session, SessionState::Stopped);
         return Err(e);

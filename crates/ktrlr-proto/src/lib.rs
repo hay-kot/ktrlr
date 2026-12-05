@@ -188,6 +188,9 @@ pub struct HelloParams {
     /// Who this connection acts for: the agent session, from `KTRLR_SESSION`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
+    /// The secret `KTRLR_TOKEN` holds. The daemon checks it against the session's stored hash; without a match `caller` stays a plain claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

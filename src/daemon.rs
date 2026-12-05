@@ -823,7 +823,7 @@ fn supervise() {
 /// ends. Ok means it was connected and the daemon then went away.
 fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     change(|s| s.status.state = "starting");
-    let (client, connected) = ktrlr_client::connect(paths, launcher, &client_name(), None)?;
+    let (client, connected) = ktrlr_client::connect(paths, launcher, &client_name(), None, None)?;
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }

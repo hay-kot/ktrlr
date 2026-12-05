@@ -15,6 +15,7 @@ mod platform;
 mod router;
 mod run_service;
 mod session_runs;
+mod session_token;
 mod skills;
 #[cfg(unix)]
 mod server;
@@ -34,7 +35,7 @@ use sessions::SessionStore;
 pub use config::Config;
 pub use events::{EventHub, Subscription, snapshot};
 pub use logging::{LogHandle, init_logging};
-pub use router::{Ctx, Router};
+pub use router::{Caller, Ctx, Router};
 pub use agent_sessions::session_handlers;
 pub use agent_workspaces::workspace_handlers;
 pub use pins::pin_handlers;
@@ -229,7 +230,7 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
 }
 
 /// Runs one op. A session op that names another machine goes there and a list merges every machine (`machines::route`); the rest run here.
-pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
     match machines::route(inner, caller, method, params) {
         machines::Routed::Done(result) => result,
         machines::Routed::Here(mut params) => {
@@ -243,7 +244,7 @@ pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&str>, method: &str, param
 }
 
 /// Runs one op on this daemon's own data: a free handler takes the state lock itself, any other runs under it.
-pub(crate) fn call_here(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+pub(crate) fn call_here(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
     if inner.router.is_free(method) {
         return inner.router.call_free(inner, caller, method, params);
     }

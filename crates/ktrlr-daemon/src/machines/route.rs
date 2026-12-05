@@ -26,7 +26,7 @@ use super::conn::Deadline;
 use super::qualify;
 use super::remote::{cached_repos, cached_runs, cached_sessions, save_rows, saved_topic};
 use super::tasks;
-use crate::{Inner, State, op_ids};
+use crate::{Caller, Inner, State, op_ids};
 
 /// Ops whose target is a session reference under `session`.
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete"];
@@ -46,7 +46,7 @@ pub(crate) enum Routed {
     Done(Result<Value, RpcError>),
 }
 
-pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Value) -> Routed {
+pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
     match method {
         "session.list" => list(inner, caller, params),
         "session.create" => create(inner, params),
@@ -239,7 +239,7 @@ fn only_machine(inner: &Inner, wanted: Option<&str>, references: &[Option<&str>]
 }
 
 /// `run.list`: the runs of every machine, newest first. A remote is asked for its whole list, which the hub keeps for when the machine is offline, and the hub applies the filters and the limit to the merge.
-fn list_runs(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
+fn list_runs(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<RunListIn>(params.clone()) else { return Routed::Here(params) };
     inner.machines.await_first_sync(FIRST_SYNC_WAIT);
     let only = match only_machine(inner, input.machine.as_deref(), &[input.session.as_deref(), input.batch.as_deref()]) {
@@ -277,7 +277,7 @@ fn run_wanted(row: &Value, session: Option<&str>, batch: Option<&str>, input: &R
 }
 
 /// `repo.list`: the repositories of every machine. Each machine's list is kept for when it is offline.
-fn list_repos(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
+fn list_repos(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<RepoListIn>(params.clone()) else { return Routed::Here(params) };
     let own = json!({ "machine": LOCAL });
     let keep = |_: &Value| true;
@@ -285,7 +285,7 @@ fn list_repos(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed
     Routed::Done(merged(inner, caller, input.machine.as_deref(), &own, &own, &how).map(|(repos, machines)| json!({ "repos": repos, "machines": machines })))
 }
 
-fn list(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
+fn list(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let Ok(input) = serde_json::from_value::<SessionListIn>(params.clone()) else { return Routed::Here(params) };
     let mut local_params = params;
     local_params["machine"] = json!(LOCAL);
@@ -305,7 +305,7 @@ pub(super) struct Merge<'a> {
 }
 
 /// Asks this daemon and every linked machine `wanted` allows, in parallel, and joins their rows: the local ones first, then each machine's.
-pub(super) fn merged(inner: &Arc<Inner>, caller: Option<&str>, wanted: Option<&str>, local_params: &Value, remote_params: &Value, how: &Merge) -> Result<(Vec<Value>, Vec<MachineStatus>), RpcError> {
+pub(super) fn merged(inner: &Arc<Inner>, caller: Option<&Caller>, wanted: Option<&str>, local_params: &Value, remote_params: &Value, how: &Merge) -> Result<(Vec<Value>, Vec<MachineStatus>), RpcError> {
     inner.machines.await_first_sync(FIRST_SYNC_WAIT);
     let names: Vec<String> = inner.state().links.entries.keys().filter(|name| wanted.is_none_or(|w| w == name.as_str())).cloned().collect();
     let with_local = wanted.is_none_or(|w| w == LOCAL);

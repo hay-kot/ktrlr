@@ -255,7 +255,8 @@ pub(crate) fn connect(
     caller: Option<String>,
 ) -> Result<ktrlr_client::Client, RpcError> {
     let launcher = launcher()?;
-    ktrlr_client::connect(paths, Some(&launcher), &client_name(), caller).map(|(client, _)| client)
+    let token = std::env::var("KTRLR_TOKEN").ok().filter(|s| !s.is_empty());
+    ktrlr_client::connect(paths, Some(&launcher), &client_name(), caller, token).map(|(client, _)| client)
 }
 
 /// `daemon run` fails with an `RpcError` for expected refusals (lock held, socket

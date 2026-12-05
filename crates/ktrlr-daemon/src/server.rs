@@ -10,7 +10,7 @@ use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcE
 use serde_json::{Value, json};
 
 use crate::events::{Subscription, snapshot, write_events};
-use crate::{Daemon, Inner, lock};
+use crate::{Caller, Daemon, Inner, lock};
 
 const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status", "daemon.stop"];
 
@@ -97,7 +97,7 @@ enum Outcome {
 fn talk(inner: &Arc<Inner>, stream: &UnixStream) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut out = stream.try_clone()?;
-    let mut caller: Option<String> = None;
+    let mut caller: Option<Caller> = None;
     let mut greeted = false;
     let mut buf = Vec::new();
     loop {
@@ -126,13 +126,16 @@ fn talk(inner: &Arc<Inner>, stream: &UnixStream) -> io::Result<()> {
         let outcome = if method == "hello" {
             Outcome::Reply(hello(inner, params).map(|(result, hello)| {
                 greeted = true;
-                caller = hello.caller;
+                caller = hello.caller.map(|id| {
+                    let verified = hello.token.as_deref().is_some_and(|token| crate::session_token::verifies(inner, &id, token));
+                    Caller { id, verified }
+                });
                 result
             }))
         } else if !greeted {
             Outcome::Reply(Err(RpcError::new(ErrorKind::InvalidRequest, "call hello first")))
         } else {
-            dispatch(inner, caller.as_deref(), &method, params)
+            dispatch(inner, caller.as_ref(), &method, params)
         };
         match outcome {
             Outcome::Reply(result) => write_line(&mut out, &reply(id, result))?,
@@ -175,7 +178,7 @@ fn subscribed(inner: &Arc<Inner>, stream: &UnixStream, mut reader: BufReader<Uni
     Ok(())
 }
 
-fn dispatch(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Value) -> Outcome {
+fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Outcome {
     match method {
         "events.subscribe" => subscribe(inner, params),
         "daemon.status" => Outcome::Reply(Ok(status(inner))),

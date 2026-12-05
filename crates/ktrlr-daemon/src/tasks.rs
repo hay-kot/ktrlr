@@ -37,7 +37,7 @@ pub(crate) fn publish_changes(hub: &mut EventHub, changes: Vec<Change>) {
 }
 
 fn need_caller<'a>(ctx: &Ctx<'a>) -> Result<&'a str, RpcError> {
-    ctx.caller.ok_or_else(|| RpcError::new(ErrorKind::Invalid, "assign needs KTRLR_SESSION"))
+    ctx.caller.map(|caller| caller.id.as_str()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, "assign needs KTRLR_SESSION"))
 }
 
 pub fn task_handlers(router: &mut Router) {
@@ -113,7 +113,7 @@ pub fn task_handlers(router: &mut Router) {
     });
 
     router.bind::<TaskNext>(|ctx, input| {
-        let caller = if input.assign { Some(need_caller(ctx)?) } else { ctx.caller };
+        let caller = if input.assign { Some(need_caller(ctx)?) } else { ctx.caller.map(|caller| caller.id.as_str()) };
         let filter = NextFilter { epic_id: input.epic_id, repo: input.repo, session_id: caller.map(str::to_string) };
         let item = ctx.state.tasks.next(&filter).map_err(task_error)?;
         let Some(caller) = caller.filter(|_| input.assign && item.status == Status::Open) else {

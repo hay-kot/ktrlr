@@ -9,15 +9,22 @@ use serde_json::Value;
 
 use crate::{Inner, State};
 
+/// The agent session a connection acts for. `verified` is true only when its `hello` carried the session's `KTRLR_TOKEN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub id: String,
+    pub verified: bool,
+}
+
 /// What a handler sees: the connection's identity and the daemon state,
 /// which the caller holds locked for the whole call.
 pub struct Ctx<'a> {
-    pub caller: Option<&'a str>,
+    pub caller: Option<&'a Caller>,
     pub state: &'a mut State,
 }
 
 type Handler = Box<dyn Fn(&mut Ctx, Value) -> Result<Value, RpcError> + Send + Sync>;
-type FreeHandler = Box<dyn Fn(&Arc<Inner>, Option<&str>, Value) -> Result<Value, RpcError> + Send + Sync>;
+type FreeHandler = Box<dyn Fn(&Arc<Inner>, Option<&Caller>, Value) -> Result<Value, RpcError> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Router {
@@ -50,11 +57,11 @@ impl Router {
     }
 
     /// Binds `f` to the op's name without the state lock: `f` takes it when it needs it.
-    pub(crate) fn bind_free<O: Op>(&mut self, f: impl Fn(&Arc<Inner>, Option<&str>, O::In) -> Result<O::Out, RpcError> + Send + Sync + 'static)
+    pub(crate) fn bind_free<O: Op>(&mut self, f: impl Fn(&Arc<Inner>, Option<&Caller>, O::In) -> Result<O::Out, RpcError> + Send + Sync + 'static)
     where
         O::In: DeserializeOwned,
     {
-        let handler = move |inner: &Arc<Inner>, caller: Option<&str>, params: Value| encode::<O>(f(inner, caller, decode::<O>(params)?)?);
+        let handler = move |inner: &Arc<Inner>, caller: Option<&Caller>, params: Value| encode::<O>(f(inner, caller, decode::<O>(params)?)?);
         self.free.insert(O::SPEC.name, Box::new(handler));
     }
 
@@ -62,7 +69,7 @@ impl Router {
         self.free.contains_key(method)
     }
 
-    pub(crate) fn call_free(&self, inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Value) -> Result<Value, RpcError> {
+    pub(crate) fn call_free(&self, inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Result<Value, RpcError> {
         match self.free.get(method) {
             Some(handler) => handler(inner, caller, params),
             None => Err(RpcError::new(ErrorKind::UnknownMethod, format!("unknown method {method}"))),
@@ -103,7 +110,7 @@ mod tests {
             Fixture { router, state: State::new(TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), runs::RunStore::open_in_memory().unwrap()) }
         }
 
-        fn call_as(&mut self, caller: Option<&str>, method: &str, params: Value) -> Result<Value, RpcError> {
+        fn call_as(&mut self, caller: Option<&Caller>, method: &str, params: Value) -> Result<Value, RpcError> {
             let mut ctx = Ctx { caller, state: &mut self.state };
             self.router.call(&mut ctx, method, params)
         }
@@ -159,7 +166,7 @@ mod tests {
         assert_eq!((error.kind(), error.message.as_str()), (ErrorKind::Invalid, "assign needs KTRLR_SESSION"));
         assert_eq!(f.call("task.next", json!({"assign": true})).unwrap_err().message, "assign needs KTRLR_SESSION");
         assert_eq!(f.call("task.create", json!({"title": "e", "type": "epic", "assign": true})).unwrap_err().kind(), ErrorKind::Invalid);
-        let item = f.call_as(Some("s1"), "task.update", json!({"id": epic, "assign": true})).unwrap();
+        let item = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.update", json!({"id": epic, "assign": true})).unwrap();
         assert_eq!(item["session_id"], "s1");
     }
 
@@ -196,16 +203,16 @@ mod tests {
         let epic = f.epic();
         let child = f.child(&epic, "child");
 
-        let peek = f.call_as(Some("s1"), "task.next", json!({"epic_id": epic})).unwrap();
+        let peek = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.next", json!({"epic_id": epic})).unwrap();
         assert_eq!((peek["id"].as_str(), peek["status"].as_str()), (Some(child.as_str()), Some("open")));
 
         let seq = f.state.hub.seq();
-        let claimed = f.call_as(Some("s1"), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
+        let claimed = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
         assert_eq!((claimed["status"].as_str(), claimed["session_id"].as_str()), (Some("in_progress"), Some("s1")));
         assert!(f.state.hub.seq() > seq);
 
         let seq = f.state.hub.seq();
-        let resumed = f.call_as(Some("s1"), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
+        let resumed = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
         assert_eq!(resumed, claimed);
         assert_eq!(f.state.hub.seq(), seq);
     }

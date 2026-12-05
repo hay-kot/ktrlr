@@ -53,11 +53,12 @@ impl Client {
         })
     }
 
-    fn greet(&mut self, client: &str, caller: Option<String>) -> Result<(), RpcError> {
+    fn greet(&mut self, client: &str, caller: Option<String>, token: Option<String>) -> Result<(), RpcError> {
         let params = HelloParams {
             generation: Some(GENERATION),
             client: Some(client.to_string()),
             caller,
+            token,
         };
         let result = self.call(
             "hello",
@@ -164,8 +165,9 @@ pub fn connect(
     launcher: Option<&Launcher>,
     client: &str,
     caller: Option<String>,
+    token: Option<String>,
 ) -> Result<(Client, Connected), RpcError> {
-    let (mut conn, started) = greeted(paths, launcher, client, caller.clone())?;
+    let (mut conn, started) = greeted(paths, launcher, client, caller.clone(), token.clone())?;
     let mut connected = Connected {
         version: conn.hello().version.clone(),
         started,
@@ -176,7 +178,7 @@ pub fn connect(
         let _ = conn.call("daemon.stop", json!({}));
         drop(conn);
         wait_until_gone(paths, STOP_TIMEOUT)?;
-        let (again, started) = greeted(paths, launcher, client, caller)?;
+        let (again, started) = greeted(paths, launcher, client, caller, token)?;
         conn = again;
         connected = Connected {
             version: conn.hello().version.clone(),
@@ -189,7 +191,7 @@ pub fn connect(
 
 /// Like [`connect`], but never starts or replaces a daemon.
 pub fn connect_existing(paths: &Paths, client: &str) -> Result<Client, RpcError> {
-    greeted(paths, None, client, None).map(|(client, _)| client)
+    greeted(paths, None, client, None, None).map(|(client, _)| client)
 }
 
 /// Connects without `hello`, starting the daemon when absent. The remote end
@@ -216,10 +218,11 @@ fn greeted(
     launcher: Option<&Launcher>,
     client: &str,
     caller: Option<String>,
+    token: Option<String>,
 ) -> Result<(Client, bool), RpcError> {
     let (stream, started) = stream_to(paths, launcher)?;
     let mut conn = Client::new(stream)?;
-    conn.greet(client, caller)?;
+    conn.greet(client, caller, token)?;
     Ok((conn, started))
 }
 
