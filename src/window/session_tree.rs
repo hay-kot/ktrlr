@@ -8,6 +8,7 @@ use super::{AppWindow, Kind, Span, c};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
 use crate::sessions::{DaemonSessions, Session, SessionSource, TerminalFacts};
 use crate::settings::{self, z};
+use crate::ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use serde_json::{Value, json};
@@ -67,7 +68,7 @@ impl AppWindow {
     fn render_session_tree(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
         let sessions = self.sessions(cx);
         let rows = self.session_tree.rows(&sessions);
-        let cursor = self.session_tree_keys.then(|| self.session_tree.cursor_at(&rows)).flatten();
+        let cursor = (self.session_tree_keys && self.session_tree_by_keyboard).then(|| self.session_tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
@@ -85,6 +86,7 @@ impl AppWindow {
             .text_size(z(13.0))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.session_tree_key(ev, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.session_tree_by_keyboard = false;
                 this.session_tree_focus.focus(window, cx);
                 cx.notify();
             }))
@@ -163,7 +165,7 @@ impl AppWindow {
             }
             NodeId::Terminal { .. } => self.terminal_row(el, row),
         };
-        el.when(cursor, |d| d.border_1().border_color(c("accent"))).into_any_element()
+        el.when(cursor, ui::keyboard_focus).into_any_element()
     }
 
     /// A repo (or machine) heading, drawn as the Agents panel's "Grouped by
@@ -228,7 +230,7 @@ impl AppWindow {
             .gap(z(8.0))
             .text_color(c("foreground"))
             .hover(|s| s.bg(c("hover")))
-            .when(row.active, quiet_selection)
+            .when(row.active, ui::quiet_selection)
             .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color))))
             .child(div().min_w_0().truncate().child(row.label.clone()))
             .child(glyph(TAG, 13.0, c("dim")))
@@ -261,7 +263,7 @@ impl AppWindow {
             .gap(z(6.0))
             .text_color(if row.active { c("foreground") } else { c("muted") })
             .hover(|s| s.bg(c("hover")))
-            .when(row.active, quiet_selection)
+            .when(row.active, ui::quiet_selection)
             .child(stem)
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().font_family(mono).text_size(z(12.5)).child(row.label.clone()))
@@ -315,6 +317,7 @@ impl AppWindow {
             _ => return,
         };
         cx.stop_propagation();
+        self.session_tree_by_keyboard = true;
         let rows = self.session_tree.rows(&self.sessions(cx));
         let action = self.session_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
@@ -347,6 +350,7 @@ impl AppWindow {
             return Err("this layout shows no sessions tree".into());
         }
         self.session_tree.cursor = None;
+        self.session_tree_by_keyboard = true;
         self.session_tree_focus.focus(window, cx);
         cx.notify();
         Ok(())
@@ -382,12 +386,4 @@ fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
         "done" => glyph(CHECK, 15.0, c("accent")).into_any_element(),
         _ => glyph(CHECK, 15.0, c("dim")).into_any_element(),
     })
-}
-
-/// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
-/// and at most a faint tint, so the tree's guide lines stay visible under it.
-fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
-    row.relative()
-        .bg(c("accent").opacity(0.08))
-        .child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(c("accent")))
 }

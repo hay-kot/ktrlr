@@ -232,6 +232,23 @@ pub fn list_row(id: impl Into<ElementId>, group: &'static str, selected: bool) -
         .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
 }
 
+/// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
+/// and at most a faint tint, so the tree's guide lines stay visible under it.
+pub fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
+    left_bar(row, c("accent"), c("accent").opacity(0.08))
+}
+
+/// The keyboard's place in a tree or list, shown only when the keyboard put
+/// it there (focus-visible): selection's shape, fainter, never a box that
+/// cuts through the guide lines.
+pub fn keyboard_focus(row: Stateful<Div>) -> Stateful<Div> {
+    left_bar(row, c("accent").opacity(0.55), c("hover"))
+}
+
+fn left_bar(row: Stateful<Div>, bar: Hsla, tint: Hsla) -> Stateful<Div> {
+    row.relative().bg(tint).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(bar))
+}
+
 /// Shows an element only while its row (`group`) is hovered. It keeps its
 /// space either way, so the row does not shift.
 pub fn hover_only<E: InteractiveElement + Styled>(element: E, group: &'static str) -> E {

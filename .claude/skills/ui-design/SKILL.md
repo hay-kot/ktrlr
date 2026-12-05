@@ -30,8 +30,14 @@ Every drag affordance uses the theme's `drag` color: the Agents panel's blue. It
 
 A selected row in a tree gets a 2 px accent bar on its left edge and at most a faint tint (accent at 8%). A solid fill hides structure under it, such as the tree's guide lines.
 
-- `quiet_selection` in `src/window/session_tree.rs`.
+- `ui::quiet_selection` in `src/ui/mod.rs`.
 - Flat Linear-style lists (the tasks list, `ui::list_row`) and tabs keep their own selected background: there is no structure under them to hide.
+
+## Focus shows only for the keyboard
+
+A tree or list row shows where the keyboard is only when the keyboard put it there (focus-visible): arrow keys, or a command such as `sessions.focus`. A click never draws a focus mark. The mark has selection's shape, fainter (a dimmer left bar and the hover tint), never a box outline: a box cuts through the tree's guide lines.
+
+- `ui::keyboard_focus` in `src/ui/mod.rs`; the session tree tracks how it got focus in `session_tree_by_keyboard` (test: `the_session_tree_shows_its_cursor_only_for_the_keyboard`).
 
 ## Only real options
 

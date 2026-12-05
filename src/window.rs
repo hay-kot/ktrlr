@@ -638,6 +638,9 @@ pub struct AppWindow {
     session_tree_focus: FocusHandle,
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
     session_tree_keys: bool,
+    /// The keyboard, not a click, put the tree's focus where it is: only then
+    /// does the cursor show (focus-visible, ui-design skill).
+    session_tree_by_keyboard: bool,
 }
 
 impl AppWindow {
@@ -761,6 +764,7 @@ impl AppWindow {
             session_tree: Default::default(),
             session_tree_focus: cx.focus_handle(),
             session_tree_keys: false,
+            session_tree_by_keyboard: false,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
@@ -7717,6 +7721,41 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core_client::Core::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn the_session_tree_shows_its_cursor_only_for_the_keyboard() {
+        in_own_process("tree_focus_visible");
+    }
+
+    /// Hayden: a click left a box around the clicked row. A click focuses
+    /// the tree with no cursor; the keyboard brings it back.
+    #[gpui::test]
+    fn tree_focus_visible(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tree_focus_visible") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.sync(window, cx);
+        });
+        cx.run_until_parked();
+        let shows_cursor = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            view.update(cx, |this, _| (this.session_tree_keys, this.session_tree_by_keyboard))
+        };
+        let size = cx.update(|window, _| window.viewport_size());
+        cx.simulate_click(gpui::point(size.width / 2.0, size.height / 2.0), Default::default());
+        cx.run_until_parked();
+        assert_eq!(shows_cursor(&view, cx), (true, false), "a click gives the tree the keyboard and draws no cursor");
+        cx.simulate_keystrokes("down");
+        assert_eq!(shows_cursor(&view, cx), (true, true), "an arrow key shows where the keyboard is");
+        cx.simulate_click(gpui::point(size.width / 2.0, size.height / 2.0), Default::default());
+        cx.run_until_parked();
+        assert_eq!(shows_cursor(&view, cx).1, false, "the next click hides it again");
+        view.update_in(cx, |this, window, cx| this.run("sessions.focus", json!({}), window, cx));
+        assert_eq!(shows_cursor(&view, cx), (true, true), "sessions.focus is the keyboard's way in");
     }
 
     #[test]
