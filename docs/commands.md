@@ -48,6 +48,33 @@ Close a space and end its terminals (asks first unless confirmed).
 | `id` | no |
 | `confirmed` | no |
 
+## `session.color`
+
+Mark a session (default: the shown one) with a color: a theme token such as ansi6, or #rrggbb; empty clears it. A daemon session keeps it with the session.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `color` | no |
+
+## `session.notify`
+
+Turn OS (desktop) notifications on or off for a session (default: the shown one): it notifies when one of its agents needs you or finishes and you aren't looking at it. The events are settings.json `notify_on`. A daemon session keeps the flag with the session.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `on` | yes |
+
+## `agent.notify`
+
+Turn OS (desktop) notifications on or off for one agent, by terminal address, on top of its session's.
+
+| Argument | Required |
+|---|---|
+| `terminal` | yes |
+| `on` | yes |
+
 ## `space.rename`
 
 Rename a space (asks the person when no name; an empty name: called after where its first terminal is again).
@@ -131,7 +158,7 @@ Close a pane and end its terminal.
 
 ## `launcher.open`
 
-Open a launcher from settings.json `launchers` in a popup terminal, in the focused terminal's folder and on its machine; it closes when the program ends. Each launcher is also the command launcher.<id>.
+Open a launcher from settings.json `launchers` in a popup terminal, in the focused terminal's folder and on its machine; it closes when the program ends. One popup per launcher: called again, it hides the popup and keeps the program (or ends it with "persist": false), then shows the same one. Each launcher is also the command launcher.<id>.
 
 | Argument | Required |
 |---|---|
@@ -652,6 +679,14 @@ Show the tasks view (switching to the tasks layout when no block shows it), sele
 | `id` | no |
 | `view` | no |
 | `query` | no |
+
+## `tasks.detail`
+
+Close the shown tasks view's detail panel, or reopen it on the task it closed on. open true or false sets it; without it the panel flips. Esc and the panel's X close it too.
+
+| Argument | Required |
+|---|---|
+| `open` | no |
 
 ## `feature.used`
 

@@ -1009,7 +1009,9 @@ What's about the user, never a look:
   ```json
   "launchers": {
     "lazygit": { "label": "Lazygit", "icon": "git-branch", "command": "lazygit" },
-    "dtop-local": { "cwd": "~/.config/dtop/local", "command": "dtop" }
+    "dtop-local": { "cwd": "~/.config/dtop/local", "command": "dtop" },
+    "shell": { "command": "exec $SHELL -l" },
+    "lazygit-fresh": { "command": "lazygit", "persist": false }
   }
   ```
   `command` is a command line for the person's shell (loaded as for agents),
@@ -1017,8 +1019,14 @@ What's about the user, never a look:
   (optional) adds variables. It runs on the focused terminal's machine, in that
   terminal's live folder, else its space's folder, else home. It opens in a
   popup over 90% of the window that keeps every key, Esc included, and closes
-  when the program ends; closing the popup another way ends the program. It
-  belongs to no space or tab. `launcher.open {id}` does the same. Applied live.
+  when the program ends. Each launcher has one popup: its key again hides it and
+  keeps the program, and the next press shows the same one. `"persist": false`
+  (for a TUI like lazygit that should start fresh) ends it instead. Opening one
+  launcher puts another's popup away the same way. A hidden program that ended
+  starts fresh on the next press. Closing the popup another way ends the
+  program. When a popup goes, the keyboard goes back to the terminal that opened
+  it, else the active pane. It belongs to no space or tab. `launcher.open {id}`
+  does the same and answers `shown`. Applied live.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.ktrlr/worktrees`. Use an absolute path or

@@ -22,9 +22,18 @@ pub struct Launcher {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// What its key does while its popup shows: hide it and keep the program
+    /// (true, the default), or end it (false), for a TUI that should start
+    /// fresh each time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persist: Option<bool>,
 }
 
 impl Launcher {
+    pub fn persists(&self) -> bool {
+        self.persist.unwrap_or(true)
+    }
+
     pub fn label<'a>(&'a self, id: &'a str) -> &'a str {
         self.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(id)
     }
@@ -77,6 +86,44 @@ fn remote_dir(dir: &str) -> String {
         Some(rest) if rest.starts_with('/') => format!("\"$HOME\"{}", quote(rest)),
         _ => quote(dir),
     }
+}
+
+/// A launcher's popup that is running: shown, or hidden with its program kept.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Popup {
+    pub address: String,
+    pub hidden: bool,
+    /// The terminal block that had the keyboard when it showed, to give it back.
+    pub opener: Option<String>,
+}
+
+/// What a launcher's key does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// No popup of this launcher runs: start one.
+    Start,
+    /// Its popup is hidden: show the same program again.
+    Show,
+    /// Its popup shows: hide it and keep the program.
+    Hide,
+    /// Its popup shows and it doesn't persist: end it.
+    Close,
+}
+
+/// One popup per launcher: its key starts it, then toggles it.
+pub fn press(popup: Option<&Popup>, persist: bool) -> Press {
+    match popup {
+        None => Press::Start,
+        Some(p) if p.hidden => Press::Show,
+        Some(_) if persist => Press::Hide,
+        Some(_) => Press::Close,
+    }
+}
+
+/// Where the keyboard goes back to when a popup goes: the terminal that
+/// opened it while it is still there, else none (the window's usual pick).
+pub fn focus_back<'a>(opener: Option<&'a str>, exists: impl Fn(&str) -> bool) -> Option<&'a str> {
+    opener.filter(|o| exists(o))
 }
 
 /// The ids of `launcher.<id>` commands, for keys and the palette.
@@ -132,6 +179,24 @@ mod tests {
     }
 
     #[test]
+    fn a_launcher_key_toggles_its_one_popup_instead_of_stacking() {
+        let shown = Popup { address: "t1".into(), hidden: false, opener: Some("pane-1".into()) };
+        let hidden = Popup { hidden: true, ..shown.clone() };
+        assert_eq!(press(None, true), Press::Start);
+        assert_eq!(press(Some(&shown), true), Press::Hide, "a second press hides, it doesn't stack");
+        assert_eq!(press(Some(&hidden), true), Press::Show, "a third press shows the same program");
+        assert_eq!(press(Some(&shown), false), Press::Close, "persist: false ends it");
+        assert_eq!(press(Some(&hidden), false), Press::Show);
+    }
+
+    #[test]
+    fn the_keyboard_goes_back_to_the_terminal_that_opened_the_popup() {
+        assert_eq!(focus_back(Some("pane-1"), |p| p == "pane-1"), Some("pane-1"));
+        assert_eq!(focus_back(Some("pane-1"), |_| false), None, "gone: the window picks the active pane");
+        assert_eq!(focus_back(None, |_| true), None);
+    }
+
+    #[test]
     fn settings_read_hayden_s_launchers() {
         let raw = r#"{
             "lazygit": { "label": "Lazygit", "icon": "git-branch", "command": "lazygit" },
@@ -142,6 +207,8 @@ mod tests {
         assert_eq!(all["lazygit"].label("lazygit"), "Lazygit");
         assert_eq!(all["dtop-local"].label("dtop-local"), "dtop-local");
         assert_eq!(all["dtop-all"].env["DTOP"], "1");
+        assert!(all["lazygit"].persists(), "hiding keeps the program by default");
+        assert!(!serde_json::from_str::<Launcher>(r#"{"command":"lazygit","persist":false}"#).unwrap().persists());
         assert!(serde_json::from_str::<Launcher>(r#"{"command":"x","comand":"y"}"#).is_err(), "a typo is an error, not ignored");
         assert_eq!(command_name("lazygit"), "launcher.lazygit");
     }

@@ -598,6 +598,8 @@ pub struct AppWindow {
     /// A terminal block in a window (an overlay's layout) holding the keyboard.
     /// `focused()` reports it like a layout terminal block; the focused pane stays.
     window_terminal: Option<String>,
+    /// Running launcher popups by launcher id: one each, shown or hidden.
+    launcher_popups: BTreeMap<String, crate::launchers::Popup>,
     /// Whether the last sync showed the tab, to hand it the keyboard back when a stack shows it again.
     tab_shown: bool,
     pane_history: Vec<String>,
@@ -734,6 +736,7 @@ impl AppWindow {
             focused_block: None,
             synced_model_pane: None,
             window_terminal: None,
+            launcher_popups: BTreeMap::new(),
             tab_shown: true,
             pane_history: Vec::new(),
             window_active: true,
@@ -4865,15 +4868,44 @@ impl AppWindow {
         cx.notify();
     }
 
-    /// A launcher's popup: its terminal alone over the window. The terminal has
-    /// no space or tab labels, so no space adopts it; its overlay closes when
-    /// the program ends (`terminal_closed`), and closing the overlay first ends
-    /// the program (`remove_overlay`).
+    /// A launcher's popup: its terminal alone over the window, one per
+    /// launcher. Its key starts it, then hides and shows it (or ends it with
+    /// `persist: false`); showing one puts any other launcher's popup away.
+    /// The terminal has no space or tab labels, so no space adopts it; its
+    /// overlay closes when the program ends (`terminal_closed`), and closing
+    /// the overlay another way ends the program (`remove_overlay`).
     fn open_launcher(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        use crate::launchers::Press;
         let Some(launcher) = self.person.launchers.get(id).cloned() else {
             return Err(format!("no launcher {id:?}: add it to settings.json launchers"));
         };
-        let focused = self.focused_terminal(window, cx).map(|t| t.address.clone());
+        // A hidden program that ended has nothing to show again.
+        let live = &self.live;
+        self.launcher_popups.retain(|_, p| !p.hidden || live.contains_key(&p.address));
+        match crate::launchers::press(self.launcher_popups.get(id), launcher.persists()) {
+            Press::Hide => {
+                self.hide_launcher(id, window, cx);
+                return Ok(json!({ "shown": false }));
+            }
+            Press::Close => {
+                let address = self.launcher_popups.get(id).map(|p| p.address.clone()).unwrap_or_default();
+                self.close_overlay(&format!("{LAUNCHER_OVERLAY}{address}"), window, cx);
+                return Ok(json!({ "shown": false, "ended": address }));
+            }
+            Press::Show => {
+                let opener = self.launcher_opener(window, cx);
+                self.put_away_launchers(id, window, cx);
+                let Some(popup) = self.launcher_popups.get_mut(id) else { return Err(format!("launcher {id:?} is gone")) };
+                popup.hidden = false;
+                popup.opener = opener;
+                let address = popup.address.clone();
+                let overlay = self.show_launcher_overlay(&address, window, cx);
+                return Ok(json!({ "terminal": address, "overlay": overlay, "shown": true }));
+            }
+            Press::Start => {}
+        }
+        let opener = self.launcher_opener(window, cx);
+        let focused = self.focused_terminal(window, cx).map(|t| t.address.clone()).filter(|a| !self.launcher_popups.values().any(|p| &p.address == a));
         let space = focused.as_deref().and_then(|a| self.model.pane_of(a)).and_then(|p| self.model.space_of(&p)).or_else(|| self.model.active_space());
         // The focused terminal's machine, else the shown space's: launchers follow the work.
         let on = match focused.as_deref() {
@@ -4897,6 +4929,13 @@ impl AppWindow {
         spec.keep = false;
         spec.display = crate::terminal::initial_display(window);
         let address = self.core.run(&spec).map_err(|e| format!("cannot start {}: {e:#}", launcher.label(id)))?;
+        self.put_away_launchers(id, window, cx);
+        self.launcher_popups.insert(id.to_owned(), crate::launchers::Popup { address: address.clone(), hidden: false, opener });
+        let overlay = self.show_launcher_overlay(&address, window, cx);
+        Ok(json!({ "terminal": address, "cwd": cwd, "overlay": overlay, "shown": true }))
+    }
+
+    fn show_launcher_overlay(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> String {
         let overlay = format!("{LAUNCHER_OVERLAY}{address}");
         self.open_overlay(overlay.clone(), json!({
             "kind": "dialog",
@@ -4904,7 +4943,56 @@ impl AppWindow {
             "height": 0.9,
             "layout": { "type": "block", "id": format!("{overlay}-term"), "content": { "terminal": address } }
         }), window, cx);
-        Ok(json!({ "terminal": address, "cwd": cwd, "overlay": overlay }))
+        overlay
+    }
+
+    /// Takes a launcher's popup off the screen and keeps its program.
+    fn hide_launcher(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popup) = self.launcher_popups.get_mut(id) else { return };
+        popup.hidden = true;
+        let overlay = format!("{LAUNCHER_OVERLAY}{}", popup.address);
+        self.remove_overlay(&overlay, window, cx);
+    }
+
+    /// Every other launcher's shown popup goes, as its own key would take it.
+    fn put_away_launchers(&mut self, except: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let shown: Vec<(String, String)> = self.launcher_popups.iter().filter(|(id, p)| id.as_str() != except && !p.hidden).map(|(id, p)| (id.clone(), p.address.clone())).collect();
+        for (id, address) in shown {
+            if self.person.launchers.get(&id).is_none_or(|l| l.persists()) {
+                self.hide_launcher(&id, window, cx);
+            } else {
+                self.close_overlay(&format!("{LAUNCHER_OVERLAY}{address}"), window, cx);
+            }
+        }
+    }
+
+    /// The terminal block with the keyboard, to give it back when a popup goes.
+    /// From inside a launcher's popup, the block that opened that popup.
+    fn launcher_opener(&self, window: &Window, cx: &App) -> Option<String> {
+        let (block, term) = self.terms.iter().find(|(_, t)| t.view.read(cx).owns_keyboard_focus(window, cx))
+            .or_else(|| self.focused_pane.as_deref().and_then(|p| self.terms.get_key_value(p)))?;
+        match self.launcher_popups.values().find(|p| p.address == term.address) {
+            Some(popup) => popup.opener.clone(),
+            None => Some(block.clone()),
+        }
+    }
+
+    /// The keyboard back to the terminal that opened a launcher's popup, if it is
+    /// still there; `restore_focus` already gave it to the active pane otherwise.
+    fn focus_launcher_opener(&mut self, opener: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.iter().any(|o| o.kind.modal_keys()) {
+            return;
+        }
+        let Some(block) = crate::launchers::focus_back(opener, |b| self.terms.contains_key(b)) else { return };
+        if self.model.tab_of(block).is_some() && self.focused_pane.as_deref() != Some(block) {
+            self.model.focus_pane(block);
+            self.focused_pane = Some(block.to_owned());
+            self.synced_model_pane = self.model.focused_pane();
+            self.publish(cx);
+        }
+        if let Some(t) = self.terms.get(block) {
+            t.view.read(cx).focus_target(cx).focus(window, cx);
+        }
     }
 
     fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -4952,9 +5040,20 @@ impl AppWindow {
     fn remove_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
             let o = self.overlays.remove(i);
-            // A launcher lives only in its popup.
-            if let Some(address) = o.id.strip_prefix(LAUNCHER_OVERLAY).filter(|a| self.live.contains_key(*a)) {
-                self.kill(vec![address.to_owned()], cx);
+            // A launcher lives only in its popup, unless its key hid it.
+            let mut opener = None;
+            if let Some(address) = o.id.strip_prefix(LAUNCHER_OVERLAY) {
+                let launcher = self.launcher_popups.iter().find(|(_, p)| p.address == address).map(|(id, p)| (id.clone(), p.hidden, p.opener.clone()));
+                let hidden = launcher.as_ref().is_some_and(|(_, hidden, _)| *hidden);
+                if !hidden {
+                    if let Some((id, _, _)) = &launcher {
+                        self.launcher_popups.remove(id);
+                    }
+                    if self.live.contains_key(address) {
+                        self.kill(vec![address.to_owned()], cx);
+                    }
+                }
+                opener = Some(launcher.and_then(|(_, _, opener)| opener));
             }
             if self.win_drag.as_ref().is_some_and(|d| d.id == o.id) {
                 self.win_drag = None;
@@ -4972,6 +5071,9 @@ impl AppWindow {
             // `restore_focus` runs on its own when its focus goes).
             if o.kind.modal_keys() {
                 self.restore_focus(window, cx);
+            }
+            if let Some(opener) = opener {
+                self.focus_launcher_opener(opener.as_deref(), window, cx);
             }
             cx.notify();
         }
