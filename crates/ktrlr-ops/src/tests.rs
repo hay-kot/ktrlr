@@ -333,3 +333,22 @@ fn run_inputs_are_checked() {
     assert!(logs(Some(0)).validate().is_ok());
     assert!(logs(Some(-1)).validate().is_err());
 }
+
+#[test]
+fn session_tag_flags_build_the_tag_fields() {
+    assert_eq!(
+        input(&["session", "create", "s", "--path", "/w", "--tag", "x", "--tag", "y"]).unwrap(),
+        json!({ "name": "s", "path": "/w", "tags": ["x", "y"] })
+    );
+    assert_eq!(
+        input(&["session", "update", "s-1", "--add-tag", "x", "--remove-tag", "y"]).unwrap(),
+        json!({ "id": "s-1", "add_tags": ["x"], "remove_tags": ["y"] })
+    );
+    assert_eq!(
+        input(&["session", "list", "--tags", "a", "--tags", "b"]).unwrap(),
+        json!({ "tags": ["a", "b"] })
+    );
+    assert_eq!(input(&["session", "list", "--tag", "a"]).unwrap(), json!({ "tags": ["a"] }));
+    assert!(input(&["session", "update", "s-1", "--add-tag", "a,b"]).is_err());
+    assert!(input(&["session", "update", "s-1"]).is_err());
+}

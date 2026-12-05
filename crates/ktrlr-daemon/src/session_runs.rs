@@ -172,6 +172,7 @@ fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&s
             checkout = Checkout::Clone { reuse: Some(old.clone()) };
         }
         let mut session = sessions::new_session(id.clone(), name, path.to_string_lossy().into_owned(), remote, owned, spec.props.clone().unwrap_or_default(), Timestamp::now());
+        session.tags = sessions::tags::check(&spec.tags).map_err(session_error)?;
         session.state = SessionState::Creating;
         session.launch = Launch { agent: agent.clone(), terminals: shells };
         match &recyclable {

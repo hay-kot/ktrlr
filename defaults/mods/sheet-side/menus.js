@@ -162,6 +162,7 @@ export class SidebarMenu {
         closeOverlay(props().overlay);
         run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
       } },
+      ...(this.sessionState() ? [command("Tags...", "tag", "session.tags")] : []),
       ...lifecycleItems(this.sessionState(), command),
     ];
   }

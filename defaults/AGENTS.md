@@ -810,6 +810,8 @@ The main ones:
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
   `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
   a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),
+  `session.tags {id?, tags}` (a list or a comma-separated string: the daemon session ends up
+  with exactly those tags; with no `tags` the tag editor opens: comma-separated, Enter saves),
   `session.notify {id?, on}` and `agent.notify {terminal, on}` (OS notifications, off
   by default: turn them on for a session, so all its top-level agents notify, or for
   one agent; a daemon session keeps the flag in its props as `ktrlr.notify`;
@@ -1749,15 +1751,21 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
   fields as the flags (`name`, `remote` or `path`, `clone`, `agent`,
-  `prompt`, `terminal`, `props`). Every entry is checked before anything is
+  `prompt`, `terminal`, `props`, `tags`). Every entry is checked before anything is
   made: a bad one fails the call with `invalid` and lists the bad indexes.
   Then they are made in order, and after 3 failures the rest are skipped.
   The answer is `{batch_id, results: [{index, name, status, session,
   run_id, error}]}`; the batch is a `session.batch` run with one step per
   session (`ktrl run list --batch <batch_id>`). Example:
   `ktrl session create --input - <<'EOF'`
-  `[{"name":"api","remote":"<url>"},{"name":"ui","remote":"<url>"}]`
+  `[{"name":"api","remote":"<url>","tags":["batch-1"]},{"name":"ui","remote":"<url>"}]`
   `EOF`
+- Tags label sessions: `ktrl session create ... --tag bug --tag ui` (or `tags` in
+  a list entry), `ktrl session update <id> --add-tag x --remove-tag y`, and
+  `ktrl session list --tags bug --tags ui` for the sessions with all of them.
+  Tags are trimmed, at most 40 characters, with no comma, and compare without
+  case. The tree's tag icon shows them in a tooltip; "Tags..." in a session's
+  menu edits them.
 - `session create` answers at once with the session in state `creating`
   and its `run_id`; the clone and the terminals run in the background as
   that run's steps. Follow it with `ktrl run logs <run_id> --follow`, or

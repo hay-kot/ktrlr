@@ -11,6 +11,7 @@ mod model;
 pub mod name;
 pub mod remote;
 mod store;
+pub mod tags;
 pub mod view;
 pub mod worktree;
 
@@ -25,6 +26,7 @@ pub fn machine_of(address: &str) -> &str {
 
 pub use git::{GitRunner, Risk};
 pub use model::{Launch, Session, SessionError, State, Timestamp};
+pub use tags::TagChanges;
 pub use store::{SessionStore, new_id, new_session, random_chars};
 
 #[cfg(test)]

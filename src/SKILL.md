@@ -78,6 +78,8 @@ ktrlr do session.recycle --id s-k3j9x0ab   # frees the checkout; the row goes
 ktrlr do session.delete --id s-k3j9x0ab    # removes the checkout and the record
 ```
 
+`ktrlr do session.tags --id s-k3j9x0ab --tags 'bug, ui'` sets the session's tags to exactly those (a list works too). Without `--tags` it opens the tag editor.
+
 `id` defaults to the shown session, and a plain space fails. Recycle and delete
 refuse a checkout with uncommitted or unpushed work: the error says what, and
 `--force true` goes on anyway. A person at the window gets the risk dialog at

@@ -576,7 +576,7 @@ impl AppWindow {
             .when(row.active, ui::quiet_selection)
             .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(0.5))))
             .child(self.row_label(row, false, cx))
-            .child(glyph(TAG, 13.0, c("dim")))
+            .child(tag_slot(row))
             .child(div().flex_1())
             .when_some(row.note.clone(), |d, note| {
                 let tone = if note.failed { ui::danger() } else { c("dim") };
@@ -733,6 +733,18 @@ impl AppWindow {
             }
         })
     }
+}
+
+/// The tag glyph's slot. It keeps its width when the session has no tags, so a row does not shift when the first tag is added.
+fn tag_slot(row: &Row) -> Stateful<Div> {
+    let mark = crate::session_tags::tag_mark(&row.tags);
+    div()
+        .id(SharedString::from(format!("sessions-tags-{}", row.id.key())))
+        .flex_none()
+        .size(z(13.0))
+        .opacity(if mark.shown { 1.0 } else { 0.0 })
+        .when_some(mark.tooltip, |d, text| d.tooltip(move |_, cx| cx.new(|_| Tip(text.clone().into())).into()))
+        .child(glyph(TAG, 13.0, c("dim")))
 }
 
 fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {

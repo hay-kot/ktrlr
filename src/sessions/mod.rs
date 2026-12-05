@@ -24,6 +24,8 @@ pub struct Session {
     pub active: bool,
     /// Its mark color: a theme token (`ansi6`) or `#rrggbb`.
     pub color: Option<String>,
+    /// The session's tags, in the order the daemon keeps them.
+    pub tags: Vec<String>,
     /// The daemon ended its terminals (`session.stop`); the checkout and the row stay.
     pub stopped: bool,
     /// What the window says about it in the branch's place: a call running or failed.
@@ -165,6 +167,7 @@ impl SessionSource for DaemonSessions<'_> {
                         .then(|| Repo { name: repo_name(&common), key: common }),
                 };
                 let color = text(&item["props"][COLOR_PROP]);
+                let tags = crate::session_tags::tags_of(&item["tags"]);
                 // The tree names only other machines; this one's records say `local`. A record
                 // without a machine is not assumed to be local: it shows that its machine is unknown.
                 let machine = match text(&item["machine"]) {
@@ -172,7 +175,7 @@ impl SessionSource for DaemonSessions<'_> {
                     Some(m) => Some(m),
                     None => Some("unknown machine".to_owned()),
                 };
-                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, stopped: item["state"] == "stopped", note: None, terminals }
+                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, tags, stopped: item["state"] == "stopped", note: None, terminals }
             })
             .collect()
     }
@@ -328,6 +331,21 @@ mod tests {
         let facts = HashMap::new();
         let colors: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| s.color).collect();
         assert_eq!(colors, [Some("ansi5".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_daemon_session_carries_its_tags_into_its_row() {
+        let m = Model::default();
+        let item = |id: &str, tags: serde_json::Value| serde_json::json!({"id": id, "name": id, "state": "active", "path": "/w", "terminals": [], "tags": tags});
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), item("s-1", serde_json::json!(["Bug", "ui"]))),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "s-2", "state": "active", "path": "/w", "terminals": []})),
+        ]);
+        let facts = HashMap::new();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        let rows = tree::TreeState::default().rows(&sessions);
+        let tags: Vec<_> = rows.iter().filter(|r| matches!(r.id, tree::NodeId::Session(_))).map(|r| r.tags.clone()).collect();
+        assert_eq!(tags, [vec!["Bug".to_owned(), "ui".to_owned()], Vec::<String>::new()]);
     }
 
     #[test]

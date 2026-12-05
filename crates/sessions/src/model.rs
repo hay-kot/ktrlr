@@ -88,6 +88,9 @@ pub struct Session {
     pub launch: Launch,
     /// Client-defined data. The store keeps it as given and never reads it.
     pub props: Map<String, Value>,
+    /// Labels for finding sessions, in the order they were added. Rules are in `tags`.
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

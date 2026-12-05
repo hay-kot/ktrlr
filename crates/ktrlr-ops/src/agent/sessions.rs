@@ -54,6 +54,9 @@ pub struct SessionSpec {
     /// Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub props: Option<Map<String, Value>>,
+    /// Tags for the session. They compare case-insensitively, keep the first spelling, are at most 40 characters and cannot contain commas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 impl SessionSpec {
@@ -81,6 +84,7 @@ impl SessionSpec {
         if let Some(twice) = self.terminals.iter().find(|t| !seen.insert(t.as_str())) {
             return Err(invalid(format!("terminal {twice:?} is named twice")));
         }
+        sessions::tags::check(&self.tags).map_err(|e| invalid(e.to_string()))?;
         Ok(())
     }
 }
@@ -135,6 +139,10 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_props)]
     pub props: Option<Map<String, Value>>,
+    /// A tag for the session. Repeat for more. Tags compare case-insensitively, keep the first spelling, are at most 40 characters and cannot contain commas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
     /// Several sessions in one call, each with the fields above (name, remote or path, ...). Then the fields above must be absent.
     /// The answer is a batch_id and one result per entry. From the command line, give them with `--input`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,7 +162,7 @@ impl SessionCreateIn {
             Some(list) => Ok((list.clone(), true)),
             None => {
                 let name = self.name.clone().ok_or_else(|| invalid("give the session's name, or sessions to create several"))?;
-                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone() };
+                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone() };
                 Ok((vec![single], false))
             }
         }
@@ -172,6 +180,7 @@ impl SessionCreateIn {
             ("prompt", self.prompt.is_some()),
             ("terminal", !self.terminals.is_empty()),
             ("props", self.props.is_some()),
+            ("tags", !self.tags.is_empty()),
         ]
         .into_iter()
         .filter_map(|(field, given)| given.then_some(field))
@@ -276,14 +285,14 @@ impl Op for SessionCreate {
         toolset: TOOLSET,
         summary: "Start one coding session, or many in one call: each a checkout with an agent and shells",
         guidance: "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. \
-                   For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, machine); the top-level session fields must then be absent. \
-                   From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\"},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\"}]\nEOF`. \
+                   For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. \
+                   From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. \
                    Flags still work for one session. \
                    Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
                    Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. \
                    The input is checked and the name taken before anything else: those errors answer at once. \
-                   For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent or terminal name) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. \
+                   For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. \
                    Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). \
                    For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. \
                    The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. \
@@ -331,6 +340,10 @@ pub struct SessionListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub repo: Option<String>,
+    /// Only sessions carrying every given tag. Repeat for more. Tags compare case-insensitively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "tags", alias = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
 }
 
 impl Validate for SessionListIn {}
@@ -353,7 +366,8 @@ impl Op for SessionList {
         guidance: "List the sessions that hold their name by default: active, stopped, creating and failed. \
                    A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: \
                    blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, \
-                   and the session's status is the most urgent of them.",
+                   and the session's status is the most urgent of them. \
+                   Each session carries its tags. With tags, only sessions that have every given tag are listed.",
     };
     type In = SessionListIn;
     type Out = SessionListOut;
@@ -396,13 +410,22 @@ pub struct SessionUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_props)]
     pub props: Option<Map<String, Value>>,
+    /// A tag to add. Repeat for more. A tag the session already carries is kept as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "add-tag", value_name = "TAG")]
+    pub add_tags: Vec<String>,
+    /// A tag to remove, after the adds. Repeat for more. A tag the session does not carry is ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "remove-tag", value_name = "TAG")]
+    pub remove_tags: Vec<String>,
 }
 
 impl Validate for SessionUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.name.is_none() && self.props.is_none() {
-            return Err(invalid("give name or props to change"));
+        if self.name.is_none() && self.props.is_none() && self.add_tags.is_empty() && self.remove_tags.is_empty() {
+            return Err(invalid("give name, props, add_tags or remove_tags to change"));
         }
+        sessions::tags::check(&self.add_tags).map_err(|e| invalid(e.to_string()))?;
         if let Some(name) = &self.name {
             sessions::name::validate(name).map_err(invalid)?;
         }
@@ -418,8 +441,9 @@ impl Op for SessionUpdate {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Rename a coding session or change its props",
+        summary: "Rename a coding session or change its props or tags",
         guidance: "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. \
+                   Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
                    Answer with the session as session.show shows it.",
     };
     type In = SessionUpdateIn;

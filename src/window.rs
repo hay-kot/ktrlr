@@ -631,6 +631,8 @@ pub struct AppWindow {
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
     session_risk: Option<(Entity<crate::session_risk::SessionRisk>, Subscription)>,
+    /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
+    session_tags: Option<(Entity<crate::session_tags::SessionTags>, Subscription)>,
     /// A yes/no question (`ask`) with the subscription that answers it.
     question: Option<(Entity<crate::confirm::Confirm>, Subscription)>,
     /// Stops, recycles and deletes in flight, by session id. The tree and the
@@ -784,6 +786,7 @@ impl AppWindow {
             pane_views: HashMap::new(),
             new_session: None,
             session_risk: None,
+            session_tags: None,
             question: None,
             pending: HashMap::new(),
             failures: HashMap::new(),
@@ -3964,6 +3967,32 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// Opens the tag editor for a session. Saving runs `session.tags` with the typed tags.
+    fn ask_session_tags(&mut self, id: String, current: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session_tags.is_some() {
+            return self.close_session_tags(window, cx);
+        }
+        let dialog = cx.new(|cx| crate::session_tags::SessionTags::new(id, current, window, cx));
+        let subscription = cx.subscribe_in(&dialog, window, |this, dialog, event: &crate::session_tags::SessionTagsEvent, window, cx| {
+            let id = dialog.read(cx).session().to_owned();
+            this.close_session_tags(window, cx);
+            if let crate::session_tags::SessionTagsEvent::Save(change) = event {
+                if !change.is_empty() {
+                    this.update_session(id, json!({ "add_tags": change.add, "remove_tags": change.remove }), window, cx);
+                }
+            }
+        });
+        self.session_tags = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_session_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session_tags.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     fn close_session_risk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_risk.take().is_some() {
             self.restore_focus(window, cx);
@@ -4119,6 +4148,24 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail("no session to show tasks for") };
                 let scope = Self::session_tasks_scope(&id);
                 self.run("tasks.open", scope.map_or_else(|| json!({}), |scope| json!({ "query": scope })), window, cx);
+            }
+            "session.tags" => {
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to tag") };
+                let Some(current) = crate::daemon::with_sessions(|d| d.items.get(&id).map(|s| crate::session_tags::tags_of(&s["tags"]))) else {
+                    return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon has tags"));
+                };
+                let Some(wanted) = a.get("tags").filter(|t| !t.is_null()) else {
+                    return self.ask_session_tags(id, current, window, cx);
+                };
+                let typed = match wanted {
+                    Value::String(text) => crate::session_tags::parse_tags(text),
+                    Value::Array(items) => crate::session_tags::parse_tags(&items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")),
+                    _ => return self.fail("session.tags needs tags: a list, or a comma-separated string"),
+                };
+                let change = crate::session_tags::diff(&current, &typed);
+                if !change.is_empty() {
+                    self.update_session(id, json!({ "add_tags": change.add, "remove_tags": change.remove }), window, cx);
+                }
             }
             "session.stop" | "session.start" | "session.recycle" | "session.delete" => {
                 let verb = name.trim_start_matches("session.");
@@ -7444,6 +7491,7 @@ impl Render for AppWindow {
             .children(overlays)
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.session_tags.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(tracker)
             .children(win_tracker)
@@ -8747,6 +8795,31 @@ mod tests {
             let reply = this.run_as("session.recycle", json!({ "id": "s-1" }), false, window, cx);
             assert_eq!(reply, json!({ "ok": true }));
             assert!(this.session_risk.is_none() && this.pending.is_empty(), "an agent's call is not optimistic until the daemon accepts it");
+        });
+    }
+
+    #[test]
+    fn session_tags_open_an_editor_for_a_daemon_session() {
+        in_own_process("session_tags_editor");
+    }
+
+    #[gpui::test]
+    fn session_tags_editor(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("session_tags_editor") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "tags": ["Bug"], "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.run("session.tags", json!({ "id": "s-1" }), window, cx);
+            let dialog = this.session_tags.as_ref().map(|(d, _)| d.clone()).expect("no tags given: the editor opens");
+            assert_eq!(dialog.read(cx).session(), "s-1");
+            dialog.update(cx, |_, cx| cx.emit(crate::session_tags::SessionTagsEvent::Cancel));
+        });
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.session_tags.is_none(), "Cancel closes it");
+            this.run("session.tags", json!({ "id": "s-nope" }), window, cx);
+            assert!(this.session_tags.is_none(), "a session that is not the daemon's has no tags");
         });
     }
 

@@ -86,6 +86,8 @@ pub struct Row {
     pub icon: Option<(String, bool)>,
     /// A session's mark color.
     pub color: Option<String>,
+    /// A session's tags, for the tag glyph's tooltip.
+    pub tags: Vec<String>,
     /// A stopped session: dimmed, with a Start button.
     pub stopped: bool,
     /// A call running or failed: shown where the branch is.
@@ -153,6 +155,7 @@ impl TreeState {
                     agent: false,
                     icon: None,
                     color: None,
+                    tags: Vec::new(),
                     stopped: false,
                     note: None,
                     depth,
@@ -181,6 +184,7 @@ impl TreeState {
                     agent: false,
                     icon: None,
                     color: None,
+                    tags: Vec::new(),
                     stopped: false,
                     note: None,
                     depth,
@@ -210,6 +214,7 @@ impl TreeState {
             agent: false,
             icon: None,
             color: s.color.clone(),
+            tags: s.tags.clone(),
             stopped: s.stopped,
             note: s.note.clone(),
             depth,
@@ -232,6 +237,7 @@ impl TreeState {
                 agent: t.agent,
                 icon: t.icon.clone(),
                 color: None,
+                tags: Vec::new(),
                 stopped: false,
                     note: None,
             });
@@ -323,6 +329,7 @@ mod tests {
             branch: None,
             active: false,
             color: None,
+            tags: Vec::new(),
             stopped: false,
                     note: None,
             terminals,

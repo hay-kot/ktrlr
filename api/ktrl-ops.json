@@ -1148,7 +1148,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\"},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\"}]\nEOF`. Flags still work for one session. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent or terminal name) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
+      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
       "input_schema": {
         "$defs": {
           "CloneStrategy": {
@@ -1231,6 +1231,13 @@
                   "string",
                   "null"
                 ]
+              },
+              "tags": {
+                "description": "Tags for the session. They compare case-insensitively, keep the first spelling, are at most 40 characters and cannot contain commas.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "terminal": {
                 "description": "A shell terminal to start, by name. Default: one named shell.",
@@ -1322,6 +1329,13 @@
               "array",
               "null"
             ]
+          },
+          "tags": {
+            "description": "A tag for the session. Repeat for more. Tags compare case-insensitively, keep the first spelling, are at most 40 characters and cannot contain commas.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "terminal": {
             "description": "A shell terminal to start, by name. Repeat for more. Default: one named shell.",
@@ -1614,6 +1628,14 @@
                   "null"
                 ]
               },
+              "tags": {
+                "default": [],
+                "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "terminals": {
                 "description": "Agents first, then by name.",
                 "items": {
@@ -1744,7 +1766,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List the sessions that hold their name by default: active, stopped, creating and failed. A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them.",
+      "guidance": "List the sessions that hold their name by default: active, stopped, creating and failed. A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them. Each session carries its tags. With tags, only sessions that have every given tag are listed.",
       "input_schema": {
         "$defs": {
           "StateFilter": {
@@ -1779,6 +1801,13 @@
               }
             ],
             "description": "Only sessions in this state, or all. Default: every session that holds its name: active, stopped, creating and failed."
+          },
+          "tags": {
+            "description": "Only sessions carrying every given tag. Repeat for more. Tags compare case-insensitively.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "title": "SessionListIn",
@@ -1966,6 +1995,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "tags": {
+                "default": [],
+                "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "terminals": {
                 "description": "Agents first, then by name.",
@@ -2326,6 +2363,14 @@
                   "string",
                   "null"
                 ]
+              },
+              "tags": {
+                "default": [],
+                "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "terminals": {
                 "description": "Agents first, then by name.",
@@ -2725,6 +2770,14 @@
               "string",
               "null"
             ]
+          },
+          "tags": {
+            "default": [],
+            "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "terminals": {
             "description": "Agents first, then by name.",
@@ -3156,6 +3209,14 @@
               "null"
             ]
           },
+          "tags": {
+            "default": [],
+            "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "terminals": {
             "description": "Agents first, then by name.",
             "items": {
@@ -3427,6 +3488,14 @@
               "string",
               "null"
             ]
+          },
+          "tags": {
+            "default": [],
+            "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "terminals": {
             "description": "Agents first, then by name.",
@@ -3700,6 +3769,14 @@
               "null"
             ]
           },
+          "tags": {
+            "default": [],
+            "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "terminals": {
             "description": "Agents first, then by name.",
             "items": {
@@ -3735,10 +3812,17 @@
     },
     {
       "effect": "write",
-      "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Answer with the session as session.show shows it.",
+      "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Answer with the session as session.show shows it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "add_tags": {
+            "description": "A tag to add. Repeat for more. A tag the session already carries is kept as it is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "id": {
             "description": "The session's id.",
             "type": "string"
@@ -3757,6 +3841,13 @@
               "object",
               "null"
             ]
+          },
+          "remove_tags": {
+            "description": "A tag to remove, after the adds. Repeat for more. A tag the session does not carry is ignored.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -3987,6 +4078,14 @@
               "null"
             ]
           },
+          "tags": {
+            "default": [],
+            "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "terminals": {
             "description": "Agents first, then by name.",
             "items": {
@@ -4017,7 +4116,7 @@
         "title": "SessionView",
         "type": "object"
       },
-      "summary": "Rename a coding session or change its props",
+      "summary": "Rename a coding session or change its props or tags",
       "toolset": "sessions"
     },
     {

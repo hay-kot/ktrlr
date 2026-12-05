@@ -66,6 +66,15 @@ Turn OS (desktop) notifications on or off for a session (default: the shown one)
 | `id` | no |
 | `on` | yes |
 
+## `session.tags`
+
+Set a daemon session's tags (default: the shown one): tags is a list or a comma-separated string, and the session ends up with exactly those (the daemon's session.update add_tags and remove_tags are the diff). With no tags, open the tag editor: a text field of comma-separated tags, Enter saves and Esc cancels.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `tags` | no |
+
 ## `session.stop`
 
 Stop a daemon session (default: the shown one): its terminals end, and its checkout, name and record stay. It stays in the sessions tree, dimmed, until session.start brings its agent and shells back.

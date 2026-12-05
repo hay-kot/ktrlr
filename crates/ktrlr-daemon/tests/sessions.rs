@@ -1204,3 +1204,69 @@ fn a_list_without_wait_answers_creating_while_the_first_session_is_still_startin
     wait_for_state(&mut conn, "q", "active");
     assert_eq!(wait_for_run(&mut conn, batch_id)["run"]["status"], "succeeded");
 }
+
+#[test]
+fn tags_are_set_at_create_filtered_in_list_and_changed_by_update() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let a = create(&mut conn, json!({"name": "a", "path": h.folder("wa"), "no_agent": true, "tags": ["Bug", " ui ", "bug"]})).unwrap();
+    create(&mut conn, json!({"name": "b", "path": h.folder("wb"), "no_agent": true, "tags": ["ui"]})).unwrap();
+    create(&mut conn, json!({"name": "c", "path": h.folder("wc"), "no_agent": true})).unwrap();
+    assert_eq!(a["tags"], json!(["Bug", "ui"]));
+
+    let list = |conn: &mut Conn, tags: Value| -> Vec<String> {
+        let answer = conn.call("session.list", json!({"tags": tags})).unwrap();
+        answer["sessions"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(list(&mut conn, json!([])), ["a", "b", "c"]);
+    assert_eq!(list(&mut conn, json!(["UI"])), ["a", "b"]);
+    assert_eq!(list(&mut conn, json!(["ui", "BUG"])), ["a"]);
+    assert!(list(&mut conn, json!(["nope"])).is_empty());
+
+    let id = a["id"].as_str().unwrap().to_owned();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let view = conn.call("session.update", json!({"id": id, "add_tags": ["Flaky", "UI"], "remove_tags": ["bug", "absent"]})).unwrap();
+    assert_eq!(view["tags"], json!(["ui", "Flaky"]));
+    let event = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["tags"] == json!(["ui", "Flaky"]));
+    assert_eq!(event["name"], "a");
+    assert_eq!(conn.call("session.show", json!({"session": "a"})).unwrap()["tags"], json!(["ui", "Flaky"]));
+}
+
+#[test]
+fn a_bad_tag_is_refused_on_create_update_and_in_a_list_entry() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("w");
+    for bad in ["a,b", "", &"x".repeat(41)] {
+        assert_eq!(kind(&create(&mut conn, json!({"name": "x", "path": folder, "tags": [bad]})).unwrap_err()), "invalid", "{bad:?}");
+    }
+    let made = create(&mut conn, json!({"name": "ok", "path": folder, "no_agent": true, "tags": ["keep"]})).unwrap();
+    let id = made["id"].as_str().unwrap();
+    assert_eq!(kind(&conn.call("session.update", json!({"id": id, "add_tags": ["no,pe"]})).unwrap_err()), "invalid");
+    assert_eq!(conn.call("session.show", json!({"session": "ok"})).unwrap()["tags"], json!(["keep"]));
+
+    let entries = json!([{"name": "p", "path": h.folder("wp"), "no_agent": true}, {"name": "q", "path": h.folder("wq"), "no_agent": true, "tags": ["a,b"]}]);
+    let error = conn.call("session.create", json!({"sessions": entries})).unwrap_err();
+    assert_eq!((kind(&error), error["data"]["detail"][0]["index"].clone()), ("invalid", json!(1)));
+    assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len(), 1, "nothing of the list was created");
+}
+
+#[test]
+fn a_list_create_gives_each_entry_its_own_tags() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let entries = json!([
+        {"name": "a", "path": h.folder("wa"), "no_agent": true, "tags": ["batch", "one"]},
+        {"name": "b", "path": h.folder("wb"), "no_agent": true, "tags": ["batch"]},
+        {"name": "c", "path": h.folder("wc"), "no_agent": true},
+    ]);
+    let answer = conn.call("session.create", json!({"sessions": entries})).unwrap();
+    let tags: Vec<Value> = answer["results"].as_array().unwrap().iter().map(|r| r["session"]["tags"].clone()).collect();
+    assert_eq!(tags, [json!(["batch", "one"]), json!(["batch"]), json!([])]);
+    for name in ["a", "b", "c"] {
+        wait_for_state(&mut conn, name, "active");
+    }
+    let listed = conn.call("session.list", json!({"tags": ["batch"]})).unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 2);
+}

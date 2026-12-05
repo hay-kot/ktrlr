@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::model::{Launch, Session, SessionError, State, Timestamp};
 use crate::name;
+use crate::tags::{self, TagChanges};
 
 const ID_PREFIX: &str = "s-";
 const ID_LENGTH: usize = 8;
@@ -54,9 +55,11 @@ CREATE INDEX sessions_state ON sessions(state);
 // Every record names its machine (the multi-machine rule). Rows from before are this daemon's own.
 "
 ALTER TABLE sessions ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';
-"];
+",
+// Tags are a JSON array: a session has few, and the list filter runs on the loaded records.
+"ALTER TABLE sessions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';"];
 
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine";
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags";
 
 /// The session records of one machine.
 pub struct SessionStore {
@@ -93,8 +96,8 @@ impl SessionStore {
     /// Inserts or replaces the record with this id.
     pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine],
+            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, encode_tags(&s.tags)],
         )?;
         Ok(())
     }
@@ -105,8 +108,8 @@ impl SessionStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         tx.execute(
-            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine],
+            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine, encode_tags(&next.tags)],
         )?;
         tx.commit()?;
         Ok(())
@@ -134,10 +137,12 @@ impl SessionStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Renames the session and merges `props` into its own, key by key: a null
-    /// value removes the key. A rename must keep the slug free among sessions that hold their name.
-    pub fn update(&mut self, id: &str, new_name: Option<&str>, props: &Map<String, Value>, now: Timestamp) -> Result<Session, SessionError> {
+    /// Renames the session, merges `props` into its own, key by key (a null
+    /// value removes the key), and adds then removes tags. A rename must keep the slug
+    /// free among sessions that hold their name. Nothing is saved when any part is refused.
+    pub fn update(&mut self, id: &str, new_name: Option<&str>, props: &Map<String, Value>, tag_changes: &TagChanges, now: Timestamp) -> Result<Session, SessionError> {
         let mut session = self.get(id)?;
+        session.tags = tags::apply(&session.tags, &tag_changes.add, &tag_changes.remove)?;
         if let Some(new_name) = new_name {
             name::validate(new_name).map_err(SessionError::Invalid)?;
             let new_name = new_name.trim();
@@ -240,6 +245,7 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
         state: State::Active,
         launch: Launch::default(),
         props,
+        tags: Vec::new(),
         created_at: now,
         updated_at: now,
     }
@@ -247,6 +253,10 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
 
 fn encode_props(props: &Map<String, Value>) -> String {
     serde_json::to_string(props).expect("a JSON object serializes")
+}
+
+fn encode_tags(tags: &[String]) -> String {
+    serde_json::to_string(tags).expect("tags serialize")
 }
 
 fn encode_launch(launch: &Launch) -> String {
@@ -258,6 +268,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let state: String = row.get(7)?;
     let props: String = row.get(8)?;
     let launch: String = row.get(11)?;
+    let tags: String = row.get(13)?;
     Ok(Session {
         id: row.get(0)?,
         machine: row.get(12)?,
@@ -270,6 +281,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         state: State::parse(&state).ok_or_else(|| bad(7, format!("unknown state {state:?}")))?,
         launch: serde_json::from_str(&launch).map_err(|e| bad(11, e.to_string()))?,
         props: serde_json::from_str(&props).map_err(|e| bad(8, e.to_string()))?,
+        tags: serde_json::from_str(&tags).map_err(|e| bad(13, e.to_string()))?,
         created_at: Timestamp(row.get(9)?),
         updated_at: Timestamp(row.get(10)?),
     })
@@ -290,6 +302,7 @@ mod tests {
         let mut store = SessionStore::open_in_memory().unwrap();
         let mut a = session("s-a", "Alpha", State::Active, 2);
         a.props.insert("x.y".into(), 1.into());
+        a.tags = vec!["Bug".into(), "ui".into()];
         store.save(&a).unwrap();
         store.save(&session("s-b", "Beta", State::Recycled, 1)).unwrap();
         assert_eq!(store.get("s-a").unwrap(), a);
@@ -310,13 +323,13 @@ mod tests {
         store.save(&session("s-b", "Beta", State::Active, 1)).unwrap();
 
         let props: Map<String, Value> = serde_json::from_value(serde_json::json!({"drop": null, "change": "x", "new": true, "absent": null})).unwrap();
-        let updated = store.update("s-a", Some(" Gamma "), &props, Timestamp(9)).unwrap();
+        let updated = store.update("s-a", Some(" Gamma "), &props, &TagChanges::default(), Timestamp(9)).unwrap();
         assert_eq!((updated.name.as_str(), updated.slug.as_str(), updated.updated_at), ("Gamma", "gamma", Timestamp(9)));
         assert_eq!(Value::Object(updated.props.clone()), serde_json::json!({"keep": 1, "change": "x", "new": true}));
         assert_eq!(store.get("s-a").unwrap(), updated);
         assert_eq!(updated.created_at, Timestamp(1));
 
-        let untouched = store.update("s-a", None, &Map::new(), Timestamp(10)).unwrap();
+        let untouched = store.update("s-a", None, &Map::new(), &TagChanges::default(), Timestamp(10)).unwrap();
         assert_eq!((untouched.name.as_str(), untouched.props.len()), ("Gamma", 3));
     }
 
@@ -325,11 +338,11 @@ mod tests {
         let mut store = SessionStore::open_in_memory().unwrap();
         store.save(&session("s-a", "Alpha", State::Active, 1)).unwrap();
         store.save(&session("s-b", "Beta", State::Active, 1)).unwrap();
-        assert!(matches!(store.update("s-zz", None, &Map::new(), Timestamp(2)), Err(SessionError::NotFound(_))));
-        assert!(matches!(store.update("s-a", Some("beta"), &Map::new(), Timestamp(2)), Err(SessionError::Conflict(_))));
-        assert!(matches!(store.update("s-a", Some("  "), &Map::new(), Timestamp(2)), Err(SessionError::Invalid(_))));
+        assert!(matches!(store.update("s-zz", None, &Map::new(), &TagChanges::default(), Timestamp(2)), Err(SessionError::NotFound(_))));
+        assert!(matches!(store.update("s-a", Some("beta"), &Map::new(), &TagChanges::default(), Timestamp(2)), Err(SessionError::Conflict(_))));
+        assert!(matches!(store.update("s-a", Some("  "), &Map::new(), &TagChanges::default(), Timestamp(2)), Err(SessionError::Invalid(_))));
         assert_eq!(store.get("s-a").unwrap().name, "Alpha");
-        store.update("s-a", Some("ALPHA"), &Map::new(), Timestamp(2)).expect("a session may take its own slug");
+        store.update("s-a", Some("ALPHA"), &Map::new(), &TagChanges::default(), Timestamp(2)).expect("a session may take its own slug");
     }
 
     #[test]
@@ -388,7 +401,7 @@ mod tests {
         assert!(matches!(store.claim_name("fix MENU", None), Err(SessionError::Conflict(_))));
         assert_eq!(store.claim_name("fix menu", Some("2")).unwrap(), "fix menu-2");
         assert_eq!(store.resolve("fix-menu").unwrap().id, "s-a");
-        assert!(matches!(store.update("s-b", Some("fix menu"), &Map::new(), Timestamp(3)), Err(SessionError::Conflict(_))));
+        assert!(matches!(store.update("s-b", Some("fix menu"), &Map::new(), &TagChanges::default(), Timestamp(3)), Err(SessionError::Conflict(_))));
         assert_eq!(store.get("s-a").unwrap().state, State::Stopped);
     }
 
@@ -490,5 +503,39 @@ mod tests {
         assert_eq!(again.get("s-new").unwrap(), stopped);
         let version: u32 = again.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn update_adds_then_removes_tags_and_saves_nothing_when_one_is_invalid() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "Alpha", State::Active, 1)).unwrap();
+        let changes = TagChanges { add: vec!["Bug".into(), "ui".into()], remove: vec![] };
+        assert_eq!(store.update("s-a", None, &Map::new(), &changes, Timestamp(2)).unwrap().tags, ["Bug", "ui"]);
+        let changes = TagChanges { add: vec!["BUG".into()], remove: vec!["UI".into()] };
+        assert_eq!(store.update("s-a", None, &Map::new(), &changes, Timestamp(3)).unwrap().tags, ["Bug"]);
+        let bad = TagChanges { add: vec!["a,b".into()], remove: vec![] };
+        assert!(matches!(store.update("s-a", Some("Renamed"), &Map::new(), &bad, Timestamp(4)), Err(SessionError::Invalid(_))));
+        let kept = store.get("s-a").unwrap();
+        assert_eq!((kept.name.as_str(), kept.tags.clone(), kept.updated_at), ("Alpha", vec!["Bug".to_string()], Timestamp(3)));
+    }
+
+    #[test]
+    fn a_version_three_database_upgrades_with_no_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..3] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1)", []).unwrap();
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        assert!(store.get("s-old").unwrap().tags.is_empty());
+        let mut old = store.get("s-old").unwrap();
+        old.tags = vec!["x".into()];
+        store.save(&old).unwrap();
+        assert_eq!(store.get("s-old").unwrap().tags, ["x"]);
     }
 }

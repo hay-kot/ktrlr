@@ -289,6 +289,7 @@ mod tests {
             state,
             launch: Default::default(),
             props: Map::new(),
+            tags: Vec::new(),
             created_at: Timestamp(at),
             updated_at: Timestamp(at),
         }

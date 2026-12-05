@@ -21,7 +21,7 @@ use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
-use sessions::{Risk, Session, SessionError, State as SessionState, discover, git, worktree};
+use sessions::{Risk, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
 
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
@@ -607,7 +607,7 @@ pub fn session_handlers(router: &mut Router) {
         refresh_if_cold(inner);
         let state = inner.state();
         let all = state.sessions.list().map_err(session_error)?;
-        let sessions = all.iter().filter(|s| input.state.map_or(s.state.holds_name(), |filter| wants(filter, s.state)) && input.repo.as_ref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))).map(|s| view(&state, s)).collect();
+        let sessions = all.iter().filter(|s| input.state.map_or(s.state.holds_name(), |filter| wants(filter, s.state)) && input.repo.as_ref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r)) && sessions::tags::has_all(&s.tags, &input.tags)).map(|s| view(&state, s)).collect();
         Ok(SessionListOut { sessions })
     });
 
@@ -620,7 +620,7 @@ pub fn session_handlers(router: &mut Router) {
 
     router.bind_free::<SessionUpdate>(|inner, _, input| {
         let mut state = inner.state();
-        let updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), Timestamp::now()).map_err(session_error)?;
+        let updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
         Ok(publish(&mut state, &updated, "session.updated"))
     });
 
