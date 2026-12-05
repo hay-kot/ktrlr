@@ -1,0 +1,130 @@
+//! The list: one Linear-style row per task, epics with their children under
+//! them, and the detail docked on the right.
+
+use std::collections::{BTreeMap, HashMap};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use serde_json::Value;
+
+use super::query::Query;
+use super::tree::{self, Row};
+use super::{MenuFor, TasksView, blocked, mono, status_icon, text};
+use crate::settings::{color as c, z};
+use crate::ui::{self, Icon, Tone};
+
+const ROW: &str = "tasks-row";
+
+impl TasksView {
+    pub(super) fn list(&self, items: &BTreeMap<String, Value>, query: &Query, loaded: bool, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
+        let rows = tree::rows(items, self.segment, query, &self.collapsed);
+        let empty = loaded && rows.is_empty();
+        let list = div()
+            .id("tasks-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .when(empty, |d| {
+                d.child(div().p(z(24.0)).text_size(z(13.0)).text_color(c("dim")).child(if items.is_empty() {
+                    "No tasks yet. Type a title below to start an epic, or run `ktrl task create \"Ship it\" --type epic`."
+                } else {
+                    "No tasks match. Change the search, the filter or the segment."
+                }))
+            })
+            .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, cx))));
+        let target = selected.map_or_else(|| "New epic".to_owned(), |s| format!("New task under {}", text(s, "title")));
+        let left = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(list)
+            .child(div().flex().flex_col().gap(z(4.0)).p(z(10.0)).border_t_1().border_color(c("border")).child(div().text_size(z(11.5)).text_color(c("dim")).child(target)).child(ui::field(&self.new_title, Some(Icon::Plus))));
+        div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| {
+            d.child(div().w(relative(0.42)).min_w(z(360.0)).h_full().flex_shrink_0().border_l_1().border_color(c("border")).bg(c("chrome")).child(self.detail(item, items, progress, false, cx)))
+        })
+    }
+
+    fn row(&self, row: &Row, item: &Value, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = row.id.clone();
+        let status = text(item, "status").to_owned();
+        let selected = self.selected.as_deref() == Some(id.as_str());
+        let open = !self.collapsed.contains(&id);
+        let epic = text(item, "type") == "epic";
+        let session = text(item, "session_id");
+        let fold = {
+            let id = id.clone();
+            div()
+                .id(SharedString::from(format!("tasks-fold-{id}")))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(z(20.0))
+                .h_full()
+                .when(row.children > 0, |d| {
+                    d.cursor_pointer().child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim"))).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_fold(&id, cx);
+                    }))
+                })
+        };
+        let status_button = {
+            let id = id.clone();
+            div().id(SharedString::from(format!("tasks-status-{id}"))).flex_none().cursor_pointer().child(status_icon(&status, 15.0)).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(MenuFor::Status(id.clone()), event.position(), cx);
+            }))
+        };
+        let done_button = {
+            let (id, status) = (id.clone(), status.clone());
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-done-{id}")), Icon::Check, false), ROW).on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_done(id.clone(), &status, window, cx);
+            }))
+        };
+        let more_button = {
+            let id = id.clone();
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-more-{id}")), Icon::More, false), ROW).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(MenuFor::Actions(id.clone()), event.position(), cx);
+            }))
+        };
+        let finished = tree::finished(&status);
+        ui::list_row(SharedString::from(format!("tasks-row-{id}")), ROW, selected)
+            .pl(z(8.0 + 24.0 * row.depth as f32))
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| this.select(id.clone(), cx)
+            }))
+            .child(fold)
+            .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(id.clone()))
+            .child(status_button)
+            .when(epic, |d| d.child(ui::icon(Icon::Layers, 15.0, c("blocked"))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(z(13.5))
+                    .text_color(if finished { c("muted") } else { c("foreground") })
+                    .child(text(item, "title").to_owned()),
+            )
+            .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
+            .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
+            .when(!session.is_empty(), |d| d.child(ui::chip(session.to_owned(), Some(Icon::Terminal), Tone::Success)))
+            // The time and the row's actions share one slot: hovering swaps them, as in Hive.
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(z(52.0))
+                    .h_full()
+                    .child(div().absolute().inset_0().flex().items_center().justify_end().text_size(z(12.0)).text_color(c("dim")).group_hover(ROW, |s| s.opacity(0.0)).child(ui::ago(text(item, "updated_at"))))
+                    .child(div().absolute().inset_0().flex().items_center().justify_end().gap(z(2.0)).child(done_button).child(more_button)),
+            )
+    }
+}

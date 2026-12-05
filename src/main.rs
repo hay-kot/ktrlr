@@ -37,6 +37,7 @@ mod sound;
 mod spawn;
 mod sprites;
 mod tasks_view;
+mod ui;
 mod telemetry;
 mod feedback;
 mod features;

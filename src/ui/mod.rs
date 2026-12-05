@@ -1,0 +1,254 @@
+//! Small building blocks for first-party views, in Hive's look: icons,
+//! chips, segmented controls, a search field, list rows and popover menus.
+//! They return plain elements, so a view adds its own handlers and ids.
+
+pub mod icons;
+pub mod time;
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::input::{Input, InputEditorStyle, InputState};
+
+use crate::settings::{color as c, z};
+pub use icons::{Icon, icon};
+pub use time::{ago, ago_long};
+
+/// The colors a chip comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    /// Grey on a faint fill: counts, plain facts.
+    Neutral,
+    /// An outline only: a link to something else, like a parent epic.
+    Outline,
+    /// The theme's warm accent: epics.
+    Accent,
+    /// Green: a live session.
+    Success,
+    /// Red: blocked.
+    Danger,
+}
+
+impl Tone {
+    fn colors(self) -> (Hsla, Option<Hsla>, Option<Hsla>) {
+        let tint = |color: Hsla, alpha: f32| Hsla { a: alpha, ..color };
+        match self {
+            Tone::Neutral => (c("muted"), Some(c("raised")), None),
+            Tone::Outline => (c("muted"), None, Some(c("border"))),
+            Tone::Accent => (c("blocked"), Some(tint(c("blocked"), 0.14)), None),
+            Tone::Success => (c("working"), Some(tint(c("working"), 0.14)), None),
+            Tone::Danger => (danger(), Some(tint(danger(), 0.16)), None),
+        }
+    }
+}
+
+/// Red for errors and blockers. The themes have no token for it, so it comes
+/// from the terminal palette's red.
+pub fn danger() -> Hsla {
+    crate::settings::color_or_literal("#ef6b6b")
+}
+
+/// A small rounded label with an optional leading icon.
+pub fn chip(label: impl Into<SharedString>, icon_kind: Option<Icon>, tone: Tone) -> Div {
+    let (fg, bg, border) = tone.colors();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(4.0))
+        .h(z(20.0))
+        .px(z(7.0))
+        .rounded(z(6.0))
+        .max_w(z(260.0))
+        .overflow_hidden()
+        .text_size(z(11.5))
+        .text_color(fg)
+        .when_some(bg, |d, bg| d.bg(bg))
+        .when_some(border, |d, b| d.border_1().border_color(b))
+        .when_some(icon_kind, |d, i| d.child(icon(i, 11.0, fg)))
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
+}
+
+/// The box segments sit in.
+pub fn segmented() -> Div {
+    div().flex().flex_none().items_center().gap(z(2.0)).p(z(2.0)).rounded(z(8.0)).border_1().border_color(c("border"))
+}
+
+/// One segment: a label and an optional count beside it.
+pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, count: Option<usize>, selected: bool) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .gap(z(6.0))
+        .h(z(24.0))
+        .px(z(9.0))
+        .rounded(z(6.0))
+        .cursor_pointer()
+        .text_size(z(12.5))
+        .when(selected, |d| d.bg(c("raised")).text_color(c("foreground")))
+        .when(!selected, |d| d.text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))))
+        .child(label.into())
+        .when_some(count, |d, n| d.child(div().text_size(z(11.5)).text_color(c("dim")).child(n.to_string())))
+}
+
+/// A square button with one icon, as the toolbars use.
+pub fn icon_button(id: impl Into<ElementId>, kind: Icon, selected: bool) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(z(24.0))
+        .rounded(z(6.0))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(c("raised")))
+        .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
+        .child(icon(kind, 14.0, if selected { c("foreground") } else { c("muted") }))
+}
+
+/// A bordered control that holds a label and an icon: Filter, a status picker.
+pub fn control(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(6.0))
+        .h(z(28.0))
+        .px(z(9.0))
+        .rounded(z(7.0))
+        .border_1()
+        .border_color(if open { c("accent") } else { c("border") })
+        .cursor_pointer()
+        .text_size(z(12.5))
+        .text_color(c("foreground"))
+        .hover(|s| s.bg(c("hover")))
+}
+
+/// The colors a text field takes from the theme.
+pub fn input_style() -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: c("foreground"),
+        muted_foreground: c("dim"),
+        background: Hsla::transparent_black(),
+        border: Hsla::transparent_black(),
+        selection: c("selection"),
+        caret: c("foreground"),
+        ..InputEditorStyle::default()
+    }
+}
+
+/// A one-line field in a bordered box, with an optional leading icon.
+pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(z(6.0))
+        .h(z(28.0))
+        .px(z(9.0))
+        .rounded(z(7.0))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("canvas"))
+        .when_some(leading, |d, i| d.child(icon(i, 13.0, c("dim"))))
+        .child(div().flex_1().min_w_0().text_size(z(12.5)).child(Input::new(state)))
+}
+
+/// The search box: a field with a magnifier.
+pub fn search_field(state: &Entity<InputState>) -> Div {
+    field(state, Some(Icon::Search))
+}
+
+/// A list row, Linear style: full width, a divider under it, hover and
+/// selected fills. Children marked `hover_only` show while the row is hovered.
+pub fn list_row(id: impl Into<ElementId>, group: &'static str, selected: bool) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .group(group)
+        .flex()
+        .items_center()
+        .gap(z(10.0))
+        .h(z(38.0))
+        .pr(z(14.0))
+        .border_b_1()
+        .border_color(c("border"))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(c("selected")))
+        .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
+}
+
+/// Shows an element only while its row (`group`) is hovered. It keeps its
+/// space either way, so the row does not shift.
+pub fn hover_only<E: InteractiveElement + Styled>(element: E, group: &'static str) -> E {
+    element.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
+}
+
+/// One line of a popover menu.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuEntry {
+    Label(SharedString),
+    Item { id: SharedString, label: SharedString, icon: Option<Icon>, checked: bool },
+    Separator,
+}
+
+impl MenuEntry {
+    pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
+        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked }
+    }
+}
+
+/// A popover menu at a window position. Picking an item calls `on_select`
+/// with its id; a click outside calls `on_dismiss`. The menu stays open after
+/// a pick (checkable filters want that): close it in `on_select` when not.
+pub fn menu(
+    id: impl Into<ElementId>,
+    at: Point<Pixels>,
+    entries: Vec<MenuEntry>,
+    on_select: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_select = Rc::new(on_select);
+    let body = div()
+        .id(id.into())
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(z(180.0))
+        .max_h(z(420.0))
+        .overflow_y_scroll()
+        .p(z(4.0))
+        .rounded(z(8.0))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("popover"))
+        .shadow_lg()
+        .text_size(z(12.5))
+        .on_mouse_down_out(move |_, window, cx| on_dismiss(window, cx))
+        .children(entries.into_iter().enumerate().map(|(n, entry)| match entry {
+            MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(11.0)).text_color(c("dim")).child(text).into_any_element(),
+            MenuEntry::Separator => div().my(z(4.0)).h(px(1.0)).bg(c("border")).into_any_element(),
+            MenuEntry::Item { id, label, icon: kind, checked } => {
+                let on_select = on_select.clone();
+                div()
+                    .id(("menu-item", n))
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .h(z(28.0))
+                    .px(z(8.0))
+                    .rounded(z(5.0))
+                    .cursor_pointer()
+                    .text_color(c("foreground"))
+                    .hover(|s| s.bg(c("hover")))
+                    .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
+                    .child(div().flex_1().whitespace_nowrap().child(label))
+                    .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
+                    .on_click(move |_, window, cx| on_select(&id, window, cx))
+                    .into_any_element()
+            }
+        }));
+    deferred(anchored().position(at).snap_to_window_with_margin(px(8.0)).child(body)).with_priority(2)
+}

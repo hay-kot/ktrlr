@@ -34,29 +34,6 @@
       },
       "children": [
         {
-          "id": "sidebar",
-          "type": "column",
-          "size": {
-            "px": 268
-          },
-          "min": 44,
-          "max": 480,
-          "resizable": false,
-          "children": [
-            {
-              "id": "sidebar-body",
-              "type": "block",
-              "content": {
-                "mod": "placeholder",
-                "props": {
-                  "title": "Filters",
-                  "body": "Open, in progress, blocked, done, and your epics."
-                }
-              }
-            }
-          ]
-        },
-        {
           "id": "work",
           "type": "column",
           "background": "background",

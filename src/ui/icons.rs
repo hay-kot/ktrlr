@@ -1,0 +1,99 @@
+//! Line icons on a 16px grid, drawn for ktrlr in the Lucide style. `svg()`
+//! draws them as a mask, so the stroke color in the file does not matter;
+//! the filled status icons cut their mark out with an SVG mask.
+
+use gpui::*;
+
+use crate::settings::z;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    List,
+    Board,
+    Layers,
+    Search,
+    Filter,
+    Check,
+    More,
+    ChevronDown,
+    ChevronRight,
+    Ban,
+    Terminal,
+    Copy,
+    Close,
+    Plus,
+    StatusOpen,
+    StatusInProgress,
+    StatusDone,
+    StatusCancelled,
+}
+
+const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"##;
+
+fn body(icon: Icon) -> &'static str {
+    match icon {
+        Icon::List => r#"<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><path d="M2.5 4h.01M2.5 8h.01M2.5 12h.01" stroke-width="2"/>"#,
+        Icon::Board => r#"<rect x="2" y="2.5" width="12" height="11" rx="1.8"/><path d="M6 5.5v4M10 5.5v2"/>"#,
+        Icon::Layers => r#"<path d="M8 2 14 5 8 8 2 5Z"/><path d="M2 8l6 3 6-3"/><path d="M2 11l6 3 6-3"/>"#,
+        Icon::Search => r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>"#,
+        Icon::Filter => r#"<path d="M2.5 4h11M4.5 8h7M6.5 12h3"/>"#,
+        Icon::Check => r#"<path d="M3 8.5l3.2 3L13 4.5"/>"#,
+        Icon::More => r#"<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.2"/>"#,
+        Icon::ChevronDown => r#"<path d="M4 6l4 4 4-4"/>"#,
+        Icon::ChevronRight => r#"<path d="M6 4l4 4-4 4"/>"#,
+        Icon::Ban => r#"<circle cx="8" cy="8" r="5.8"/><path d="M3.9 3.9l8.2 8.2"/>"#,
+        Icon::Terminal => r#"<path d="M3 4.5 6.5 8 3 11.5"/><path d="M8 12h5"/>"#,
+        Icon::Copy => r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8a1.3 1.3 0 0 0-1.3 1.3v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/>"#,
+        Icon::Close => r#"<path d="M4 4l8 8M12 4l-8 8"/>"#,
+        Icon::Plus => r#"<path d="M8 3v10M3 8h10"/>"#,
+        Icon::StatusOpen => r#"<circle cx="8" cy="8" r="5.8"/>"#,
+        Icon::StatusInProgress => r##"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8Z" fill="#000"/>"##,
+        Icon::StatusDone => r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.2 8.2l1.9 1.9 3.8-4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##,
+        Icon::StatusCancelled => r##"<mask id="m"><rect width="16" height="16" fill="#fff" stroke="none"/><path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" stroke="#000" stroke-width="1.6"/></mask><circle cx="8" cy="8" r="6.4" fill="#000" stroke="none" mask="url(#m)"/>"##,
+    }
+}
+
+const ALL: [Icon; 18] = [
+    Icon::List,
+    Icon::Board,
+    Icon::Layers,
+    Icon::Search,
+    Icon::Filter,
+    Icon::Check,
+    Icon::More,
+    Icon::ChevronDown,
+    Icon::ChevronRight,
+    Icon::Ban,
+    Icon::Terminal,
+    Icon::Copy,
+    Icon::Close,
+    Icon::Plus,
+    Icon::StatusOpen,
+    Icon::StatusInProgress,
+    Icon::StatusDone,
+    Icon::StatusCancelled,
+];
+
+/// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.
+fn bytes(icon: Icon) -> &'static [u8] {
+    static CACHE: std::sync::LazyLock<Vec<&'static [u8]>> = std::sync::LazyLock::new(|| ALL.iter().map(|i| &*Box::leak(format!("{HEAD}{}</svg>", body(*i)).into_bytes().into_boxed_slice())).collect());
+    CACHE[ALL.iter().position(|i| *i == icon).expect("every icon is in ALL")]
+}
+
+pub fn icon(icon: Icon, size: f32, color: Hsla) -> Svg {
+    svg().data(bytes(icon)).size(z(size)).flex_none().text_color(color)
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's glob import brings its own `test` attribute.
+    use super::{ALL, bytes};
+
+    #[test]
+    fn every_icon_is_a_whole_svg() {
+        for i in ALL {
+            let text = std::str::from_utf8(bytes(i)).unwrap();
+            assert!(text.starts_with("<svg") && text.ends_with("</svg>"), "{i:?}");
+        }
+    }
+}

@@ -1,0 +1,450 @@
+//! The tasks pane (`{ "view": "tasks" }`, owned by the tasks feature), after
+//! Hive Desktop's tasks view: a Linear-style list or a status board, one
+//! search box with Hive's query grammar, and a detail with the activity.
+//! It reads the live state `daemon.rs` keeps from the event stream and
+//! writes through daemon calls, so `ktrl`, agents and this pane see one list.
+
+mod board;
+mod detail;
+mod list;
+pub mod query;
+pub mod tree;
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::input::{InputEvent, InputState};
+use serde_json::{Value, json};
+
+use crate::daemon;
+use crate::settings::{self, color as c, z};
+use crate::ui::{self, Icon, MenuEntry};
+use query::{Field, Query};
+use tree::Segment;
+
+pub const VIEW: &str = "tasks";
+
+const STATUS_LABELS: [(&str, &str); 4] = [("open", "Open"), ("in_progress", "In Progress"), ("done", "Done"), ("cancelled", "Cancelled")];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    List,
+    Board,
+}
+
+/// What an open popover menu is for.
+#[derive(Clone, PartialEq, Eq)]
+enum MenuFor {
+    Filter,
+    /// The status picker of one task.
+    Status(String),
+    /// A row's or card's more menu.
+    Actions(String),
+}
+
+struct OpenMenu {
+    kind: MenuFor,
+    at: Point<Pixels>,
+}
+
+struct Detail {
+    id: String,
+    /// The comment revision these comments were fetched at.
+    rev: Option<u64>,
+    comments: Vec<Value>,
+}
+
+pub struct TasksView {
+    mode: Mode,
+    segment: Segment,
+    search: Entity<InputState>,
+    collapsed: HashSet<String>,
+    selected: Option<String>,
+    detail: Option<Detail>,
+    menu: Option<OpenMenu>,
+    new_title: Entity<InputState>,
+    new_comment: Entity<InputState>,
+    error: Option<String>,
+    /// Enter was pressed; handled at the next render, which has the window
+    /// the field needs to clear itself.
+    pending_create: bool,
+    pending_comment: bool,
+    _watch: Task<()>,
+}
+
+fn text<'a>(item: &'a Value, key: &str) -> &'a str {
+    item[key].as_str().unwrap_or_default()
+}
+
+pub(crate) fn status_label(status: &str) -> &'static str {
+    STATUS_LABELS.iter().find(|(s, _)| *s == status).map_or("Open", |(_, l)| l)
+}
+
+pub(crate) fn status_icon(status: &str, size: f32) -> Svg {
+    match status {
+        "in_progress" => ui::icon(Icon::StatusInProgress, size, c("accent")),
+        "done" => ui::icon(Icon::StatusDone, size, c("working")),
+        "cancelled" => ui::icon(Icon::StatusCancelled, size, c("dim")),
+        _ => ui::icon(Icon::StatusOpen, size, c("muted")),
+    }
+}
+
+/// "Blocked" means a real blocker: blocker ids, or a leaf the store marks.
+/// The store also marks every parent with open children blocked.
+pub(crate) fn blocked(item: &Value, children: usize) -> bool {
+    item["blocker_ids"].as_array().is_some_and(|b| !b.is_empty()) || (item["blocked"] == true && children == 0)
+}
+
+fn mono() -> SharedString {
+    settings::get().font_family.clone().into()
+}
+
+impl TasksView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or filter: repo:owner/name status:open is:blocked"));
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        })
+        .detach();
+        let new_title = cx.new(|cx| InputState::new(window, cx).placeholder("New task"));
+        cx.subscribe(&new_title, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.pending_create = true;
+                cx.notify();
+            }
+        })
+        .detach();
+        let new_comment = cx.new(|cx| InputState::new(window, cx).placeholder("Leave a comment"));
+        cx.subscribe(&new_comment, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.pending_comment = true;
+                cx.notify();
+            }
+        })
+        .detach();
+        let changes = daemon::watch();
+        let watch = cx.spawn(async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.changed(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        TasksView {
+            mode: Mode::List,
+            segment: Segment::Open,
+            search,
+            collapsed: HashSet::new(),
+            selected: None,
+            detail: None,
+            menu: None,
+            new_title,
+            new_comment,
+            error: None,
+            pending_create: false,
+            pending_comment: false,
+            _watch: watch,
+        }
+    }
+
+    /// The daemon's state moved: refetch the open task's comments when they changed.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(detail) = &self.detail {
+            let rev = daemon::with_tasks(|t| t.comment_revs.get(&detail.id).copied());
+            if rev != detail.rev {
+                self.load_detail(detail.id.clone(), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        self.selected = Some(id.clone());
+        self.load_detail(id, cx);
+        cx.notify();
+    }
+
+    fn deselect(&mut self, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.detail = None;
+        cx.notify();
+    }
+
+    fn load_detail(&mut self, id: String, cx: &mut Context<Self>) {
+        let rev = daemon::with_tasks(|t| t.comment_revs.get(&id).copied());
+        if self.detail.as_ref().is_none_or(|d| d.id != id) {
+            self.detail = Some(Detail { id: id.clone(), rev, comments: Vec::new() });
+        }
+        let fetch = cx.background_executor().spawn({
+            let id = id.clone();
+            async move { daemon::call("task.show", json!({ "id": id })) }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = fetch.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(shown) => {
+                        if let Some(detail) = this.detail.as_mut().filter(|d| d.id == id) {
+                            detail.rev = rev;
+                            detail.comments = shown["comments"].as_array().cloned().unwrap_or_default();
+                        }
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Runs a daemon call off the UI thread; the event stream brings the
+    /// result back into the list, so only a failure needs handling here.
+    fn send(&mut self, method: &'static str, params: Value, after: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        let call = cx.background_executor().spawn(async move { daemon::call(method, params) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(value) => after(this, value, window, cx),
+                    Err(e) => this.error = Some(if e.data.hint.is_empty() { e.message } else { format!("{} ({})", e.message, e.data.hint) }),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    /// Enter in the title field: a child of the selected task, or a new epic
+    /// at the top when nothing is selected (the store keeps only epics as roots).
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.new_title.read(cx).value().trim().to_owned();
+        if title.is_empty() {
+            return;
+        }
+        let params = match &self.selected {
+            Some(parent) => json!({ "title": title, "parent_id": parent }),
+            None => json!({ "title": title, "type": "epic" }),
+        };
+        if let Some(parent) = &self.selected {
+            self.collapsed.remove(parent);
+        }
+        self.send("task.create", params, |this, created, window, cx| {
+            this.new_title.update(cx, |s, cx| s.set_value("", window, cx));
+            if let Some(id) = created["id"].as_str() {
+                this.select(id.to_owned(), cx);
+            }
+        }, window, cx);
+    }
+
+    fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.new_comment.read(cx).value().trim().to_owned();
+        let Some(id) = self.selected.clone().filter(|_| !message.is_empty()) else { return };
+        self.send("task.comment", json!({ "id": id, "message": message }), |this, _, window, cx| {
+            this.new_comment.update(cx, |s, cx| s.set_value("", window, cx));
+        }, window, cx);
+    }
+
+    fn set_status(&mut self, id: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.send("task.update", json!({ "id": id, "status": status }), |_, _, _, _| {}, window, cx);
+    }
+
+    /// The one-step done action: finished tasks reopen.
+    fn toggle_done(&mut self, id: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_status(id, if tree::finished(status) { "open" } else { "done" }, window, cx);
+    }
+
+    fn toggle_fold(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(id) {
+            self.collapsed.insert(id.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn open_menu(&mut self, kind: MenuFor, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(OpenMenu { kind, at });
+        cx.notify();
+    }
+
+    fn query_text(&self, cx: &App) -> String {
+        self.search.read(cx).value().to_string()
+    }
+
+    fn filter_menu(&self, items: &BTreeMap<String, Value>, query: &Query) -> Vec<MenuEntry> {
+        let option = |field: Field, value: &str, label: &str| MenuEntry::item(format!("{}:{value}", field.key()), label.to_owned(), None, query.has(field, value));
+        let mut entries = vec![MenuEntry::Label("Status".into())];
+        entries.extend(STATUS_LABELS.iter().map(|(s, l)| option(Field::Status, s, l)));
+        entries.push(MenuEntry::Label("Type".into()));
+        entries.push(option(Field::Type, "epic", "Epic"));
+        entries.push(option(Field::Type, "task", "Task"));
+        entries.push(MenuEntry::Label("Assignee".into()));
+        entries.push(option(Field::Assignee, "assigned", "Assigned to a session"));
+        entries.push(option(Field::Assignee, "unassigned", "Unassigned"));
+        entries.push(MenuEntry::Label("Blocked".into()));
+        entries.push(option(Field::Blocked, "yes", "Blocked"));
+        entries.push(option(Field::Blocked, "no", "Not blocked"));
+        let repos: BTreeSet<&str> = items.values().map(|i| text(i, "repo")).filter(|r| !r.is_empty()).collect();
+        if !repos.is_empty() {
+            entries.push(MenuEntry::Label("Repository".into()));
+            entries.push(option(Field::Repo, "", "All repositories"));
+            entries.extend(repos.into_iter().map(|r| option(Field::Repo, r, r)));
+        }
+        let tags: BTreeSet<&str> = items.values().flat_map(|i| i["tags"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
+        if !tags.is_empty() {
+            entries.push(MenuEntry::Label("Tag".into()));
+            entries.extend(tags.into_iter().map(|t| option(Field::Tag, t, t)));
+        }
+        entries
+    }
+
+    fn pick_filter(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((field, value)) = id.split_once(':').and_then(|(f, v)| Some((Field::from_key(f)?, v))) else { return };
+        let next = query::toggle(&self.query_text(cx), field, value);
+        self.search.update(cx, |s, cx| s.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    fn render_menu(&self, items: &BTreeMap<String, Value>, query: &Query, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.menu.as_ref()?;
+        let dismiss = cx.listener(|this, _: &(), _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        let dismiss = move |window: &mut Window, cx: &mut App| dismiss(&(), window, cx);
+        let element = match &open.kind {
+            MenuFor::Filter => ui::menu("tasks-filter-menu", open.at, self.filter_menu(items, query), cx.listener(|this, id: &SharedString, window, cx| this.pick_filter(id, window, cx)), dismiss).into_any_element(),
+            MenuFor::Status(task) | MenuFor::Actions(task) => {
+                let current = items.get(task).map(|i| text(i, "status").to_owned()).unwrap_or_default();
+                let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| MenuEntry::item(format!("status:{s}"), *l, None, *s == current)).collect();
+                if matches!(open.kind, MenuFor::Actions(_)) {
+                    entries.insert(0, MenuEntry::Label("Status".into()));
+                    entries.push(MenuEntry::Separator);
+                    entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
+                    entries.push(MenuEntry::item("open", "Open", None, false));
+                }
+                let task = task.clone();
+                ui::menu(
+                    "tasks-task-menu",
+                    open.at,
+                    entries,
+                    cx.listener(move |this, id: &SharedString, window, cx| {
+                        this.menu = None;
+                        if let Some(status) = id.strip_prefix("status:") {
+                            this.set_status(task.clone(), status, window, cx);
+                        } else if id == "copy-id" {
+                            cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
+                        } else if id == "open" {
+                            this.select(task.clone(), cx);
+                        }
+                        cx.notify();
+                    }),
+                    dismiss,
+                )
+                .into_any_element()
+            }
+        };
+        Some(element)
+    }
+
+    fn toolbar(&self, query: &Query, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
+        let status = daemon::status();
+        let (dot, word) = match status.state {
+            "connected" if status.newer => (c("blocked"), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
+            "connected" => (c("working"), String::new()),
+            "starting" => (c("blocked"), "starting the daemon\u{2026}".to_owned()),
+            _ => (c("idle"), status.error.unwrap_or_else(|| "the daemon is not running".into())),
+        };
+        let filters = query.active_filters();
+        let filter_open = self.menu.as_ref().is_some_and(|m| m.kind == MenuFor::Filter);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(8.0))
+            .px(z(12.0))
+            .h(z(48.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(
+                ui::segmented()
+                    .child(ui::icon_button("tasks-mode-list", Icon::List, self.mode == Mode::List).on_click(cx.listener(|this, _, _, cx| {
+                        this.mode = Mode::List;
+                        cx.notify();
+                    })))
+                    .child(ui::icon_button("tasks-mode-board", Icon::Board, self.mode == Mode::Board).on_click(cx.listener(|this, _, _, cx| {
+                        this.mode = Mode::Board;
+                        cx.notify();
+                    }))),
+            )
+            .child(ui::search_field(&self.search).flex_1().max_w(z(640.0)))
+            .child(
+                ui::control("tasks-filter", filter_open)
+                    .child(ui::icon(Icon::Filter, 13.0, c("muted")))
+                    .child("Filter")
+                    .when(filters > 0, |d| d.child(div().px(z(5.0)).rounded(z(4.0)).bg(c("accent")).text_color(c("accent_foreground")).text_size(z(11.0)).font_family(mono()).child(filters.to_string())))
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        let at = event.position();
+                        this.open_menu(MenuFor::Filter, point(at.x, at.y + px(14.0)), cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .when(!word.is_empty() || dot != c("working"), |d| {
+                d.child(div().flex().items_center().gap(z(6.0)).text_size(z(12.0)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
+            })
+            .when(self.mode == Mode::List, |d| {
+                d.child(ui::segmented().children(Segment::ALL.iter().enumerate().map(|(n, (segment, label))| {
+                    let segment = *segment;
+                    ui::segment(SharedString::from(format!("tasks-segment-{label}")), *label, Some(counts[n]), self.segment == segment).on_click(cx.listener(move |this, _, _, cx| {
+                        this.segment = segment;
+                        cx.notify();
+                    }))
+                })))
+            })
+    }
+}
+
+impl Render for TasksView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.pending_create) {
+            self.create(window, cx);
+        }
+        if std::mem::take(&mut self.pending_comment) {
+            self.comment(window, cx);
+        }
+        for input in [&self.search, &self.new_title, &self.new_comment] {
+            input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
+        }
+        let base = div().relative().size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
+        if !crate::features::enabled("tasks") {
+            return base
+                .items_center()
+                .justify_center()
+                .text_color(c("dim"))
+                .text_size(z(13.0))
+                .child(crate::features::refusal(Some("tasks".into())).unwrap_or_default())
+                .into_any_element();
+        }
+        let query = query::parse(&self.query_text(cx));
+        let (loaded, items) = daemon::with_tasks(|t| (t.loaded, t.items.clone()));
+        let selected = self.selected.as_ref().and_then(|id| items.get(id).cloned());
+        if self.selected.is_some() && selected.is_none() && loaded {
+            self.selected = None;
+            self.detail = None;
+        }
+        let counts = tree::segment_counts(&items, &query);
+        let progress = tree::progress(&items);
+        let body = match self.mode {
+            Mode::List => self.list(&items, &query, loaded, selected.as_ref(), &progress, cx).into_any_element(),
+            Mode::Board => self.board(&items, &query, &progress, cx).into_any_element(),
+        };
+        let menu = self.render_menu(&items, &query, cx);
+        base.child(self.toolbar(&query, counts, cx))
+            .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(12.5)).text_color(ui::danger()).child(e)))
+            .child(div().relative().flex().flex_1().min_h_0().child(body).when_some(selected.filter(|_| self.mode == Mode::Board), |d, item| d.child(self.slide_over(&item, &items, &progress, cx))))
+            .children(menu)
+            .into_any_element()
+    }
+}

@@ -1,0 +1,153 @@
+//! The board: a column per status, cards most recently updated first, and
+//! the detail as a panel that slides over it.
+
+use std::collections::{BTreeMap, HashMap};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use serde_json::Value;
+
+use super::query::Query;
+use super::tree;
+use super::{TasksView, blocked, mono, status_icon, status_label, text};
+use crate::settings::{color as c, z};
+use crate::ui::{self, Icon, Tone};
+
+/// Done alone can hold thousands of cards; past this a column says how many more.
+const CARDS_PER_COLUMN: usize = 200;
+
+impl TasksView {
+    pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
+        let columns = tree::columns(items, query);
+        div().flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).children(columns.into_iter().map(|column| {
+            let total = column.ids.len();
+            let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, items, progress, cx))).collect();
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .rounded(z(10.0))
+                .bg(c("chrome"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(z(8.0))
+                        .px(z(12.0))
+                        .h(z(40.0))
+                        .child(status_icon(column.status, 14.0))
+                        .child(div().text_size(z(13.5)).child(status_label(column.status)))
+                        .child(div().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(total.to_string())),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("tasks-column-{}", column.status)))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(z(8.0))
+                        .px(z(8.0))
+                        .pb(z(8.0))
+                        .overflow_y_scroll()
+                        .when(total == 0, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .justify_center()
+                                    .py(z(18.0))
+                                    .rounded(z(8.0))
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(c("border"))
+                                    .text_size(z(12.0))
+                                    .text_color(c("dim"))
+                                    .child(format!("No {} tasks", status_label(column.status).to_lowercase())),
+                            )
+                        })
+                        .children(cards)
+                        .when(total > CARDS_PER_COLUMN, |d| d.child(div().py(z(8.0)).text_center().text_size(z(12.0)).text_color(c("dim")).child(format!("{} more; narrow the search to see them", total - CARDS_PER_COLUMN)))),
+                )
+        }))
+    }
+
+    fn card(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = text(item, "id").to_owned();
+        let selected = self.selected.as_deref() == Some(id.as_str());
+        let epic = text(item, "type") == "epic";
+        let session = text(item, "session_id");
+        let parent = items.get(text(item, "parent_id"));
+        let children = progress.get(&id).copied();
+        let mut chips: Vec<Div> = Vec::new();
+        if epic {
+            let label = children.map_or_else(|| "Epic".to_owned(), |(done, total)| format!("Epic \u{00b7} {done}/{total}"));
+            chips.push(ui::chip(label, Some(Icon::Layers), Tone::Accent));
+        }
+        if let Some(parent) = parent {
+            chips.push(ui::chip(text(parent, "title").to_owned(), Some(Icon::Layers), Tone::Outline));
+        }
+        if blocked(item, children.map_or(0, |(_, t)| t)) {
+            chips.push(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger));
+        }
+        if !session.is_empty() {
+            chips.push(ui::chip(session.to_owned(), Some(Icon::Terminal), Tone::Success));
+        }
+        div()
+            .id(SharedString::from(format!("tasks-card-{id}")))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(z(6.0))
+            .p(z(12.0))
+            .rounded(z(8.0))
+            .border_1()
+            .border_color(if selected { c("blocked") } else { c("border") })
+            .bg(c("surface"))
+            .cursor_pointer()
+            .hover(|s| s.bg(c("raised")))
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| this.select(id.clone(), cx)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(z(11.5))
+                    .text_color(c("dim"))
+                    .child(div().font_family(mono()).child(id.clone()))
+                    .child(ui::ago(text(item, "updated_at"))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(z(8.0))
+                    .child(div().pt(z(2.0)).child(status_icon(text(item, "status"), 14.0)))
+                    .child(div().flex_1().min_w_0().text_size(z(13.5)).line_height(z(19.0)).child(text(item, "title").to_owned())),
+            )
+            .when(!chips.is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips)))
+    }
+
+    /// The detail over the board, from the right, with the board dimmed
+    /// behind it. A click on the dimmed part closes it.
+    pub(super) fn slide_over(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .child(
+                div()
+                    .id("tasks-slide-backdrop")
+                    .flex_1()
+                    .h_full()
+                    .bg(Hsla { a: 0.45, ..Hsla::black() })
+                    .on_click(cx.listener(|this, _, _, cx| this.deselect(cx))),
+            )
+            .child(div().w(relative(0.55)).min_w(z(420.0)).h_full().border_l_1().border_color(c("border")).bg(c("chrome")).shadow_lg().child(self.detail(item, items, progress, true, cx)))
+    }
+}
