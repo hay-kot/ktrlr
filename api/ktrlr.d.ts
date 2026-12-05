@@ -56,6 +56,11 @@ export function daemonMachines(): {
   warning?: string;
 }[];
 
+/** The agent workspaces a chat can start in now, on every machine, live from the daemon's
+ *  `workspaces` topic. `id` is what `chat.new { workspace }` takes; `machine` is "local" for this
+ *  computer. A workspace with problems, or on a machine whose link is down, is not listed. */
+export function workspaces(): { id: string; machine: string; name: string }[];
+
 /** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
  *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
  *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own

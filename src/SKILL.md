@@ -88,8 +88,12 @@ and repo. A create that fails shows the daemon's message in the dialog.
 The Chats page (the `chats` feature, on by default) lists chats: sessions that
 talk to an agent in an agent workspace folder, with no checkout. Its tree is
 machine (only with a linked machine) > workspace > chat > terminals, and a
-workspace with no chat still has a row whose + starts one. `session.new
-{kind: "chat", workspace?, machine?}` opens the new-session dialog on its Chats
+workspace with no chat still has a row whose + starts one at once, with no dialog:
+`chat.new {workspace}` (a workspace id from `ktrl workspace list`; the chat is named
+after the workspace). The palette's Go to scope lists "New chat in <workspace>" for
+every machine's workspace (with "on <machine>" when it is not this computer). The
+Chats header's + and `session.new
+{kind: "chat", workspace?, machine?}` open the new-session dialog on its Chats
 segment: Machine, Workspace (that machine's `workspace.list` rows), name, prompt
 and "Pin" (`pin.add` after the chat is made). The Code page shows every chat; `pin.add {session}`
 (Pin in its row menu; Unpin reverses it) also lists it in Pinned.

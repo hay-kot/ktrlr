@@ -12,7 +12,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, viewKinds, window as win } from "ktrlr";
+import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win } from "ktrlr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -300,6 +300,9 @@ function places() {
   })));
 }
 
+// This computer's workspaces first, then each machine's, by name.
+const chatWorkspaces = () => workspaces().slice().sort((a, b) => (a.machine === "local" ? 0 : 1) - (b.machine === "local" ? 0 : 1) || a.machine.localeCompare(b.machine) || a.name.localeCompare(b.name));
+
 // New work, named as the + menu names it: in the shown session or terminals.
 function newWork() {
   const here = spaces().find((w) => w.active);
@@ -310,6 +313,7 @@ function newWork() {
     entry({ space: here?.id }, "New terminal", "mods/workspace-chrome/terminal.svg"),
     ...(here ? viewKinds(here.id) : []).map((v) => entry({ space: here.id, view: v.kind }, `New ${v.title} tab`, `mods/page-bar/${v.icon}.svg`)),
     ...remote.map((m) => entry({ machine: m }, `New terminal on ${m}`, "mods/workspace-chrome/server.svg", "space.new")),
+    ...(featureEnabled("chats") ? chatWorkspaces() : []).map((w) => entry({ workspace: w.id }, w.machine === "local" ? `New chat in ${w.name}` : `New chat in ${w.name} on ${w.machine}`, "mods/page-bar/chats.svg", "chat.new")),
   ].map((e) => ({ ...e, goto: true }));
 }
 

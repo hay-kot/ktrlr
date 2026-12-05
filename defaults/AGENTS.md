@@ -1335,6 +1335,14 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   end that a click, Enter or Right opens in place. A stopped chat is dimmed, and a
   click resumes it (`session.start`). A chat a schedule started (session prop
   `ktrlr.schedule`) has a clock on its row. A pinned chat is also listed here.
+- Four ways to start a chat. The + on a workspace row in the Chats section runs
+  `chat.new {workspace}` (a workspace id from `ktrl workspace list`): no dialog; the
+  chat is named after the workspace (numbered when that name is taken), runs on the
+  workspace's machine and is shown when ready. The + on the Chats header and the main
+  new-session dialog's Chats segment (`session.new {kind: "chat"}`) open the dialog
+  below. The palette's Go to scope lists "New chat in <workspace>" for every machine's
+  workspace (with "on <machine>" when it is not this computer), and runs `chat.new`.
+  Mods read the same list with `workspaces()`.
 - The new-session dialog's Chats segment (`session.new {kind: "chat"}`) asks for a
   Machine (only with a linked machine), a Workspace (that machine's
   `workspace.list` rows; one whose manifest is broken is faded with why, and a

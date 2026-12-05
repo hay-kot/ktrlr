@@ -558,6 +558,7 @@ impl AppWindow {
             .child(div().flex_none().flex().items_center().gap(z(2.0)).when_some(page, |d, page| d.child(self.views_button(page, cx))).when(kind == Section::Sessions, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
                 div()
                     .id("sessions-new")
+                    .debug_selector(|| "sessions-new".to_owned())
                     .size(z(22.0))
                     .flex()
                     .items_center()
@@ -1037,10 +1038,10 @@ impl AppWindow {
                 if let Some(machine) = machine {
                     input["machine"] = json!(machine);
                 }
-                Some((format!("sessions-band-new-{}-{repo}", machine.as_deref().unwrap_or_default()), input))
+                Some((format!("sessions-band-new-{}-{repo}", machine.as_deref().unwrap_or_default()), "session.new", input))
             }
-            // The workspace id names its machine, so the dialog needs no other.
-            NodeId::Workspace(id) => Some((format!("sessions-band-new-{id}"), json!({ "kind": "chat", "workspace": id }))),
+            // The workspace id names its machine, and the row already says where: no dialog.
+            NodeId::Workspace(id) => Some((format!("sessions-band-new-{id}"), "chat.new", json!({ "workspace": id }))),
             _ => None,
         };
         let fold = row.id.is_older_fold();
@@ -1068,7 +1069,7 @@ impl AppWindow {
             .child(self.group_label(row, cx))
             .when(!open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
-            .when_some(new, |d, (key, input)| d.child(self.band_new(key, input, offline.clone(), cx)))
+            .when_some(new, |d, (key, command, input)| d.child(self.band_new(key, command, input, offline.clone(), cx)))
             .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx)))
             .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, 13.0, c("dim"))))
     }
@@ -1092,9 +1093,9 @@ impl AppWindow {
             .into_any_element()
     }
 
-    /// A band's "+": `session.new` with `input`, a new session on the repo or a new chat in the workspace, on the machine the band is grouped under.
+    /// A band's "+": `session.new` with `input` (the dialog, on the repo) or `chat.new` (a chat in the workspace at once), on the machine the band is grouped under.
     /// It shows on hover, like Hive's. `offline`: why that machine cannot take a session; the button stays, faded.
-    fn band_new(&self, key: String, input: Value, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn band_new(&self, key: String, command: &'static str, input: Value, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let tip = offline.clone();
         div()
             .id(SharedString::from(key.clone()))
@@ -1115,7 +1116,7 @@ impl AppWindow {
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 if offline.is_none() {
-                    this.run("session.new", input.clone(), window, cx);
+                    this.run(command, input.clone(), window, cx);
                 }
             }))
             .child("+")

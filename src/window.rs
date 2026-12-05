@@ -989,7 +989,8 @@ impl AppWindow {
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while daemon_changes.recv().await.is_ok() {
                 if this.update_in(cx, |this, window, cx| {
-                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) {
+                    let workspaces = mods::publish_workspaces(startable_workspaces());
+                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces {
                         this.refresh_snapshot_mods(cx);
                     }
                     this.settle_sessions(cx);
@@ -3243,6 +3244,7 @@ impl AppWindow {
         })).collect();
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
+        changed |= mods::publish_workspaces(startable_workspaces());
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         let named: Vec<usize> = (0..panes.len()).filter(|&i| panes[i].get("display").is_some()).collect();
@@ -4890,6 +4892,29 @@ impl AppWindow {
                 });
                 self.new_session = Some((dialog, subscription));
                 cx.notify();
+            }
+            "chat.new" => {
+                let Some(id) = Self::owned(a, "workspace") else { return self.fail("chat.new needs workspace (an id from `ktrl workspace list`)") };
+                let Some(item) = crate::daemon::with_workspaces(|w| w.items.get(&id).cloned()) else { return self.fail(format!("no workspace {id:?}")) };
+                let Some(workspace) = crate::new_session::WorkspaceChoice::from_json(&item) else { return self.fail(format!("workspace {id:?} names no machine")) };
+                if let Some(why) = crate::sessions::Offline::of(&item).map(|o| o.reason()).or_else(|| workspace.problems.first().cloned()) {
+                    return self.fail(format!("{} cannot start a chat: {why}", workspace.name));
+                }
+                let taken: Vec<_> = crate::daemon::with_sessions(|d| {
+                    d.items.values().filter_map(|s| Some(crate::new_session::SessionRef {
+                        machine: s["machine"].as_str()?.to_owned(),
+                        slug: s["slug"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| crate::new_session::slugify(s["name"].as_str().unwrap_or_default())),
+                    })).collect()
+                });
+                let input = crate::new_session::chat_input(&workspace, &crate::new_session::direct_chat_name(&workspace, &taken), "");
+                let calls = self.session_calls.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = cx.background_executor().spawn(async move { calls.lifecycle("session.create", input) }).await;
+                    let _ = this.update_in(cx, |this, window, cx| match result {
+                        Ok(session) => this.pending_space = session["id"].as_str().map(|id| (id.to_owned(), std::time::Instant::now())),
+                        Err(e) => this.command_error("chat.new", &e.message, window, cx),
+                    });
+                }).detach();
             }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to close") };
@@ -8731,6 +8756,20 @@ enum Pending {
     GiveUp,
 }
 
+/// The workspaces `chat.new` can start a chat in: not on an offline machine and not broken, so the palette lists only real options.
+fn startable_workspaces() -> Value {
+    let rows = crate::daemon::with_workspaces(|w| {
+        w.items
+            .values()
+            .filter(|row| crate::sessions::Offline::of(row).is_none())
+            .filter_map(crate::new_session::WorkspaceChoice::from_json)
+            .filter(|w| w.problems.is_empty())
+            .map(|w| json!({ "id": w.id, "machine": w.machine, "name": w.name }))
+            .collect()
+    });
+    Value::Array(rows)
+}
+
 fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pending {
     if model.space(id).is_some() {
         Pending::Show
@@ -11018,6 +11057,67 @@ mod tests {
         crate::daemon::apply_snapshot_for_test(9, box_snapshot(vec![]));
         let listed = tree(&view, cx);
         assert!(listed.iter().any(|(id, _)| *id == local) && !listed.iter().any(|(id, _)| *id == remote), "a box snapshot replaces box only: {listed:?}");
+    }
+
+    #[test]
+    fn new_chat_entry_points_start_chats() {
+        in_own_process("new_chat_entry_points");
+    }
+
+    /// The + on a workspace row starts a chat there at once (`chat.new`), on the workspace's own
+    /// machine; the Chats header's + opens the dialog on its Chats segment; a broken or offline
+    /// workspace is refused and the palette's list leaves it out.
+    #[gpui::test]
+    fn new_chat_entry_points(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("new_chat_entry_points") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let chat = |id: &str, machine: &str, workspace: &str| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": []});
+        let workspace = |id: &str, machine: &str, name: &str| json!({"id": id, "machine": machine, "name": name, "key": name});
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "connected" })]);
+        crate::daemon::set_sessions_for_test(vec![chat("s-1", "local", "local/workspace/homelab"), json!({"id": "s-2", "machine": "local", "name": "homelab", "kind": "chat", "workspace": "local/workspace/other", "state": "active", "path": "/ws", "terminals": []})]);
+        crate::daemon::set_workspaces_for_test(vec![workspace("local/workspace/homelab", "local", "homelab")]);
+        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dialog = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.new_session.as_ref().map(|(d, _)| d.clone()));
+
+        let plus = cx.debug_bounds("sessions-band-new-local/workspace/homelab").expect("the workspace row has a +").center();
+        cx.simulate_click(plus, Default::default());
+        cx.run_until_parked();
+        assert!(dialog(&view, cx).is_none(), "the row's + opens no dialog");
+        let plus = cx.debug_bounds("sessions-band-new-box/workspace/gtm").expect("another machine's workspace row has a +").center();
+        cx.simulate_click(plus, Default::default());
+        cx.run_until_parked();
+        assert!(dialog(&view, cx).is_none());
+        assert_eq!(
+            fake.calls.lock().unwrap().as_slice(),
+            [
+                ("session.create".to_owned(), json!({ "name": "homelab-2", "machine": "local", "workspace": "local/workspace/homelab" })),
+                ("session.create".to_owned(), json!({ "name": "gtm", "machine": "box", "workspace": "box/workspace/gtm" })),
+            ],
+            "each + creates in its own workspace and machine; the name skips the one a session already has"
+        );
+
+        view.update_in(cx, |this, window, cx| this.run("chat.new", json!({ "workspace": "local/workspace/nope" }), window, cx));
+        assert_eq!(fake.calls.lock().unwrap().len(), 2, "an unknown workspace calls nothing");
+        let reply = view.update_in(cx, |this, window, cx| this.run_as("chat.new", json!({ "workspace": "local/workspace/nope" }), false, window, cx));
+        assert!(reply["error"].as_str().unwrap().contains("no workspace"), "{reply}");
+
+        let broken = json!({"id": "local/workspace/broken", "machine": "local", "name": "broken", "problems": ["agent-workspace.yaml is not valid"]});
+        crate::daemon::set_workspaces_for_test(vec![workspace("local/workspace/homelab", "local", "homelab"), broken]);
+        let reply = view.update_in(cx, |this, window, cx| this.run_as("chat.new", json!({ "workspace": "local/workspace/broken" }), false, window, cx));
+        assert!(reply["error"].as_str().unwrap().contains("not valid"), "{reply}");
+        assert_eq!(super::startable_workspaces(), json!([{ "id": "local/workspace/homelab", "machine": "local", "name": "homelab" }]));
+
+        let plus = cx.debug_bounds("sessions-new").expect("the Chats header has a +").center();
+        cx.simulate_click(plus, Default::default());
+        cx.run_until_parked();
+        let opened = dialog(&view, cx).expect("the header's + opens the dialog");
+        assert_eq!(cx.read(|cx| opened.read(cx).mode()), crate::new_session::Mode::Chat);
     }
 
     #[test]

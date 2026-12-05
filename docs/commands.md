@@ -42,6 +42,14 @@ Open the new-session dialog: pick a repository (or paste a remote), name it, cho
 | `kind` | no |
 | `workspace` | no |
 
+## `chat.new`
+
+Start a chat in an agent workspace at once, with no dialog: workspace is an id from `ktrl workspace list` (like `local/workspace/homelab`, or `box/workspace/gtm` on another machine, which is where the chat runs). The chat is named after the workspace, with a number when that name is taken, and its space is shown when it is ready. session.new with kind chat opens the dialog instead, to name it, write a prompt or pin it.
+
+| Argument | Required |
+|---|---|
+| `workspace` | yes |
+
 ## `space.close`
 
 Close a space and end its terminals (asks first unless confirmed).

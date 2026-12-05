@@ -271,6 +271,18 @@ fn name_from(base: &str, prompt: &str) -> String {
     name.chars().take(NAME_MAX).collect::<String>().trim_end_matches('-').to_owned()
 }
 
+/// The name of a chat started without the dialog: the workspace's name, numbered when a session on that machine has it.
+pub fn direct_chat_name(workspace: &WorkspaceChoice, sessions: &[SessionRef]) -> String {
+    let base = name_from(&workspace.name, "");
+    let mut name = base.clone();
+    let mut n = 1;
+    while name_taken(sessions, &workspace.machine, &name) {
+        n += 1;
+        name = format!("{base}-{n}");
+    }
+    name
+}
+
 fn name_problem(name: &str) -> Option<String> {
     if name.is_empty() {
         return Some("A session needs a name.".into());
@@ -768,6 +780,11 @@ impl NewSession {
         &self.machine
     }
 
+    #[cfg(test)]
+    pub(crate) fn mode(&self) -> Mode {
+        self.mode
+    }
+
     fn many_machines(&self) -> bool {
         self.machine_items.len() > 1
     }
@@ -1096,7 +1113,7 @@ impl Render for NewSession {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, looks_like_remote, machine_items, name_taken, preselect, repo_rows, slugify};
+    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items, name_taken, preselect, repo_rows, slugify};
     use crate::ui::SelectItem;
     use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -1145,6 +1162,17 @@ mod tests {
         assert_eq!(check(Some(&listed), "local", "app", None), Check::Ready);
         assert!(matches!(check(Some(&listed), "local", "app", Some(&sessions)), Check::Problem(p) if p.contains("already taken")));
         assert!(matches!(check(Some(&listed), "local", "-bad", None), Check::Problem(_)));
+    }
+
+    #[test]
+    fn a_chat_started_without_the_dialog_is_named_after_its_workspace_and_numbered_when_taken() {
+        let workspace = |machine: &str| WorkspaceChoice { id: format!("{machine}/workspace/homelab"), machine: machine.into(), name: "Home Lab".into(), path: "/ws".into(), problems: vec![] };
+        let taken = |machine: &str, slug: &str| SessionRef { machine: machine.into(), slug: slug.into() };
+        assert_eq!(direct_chat_name(&workspace("local"), &[]), "home-lab");
+        let sessions = [taken("local", "home-lab"), taken("local", "home-lab-2"), taken("box", "home-lab")];
+        assert_eq!(direct_chat_name(&workspace("local"), &sessions), "home-lab-3");
+        assert_eq!(direct_chat_name(&workspace("box"), &sessions), "home-lab-2");
+        assert_eq!(direct_chat_name(&workspace("other"), &sessions), "home-lab");
     }
 
     #[test]

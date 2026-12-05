@@ -28,6 +28,8 @@ let disk: Record<string, string> = {};
 let testSpaces: any[] = [];
 let testPanes: any[] = [];
 let testMachines: any[] = [];
+let testWorkspaces: any[] = [];
+let chatsOn = true;
 let liveRows: any[] = [];
 const ran: unknown[][] = [];
 const stored: Record<string, string> = {};
@@ -45,7 +47,7 @@ const values = {
   ], layouts: () => ["main", "win98"], shared: () => "main", modEnabled: () => true,
   pages: () => [], pageKinds: () => [],
   image: element, props: () => ({ overlay: "o1" }), setShared() {}, closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },
-  spaces: () => testSpaces, panes: () => testPanes, agents: () => [], machines: () => testMachines, viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks" }],
+  spaces: () => testSpaces, panes: () => testPanes, agents: () => [], machines: () => testMachines, workspaces: () => testWorkspaces, featureEnabled: () => chatsOn, viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks" }],
   themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
   appHome: () => home,
   paletteEntries: () => liveRows,
@@ -302,6 +304,25 @@ test("go to lists sessions' tabs, the ones that need you first, then new work", 
   view.go(view.rows()[5].e);
   view.go(view.rows()[0].e);
   expect(ran).toEqual([["space.new", { machine: "cloud" }], ["tab.select", { id: "b1" }]]);
+});
+
+test("go to offers a new chat in every workspace, naming the machine when it is not this computer", () => {
+  testSpaces = [];
+  testMachines = [{ name: null, layout: "ready" }];
+  testWorkspaces = [
+    { id: "box/workspace/gtm", machine: "box", name: "gtm" },
+    { id: "local/workspace/homelab", machine: "local", name: "homelab" },
+  ];
+  const view = palette("goto");
+  expect(titles(view)).toEqual(["New session…", "New terminal", "New chat in homelab", "New chat in gtm on box"]);
+  ran.length = 0;
+  view.go(view.rows()[3].e);
+  view.go(view.rows()[2].e);
+  expect(ran).toEqual([["chat.new", { workspace: "box/workspace/gtm" }], ["chat.new", { workspace: "local/workspace/homelab" }]]);
+  chatsOn = false;
+  expect(titles(palette("goto")).some((t: string) => t.startsWith("New chat"))).toBe(false);
+  chatsOn = true;
+  testWorkspaces = [];
 });
 
 test("go to never labels a session by its space id, but finds it by one", () => {

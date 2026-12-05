@@ -115,6 +115,7 @@ import {
   run,
   machines,
   daemonMachines,
+  workspaces,
   daemonCall,
   spaces,
   agents,
@@ -455,6 +456,7 @@ export default class KitchenSink extends View {
     run("space.next");
     void machines();
     void daemonMachines();
+    void workspaces();
     void spaces();
     void agents();
     void panes();
