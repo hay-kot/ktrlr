@@ -4,6 +4,17 @@ ktrlr is a desktop control plane for coding agents: a native GPUI app (`ktrlr`) 
 
 Read `.hive/design-docs/ktrlr-architecture.md` before you change anything structural. It explains the plan (app, `ktrl` CLI and daemon, crates, UI model, mods) and the build order. If `AGENTS.local.md` exists, read it too.
 
+## How we build ktrlr
+
+These are Hayden's standing rules. `.hive/design-docs/hayden-preferences.md` keeps the full list and how often he has said each one.
+
+- Ship small and often. Push every working slice green; never hold a big unpushed batch, even for a large feature.
+- The app is a view pane over its daemon: no domain logic in the app, everything through daemon ops ("Where code goes").
+- Every feature is multi-machine from the start: sessions, tasks, chats, inboxes, workspaces, Drive and tracked repos ("Where code goes").
+- Daemon config reloads live: every key, always, with a test ("Code").
+- Nothing talks to herdr's servers or sends herdr anything: no updater, telemetry or feedback endpoints of theirs.
+- Features are hackable: pages, views and sidebar sections come from registered kinds and features, so a feature or a mod adds one without editing menus.
+
 ## Delivery
 
 ktrlr is in rapid-iteration mode. There are no PRs, and GitHub Actions is disabled.
