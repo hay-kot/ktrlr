@@ -2,13 +2,15 @@
 //! repo > session > terminal. Pure, so the expand, status and keyboard rules
 //! are testable without a window.
 
-use super::{Note, Offline, Session, rollup};
+use super::{Note, Offline, Session, Workspace, rollup};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeId {
     Machine(Option<String>),
     Repo { machine: Option<String>, repo: Option<String> },
+    /// A workspace in the Chats tree: its qualified id (`box/workspace/homelab`), which names the machine.
+    Workspace(String),
     Session(String),
     Terminal { session: String, pane: String },
     /// A heading of another grouping (`Order::Tag`): `tag\0<name>`, `tag\0` for none.
@@ -100,6 +102,7 @@ impl NodeId {
         match self {
             NodeId::Machine(machine) => format!("m\0{}", m(machine)),
             NodeId::Repo { machine, repo } => format!("r\0{}\0{}", m(machine), repo.clone().unwrap_or_default()),
+            NodeId::Workspace(id) => format!("w\0{id}"),
             NodeId::Session(id) => format!("s\0{id}"),
             NodeId::Terminal { pane, .. } => format!("t\0{pane}"),
             NodeId::Group(key) => format!("g\0{key}"),
@@ -137,6 +140,36 @@ pub struct Row {
     pub note: Option<Note>,
     /// A session, or a machine whose sessions all are, listed from the hub's copy: dimmed.
     pub offline: Option<Offline>,
+}
+
+/// The name a workspace id shows when no list row gives one: its key (`box/workspace/homelab` is `homelab`).
+fn workspace_label(id: &str) -> String {
+    match id.split_once("/workspace/") {
+        Some((_, key)) if !key.is_empty() => key.to_owned(),
+        _ => "No workspace".into(),
+    }
+}
+
+/// A machine or workspace heading over `members`.
+fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], open: bool, offline: Option<Offline>) -> Row {
+    Row {
+        label,
+        detail: None,
+        status: rollup(members.iter().map(|s| s.status())),
+        count: members.len(),
+        expanded: Some(open),
+        active: false,
+        last: false,
+        agent: false,
+        icon: None,
+        color: None,
+        tags: Vec::new(),
+        stopped: false,
+        note: None,
+        offline,
+        depth,
+        id,
+    }
 }
 
 /// Expand overrides and the keyboard cursor. Everything starts open.
@@ -216,6 +249,62 @@ impl TreeState {
                 self.grouped(groups.collect())
             }
         }
+    }
+
+    /// The Chats tree: machine (only when something is on another machine) > workspace > chat > terminal.
+    /// `workspaces` come from `workspace.list`, so a workspace with no chat still has its row.
+    pub fn workspace_rows(&self, chats: &[Session], workspaces: &[Workspace]) -> Vec<Row> {
+        struct Group<'a> {
+            label: String,
+            offline: Option<Offline>,
+            chats: Vec<&'a Session>,
+        }
+        let mut machines: BTreeMap<Option<String>, BTreeMap<String, Group>> = BTreeMap::new();
+        for w in workspaces {
+            machines.entry(w.machine.clone()).or_default().insert(w.id.clone(), Group { label: w.name.clone(), offline: w.offline.clone(), chats: Vec::new() });
+        }
+        for chat in chats {
+            let id = chat.workspace.clone().unwrap_or_default();
+            // A chat whose workspace left the list (deleted, or its machine unreachable) keeps its row under the workspace's name.
+            let group = machines.entry(chat.machine.clone()).or_default().entry(id.clone()).or_insert_with(|| Group { label: workspace_label(&id), offline: None, chats: Vec::new() });
+            group.chats.push(chat);
+        }
+        let by_machine = machines.len() > 1 || machines.keys().any(Option::is_some);
+        let all_offline = |chats: &[&Session]| chats.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next());
+        let mut rows = Vec::new();
+        for (machine, groups) in machines {
+            let mut depth = 0;
+            if by_machine {
+                let id = NodeId::Machine(machine.clone());
+                let open = self.is_expanded(&id);
+                let members: Vec<&Session> = groups.values().flat_map(|g| g.chats.iter().copied()).collect();
+                let offline = groups.values().map(|g| g.offline.clone().or_else(|| all_offline(&g.chats))).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next());
+                rows.push(heading_row(id, machine.clone().unwrap_or_else(|| "This computer".into()), depth, &members, open, offline));
+                if !open {
+                    continue;
+                }
+                depth += 1;
+            }
+            let mut groups: Vec<_> = groups.into_iter().collect();
+            groups.sort_by(|(_, a), (_, b)| natural(&a.label, &b.label));
+            for (id, mut group) in groups {
+                group.chats.sort_by(|a, b| natural(&a.name, &b.name));
+                let id = NodeId::Workspace(id);
+                let open = self.is_expanded(&id);
+                let offline = group.offline.clone().or_else(|| all_offline(&group.chats));
+                let mut row = heading_row(id, group.label.clone(), depth, &group.chats, open, offline);
+                if group.chats.is_empty() {
+                    row.expanded = None;
+                }
+                rows.push(row);
+                if open {
+                    for chat in &group.chats {
+                        self.session_rows(chat, depth + 1, &mut rows);
+                    }
+                }
+            }
+        }
+        rows
     }
 
     /// A heading row per group, then its sessions A-Z under it while it is open.
@@ -460,7 +549,53 @@ mod tests {
             note: None,
             offline: None,
             terminals,
+            ..Default::default()
         }
+    }
+
+    fn chat(id: &str, machine: Option<&str>, workspace: &str, in_code: bool) -> Session {
+        Session { workspace: Some(workspace.into()), chat: true, in_code, ..session(id, machine, None, vec![term(&format!("{id}-agent"), Some("idle"))]) }
+    }
+
+    fn workspace(id: &str, name: &str, machine: Option<&str>) -> Workspace {
+        Workspace { id: id.into(), machine: machine.map(str::to_owned), name: name.into(), offline: None }
+    }
+
+    #[test]
+    fn the_chats_tree_lists_workspaces_with_their_chats_and_keeps_an_empty_one() {
+        let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("local/workspace/orchestrator", "orchestrator", None)];
+        let chats = [chat("fix-dns", None, "local/workspace/homelab", false), chat("plan", None, "local/workspace/homelab", true)];
+        let rows = TreeState::default().workspace_rows(&chats, &workspaces);
+        assert_eq!(outline(&rows), ["v homelab [idle]", "  v fix-dns [idle]", "    fix-dns-agent [idle]", "  v plan [idle]", "    plan-agent [idle]", "orchestrator"]);
+        assert_eq!(rows[5].expanded, None, "nothing to fold in an empty workspace");
+        assert_eq!(rows[0].id, NodeId::Workspace("local/workspace/homelab".into()));
+    }
+
+    #[test]
+    fn a_second_machine_adds_a_machine_level_to_the_chats_tree_and_its_workspace_keeps_its_own_chats() {
+        let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("box/workspace/homelab", "homelab", Some("box"))];
+        let chats = [chat("a", Some("box"), "box/workspace/homelab", false)];
+        let rows = TreeState::default().workspace_rows(&chats, &workspaces);
+        let heads: Vec<_> = rows.iter().filter(|r| !matches!(r.id, NodeId::Terminal { .. })).map(|r| (r.depth, r.label.as_str(), r.count)).collect();
+        assert_eq!(heads, [(0, "This computer", 0), (1, "homelab", 0), (0, "box", 1), (1, "homelab", 1), (2, "a", 1)]);
+    }
+
+    #[test]
+    fn a_chat_whose_workspace_left_the_list_keeps_a_row_under_the_workspaces_name() {
+        let rows = TreeState::default().workspace_rows(&[chat("orphan", None, "local/workspace/gone", false)], &[]);
+        assert_eq!(outline(&rows)[0], "v gone [idle]");
+    }
+
+    #[test]
+    fn a_workspace_row_toggles_on_click_and_the_chats_stay_out_of_the_code_tree_until_in_code() {
+        let chats = [chat("hidden", None, "local/workspace/w", false), chat("shown", None, "local/workspace/w", true)];
+        let code = session("coding", None, Some("app"), vec![]);
+        let listed: Vec<_> = chats.iter().cloned().chain([code]).filter(Session::in_code_tree).map(|s| s.id).collect();
+        assert_eq!(listed, ["shown", "coding"]);
+        let mut state = TreeState::default();
+        let rows = state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)]);
+        assert_eq!(state.click(&rows[0]), None);
+        assert_eq!(outline(&state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)])), ["> w [idle]"]);
     }
 
     fn outline(rows: &[Row]) -> Vec<String> {

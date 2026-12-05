@@ -34,6 +34,49 @@ pub struct Session {
     /// The machine's link is down: the row comes from the hub's last copy.
     pub offline: Option<Offline>,
     pub terminals: Vec<SessionTerminal>,
+    /// An agent chat in a workspace folder, not a checkout (`kind` is `chat`).
+    pub chat: bool,
+    /// A chat's workspace, as `workspace.list` has the id (`box/workspace/homelab`).
+    pub workspace: Option<String>,
+    /// A chat the Code tree lists too ("Show in Code").
+    pub in_code: bool,
+}
+
+impl Session {
+    /// Whether the Code tree lists it: every code session, and a chat that was shown there.
+    pub fn in_code_tree(&self) -> bool {
+        !self.chat || self.in_code
+    }
+}
+
+/// An agent workspace, the Chats tree's second level: its chats hang under it, and an empty one still shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Workspace {
+    /// `<machine>/workspace/<key>`, as `workspace.list` has it.
+    pub id: String,
+    /// None: this computer.
+    pub machine: Option<String>,
+    pub name: String,
+    /// The machine's link is down: the row comes from the hub's last copy.
+    pub offline: Option<Offline>,
+}
+
+impl Workspace {
+    /// Rows `workspace.list` and the workspaces topic send. A row that names no machine is dropped, not taken as local.
+    pub fn from_items<'a>(items: impl IntoIterator<Item = &'a serde_json::Value>) -> Vec<Workspace> {
+        items
+            .into_iter()
+            .filter_map(|item| {
+                let id = item["id"].as_str().filter(|i| !i.is_empty())?.to_owned();
+                let machine = match item["machine"].as_str().filter(|m| !m.is_empty())? {
+                    "local" => None,
+                    other => Some(other.to_owned()),
+                };
+                let name = item["name"].as_str().filter(|n| !n.is_empty()).or(item["key"].as_str()).unwrap_or(&id).to_owned();
+                Some(Workspace { id, machine, name, offline: Offline::of(item) })
+            })
+            .collect()
+    }
 }
 
 /// A machine whose sessions are listed from the hub's copy, because its link is not connected.
@@ -78,6 +121,14 @@ pub struct Note {
 /// Where a daemon session keeps its color: a client prop, namespaced per
 /// the daemon's props rule, so it travels with the session to every machine.
 pub const COLOR_PROP: &str = "ktrlr.color";
+
+/// What the Chats page and its dialog call a chat: user-facing words kept in one place, since the names are working ones.
+pub const CHATS_LABEL: &str = "Chats";
+pub const WORKSPACE_LABEL: &str = "Workspace";
+pub const CHATS_EMPTY: &str = "Chats show up here, under the workspace they talk in. A workspace is a folder with an agent-workspace.yaml under the daemon's agent_workspaces root.";
+
+/// Why a chat could not resume its conversation. The daemon sets it on the chat when it starts one fresh and clears it once a start resumes.
+pub const CHAT_NOTE_PROP: &str = "ktrlr.note";
 
 /// Where a plain space (no daemon session) keeps its color: shared state,
 /// keyed by space id.
@@ -221,7 +272,24 @@ impl SessionSource for DaemonSessions<'_> {
                     None => Some("unknown machine".to_owned()),
                 };
                 let offline = Offline::of(item);
-                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, tags, stopped: item["state"] == "stopped", note: None, offline, terminals }
+                let note = text(&item["props"][CHAT_NOTE_PROP]).map(|why| Note { text: "Started fresh".into(), tip: Some(why), ..Note::default() });
+                Session {
+                    id,
+                    machine,
+                    repo,
+                    name: text(&item["name"]).unwrap_or_default(),
+                    branch: text(&item["branch"]),
+                    active,
+                    color,
+                    tags,
+                    stopped: item["state"] == "stopped",
+                    note,
+                    offline,
+                    terminals,
+                    chat: item["kind"] == "chat",
+                    workspace: text(&item["workspace"]),
+                    in_code: item["in_code"] == true,
+                }
             })
             .collect()
     }

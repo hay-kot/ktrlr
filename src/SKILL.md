@@ -82,6 +82,16 @@ reason and cannot be picked, and picking one lists that machine's own repositori
 and agents. The + on a repo heading under a machine opens the dialog on that machine
 and repo. A create that fails shows the daemon's message in the dialog.
 
+The Chats page (the `chats` feature, on by default) lists chats: sessions that
+talk to an agent in an agent workspace folder, with no checkout. Its tree is
+machine (only with a linked machine) > workspace > chat > terminals, and a
+workspace with no chat still has a row whose + starts one. `session.new
+{kind: "chat", workspace?, machine?}` opens the new-session dialog on its Chats
+segment: Machine, Workspace (that machine's `workspace.list` rows), name, prompt
+and "Show in Code". A chat stays out of the Code tree until `session.in_code
+{id?, on: true}` (Show in Code in its row menu; Hide from Code reverses it). Its
+menu's End is `session.stop`.
+
 A daemon session has a lifecycle the app runs through the daemon:
 
 ```sh
@@ -264,8 +274,8 @@ those files or the generated guide. The app rewrites them on start.
   the window only.
 - Pages are the top tabs: each is a whole layout with its own sidebar.
   The bar shows only opened pages: a new window has Code; + lists every
-  kind. Every tab closes (the last leaves Code) and drags to reorder. Chats
-  and Inbox are single (one tab); Code, Tasks and layouts of your own (root
+  kind. Every tab closes (the last leaves Code) and drags to reorder. Chats,
+  Runs and Inbox are single (one tab); Code, Tasks and layouts of your own (root
   `"page": {"title", "icon"}`) open several at once: `page.open {kind}`,
   `page.select {id}`, `page.move {id, index}`, `page.close {id}`,
   `page.rename {id?, name}` (empty: the page's own name),

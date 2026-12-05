@@ -153,7 +153,7 @@ fn defaults() -> BTreeMap<String, bool> {
 
 /// Features that only hid a page from the bar. The page menu opens any page
 /// now, so they went away; a features.json that still names them loads.
-const RETIRED: &[&str] = &["chats", "inbox"];
+const RETIRED: &[&str] = &["inbox"];
 
 /// features.json: `{ "<id>": true|false }`. Unknown ids are an error, so a
 /// typo doesn't silently leave a feature at its default.
@@ -389,7 +389,6 @@ mod tests {
         let names: Vec<String> = ["main", "code", "chats", "tasks", "inbox", "mine", "plain"].map(String::from).into();
         let read = |name: &str| match name {
             "mine" => Some(r#"{ "id": "root", "page": { "title": "Mine", "icon": "board" } }"#.to_owned()),
-            "chats" => Some(r#"{ "page": { "title": "Chats", "single": true } }"#.to_owned()),
             "tasks" => Some(r#"{ "page": { "title": "Not twice" } }"#.to_owned()),
             _ => Some(r#"{ "id": "root" }"#.to_owned()),
         };
@@ -406,8 +405,8 @@ mod tests {
     #[test]
     fn a_features_json_that_names_a_retired_page_flag_still_loads() {
         reset_for_test();
-        let chosen = parse(r#"{ "chats": true, "inbox": false, "tasks": true }"#).unwrap();
-        assert_eq!(chosen.keys().collect::<Vec<_>>(), ["tasks"]);
+        let chosen = parse(r#"{ "chats": false, "inbox": false, "tasks": true }"#).unwrap();
+        assert_eq!(chosen.keys().collect::<Vec<_>>(), ["chats", "tasks"], "inbox is retired; chats is a feature again");
     }
 
     #[test]

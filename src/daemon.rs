@@ -189,6 +189,56 @@ impl Sessions {
     }
 }
 
+/// The agent workspaces of every machine, as the daemon's `workspaces` topic sends them. Every event carries the machine's whole list, so a machine's rows are replaced, never patched.
+#[derive(Debug, Default)]
+pub struct Workspaces {
+    pub loaded: bool,
+    /// The last seq seen for each machine.
+    seqs: HashMap<String, u64>,
+    /// By id as the daemon sends it: `local/workspace/homelab`, `box/workspace/homelab`.
+    pub items: BTreeMap<String, Value>,
+}
+
+impl Workspaces {
+    fn replace(&mut self, machine: &str, seq: u64, rows: Vec<Value>) {
+        self.loaded = true;
+        self.seqs.insert(machine.to_owned(), seq);
+        self.items.retain(|_, row| machine_of(row) != machine);
+        self.items.extend(rows.into_iter().filter_map(|row| Some((row["id"].as_str()?.to_owned(), row))));
+    }
+
+    fn apply(&mut self, machine: &str, seq: u64, data: &Value) {
+        if seq <= self.seqs.get(machine).copied().unwrap_or(0) {
+            return;
+        }
+        if let Some(rows) = data["workspaces"].as_array() {
+            self.replace(machine, seq, rows.clone());
+        }
+    }
+
+    /// Shows a machine whose link is down from the hub's last copy (`workspace.list` marks them `stale`). The next snapshot of that machine replaces them.
+    fn replace_stale(&mut self, machine: &str, as_of: Option<&str>, rows: Vec<Value>) {
+        self.items.retain(|_, row| machine_of(row) != machine);
+        self.seqs.remove(machine);
+        for mut row in rows {
+            let Some(id) = row["id"].as_str().map(str::to_owned) else { continue };
+            row["stale"] = json!(true);
+            row["as_of"] = json!(as_of);
+            self.items.insert(id, row);
+        }
+    }
+
+    fn forget_remote(&mut self) {
+        self.items.retain(|_, row| machine_of(row) == LOCAL_MACHINE);
+        self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.items.retain(|_, row| machine_of(row) != machine);
+        self.seqs.remove(machine);
+    }
+}
+
 /// The other machines the daemon links to, as its `machines` topic sends them: each as `machine.list` has it, keyed by name. `local` is not in it.
 #[derive(Debug, Default)]
 pub struct Machines {
@@ -417,6 +467,7 @@ struct Shared {
     tasks: Tasks,
     sessions: Sessions,
     runs: Runs,
+    workspaces: Workspaces,
     machines: Machines,
     pins: Pins,
     watchers: Vec<async_channel::Sender<()>>,
@@ -424,7 +475,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), machines: Machines::default(), pins: Pins::default(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -433,6 +484,10 @@ impl Shared {
         self.sessions.replace(&machine, seq, snapshot.sessions.unwrap_or_default());
         self.runs.replace(&machine, seq, snapshot.runs.unwrap_or_default());
         self.tasks.replace(&machine, seq, snapshot.tasks.unwrap_or_default());
+        // A daemon that predates the topic sends no list: that is not an empty one.
+        if let Some(rows) = snapshot.workspaces {
+            self.workspaces.replace(&machine, seq, rows);
+        }
         // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
             self.machines.replace(seq, snapshot.machines.unwrap_or_default());
@@ -449,6 +504,8 @@ impl Shared {
             self.runs.apply(&machine, seq, &kind, data);
         } else if kind.starts_with("task.") {
             self.tasks.apply(&machine, seq, &kind, data);
+        } else if kind.starts_with("workspace.") {
+            self.workspaces.apply(&machine, seq, &data);
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
         } else if kind == "pins" {
@@ -460,6 +517,7 @@ impl Shared {
                 self.sessions.forget(&name);
                 self.runs.forget(&name);
                 self.tasks.forget(&name);
+                self.workspaces.forget(&name);
             }
             return left;
         }
@@ -500,6 +558,19 @@ impl Shared {
             })
             .collect();
         self.runs.merge_listed(rows);
+    }
+
+    /// Applies the machines of a `workspace.list` reply that are listed from the hub's copy, under the same rule as `apply_listed`.
+    fn apply_listed_workspaces(&mut self, reply: &Value) {
+        let rows = reply["workspaces"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for entry in reply["machines"].as_array().into_iter().flatten() {
+            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else { continue };
+            if entry["stale"] != true || self.machines.items.get(name).is_some_and(|m| m["link"] == "connected") {
+                continue;
+            }
+            let mine = rows.iter().filter(|r| machine_of(r) == name).cloned().collect();
+            self.workspaces.replace_stale(name, entry["as_of"].as_str(), mine);
+        }
     }
 
     /// Applies the machines of a `session.list` reply that are listed from the hub's copy. A machine whose link is connected in the store is skipped: its snapshot is newer than the reply may be.
@@ -556,6 +627,11 @@ pub fn take_failed_creates() -> Vec<String> {
 pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
     let shared = shared();
     f(&shared.sessions, &shared.runs)
+}
+
+/// Reads the workspace state under the lock.
+pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
+    f(&shared().workspaces)
 }
 
 /// Reads the machine state under the lock.
@@ -640,6 +716,15 @@ pub fn apply_listed_for_test(reply: &Value) {
 #[cfg(test)]
 pub fn set_machines_for_test(items: Vec<Value>) {
     change(|s| s.machines.replace(1, items));
+}
+
+/// Workspaces of this machine as a running daemon would send them, for window tests.
+#[cfg(test)]
+pub fn set_workspaces_for_test(rows: Vec<Value>) {
+    change(|s| {
+        s.workspaces = Workspaces::default();
+        s.workspaces.replace(LOCAL_MACHINE, 1, rows);
+    });
 }
 
 /// One machine event, for window tests.
@@ -742,13 +827,14 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
         s.sessions.forget_remote();
         s.runs.forget_remote();
         s.tasks.forget_remote();
+        s.workspaces.forget_remote();
         s.apply_snapshot(reply.seq, reply.snapshot);
     });
     request_stale_refresh();
@@ -800,6 +886,10 @@ fn refresh_stale_loop() {
         match client.call("task.list", json!({ "status": "all" })) {
             Ok(reply) => change(|s| s.apply_listed_tasks(&reply)),
             Err(e) => tracing::info!("task.list for offline machines: {}", e.message),
+        }
+        match client.call("workspace.list", json!({})) {
+            Ok(reply) => change(|s| s.apply_listed_workspaces(&reply)),
+            Err(e) => tracing::info!("workspace.list for offline machines: {}", e.message),
         }
     }
 }

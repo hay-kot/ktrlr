@@ -974,13 +974,14 @@ The main ones:
   Shift+click with a selection moves its end to the clicked cell, keeping its start.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
+- Chats: `session.in_code {id?, on}` shows a chat in the Code tree as well as the Chats tree, or takes it out again ("Show in Code" and "Hide from Code" in a chat row's menu). It fails for a code session, which Code always lists.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
 - Sessions sort: `sessions.sort {by?}` orders the Sessions section: `priority` (the session that needs you most first, one flat list), `repo` (machine > repository > session, the default), `machine` or `tag` (a session with several tags shows under each). Without `by` it opens the menu the section header's sort button opens, the Agents section's menu. The choice is kept in shared state as `sessions.sort`.
 - History: `nav.back` and `nav.forward` move through what the shown page tab showed (the selected task, the shown session); each page tab keeps its own. The mouse's back and forward buttons do the same, and the keys are Cmd+Ctrl+[ / ] on macOS, Ctrl+Alt+[ / ] elsewhere.
 - Sessions: `sessions.focus` gives the sessions tree the keyboard (arrows move,
   right and left open and close, Enter shows a session or focuses a terminal,
   Escape goes back to the pane).
-- New session: `session.new {repo?, machine?}` opens the new-session dialog (again: closes it). From a filtered Code tab it starts on the filter's first `machine:` and `repo:`.
+- New session: `session.new {repo?, machine?, kind?, workspace?}` opens the new-session dialog (again: closes it). From a filtered Code tab it starts on the filter's first `machine:` and `repo:`. `kind: "chat"`, or a `workspace` id (from `ktrl workspace list`; its machine becomes the dialog's), opens it on the Chats segment (see "Chats").
   It makes a coding session through the ktrl daemon: pick a repository (`repo`: a
   name from `ktrl repo list`, or a remote, preselects it), a name, an installed
   agent and an optional prompt. See "The ktrl daemon". Keys: `cmd-n` on macOS,
@@ -1229,11 +1230,37 @@ and agents can use every feature either way.
 The features: `sessions` (Coding sessions: the Code page, the sessions tree
 in the sidebar, which takes the plain spaces list's place, the Files and
 Changes panels and the worktree dialogs; on by default), `tasks` (the
-Tasks page, the Tasks view in sessions and `tasks.open`; off by default)
+Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
+`chats` (the Chats page, see "Chats"; on by default)
 and `drive` (off by default; its views are still to come). Pages need no
 feature to be hidden: the bar shows only what was opened (see Pages), so a
-features.json that still names the old `chats` or `inbox` loads and ignores
-them.
+features.json that still names the old `inbox` loads and ignores it.
+
+### Chats
+
+The `chats` feature adds the Chats page (`layouts/chats.json`): a tree of
+machine (only when a linked machine has workspaces or chats) > workspace > chat
+> terminals, and the shown chat's tabs and panes on the right, as on Code. A
+chat is a session of kind `chat` that talks to an agent in a workspace folder
+(see "The ktrl daemon"). Workspaces come from `workspace.list` on every
+machine, so a workspace with no chat still has a row; its + starts a chat in it.
+The sidebar's + opens the new-session dialog on its Chats segment.
+
+- The tree is the `{"view": "chats"}` view. A Code tab's tree lists code sessions
+  and the chats shown in Code; the Chats tree lists every chat and no code session.
+- The new-session dialog's Chats segment (`session.new {kind: "chat"}`) asks for a
+  Machine (only with a linked machine), a Workspace (that machine's
+  `workspace.list` rows; one whose manifest is broken is faded with why, and a
+  machine with none says so and blocks the button), a name (default: the prompt's
+  first line as a slug, else the workspace's name), an optional prompt and "Show
+  in Code". It sends `session.create {machine, workspace, name, prompt}`, then
+  `session.update {in_code: true}` when Show in Code is on.
+- Show in Code: a chat row's menu says "Show in Code" or "Hide from Code"
+  (`session.in_code {id?, on}`). "End" in the same menu stops the chat
+  (`session.stop`); Start resumes it.
+- A chat that started a new conversation because it could not resume shows
+  "Started fresh" in its row, with the daemon's reason in the tooltip.
+- The words "Chats" and "Workspace" are working names.
 
 ### Pages
 
@@ -1246,7 +1273,7 @@ Page tabs act like tabs: the bar shows only the pages someone opened. A new
 window has Code alone; the + at the end of the bar lists every kind there is
 and opens one. Drag a tab to move it (`page.move`), and close any tab with
 its × (shown on the shown tab and on hover) or a middle-click; closing the
-last leaves Code. A single kind (Chats, Inbox) has at most one tab, and
+last leaves Code. A single kind (Chats, Runs, Inbox) has at most one tab, and
 opening it again shows that tab; the others (Tasks, and layouts of your own)
 open a new tab each time, each with its own state (two Tasks tabs keep their
 own filter). The window keeps the open tabs and their order (shared.json
@@ -1305,8 +1332,9 @@ refused.
 
 The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
 tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and
-`chats` and `inbox` (placeholders for now, drawn by the `placeholder` mod
-with `props: {title, body}`; their layouts make themselves single pages). A
+`chats` (the Chats page: a tree of workspaces and their chats, see "Chats"; the
+`chats` feature adds it as a single page) and `inbox` (a placeholder for now,
+drawn by the `placeholder` mod with `props: {title, body}`). A
 layout of your own becomes a kind of page when its root says
 `"page": { "title": "Board", "icon": "board" }` (`"single": true` for one tab at most; icons:
 `code`, `chats`, `tasks`, `inbox`, `board`; others get a plain one); it opens
@@ -1897,7 +1925,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `detail`) when the checkout has work at risk, unless `--force`. A folder
   given by `--path` is never reset, removed or risk-checked by them.
 - The new-session dialog (`session.new`) is the person's way to make one. It is
-  part of the app, not a mod. A closed select shows the repository (owner/repo,
+  part of the app, not a mod. Its Chats segment starts a chat instead (see "Chats"). A closed select shows the repository (owner/repo,
   from `repo.list`); it opens a searchable list on click or when you type
   (a pasted remote shows as a "Use <text>" row). A machine select shows only
   with several machines. The list holds the picked machine's repositories only

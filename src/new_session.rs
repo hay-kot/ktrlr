@@ -1,5 +1,6 @@
 //! The new-session dialog (`session.new`): a repository, a name, an agent and
-//! a first prompt, sent to the ktrl daemon as `session.create`. The window
+//! a first prompt, sent to the ktrl daemon as `session.create`. Its Chats
+//! segment starts a chat instead: a workspace, a name and a prompt. The window
 //! owns the entity and closes it on `NewSessionEvent`.
 
 use std::rc::Rc;
@@ -10,6 +11,8 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
+use crate::sessions::{CHATS_LABEL, WORKSPACE_LABEL};
+use crate::settings::{color as c, z};
 use crate::ui::form::{error_band, form_field, text_area_field, text_field};
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon, Select, SelectEvent, SelectItem};
 
@@ -90,6 +93,44 @@ fn owner_repo(remote: &str) -> Option<String> {
     (parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && !p.contains('@') && !p.contains('.'))).then(|| format!("{}/{}", parts[1], parts[0]))
 }
 
+/// An agent workspace a chat can start in, as `workspace.list` reports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceChoice {
+    /// `<machine>/workspace/<key>`: what `session.create` takes.
+    pub id: String,
+    pub machine: String,
+    pub name: String,
+    pub path: String,
+    /// Why the workspace cannot start a chat now (a broken manifest).
+    pub problems: Vec<String>,
+}
+
+impl WorkspaceChoice {
+    /// `None` for a row that does not name its machine: guessing `local` would offer another machine's folder here.
+    pub fn from_json(v: &Value) -> Option<WorkspaceChoice> {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+        Some(WorkspaceChoice {
+            id: v["id"].as_str().filter(|i| !i.is_empty())?.to_owned(),
+            machine: v["machine"].as_str().filter(|m| !m.is_empty())?.to_owned(),
+            name: text("name"),
+            path: text("path"),
+            problems: v["problems"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        })
+    }
+
+    fn item(&self) -> SelectItem {
+        let item = SelectItem::new(self.id.clone(), self.name.clone()).icon(Icon::Chat).detail(self.path.clone());
+        if self.problems.is_empty() { item } else { item.disabled(self.problems.join("; ")) }
+    }
+}
+
+/// Which kind of session the dialog makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Code,
+    Chat,
+}
+
 /// An active or stopped session, for the duplicate-name check.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRef {
@@ -114,8 +155,12 @@ pub trait Backend: Send + Sync + 'static {
     fn sessions(&self) -> Result<Vec<SessionRef>, Failure>;
     /// The agents installed on `machine`, the one most picked first.
     fn agents(&self, machine: &str) -> Result<Vec<Agent>, String>;
+    /// The agent workspaces on `machine` only: a folder on another machine is no place to chat here.
+    fn workspaces(&self, machine: &str) -> Result<Vec<WorkspaceChoice>, Failure>;
     /// `session.create`; the session it made.
     fn create(&self, input: Value) -> Result<Value, Failure>;
+    /// `session.update`, for what a create cannot set (a chat's Show in Code).
+    fn update(&self, input: Value) -> Result<Value, Failure>;
 }
 
 pub struct DaemonBackend;
@@ -169,8 +214,22 @@ impl Backend for DaemonBackend {
             .collect())
     }
 
+    fn workspaces(&self, machine: &str) -> Result<Vec<WorkspaceChoice>, Failure> {
+        let reply = crate::daemon::call("workspace.list", json!({ "machine": machine }))?;
+        let rows: Vec<WorkspaceChoice> = reply["workspaces"].as_array().map(|rows| rows.iter().filter_map(WorkspaceChoice::from_json).filter(|w| w.machine == machine).collect()).unwrap_or_default();
+        let error = reply["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine).and_then(|m| m["error"].as_str()).filter(|e| !e.is_empty());
+        match error {
+            Some(error) if rows.is_empty() => Err(Failure { message: error.to_owned(), hint: String::new() }),
+            _ => Ok(rows),
+        }
+    }
+
     fn create(&self, input: Value) -> Result<Value, Failure> {
         Ok(crate::daemon::call("session.create", input)?)
+    }
+
+    fn update(&self, input: Value) -> Result<Value, Failure> {
+        Ok(crate::daemon::call("session.update", input)?)
     }
 }
 
@@ -189,9 +248,14 @@ pub fn slugify(name: &str) -> String {
 
 /// The first line of the prompt as a slug, else the repository's name.
 pub fn default_name(repo: Option<&Repo>, prompt: &str) -> String {
+    name_from(&repo.map(Repo::base_name).unwrap_or_default(), prompt)
+}
+
+/// The first line of the prompt as a slug, else `base` (a repository or workspace name).
+fn name_from(base: &str, prompt: &str) -> String {
     let first_line = prompt.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
     let from_prompt = slugify(first_line);
-    let name = if from_prompt.is_empty() { slugify(&repo.map(Repo::base_name).unwrap_or_default()) } else { from_prompt };
+    let name = if from_prompt.is_empty() { slugify(base) } else { from_prompt };
     name.chars().take(NAME_MAX).collect::<String>().trim_end_matches('-').to_owned()
 }
 
@@ -261,7 +325,12 @@ pub enum Check {
 }
 
 pub fn check(repo: Option<&Repo>, machine: &str, name: &str, sessions: Option<&[SessionRef]>) -> Check {
-    if repo.is_none() {
+    check_target(repo.is_some(), machine, name, sessions)
+}
+
+/// `has_target`: the repository or the workspace is picked.
+fn check_target(has_target: bool, machine: &str, name: &str, sessions: Option<&[SessionRef]>) -> Check {
+    if !has_target {
         return Check::Incomplete;
     }
     if name.is_empty() {
@@ -293,6 +362,30 @@ pub fn create_input(repo: &Repo, machine: &str, name: &str, agent: Option<&str>,
     input
 }
 
+/// `session.create` params for a chat. The workspace id names its machine, which `machine` repeats because the daemon checks the two agree.
+pub fn chat_input(workspace: &WorkspaceChoice, name: &str, prompt: &str) -> Value {
+    let mut input = json!({ "name": name, "machine": workspace.machine, "workspace": workspace.id });
+    if !prompt.trim().is_empty() {
+        input["prompt"] = json!(prompt.trim());
+    }
+    input
+}
+
+/// Creates the chat unless `made` already did, then sets Show in Code. An error carries the chat's id once it exists.
+fn make_chat(backend: &dyn Backend, made: Option<String>, create: Value, in_code: bool) -> Result<String, (Option<String>, Failure)> {
+    let id = match made {
+        Some(id) => id,
+        None => {
+            let session = backend.create(create).map_err(|f| (None, f))?;
+            session["id"].as_str().map(str::to_owned).ok_or_else(|| (None, Failure { message: "The daemon made the chat but sent no id.".into(), hint: String::new() }))?
+        }
+    };
+    if in_code {
+        backend.update(json!({ "id": id, "in_code": true })).map_err(|f| (Some(id.clone()), f))?;
+    }
+    Ok(id)
+}
+
 pub fn machine_label(machine: &str) -> &str {
     if machine == LOCAL { "This computer" } else { machine }
 }
@@ -319,10 +412,12 @@ fn machine_items(linked: &[Value]) -> Vec<SelectItem> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Repo,
+    Workspace,
     Machine,
     Name,
     Prompt,
     Agent,
+    InCode,
 }
 
 #[derive(Clone, PartialEq)]
@@ -342,7 +437,19 @@ pub struct NewSession {
     machine: String,
     machine_items: Vec<SelectItem>,
     chosen: Option<Repo>,
+    mode: Mode,
+    workspaces: Vec<WorkspaceChoice>,
+    workspaces_load: Load,
+    /// The workspace id to start on: the `workspace` arg of `session.new`, until a list has it.
+    want_workspace: Option<String>,
+    chosen_workspace: Option<WorkspaceChoice>,
+    /// Show in Code, for a chat.
+    in_code: bool,
+    in_code_focus: FocusHandle,
+    /// A chat the daemon made whose Show in Code update failed: a retry sets only that.
+    made: Option<String>,
     repo: Entity<Select>,
+    workspace: Entity<Select>,
     machines: Entity<Select>,
     agent: Entity<Select>,
     name: Entity<InputState>,
@@ -368,6 +475,12 @@ impl NewSession {
             select
         });
         let machines = cx.new(|cx| Select::new("ns-machine", window, cx));
+        let workspace = cx.new(|cx| {
+            let mut select = Select::new("ns-workspace", window, cx);
+            select.set_leading_icon(Some(Icon::Chat));
+            select.set_placeholder("Loading workspaces...", cx);
+            select
+        });
         let agent = cx.new(|cx| {
             let mut select = Select::new("ns-agent", window, cx);
             select.set_placeholder("Checking installed agents...", cx);
@@ -378,6 +491,7 @@ impl NewSession {
         let prompt = cx.new(|cx| TextareaState::new(window, cx).placeholder("Describe the task for the agent...").rows(6));
         let mut subscriptions = vec![
             cx.subscribe_in(&repo, window, |this, _, SelectEvent::Change(item), window, cx| this.repo_picked(item, window, cx)),
+            cx.subscribe_in(&workspace, window, |this, _, SelectEvent::Change(item), window, cx| this.workspace_picked(item, window, cx)),
             cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| this.machine_picked(item.value.to_string(), window, cx)),
             cx.subscribe_in(&agent, window, |this, _, _: &SelectEvent, _, cx| {
                 this.failure = None;
@@ -413,7 +527,16 @@ impl NewSession {
             machine: machine.filter(|m| !m.is_empty()).unwrap_or_else(|| LOCAL.into()),
             machine_items: Vec::new(),
             chosen: None,
+            mode: Mode::Code,
+            workspaces: Vec::new(),
+            workspaces_load: Load::Loading,
+            want_workspace: None,
+            chosen_workspace: None,
+            in_code: false,
+            in_code_focus: cx.focus_handle(),
+            made: None,
             repo,
+            workspace,
             machines,
             agent,
             name,
@@ -431,6 +554,91 @@ impl NewSession {
         }
         dialog.load_all(window, cx);
         dialog
+    }
+
+    /// Opens on the Chats segment, on `workspace` (an id from `workspace.list`) when given. The workspace's machine becomes the dialog's.
+    pub fn opened_on_chats(mut self, workspace: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let machine = workspace.as_deref().and_then(|id| id.split_once('/')).map(|(machine, _)| machine.to_owned());
+        if let Some(machine) = machine.filter(|m| *m != self.machine && self.machine_items.iter().any(|i| i.value == *m && !i.disabled)) {
+            self.machine = machine;
+            self.sync_machines_selection(cx);
+            self.load_repos(window, cx);
+            self.load_agents(window, cx);
+        }
+        self.want_workspace = workspace;
+        self.set_mode(Mode::Chat, window, cx);
+        self
+    }
+
+    fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        self.failure = None;
+        if mode == Mode::Chat && self.workspaces_load != Load::Ready {
+            self.load_workspaces(window, cx);
+        }
+        self.refresh_name_placeholder(window, cx);
+        let first = if mode == Mode::Chat { Field::Workspace } else { Field::Repo };
+        self.focus_field(first, window, cx);
+    }
+
+    /// The workspace list is the chosen machine's: a folder on another machine is no place to chat here.
+    fn load_workspaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspaces.clear();
+        self.workspaces_load = Load::Loading;
+        self.chosen_workspace = None;
+        self.sync_workspace_select(cx);
+        let machine = self.machine.clone();
+        let asked = machine.clone();
+        self.load(window, cx, move |b| b.workspaces(&asked), move |this, result, _, cx| {
+            if this.machine != machine {
+                return;
+            }
+            match result {
+                Ok(rows) => {
+                    this.workspaces = rows;
+                    this.workspaces_load = Load::Ready;
+                    let usable = |w: &&WorkspaceChoice| w.problems.is_empty();
+                    this.chosen_workspace = this.want_workspace.as_deref().and_then(|want| this.workspaces.iter().filter(usable).find(|w| w.id == want)).or_else(|| this.workspaces.iter().find(usable)).cloned();
+                }
+                Err(failure) => this.workspaces_load = Load::Failed(failure.message),
+            }
+            this.sync_workspace_select(cx);
+        });
+    }
+
+    fn sync_workspace_select(&mut self, cx: &mut Context<Self>) {
+        let items: Vec<SelectItem> = self.workspaces.iter().map(WorkspaceChoice::item).collect();
+        let selected = self.chosen_workspace.as_ref().map(WorkspaceChoice::item);
+        let none_usable = self.workspaces.iter().all(|w| !w.problems.is_empty());
+        let (placeholder, why) = match &self.workspaces_load {
+            Load::Loading => ("Loading workspaces...".to_owned(), None),
+            Load::Failed(message) => ("Could not list workspaces".to_owned(), Some(format!("Could not list workspaces: {message}"))),
+            Load::Ready if none_usable => (format!("No {} here", WORKSPACE_LABEL.to_lowercase()), Some(self.no_workspace_reason())),
+            Load::Ready => (format!("Pick a {}", WORKSPACE_LABEL.to_lowercase()), None),
+        };
+        self.workspace.update(cx, |select, cx| {
+            select.set_items(items, cx);
+            select.set_selected(selected, cx);
+            select.set_placeholder(placeholder, cx);
+            select.set_disabled(why.map(Into::into), cx);
+        });
+        cx.notify();
+    }
+
+    fn no_workspace_reason(&self) -> String {
+        let word = WORKSPACE_LABEL.to_lowercase();
+        format!("{} has no {word} to chat in. A {word} is a folder with an agent-workspace.yaml under its agent_workspaces root.", machine_label(&self.machine))
+    }
+
+    fn workspace_picked(&mut self, item: &SelectItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen_workspace = self.workspaces.iter().find(|w| w.id == item.value.as_ref()).cloned();
+        self.failure = None;
+        self.refresh_name_placeholder(window, cx);
+        let next = self.name.clone();
+        next.update(cx, |s, cx| s.focus(window, cx));
     }
 
     fn load<T: Send + 'static>(&self, window: &Window, cx: &mut Context<Self>, work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
@@ -498,6 +706,11 @@ impl NewSession {
         self.load_repos(window, cx);
         self.sync_repo_select(window, cx);
         self.load_agents(window, cx);
+        if self.mode == Mode::Chat {
+            self.load_workspaces(window, cx);
+        } else {
+            self.workspaces_load = Load::Loading;
+        }
     }
 
     /// The agent list is the chosen machine's: what is installed here says nothing about another machine.
@@ -597,7 +810,11 @@ impl NewSession {
     }
 
     fn default_name(&self, cx: &App) -> String {
-        default_name(self.chosen.as_ref(), &self.prompt.read(cx).value())
+        let prompt = self.prompt.read(cx).value();
+        match self.mode {
+            Mode::Code => default_name(self.chosen.as_ref(), &prompt),
+            Mode::Chat => name_from(self.chosen_workspace.as_ref().map_or("", |w| w.name.as_str()), &prompt),
+        }
     }
 
     fn refresh_name_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -613,12 +830,22 @@ impl NewSession {
     }
 
     fn check(&self, cx: &App) -> Check {
-        check(self.chosen.as_ref(), &self.machine, &self.effective_name(cx), self.sessions.as_deref())
+        let name = self.effective_name(cx);
+        match self.mode {
+            Mode::Code => check(self.chosen.as_ref(), &self.machine, &name, self.sessions.as_deref()),
+            // A made chat keeps its name: only the Show in Code update is left to retry.
+            Mode::Chat if self.made.is_some() => Check::Ready,
+            Mode::Chat if self.workspaces_load == Load::Ready && self.chosen_workspace.is_none() => Check::Problem(self.no_workspace_reason()),
+            Mode::Chat => check_target(self.chosen_workspace.is_some(), &self.machine, &name, self.sessions.as_deref()),
+        }
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating || self.check(cx) != Check::Ready {
             return;
+        }
+        if self.mode == Mode::Chat {
+            return self.submit_chat(window, cx);
         }
         let Some(repo) = self.chosen.clone() else { return };
         let agent = self.agent.read(cx).selected().map(|a| a.value.to_string());
@@ -636,18 +863,44 @@ impl NewSession {
         });
     }
 
+    /// Makes the chat, then sets Show in Code when asked: the create has no field for it. When the update fails the chat exists, so the next try only repeats the update.
+    fn submit_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.chosen_workspace.clone() else { return };
+        let create = chat_input(&workspace, &self.effective_name(cx), &self.prompt.read(cx).value());
+        let (in_code, made) = (self.in_code, self.made.clone());
+        self.creating = true;
+        self.failure = None;
+        cx.notify();
+        self.load(window, cx, move |b| make_chat(b.as_ref(), made, create, in_code), |this, result, _, cx| {
+            this.creating = false;
+            match result {
+                Ok(id) => cx.emit(NewSessionEvent::Created(Some(id))),
+                Err((made, failure)) => {
+                    this.made = made;
+                    this.failure = Some(failure);
+                }
+            }
+            cx.notify();
+        });
+    }
+
     fn fields(&self) -> Vec<Field> {
         let mut fields = Vec::new();
         if self.many_machines() {
             fields.push(Field::Machine);
         }
-        fields.extend([Field::Repo, Field::Name, Field::Prompt, Field::Agent]);
+        match self.mode {
+            Mode::Code => fields.extend([Field::Repo, Field::Name, Field::Prompt, Field::Agent]),
+            Mode::Chat => fields.extend([Field::Workspace, Field::Name, Field::Prompt, Field::InCode]),
+        }
         fields
     }
 
     fn focused_field(&self, window: &Window, cx: &App) -> Option<Field> {
         self.fields().into_iter().find(|f| match f {
             Field::Repo => self.repo.read(cx).has_focus(window, cx),
+            Field::Workspace => self.workspace.read(cx).has_focus(window, cx),
+            Field::InCode => self.in_code_focus.is_focused(window),
             Field::Machine => self.machines.read(cx).has_focus(window, cx),
             Field::Agent => self.agent.read(cx).has_focus(window, cx),
             Field::Name => self.name.read(cx).focus_handle(cx).is_focused(window),
@@ -664,6 +917,8 @@ impl NewSession {
     fn focus_field(&self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let handle = match field {
             Field::Repo => self.repo.read(cx).focus_handle().clone(),
+            Field::Workspace => self.workspace.read(cx).focus_handle().clone(),
+            Field::InCode => self.in_code_focus.clone(),
             Field::Machine => self.machines.read(cx).focus_handle().clone(),
             Field::Agent => self.agent.read(cx).focus_handle().clone(),
             Field::Name => self.name.read(cx).focus_handle(cx),
@@ -673,7 +928,7 @@ impl NewSession {
     }
 
     fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
-        for select in [&self.repo, &self.machines, &self.agent] {
+        for select in [&self.repo, &self.workspace, &self.machines, &self.agent] {
             select.update(cx, |s, cx| s.close(window, cx));
         }
         let fields = self.fields();
@@ -703,9 +958,14 @@ impl NewSession {
                 self.move_focus(m.shift, window, cx);
                 return true;
             }
+            "space" | "enter" if self.in_code_focus.is_focused(window) => {
+                self.in_code = !self.in_code;
+                cx.notify();
+                return true;
+            }
             _ => {}
         }
-        for select in [self.repo.clone(), self.machines.clone(), self.agent.clone()] {
+        for select in [self.repo.clone(), self.workspace.clone(), self.machines.clone(), self.agent.clone()] {
             if select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)) {
                 return true;
             }
@@ -718,10 +978,36 @@ impl NewSession {
     }
 }
 
+impl NewSession {
+    /// "Show in Code": the chat also lists in the Code tab's tree.
+    fn in_code_row(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("ns-in-code")
+            .track_focus(&self.in_code_focus)
+            .flex()
+            .items_center()
+            .gap(z(10.0))
+            .h(z(40.0))
+            .px(z(12.0))
+            .rounded(z(10.0))
+            .border_1()
+            .border_color(ui::form::ring(focused))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.in_code = !this.in_code;
+                this.in_code_focus.focus(window, cx);
+                cx.notify();
+            }))
+            .child(ui::filter::checkbox(self.in_code))
+            .child(div().text_size(z(13.0)).text_color(c("foreground")).child("Show in Code"))
+            .child(div().text_size(z(11.0)).text_color(c("dim")).child("Also list this chat in the Code tab"))
+    }
+}
+
 impl Render for NewSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.holds_focus(window, cx) {
-            self.focus_field(Field::Repo, window, cx);
+            self.focus_field(self.fields().into_iter().find(|f| *f != Field::Machine).unwrap_or(Field::Repo), window, cx);
         }
         self.sync_machines(cx);
         self.name.update(cx, |s, _| s.set_editor_style(ui::input_style()));
@@ -734,23 +1020,31 @@ impl Render for NewSession {
             (None, Check::Problem(problem)) => Some(error_band(problem.clone(), None)),
             _ => None,
         };
+        let chat = self.mode == Mode::Chat;
         let label = if self.creating {
             "Creating…"
         } else if self.failure.is_some() {
             "Try again"
+        } else if chat {
+            "Start chat"
         } else {
             "Create session"
         };
+        let in_code_focused = self.in_code_focus.is_focused(window);
         let keys = if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl↵" };
         let many_machines = self.many_machines();
         div().id("new-session").absolute().inset_0().track_focus(&self.focus).child(
             Dialog::new("new-session-panel", "New session", Icon::Play)
-                .trailing(ui::segmented().child(ui::icon_segment("ns-code", Icon::Code, "Code", true, false)).child(ui::icon_segment("ns-chats", Icon::Chat, "Chats", false, true)))
+                .trailing(
+                    ui::segmented()
+                        .child(ui::icon_segment("ns-code", Icon::Code, "Code", !chat, false).on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Code, window, cx))))
+                        .child(ui::icon_segment("ns-chats", Icon::Chat, CHATS_LABEL, chat, false).on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Chat, window, cx)))),
+                )
                 .when(many_machines, |d| d.child(form_field("Machine", false, self.machines.clone())))
-                .child(form_field("Repository", false, self.repo.clone()))
-                .child(text_field("Session name", false, &self.name, name_focused))
+                .child(if chat { form_field(WORKSPACE_LABEL, false, self.workspace.clone()) } else { form_field("Repository", false, self.repo.clone()) })
+                .child(text_field(if chat { "Chat name" } else { "Session name" }, false, &self.name, name_focused))
                 .child(text_area_field("Prompt", true, &self.prompt, prompt_focused, 150.0))
-                .child(form_field("Agent", true, self.agent.clone()))
+                .child(if chat { self.in_code_row(in_code_focused, cx).into_any_element() } else { form_field("Agent", true, self.agent.clone()).into_any_element() })
                 .error(band)
                 .actions(
                     Button::new("ns-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::Close))),
@@ -769,7 +1063,7 @@ impl Render for NewSession {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Agent, Backend, Check, Failure, NewSession, Preselect, Repo, SessionRef, check, create_input, default_name, looks_like_remote, machine_items, name_taken, preselect, repo_rows, slugify};
+    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, looks_like_remote, machine_items, name_taken, preselect, repo_rows, slugify};
     use crate::ui::SelectItem;
     use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -866,11 +1160,14 @@ mod tests {
         machines: Vec<Value>,
         taken: Vec<SessionRef>,
         fail: Option<Failure>,
+        /// Each `session.update` input.
+        updated: Arc<Mutex<Vec<Value>>>,
+        fail_update: bool,
     }
 
     impl Fake {
         fn alone() -> Fake {
-            Fake { created: Default::default(), asked: Default::default(), machines: Vec::new(), taken: Vec::new(), fail: None }
+            Fake { created: Default::default(), asked: Default::default(), machines: Vec::new(), taken: Vec::new(), fail: None, updated: Default::default(), fail_update: false }
         }
 
         fn with_box() -> Fake {
@@ -898,9 +1195,21 @@ mod tests {
                 _ => vec![Agent { name: "Codex".into(), command: "codex".into() }],
             })
         }
+        fn workspaces(&self, machine: &str) -> Result<Vec<WorkspaceChoice>, Failure> {
+            self.asked.lock().unwrap().push(format!("workspaces:{machine}"));
+            let choice = |name: &str, problems: &[&str]| WorkspaceChoice { id: format!("{machine}/workspace/{name}"), machine: machine.into(), name: name.into(), path: format!("/ws/{name}"), problems: problems.iter().map(|p| p.to_string()).collect() };
+            Ok(match machine {
+                "box" => Vec::new(),
+                _ => vec![choice("broken", &["manifest does not parse"]), choice("homelab", &[]), choice("gtm", &[])],
+            })
+        }
         fn create(&self, input: Value) -> Result<Value, Failure> {
             self.created.lock().unwrap().push(input);
             self.fail.clone().map_or(Ok(json!({ "id": "s-1" })), Err)
+        }
+        fn update(&self, input: Value) -> Result<Value, Failure> {
+            self.updated.lock().unwrap().push(input);
+            if self.fail_update { Err(Failure { message: "box went away".into(), hint: String::new() }) } else { Ok(json!({})) }
         }
     }
 
@@ -1080,5 +1389,76 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|window, cx| repo.read(cx).focus_handle().is_focused(window)), "Esc closes back to the select");
         assert_eq!(picked(cx).as_deref(), Some("docs"));
+    }
+
+    #[gpui::test]
+    fn the_chats_segment_lists_the_machines_workspaces_and_starts_on_the_first_usable_one(cx: &mut TestAppContext) {
+        let backend = Fake::alone();
+        let asked = backend.asked.clone();
+        let (dialog, cx) = open(cx, backend, None);
+        assert!(!asked.lock().unwrap().iter().any(|a| a.starts_with("workspaces")), "nothing asks for workspaces until the Chats segment");
+        dialog.update_in(cx, |d, window, cx| d.set_mode(Mode::Chat, window, cx));
+        cx.run_until_parked();
+        let rows = cx.read(|cx| dialog.read(cx).workspace.read(cx).selected().map(|i| i.value.to_string()));
+        assert_eq!(rows.as_deref(), Some("local/workspace/homelab"), "the broken one is skipped");
+        assert!(cx.read(|cx| dialog.read(cx).fields().contains(&super::Field::Workspace) && !dialog.read(cx).fields().contains(&super::Field::Repo)));
+    }
+
+    #[gpui::test]
+    fn a_machine_without_workspaces_says_why_instead_of_offering_a_fake_option(cx: &mut TestAppContext) {
+        let (dialog, cx) = open(cx, Fake::with_box(), Some("box"));
+        dialog.update_in(cx, |d, window, cx| d.set_mode(Mode::Chat, window, cx));
+        cx.run_until_parked();
+        let check = cx.read(|cx| dialog.read(cx).check(cx));
+        assert!(matches!(&check, Check::Problem(p) if p.contains("box has no workspace")), "{check:?}");
+        assert!(cx.read(|cx| dialog.read(cx).workspace.read(cx).selected().is_none()));
+    }
+
+    #[gpui::test]
+    fn a_chat_is_created_with_its_workspace_and_shown_in_code_when_asked(cx: &mut TestAppContext) {
+        let backend = Fake::alone();
+        let (created, updated) = (backend.created.clone(), backend.updated.clone());
+        let (dialog, cx) = open(cx, backend, None);
+        dialog.update_in(cx, |d, window, cx| {
+            d.set_mode(Mode::Chat, window, cx);
+            d.in_code = true;
+        });
+        cx.run_until_parked();
+        dialog.update_in(cx, |d, window, cx| d.prompt.update(cx, |p, cx| p.set_value("Check the DNS", window, cx)));
+        dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(*created.lock().unwrap(), vec![json!({ "name": "check-the-dns", "machine": "local", "workspace": "local/workspace/homelab", "prompt": "Check the DNS" })]);
+        assert_eq!(*updated.lock().unwrap(), vec![json!({ "id": "s-1", "in_code": true })]);
+    }
+
+    #[gpui::test]
+    fn a_failed_show_in_code_keeps_the_made_chat_and_a_retry_only_repeats_the_update(cx: &mut TestAppContext) {
+        let backend = Fake { fail_update: true, ..Fake::alone() };
+        let (created, updated) = (backend.created.clone(), backend.updated.clone());
+        let (dialog, cx) = open(cx, backend, None);
+        dialog.update_in(cx, |d, window, cx| {
+            d.set_mode(Mode::Chat, window, cx);
+            d.in_code = true;
+        });
+        cx.run_until_parked();
+        for _ in 0..2 {
+            dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(created.lock().unwrap().len(), 1, "the chat is made once");
+        assert_eq!(updated.lock().unwrap().len(), 2);
+        assert_eq!(cx.read(|cx| dialog.read(cx).failure.clone()).map(|f| f.message).as_deref(), Some("box went away"));
+    }
+
+    #[gpui::test]
+    fn the_workspace_arg_opens_on_chats_with_that_workspace_on_its_machine(cx: &mut TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let backend = Fake::with_box();
+        let asked = backend.asked.clone();
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(Arc::new(backend), None, None, window, cx).opened_on_chats(Some("box/workspace/gtm".into()), window, cx))));
+        cx.run_until_parked();
+        let dialog = cx.read(|cx| host.read(cx).0.clone());
+        assert_eq!(cx.read(|cx| (dialog.read(cx).mode, dialog.read(cx).machine.clone())), (Mode::Chat, "box".to_owned()));
+        assert!(asked.lock().unwrap().contains(&"workspaces:box".to_owned()));
     }
 }

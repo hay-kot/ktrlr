@@ -3,11 +3,6 @@
   "type": "column",
   "resizable": false,
   "title": "Chats",
-  "page": {
-    "title": "Chats",
-    "icon": "chats",
-    "single": true
-  },
   "titlebar": "none",
   "traffic_lights": [
     16,
@@ -49,13 +44,37 @@
           "resizable": false,
           "children": [
             {
-              "id": "sidebar-body",
-              "type": "block",
-              "content": {
-                "mod": "placeholder",
-                "props": {
+              "id": "sidebar-lists",
+              "type": "column",
+              "divider": {
+                "width": 1,
+                "color": "border"
+              },
+              "children": [
+                {
+                  "id": "chats",
                   "title": "Chats",
-                  "body": "Your chats with agents, newest first."
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 120,
+                  "content": {
+                    "view": "chats"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "sidebar-footer",
+              "type": "block",
+              "size": {
+                "px": 32
+              },
+              "content": {
+                "mod": "sheet-side",
+                "props": {
+                  "part": "foot"
                 }
               }
             }
@@ -64,16 +83,46 @@
         {
           "id": "work",
           "type": "column",
+          "resizable": false,
           "background": "background",
           "children": [
             {
-              "id": "content",
+              "id": "tabs",
               "type": "block",
+              "size": {
+                "px": 40
+              },
               "content": {
-                "mod": "placeholder",
-                "props": {
-                  "title": "Chats",
-                  "body": "Talk with an agent in a chat pane. The chat view comes with the chats feature's first release."
+                "mod": "session-tabs"
+              }
+            },
+            {
+              "id": "main",
+              "type": "block",
+              "background": "background",
+              "content": {
+                "tab": "active",
+                "pane": {
+                  "gap": 1,
+                  "background": "background",
+                  "border": {
+                    "width": 1,
+                    "color": "background"
+                  },
+                  "focus": {
+                    "width": 1,
+                    "color": "accent"
+                  },
+                  "focus_lone": false,
+                  "veil": 0.15,
+                  "lone": true,
+                  "header": {
+                    "content": {
+                      "mod": "sheet-pane"
+                    },
+                    "program_background": true,
+                    "height": 30
+                  }
                 }
               }
             }

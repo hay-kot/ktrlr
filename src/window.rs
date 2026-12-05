@@ -702,6 +702,8 @@ pub struct AppWindow {
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
     session_tree: crate::sessions::tree::TreeState,
+    /// The Chats page's own tree: its folds and cursor do not follow the Code tree's.
+    chats_tree: crate::sessions::tree::TreeState,
     /// Back and forward for each page tab (or layout off pages), `nav.back`.
     histories: HashMap<String, crate::history::History>,
     session_tree_focus: FocusHandle,
@@ -855,6 +857,7 @@ impl AppWindow {
             // The sort the Sessions section's menu picked, kept like agents.sort.
             session_tree: crate::sessions::tree::TreeState::new(crate::mods::shared("sessions.sort").and_then(|v| v.as_str().and_then(crate::sessions::tree::Order::from_key)).unwrap_or_default()),
             histories: HashMap::new(),
+            chats_tree: crate::sessions::tree::TreeState::default(),
             session_tree_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
             code_filter_events: None,
@@ -4379,7 +4382,12 @@ impl AppWindow {
                 let (machine, repo) = crate::sessions::filter::new_session_defaults(&filter);
                 let want = Self::owned(a, "repo").or(repo);
                 let machine = Self::owned(a, "machine").or(machine);
-                let dialog = cx.new(|cx| crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, machine, window, cx));
+                let chat = Self::arg(a, "kind") == Some("chat") || Self::arg(a, "workspace").is_some();
+                let workspace = Self::owned(a, "workspace");
+                let dialog = cx.new(|cx| {
+                    let dialog = crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, machine, window, cx);
+                    if chat { dialog.opened_on_chats(workspace, window, cx) } else { dialog }
+                });
                 let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::new_session::NewSessionEvent, window, cx| {
                     this.close_new_session(window, cx);
                     if let crate::new_session::NewSessionEvent::Created(Some(id)) = event {
@@ -4448,6 +4456,14 @@ impl AppWindow {
                     colors[&id] = json!(color);
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
+            }
+            "session.in_code" => {
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no chat to show in Code") };
+                let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("session.in_code needs on (true or false)") };
+                if !crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["kind"] == "chat")) {
+                    return self.fail(format!("{id:?} is not a chat: only a chat can be shown in Code or not, a code session is always there"));
+                }
+                self.update_session(id, json!({ "in_code": on }), window, cx);
             }
             "session.notify" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to notify for") };
@@ -9357,6 +9373,46 @@ mod tests {
             this.run("session.delete", json!({ "id": "s-2" }), window, cx);
             assert!(this.session_risk.is_some() && this.overlays.len() == before, "a person sees the risk dialog before a delete");
         });
+    }
+
+    #[test]
+    fn a_chat_is_in_the_chats_tree_and_joins_the_code_tree_when_shown_in_code() {
+        in_own_process("chats_and_code_trees");
+    }
+
+    /// A chat hangs under its workspace in the Chats tree and stays out of the Code tree until
+    /// `in_code`; a workspace with no chat still has its row; another machine's workspace is
+    /// grouped under its machine.
+    #[gpui::test]
+    fn chats_and_code_trees(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("chats_and_code_trees") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let chat = |id: &str, machine: &str, workspace: &str, in_code: bool| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "in_code": in_code, "state": "active", "path": "/ws", "terminals": []});
+        crate::daemon::set_sessions_for_test(vec![
+            chat("s-1", "local", "local/workspace/homelab", false),
+            json!({"id": "s-2", "machine": "local", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []}),
+        ]);
+        let workspace = |id: &str, machine: &str, name: &str| json!({"id": id, "machine": machine, "name": name, "key": name});
+        crate::daemon::set_workspaces_for_test(vec![workspace("local/workspace/homelab", "local", "homelab"), workspace("local/workspace/empty", "local", "empty")]);
+        let code_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.session_tree.rows(&this.tree_sessions(cx)).into_iter().map(|r| r.id).collect::<Vec<_>>());
+        let chat_rows = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.chats_tree_rows(cx).1.into_iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>());
+
+        assert!(view.update(cx, |this, _| this.chats_page()));
+        assert!(!code_ids(&view, cx).contains(&NodeId::Session("s-1".into())), "a chat is not in Code until it is shown there");
+        assert!(code_ids(&view, cx).contains(&NodeId::Session("s-2".into())));
+        let rows = chat_rows(&view, cx);
+        assert_eq!(rows, [(NodeId::Workspace("local/workspace/empty".into()), 0), (NodeId::Workspace("local/workspace/homelab".into()), 0), (NodeId::Session("s-1".into()), 1)], "the empty workspace still has its row, and code sessions stay out");
+
+        crate::daemon::apply_session_event_for_test(2, chat("s-1", "local", "local/workspace/homelab", true));
+        assert!(code_ids(&view, cx).contains(&NodeId::Session("s-1".into())), "Show in Code puts it in the Code tree");
+        assert!(chat_rows(&view, cx).contains(&(NodeId::Session("s-1".into()), 1)), "and keeps it in the Chats tree");
+
+        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm", false)], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
+        let rows = chat_rows(&view, cx);
+        assert!(rows.contains(&(NodeId::Machine(Some("box".into())), 0)) && rows.contains(&(NodeId::Workspace("box/workspace/gtm".into()), 1)) && rows.contains(&(NodeId::Session("box/s-9".into()), 2)), "{rows:?}");
     }
 
     #[test]

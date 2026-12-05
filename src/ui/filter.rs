@@ -313,7 +313,7 @@ fn mono() -> SharedString {
     settings::get().font_family.clone().into()
 }
 
-fn checkbox(checked: bool) -> Div {
+pub fn checkbox(checked: bool) -> Div {
     div()
         .flex()
         .flex_none()

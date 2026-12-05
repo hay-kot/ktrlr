@@ -59,10 +59,10 @@ export function icon(name, size) {
 }
 
 // What ends a space: a daemon session stops, recycles or is deleted; a plain space closes.
-export function lifecycleItems(state, command) {
+export function lifecycleItems(state, command, chat) {
   if (!state) return [{ ...command("Close", "x", "space.close"), separated: true }];
   return [
-    state === "stopped" ? { ...command("Start", "play", "session.start"), separated: true } : { ...command("Stop", "square", "session.stop"), separated: true },
+    state === "stopped" ? { ...command("Start", "play", "session.start"), separated: true } : { ...command(chat ? "End" : "Stop", "square", "session.stop"), separated: true },
     command("Recycle", "archive", "session.recycle"),
     { ...command("Delete", "x", "session.delete"), separated: true },
   ];
@@ -182,7 +182,11 @@ export class SidebarMenu {
         run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
       } },
       ...(this.sessionState() ? [command("Tags...", "tag", "session.tags")] : []),
-      ...lifecycleItems(this.sessionState(), command),
+      // The row menu says whether it is a chat and whether Code lists it, since the spaces list does not know.
+      ...(this.options.chat ? [this.options.in_code
+        ? { label: "Hide from Code", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("session.in_code", { id, on: false }); } }
+        : { label: "Show in Code", icon: "pin", action: () => { closeOverlay(props().overlay); run("session.in_code", { id, on: true }); } }] : []),
+      ...lifecycleItems(this.sessionState(), command, this.options.chat === true),
     ];
   }
 

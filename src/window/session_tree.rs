@@ -1,4 +1,5 @@
-//! The coding-sessions tree in the sidebar (`{ "view": "sessions" }` blocks),
+//! The coding-sessions tree in the sidebar (`{ "view": "sessions" }` blocks;
+//! `{ "view": "chats" }` draws the Chats page's workspace tree the same way),
 //! drawn after Hive Desktop's session list: a band per repo, sessions under
 //! it, and their terminals on connector lines with status on the right.
 //! Rows and rules come from `crate::sessions`; this draws them and turns
@@ -6,7 +7,7 @@
 
 use super::{AppWindow, Kind, Span, c};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
-use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, TerminalFacts};
+use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, TerminalFacts, Workspace};
 use crate::settings::{self, z};
 use crate::ui::{self, Icon, Tip, hover_only, icon};
 use gpui::prelude::FluentBuilder as _;
@@ -25,8 +26,8 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
-/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Start agent, New terminal, Tasks, Rename, worktrees, Color, Notify me, Stop or Start, Recycle, Delete.
-const SESSION_MENU_HEIGHT: f32 = 460.0;
+/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Start agent, New terminal, Tasks, Rename, worktrees, Color, Notify me, Show in Code (chats), Stop or Start, Recycle, Delete.
+const SESSION_MENU_HEIGHT: f32 = 492.0;
 /// A session or terminal row: its X shows while it is hovered.
 const ROW: &str = "sessions-row";
 
@@ -101,7 +102,8 @@ impl AppWindow {
 
     pub(super) fn render_view(&self, block: &str, view: &str, cx: &mut Context<Self>) -> AnyElement {
         match view {
-            "sessions" => self.render_session_tree(block, cx),
+            "sessions" => self.render_session_tree(block, false, cx),
+            "chats" => self.render_session_tree(block, true, cx),
             crate::tasks_view::VIEW => self.shown_tasks_view().into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
             crate::run_view::VIEW => match self.run_views.get(block) {
@@ -112,10 +114,32 @@ impl AppWindow {
         }
     }
 
-    /// The sessions the shown page tab's filter lets through, for the tree.
+    /// The sessions the shown page tab's filter lets through, for the Code tree: its code sessions and the chats shown in Code.
     pub(super) fn tree_sessions(&self, cx: &App) -> Vec<Session> {
         let filter = self.code_filter();
-        self.sessions(cx).into_iter().filter(|s| filter.matches(s)).collect()
+        self.sessions(cx).into_iter().filter(|s| s.in_code_tree() && filter.matches(s)).collect()
+    }
+
+    /// The Chats tree's chats and its rows: every machine's workspaces, empty ones too.
+    pub(super) fn chats_tree_rows(&self, cx: &App) -> (Vec<Session>, Vec<Row>) {
+        let chats: Vec<Session> = self.sessions(cx).into_iter().filter(|s| s.chat).collect();
+        let workspaces = crate::daemon::with_workspaces(|w| Workspace::from_items(w.items.values()));
+        let rows = self.chats_tree.workspace_rows(&chats, &workspaces);
+        (chats, rows)
+    }
+
+    /// Whether the shown layout's sidebar is the Chats tree: the keyboard, clicks and `+` then act on it.
+    pub(super) fn chats_page(&self) -> bool {
+        self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(crate::layout::Content::View { view, .. }) if view == "chats"))
+    }
+
+    /// The rows of the tree the shown layout has.
+    fn shown_tree_rows(&self, cx: &App) -> Vec<Row> {
+        if self.chats_page() { self.chats_tree_rows(cx).1 } else { self.session_tree.rows(&self.tree_sessions(cx)) }
+    }
+
+    fn shown_tree_mut(&mut self) -> &mut crate::sessions::tree::TreeState {
+        if self.chats_page() { &mut self.chats_tree } else { &mut self.session_tree }
     }
 
     /// How many plain terminals there are, filtered or not: the Filter dropdown's `kind:terminal` count.
@@ -129,12 +153,19 @@ impl AppWindow {
             .sum()
     }
 
-    fn render_session_tree(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
-        let fields = crate::sessions::filter::fields(&self.sessions(cx), self.plain_terminal_count(), &self.code_filter.read(cx).text(cx));
-        self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
-        let sessions = self.tree_sessions(cx);
-        let rows = self.session_tree.rows(&sessions);
-        let cursor = (self.session_tree_keys && self.session_tree_by_keyboard).then(|| self.session_tree.cursor_at(&rows)).flatten();
+    fn render_session_tree(&self, block: &str, chats: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (sessions, rows, tree) = if chats {
+            let (sessions, rows) = self.chats_tree_rows(cx);
+            (sessions, rows, &self.chats_tree)
+        } else {
+            let code: Vec<Session> = self.sessions(cx).into_iter().filter(Session::in_code_tree).collect();
+            let fields = crate::sessions::filter::fields(&code, self.plain_terminal_count(), &self.code_filter.read(cx).text(cx));
+            self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
+            let sessions = self.tree_sessions(cx);
+            let rows = self.session_tree.rows(&sessions);
+            (sessions, rows, &self.session_tree)
+        };
+        let cursor = (self.session_tree_keys && self.session_tree_by_keyboard).then(|| tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
@@ -156,20 +187,27 @@ impl AppWindow {
                 this.session_tree_focus.focus(window, cx);
                 cx.notify();
             }))
-            .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), cx)))
-            .when(!narrow, |d| d.child(div().flex_none().mx(z(12.0)).mb(z(4.0)).child(self.code_filter.clone())))
-            .when(sessions.is_empty() && !narrow, |d| {
-                d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal()
-                    .child(if self.code_filter().is_empty() { "Sessions show up here: a checkout, its terminals and its agents." } else { "No session matches this tab's filter." }))
+            .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), chats, cx)))
+            .when(!narrow && !chats, |d| d.child(div().flex_none().mx(z(12.0)).mb(z(4.0)).child(self.code_filter.clone())))
+            .when(rows.is_empty() && !narrow, |d| {
+                let empty = if chats {
+                    crate::sessions::CHATS_EMPTY
+                } else if self.code_filter().is_empty() {
+                    "Sessions show up here: a checkout, its terminals and its agents."
+                } else {
+                    "No session matches this tab's filter."
+                };
+                d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(empty))
             })
             .child(div().id("sessions-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(body))
             .into_any_element()
     }
 
     /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
-    fn tree_heading(&self, block: &str, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tree_heading(&self, block: &str, count: usize, chats: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
+        let menu_section = section.clone();
         div()
             .id("sessions-heading")
             .h(z(30.0))
@@ -183,15 +221,15 @@ impl AppWindow {
             .text_size(z(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c("dim"))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_sections_menu(Some("sessions"), window, cx);
+                this.open_sections_menu(Some(&menu_section), window, cx);
             }))
             .cursor_pointer()
             .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
-            .child(div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child("Sessions").when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string()))))
-            .child(div().flex().items_center().gap(z(2.0)).child(self.sort_button(cx)).child(
+            .child(div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(if chats { crate::sessions::CHATS_LABEL } else { "Sessions" }).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string()))))
+            .child(div().flex().items_center().gap(z(2.0)).when(!chats, |d| d.child(self.sort_button(cx))).child(
                 div()
                     .id("sessions-new")
                     .size(z(22.0))
@@ -203,7 +241,7 @@ impl AppWindow {
                     .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.run("session.new", json!({}), window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx)))
                     .child("+"),
             ))
     }
@@ -262,12 +300,12 @@ impl AppWindow {
                 if this.tree_rename.is_some() {
                     return;
                 }
-                let action = this.session_tree.click(&clicked);
+                let action = this.shown_tree_mut().click(&clicked);
                 this.session_tree_open(action, window, cx);
                 cx.notify();
             }));
         let el = match &row.id {
-            NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Group(_) => self.group_row(el, row, cx),
+            NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, cx),
             NodeId::Session(_) => {
                 let el = self.session_row(el, row, cx);
                 self.row_actions(el, row, cx)
@@ -386,11 +424,17 @@ impl AppWindow {
     pub(super) fn row_menu(&self, node: &NodeId) -> Option<Value> {
         match node {
             NodeId::Session(id) => {
-                let (state, run, offline) = crate::daemon::with_sessions(|d| {
+                let (state, run, offline, chat, in_code) = crate::daemon::with_sessions(|d| {
                     let item = d.items.get(id);
-                    (item.and_then(|s| s["state"].as_str().map(str::to_owned)), item.and_then(|s| s["run_id"].as_str().map(str::to_owned)), item.and_then(Offline::of).map(|o| o.reason()))
+                    (
+                        item.and_then(|s| s["state"].as_str().map(str::to_owned)),
+                        item.and_then(|s| s["run_id"].as_str().map(str::to_owned)),
+                        item.and_then(Offline::of).map(|o| o.reason()),
+                        item.is_some_and(|s| s["kind"] == "chat"),
+                        item.is_some_and(|s| s["in_code"] == true),
+                    )
                 });
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline } }))
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "in_code": in_code } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             _ => None,
@@ -565,11 +609,19 @@ impl AppWindow {
     /// while it is folded. Keep the two in step.
     fn group_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded == Some(true);
-        let repo = match &row.id {
-            NodeId::Repo { repo: Some(repo), machine } => Some((repo.clone(), machine.clone())),
+        let offline = row.offline.as_ref().map(Offline::reason);
+        let new = match &row.id {
+            NodeId::Repo { repo: Some(repo), machine } => {
+                let mut input = json!({ "repo": repo });
+                if let Some(machine) = machine {
+                    input["machine"] = json!(machine);
+                }
+                Some((format!("sessions-band-new-{}-{repo}", machine.as_deref().unwrap_or_default()), input))
+            }
+            // The workspace id names its machine, so the dialog needs no other.
+            NodeId::Workspace(id) => Some((format!("sessions-band-new-{id}"), json!({ "kind": "chat", "workspace": id }))),
             _ => None,
         };
-        let offline = row.offline.as_ref().map(Offline::reason);
         el.group(BAND)
             .mt(z(4.0))
             .h(z(26.0))
@@ -586,15 +638,14 @@ impl AppWindow {
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
             .when(!open, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
-            .when_some(repo, |d, (repo, machine)| d.child(self.band_new(repo, machine, offline.clone(), cx)))
+            .when_some(new, |d, (key, input)| d.child(self.band_new(key, input, offline.clone(), cx)))
             .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, 13.0, c("dim"))))
     }
 
-    /// A repo band's "+": a new session on that repo, on the machine the band is grouped under (`None`: this computer).
+    /// A band's "+": `session.new` with `input`, a new session on the repo or a new chat in the workspace, on the machine the band is grouped under.
     /// It shows on hover, like Hive's. `offline`: why that machine cannot take a session; the button stays, faded.
-    fn band_new(&self, repo: String, machine: Option<String>, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn band_new(&self, key: String, input: Value, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let tip = offline.clone();
-        let key = format!("sessions-band-new-{}-{repo}", machine.as_deref().unwrap_or_default());
         div()
             .id(SharedString::from(key.clone()))
             .debug_selector(move || key.clone())
@@ -614,11 +665,7 @@ impl AppWindow {
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 if offline.is_none() {
-                    let mut input = json!({ "repo": repo });
-                    if let Some(machine) = &machine {
-                        input["machine"] = json!(machine);
-                    }
-                    this.run("session.new", input, window, cx);
+                    this.run("session.new", input.clone(), window, cx);
                 }
             }))
             .child("+")
@@ -766,8 +813,8 @@ impl AppWindow {
         };
         cx.stop_propagation();
         self.session_tree_by_keyboard = true;
-        let rows = self.session_tree.rows(&self.tree_sessions(cx));
-        let action = self.session_tree.key(key, &rows);
+        let rows = self.shown_tree_rows(cx);
+        let action = self.shown_tree_mut().key(key, &rows);
         self.session_tree_open(action, window, cx);
         cx.notify();
     }
@@ -806,11 +853,11 @@ impl AppWindow {
 
     /// `sessions.focus`: the keyboard goes to the tree, its cursor on the shown session.
     pub(super) fn focus_session_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(crate::layout::Content::View { view, .. }) if view == "sessions"));
+        let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(crate::layout::Content::View { view, .. }) if view == "sessions" || view == "chats"));
         if !shown {
             return Err("this layout shows no sessions tree".into());
         }
-        self.session_tree.cursor = None;
+        self.shown_tree_mut().cursor = None;
         self.session_tree_by_keyboard = true;
         self.session_tree_focus.focus(window, cx);
         cx.notify();
