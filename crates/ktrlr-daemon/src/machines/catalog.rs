@@ -139,13 +139,16 @@ pub(crate) fn host_of(target: &str) -> String {
 /// An `hc` failure as an RPC error. The reason core gives (`host_key`, `login_needed`, ...) goes in `detail.reason`, as the machine-add mod reads it.
 pub(crate) fn hc_error(output: &HcOutput) -> RpcError {
     let parsed = [&output.stdout, &output.stderr].into_iter().find_map(|text| serde_json::from_str::<Value>(text.trim()).ok()).and_then(|v| v.get("error").cloned());
-    let reason = parsed.as_ref().and_then(|e| e.get("kind")).and_then(Value::as_str).unwrap_or("").to_owned();
     let message = parsed
         .as_ref()
         .and_then(|e| e.get("message"))
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| [output.stderr.trim(), output.stdout.trim()].into_iter().find(|t| !t.is_empty()).unwrap_or("hc failed with no message").to_owned());
+    let kind = parsed.as_ref().and_then(|e| e.get("kind")).and_then(Value::as_str).unwrap_or("");
+    // Core 0.1.23 reports an unknown or changed host key, and a refused login, as `unreachable` with ssh's words
+    // (seen against a real sshd, crates/ktrl/tests/box_ssh.rs). The machine-add mod offers a fix per reason, so name it.
+    let reason = if matches!(kind, "unreachable" | "") { ssh_reason(&message).unwrap_or(kind) } else { kind }.to_owned();
     let kind = match reason.as_str() {
         "not_found" => ErrorKind::NotFound,
         "already_added" | "conflict" => ErrorKind::Conflict,
@@ -154,6 +157,18 @@ pub(crate) fn hc_error(output: &HcOutput) -> RpcError {
     };
     let error = RpcError::new(kind, format!("hc: {message}"));
     if reason.is_empty() { error } else { error.detail(serde_json::json!({ "reason": reason })) }
+}
+
+/// The reason ssh's own words name, in the machine-add mod's vocabulary.
+fn ssh_reason(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
+        Some("host_key")
+    } else if lower.contains("permission denied") {
+        Some("auth_failed")
+    } else {
+        None
+    }
 }
 
 /// Where `ktrl` of this version goes on a machine. The shell on the machine expands `$HOME`, so nothing depends on its PATH.
@@ -245,5 +260,14 @@ mod tests {
         assert_eq!(error.data.detail.unwrap()["reason"], "host_key");
         let plain = hc_error(&HcOutput { code: 2, stdout: String::new(), stderr: "boom\n".into() });
         assert_eq!(plain.message, "hc: boom");
+    }
+
+    #[test]
+    fn an_unreachable_machine_whose_ssh_names_the_cause_gets_that_reason() {
+        let core = |message: &str| HcOutput { code: 5, stdout: String::new(), stderr: serde_json::json!({"error": {"kind": "unreachable", "message": message}}).to_string() };
+        let reason = |message: &str| hc_error(&core(message)).data.detail.unwrap()["reason"].clone();
+        assert_eq!(reason("cannot reach box: Host key verification failed."), "host_key");
+        assert_eq!(reason("cannot reach box: can@127.0.0.1: Permission denied (publickey)."), "auth_failed");
+        assert_eq!(reason("cannot reach box: Connection refused"), "unreachable");
     }
 }
