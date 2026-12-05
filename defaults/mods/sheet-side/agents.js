@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "ktrlr";
+import { agents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions } from "ktrlr";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -78,12 +78,12 @@ function helperChoices() {
 const saveHelperChoices = choices => localStorage.setItem("helpers.folded", JSON.stringify(choices));
 
 export class AgentList {
-  constructor(cx, persist) {
+  constructor(cx, persist, filter = null) {
     this.persist = persist;
+    this.filter = filter;
+    this.count = 0;
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     this.folded = new Set();
-    this.pendingPins = new Map();
-    this.restoringPins = new Set();
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
@@ -91,49 +91,9 @@ export class AgentList {
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
   }
 
-  restorePins(all) {
-    const stored = localStorage.getItem("agents.pendingPins");
-    if (!stored) return;
-    let pins;
-    try { pins = JSON.parse(stored); } catch { return; }
-    if (!Array.isArray(pins) || !pins.length) return;
-
-    const live = new Set(all.filter(terminal => terminal.state === "live").map(terminal => terminal.address));
-    const pinned = new Set(agents().filter(agent => agent.pinned).map(agent => agent.address));
-    // The daemon's list is the confirmation, even if the request was sent earlier.
-    const pending = pins.filter(address => {
-      if (typeof address !== "string" || !address) return false;
-      if (!live.has(address)) return true;
-      if (pinned.has(address)) {
-        this.restoringPins.delete(address);
-        return false;
-      }
-      if (!this.restoringPins.has(address)) {
-        this.restoringPins.add(address);
-        run("pin.add", { terminal: address });
-      }
-      return true;
-    });
-    if (pending.length !== pins.length) localStorage.setItem("agents.pendingPins", JSON.stringify(pending));
-  }
-
-  togglePin(agent, cx) {
-    const request = this.pendingPins.get(agent.address);
-    this.writePin(agent.address, !(request ? request.pinned : agent.pinned), cx);
-  }
-
-  writePin(address, pinned, cx) {
-    const request = { pinned };
-    this.pendingPins.set(address, request);
+  togglePin(agent) {
+    run(agent.pinned ? "pin.remove" : "pin.add", { terminal: agent.address });
     this.hovered = null;
-    run(pinned ? "pin.add" : "pin.remove", { terminal: address });
-    cx.notify();
-    // The row shows the request until agents() reports it, or for a few seconds if it never does.
-    cx.timer.after(4000, cx => {
-      if (this.pendingPins.get(address) !== request) return;
-      this.pendingPins.delete(address);
-      cx.notify();
-    });
   }
 
   track(list, now) {
@@ -170,7 +130,7 @@ export class AgentList {
     const duration = age(now - this.changed[a.address].at);
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     const pic = appIcon(a.program, 15, t);
-    const full = byPriority || a.pinned;
+    const full = byPriority;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
@@ -204,11 +164,11 @@ export class AgentList {
           .tooltip(a.pinned ? "Unpin" : "Pin to the top")
           .on_click((_e, cx) => {
             cx.stop_propagation();
-            this.togglePin(a, cx);
+            this.togglePin(a);
           })
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
       .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
-      .child(mark(t, a.status, byPriority && !a.pinned));
+      .child(mark(t, a.status, byPriority));
   }
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
@@ -226,16 +186,7 @@ export class AgentList {
 
   rows(t, rail) {
     const all = terminals();
-    if (this.persist) this.restorePins(all);
-    const list = agents().map(agent => {
-      const request = this.pendingPins.get(agent.address);
-      if (!request) return agent;
-      if (agent.pinned === request.pinned) {
-        this.pendingPins.delete(agent.address);
-        return agent;
-      }
-      return { ...agent, pinned: request.pinned };
-    });
+    const list = agents();
     const listed = new Map(list.map(a => [a.address, a.status]));
     const families = new Map();
     for (const k of all) {
@@ -257,27 +208,29 @@ export class AgentList {
       .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
     const now = Date.now();
     this.track(list, now);
-    const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
+    const top = list.filter(a => rail || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
     const byPriority = !groupedBySpace();
     if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
       || this.changed[b.agent.address].at - this.changed[a.agent.address].at
       || b.agent.seq - a.agent.seq);
-    const pinned = top.filter(item => item.agent.pinned);
-    const rest = top.filter(item => !item.agent.pinned);
 
-    const ordered = [...pinned, ...rest];
-    setAgentOrder(ordered.map(({ agent }) => agent.address));
+    // Agent navigation covers every agent, however few this list shows.
+    const waiting = this.filter === "needs-you" ? top.filter(({ state }) => state === "blocked" || state === "done") : top;
+    const shownAddresses = new Set(waiting.map(({ agent }) => agent.address));
+    setAgentOrder([...waiting, ...top.filter(({ agent }) => !shownAddresses.has(agent.address))].map(({ agent }) => agent.address));
+    this.count = waiting.length;
+    if (this.filter) setSectionEmpty(waiting.length === 0);
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
-    if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+    if (rail) return waiting.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
       .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
       .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
       .child(mark(t, a.status, true))));
 
-    const titles = labelsFor(ordered.map(({ agent }) => agent));
+    const titles = labelsFor(waiting.map(({ agent }) => agent));
     const shown = focused()?.agent;
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
-    for (const item of rest) {
+    const groups = [];
+    for (const item of waiting) {
       const { agent, state } = item;
       const section = state ?? "idle";
       const id = byPriority ? `status-${section}` : `space-${agent.space}`;

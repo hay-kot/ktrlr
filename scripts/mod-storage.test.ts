@@ -31,12 +31,6 @@ for (const raw of ["{{{not json", "null", "42", '"old shape"', "[]"]) {
 }
 
 for (const raw of ["{{{not json", "null", "42", '"old shape"', "{}"]) {
-  test(`agents recover invalid pins: ${raw}`, async () => {
-    const { view, data } = await harness("agents", { pins: raw });
-    view.migratePins([]);
-    expect(view.pendingPins).toEqual([]);
-    expect(data.has("pins")).toBe(false);
-  });
   test(`spaces recover invalid folded machines: ${raw}`, async () => {
     const { view } = await harness("spaces", { "machines.folded": raw });
     expect([...view.folded]).toEqual(raw === '"old shape"' ? [...new Set("old shape")] : []);
@@ -51,9 +45,8 @@ for (const raw of ["{{{not json", "null", "42", '"old shape"', "[]", '{"cloud":n
 }
 
 test("valid saved state is retained and reconnects are ready to retry", async () => {
-  const { view: agents } = await harness("agents", { changed: '{"t1":{"s":"idle","at":123}}', pins: '["cloud/t1"]' });
+  const { view: agents } = await harness("agents", { changed: '{"t1":{"s":"idle","at":123}}' });
   expect(agents.changed).toEqual({ t1: { s: "idle", at: 123 } });
-  expect(agents.pendingPins).toEqual(["cloud/t1"]);
   const { view: spaces } = await harness("spaces", { "machines.reconnecting": '{"cloud":{"busy":true,"removed":true}}', "machines.folded": '["cloud"]' });
   expect(spaces.reconnecting).toEqual({ cloud: { busy: false, removed: true } });
   expect([...spaces.folded]).toEqual(["cloud"]);

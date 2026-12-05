@@ -549,6 +549,10 @@ pub struct Node {
     pub max: Option<f32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// A block whose mod reports itself empty (`setSectionEmpty`) goes away whole, header
+    /// and body, until the mod reports something to show.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_when_empty: bool,
     /// Folded to its header (a sidebar section): its size and `min` don't apply.
     #[serde(default, skip_serializing_if = "is_false")]
     pub collapsed: bool,
@@ -653,6 +657,7 @@ impl Node {
             min: None,
             max: None,
             hidden: false,
+            hide_when_empty: false,
             collapsed: false,
             title: None,
             background: None,

@@ -341,6 +341,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "playSound",
         "run",
         "setAgentOrder",
+        "setSectionEmpty",
         "setWindowTitle",
         "setBadge",
         "openPath",

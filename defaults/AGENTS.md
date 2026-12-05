@@ -193,6 +193,12 @@ the highlighted line shows where it will land.
   `agent.prev` and `agent.select {index}` (1 = first) use that order. Ktrlr
   keeps the last published order until the next call or app restart,
   skips agents that are gone, and appends unlisted agents in model order.
+  A list that shows only some agents should still pass every agent, shown ones first.
+- **Empty sections.** A mod that fills a block with `"hide_when_empty": true` calls
+  `setSectionEmpty(empty)` on every render. The sidebar's `agents` part takes
+  `"filter": "needs-you"` (the Code page's Agents section): it lists only agents waiting on
+  the person (an approval prompt or question, or finished and not yet seen), counting a
+  helper's state toward its parent, and reports itself empty when none does.
 
 ## Layouts: `layouts/<name>.json`
 
@@ -304,7 +310,10 @@ A layout is a tree of nodes. Four types:
 Properties any node can have:
 - `id` (unique; commands use it), `size`: `{ "px": 240 }` or `{ "weight": 2 }`
   (shares of what fixed siblings leave), `min` / `max` (px), `hidden`,
-  `collapsed` (folded to its 38 px header row; its size and `min` wait until it unfolds).
+  `collapsed` (folded to its 38 px header row; its size and `min` wait until it unfolds),
+  `hide_when_empty` (a block only: the whole block, header and body, goes away while its mod
+  calls `setSectionEmpty(true)`, and the other blocks take its room; the mod keeps rendering
+  while hidden, so it can report that it has something again).
 - Paint: `background` (a color; `{ "gradient": ["#2a6cbd", "#0b2a57"], "angle": 165 }`;
   or `{ "image": "backgrounds/sky.jpg", "fit": "cover" | "contain" }`, a path in
   the home folder), `border` (`{ "width": 1, "color": "border" }`), `radius`,

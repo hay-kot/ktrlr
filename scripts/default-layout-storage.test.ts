@@ -76,33 +76,13 @@ test("closing a panel that is unavailable in this layout preserves its saved cho
   expect(JSON.parse(h.data.get("panels")!)).toEqual({ s1: "files", s2: "prs" });
 });
 
-test("a pin click asks the app to pin and the row flips at once", async () => {
+test("a pin click asks the app to pin or unpin", async () => {
   const h = await harness();
   const list = h.agents();
   list.togglePin({ address: "cloud/t1", pinned: false }, h.cx);
-  expect(h.actions).toEqual([["pin.add", { terminal: "cloud/t1" }]]);
-  expect(list.pendingPins.get("cloud/t1")).toEqual({ pinned: true });
-});
-
-test("a second click follows the state the row shows, not the one the daemon last sent", async () => {
-  const h = await harness();
-  const list = h.agents();
-  const agent = { address: "cloud/t1", pinned: false };
-  list.togglePin(agent, h.cx);
-  list.togglePin(agent, h.cx);
+  list.togglePin({ address: "cloud/t1", pinned: true }, h.cx);
   expect(h.actions).toEqual([
     ["pin.add", { terminal: "cloud/t1" }],
     ["pin.remove", { terminal: "cloud/t1" }],
   ]);
-});
-
-test("feedback ends when the request expires, and a click then follows the agent's own state", async () => {
-  const h = await harness();
-  const list = h.agents();
-  const agent = { address: "cloud/t1", pinned: true };
-  list.togglePin(agent, h.cx);
-  h.expire(4000);
-  expect(list.pendingPins.size).toBe(0);
-  list.togglePin(agent, h.cx);
-  expect(h.actions.map(([command]) => command)).toEqual(["pin.remove", "pin.remove"]);
 });

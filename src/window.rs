@@ -618,6 +618,8 @@ pub struct AppWindow {
     /// Features offered to the person this run (feature.used).
     feature_offers: HashSet<String>,
     option_projection_dirty: bool,
+    /// Blocks whose mod reports nothing to show (see `Node::hide_when_empty`).
+    empty_blocks: HashSet<String>,
     written_state: String,
     picked_theme: Option<crate::layout::ThemeChoice>,
     /// Whether the shown layout's file read and parsed (or is simply
@@ -828,6 +830,7 @@ impl AppWindow {
             features_dirty: false,
             feature_offers: HashSet::new(),
             option_projection_dirty: false,
+            empty_blocks: HashSet::new(),
             written_state: String::new(),
             picked_theme: None,
             layout_file_ok: true,
@@ -1297,9 +1300,24 @@ impl AppWindow {
             .collect()
     }
 
+    /// Records whether the block a mod copy fills has nothing to show. Only a block whose
+    /// layout node says `hide_when_empty` goes away.
+    fn set_section_empty(&mut self, copy: u64, empty: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slot) = self.copies.iter().find(|(_, c)| c.id == copy).map(|(slot, _)| slot.clone()) else { return };
+        if !self.chrome.find(&slot).is_some_and(|n| n.hide_when_empty) {
+            return;
+        }
+        let changed = if empty { self.empty_blocks.insert(slot) } else { self.empty_blocks.remove(&slot) };
+        if changed {
+            self.option_projection_dirty = true;
+            self.sync(window, cx);
+            cx.notify();
+        }
+    }
+
     fn hide_features(&self, tree: &Node) -> Option<Node> {
         let mod_off = |name: &str| !crate::features::mod_enabled(name);
-        let node_off = |id: &str| !crate::features::node_enabled(id);
+        let node_off = |id: &str| !crate::features::node_enabled(id) || self.empty_blocks.contains(id);
         tree.hide_features(&mod_off, &node_off)
     }
 
@@ -2412,6 +2430,9 @@ impl AppWindow {
     }
 
     fn remove_copy(&mut self, slot: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.empty_blocks.remove(slot) {
+            self.option_projection_dirty = true;
+        }
         if let Some(copy) = self.copies.remove(slot)
             && let (Some(runtime), Some(root)) = (&self.runtime, copy.root)
         {
@@ -6555,6 +6576,7 @@ impl AppWindow {
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Ktrlr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
+            Request::SectionEmpty { copy, empty } => self.set_section_empty(copy, empty, window, cx),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
@@ -7198,6 +7220,11 @@ impl AppWindow {
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
                     slot = sized(slot, child, axis, total);
                     el = el.child(slot.child(self.render_node(child, focused, frame, scope, rendered_dividers, cx)));
+                }
+                // A mod renders only while it is in the tree. One that reported its block
+                // empty must keep rendering, or it could never say it has something again.
+                for child in children.iter().filter(|c| c.hidden && self.empty_blocks.contains(&c.id)) {
+                    el = el.child(div().absolute().size_0().overflow_hidden().child(self.render_slot(&child.id, cx)));
                 }
                 el
             }
@@ -11448,6 +11475,58 @@ mod tests {
         assert_eq!(shows_cursor(&view, cx).1, false, "the next click hides it again");
         view.update_in(cx, |this, window, cx| this.run("sessions.focus", json!({}), window, cx));
         assert_eq!(shows_cursor(&view, cx), (true, true), "sessions.focus is the keyboard's way in");
+    }
+
+    #[test]
+    fn a_hide_when_empty_block_hides_while_its_mod_reports_empty_and_returns_when_not() {
+        in_own_process("hide_when_empty");
+    }
+
+    /// A block with `hide_when_empty` goes away whole while its mod calls
+    /// `setSectionEmpty(true)`, and comes back when the mod says otherwise, which
+    /// needs the mod to keep rendering while the block is out of the tree.
+    #[gpui::test]
+    fn hide_when_empty(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("hide_when_empty") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+import { shared, setSectionEmpty } from "ktrlr";
+export default class Section extends View {
+  render() {
+    setSectionEmpty(shared("section.empty") === true);
+    return div().size_full();
+  }
+}
+"#;
+        let layout = json!({
+            "id":"root", "type":"column",
+            "children":[
+                {"id":"above","type":"block","size":{"weight":1},"content":{"terminal":"none"}},
+                {"id":"section","type":"block","size":{"weight":1},"hide_when_empty":true,"content":{"mod":"section"}},
+                {"id":"plain","type":"block","size":{"weight":1},"content":{"mod":"section"}}
+            ]
+        });
+        let (view, cx) = open_window(cx, "section", script, layout);
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            }
+        };
+        let hidden = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.shown_chrome().find(id).unwrap().hidden);
+        settle(cx);
+        assert!(!hidden(&view, cx, "section"), "it has something to show");
+
+        crate::mods::set_shared("section.empty".into(), json!(true));
+        settle(cx);
+        assert!(hidden(&view, cx, "section"), "its mod reports empty");
+        assert!(!hidden(&view, cx, "plain"), "a block without the flag stays, whatever its mod says");
+        assert!(!view.update(cx, |this, _| this.chrome.find("section").unwrap().hidden), "the authored layout is untouched");
+
+        crate::mods::set_shared("section.empty".into(), json!(false));
+        settle(cx);
+        assert!(!hidden(&view, cx, "section"), "the hidden mod kept rendering and reported something to show");
     }
 
     #[test]

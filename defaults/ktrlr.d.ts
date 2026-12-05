@@ -390,6 +390,11 @@ export function panes(): PaneInfo[];
  *  Without a supplied order, navigation uses model order. */
 export function setAgentOrder(addresses: string[]): null;
 
+/** Says whether this block has nothing to show. When the layout node has `"hide_when_empty": true`,
+ *  the whole block (header and body) goes away while `empty` is true and returns when it is false.
+ *  The mod keeps rendering while hidden, so call it on every render. */
+export function setSectionEmpty(empty: boolean): null;
+
 /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
  *  labels, state, ...), with `status` as a plain word, the agent's report in `report`, and
  *  `program` (see Program). Parent addresses use the same machine names as `address`;

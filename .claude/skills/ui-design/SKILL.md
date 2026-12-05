@@ -14,6 +14,7 @@ A control that can't act right now stays where it is, faded and disabled, with a
 - Page bar sidebar button: `defaults/mods/page-bar/main.js` (`sidebarButton`). On a page without a sidebar it is `button(..., false).opacity(0.4)` with the tooltip "This page has no sidebar", and it keeps the side of the last page that had one (`page-bar.sidebar-side` in shared state).
 - Back and forward in the same bar disable in place (`button(..., enabled)`).
 - Only hide something when it can never apply on this machine or platform (the window caption buttons on macOS).
+- A whole section may go away when Hayden asked for it (Agents hides while nothing needs him: `hide_when_empty` on its layout block), never its header alone. The block, header and body, goes or stays together.
 
 ## One drag color: the `drag` theme token
 

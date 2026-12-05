@@ -205,7 +205,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
         shared.borrow_mut().shared.insert(a.string(0)?.into(), from_host(a.value(1)?));
         Ok(HostValue::Null)
     });
-    for name in ["run", "playSound", "setAgentOrder", "setWindowTitle", "setBadge", "openPath", "setPaletteEntries", "spawn", "spawnWrite", "spawnKill", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
+    for name in ["run", "playSound", "setAgentOrder", "setSectionEmpty", "setWindowTitle", "setBadge", "openPath", "setPaletteEntries", "spawn", "spawnWrite", "spawnKill", "openOverlay", "closeOverlay", "notify", "presentUpdateNotes"] {
         let calls = calls.clone();
         module = module.function(name, move |a| {
             if name == "run" {
@@ -572,9 +572,20 @@ fn describe_with_values(
     cx: &mut TestAppContext,
     staged: &Staged,
     entry: &str,
-    mut values: BTreeMap<String, Value>,
+    values: BTreeMap<String, Value>,
     setup: Option<&str>,
 ) -> anyhow::Result<String> {
+    describe_with_effects(cx, staged, entry, values, setup).map(|(tree, _)| tree)
+}
+
+/// The description, and every host effect the mod called, in order.
+fn describe_with_effects(
+    cx: &mut TestAppContext,
+    staged: &Staged,
+    entry: &str,
+    mut values: BTreeMap<String, Value>,
+    setup: Option<&str>,
+) -> anyhow::Result<(String, Vec<(String, Vec<Value>)>)> {
     if entry == "frame/settings" {
         values.insert("unavailableLayoutOptions".into(), json!({}));
     }
@@ -599,7 +610,8 @@ fn describe_with_values(
     // staged folder is still there, or they recreate it after its drop.
     cx.run_until_parked();
     assert!(calls.borrow().unexpected.is_empty(), "{entry}: {:?}", calls.borrow().unexpected);
-    result
+    let effects = calls.borrow().effects.clone();
+    result.map(|tree| (tree, effects))
 }
 
 fn props() -> Value {
@@ -708,6 +720,46 @@ fn the_agents_list_shows_each_agent_and_its_status(cx: &mut TestAppContext) {
     for expected in ["Build", "Remote task"] {
         assert!(tree.contains(expected), "{expected} missing: {tree}");
     }
+}
+
+/// Hayden: the Agents section in Code lists only what waits on him, and goes away when nothing does.
+#[gpui::test]
+fn needs_you_lists_blocked_and_unseen_done_agents_only(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let program = json!({"key":"pi", "name":"Pi", "icon":null, "tint":true, "tile":"#334455", "color":"#aabbcc", "shell":false, "agent":true});
+    let agent = |address: &str, status: &str, seq: u32| json!({"address":address,"pane":format!("p-{address}"),"space":"s1","space_name":"Local","tab":format!("tab-{address}"),"tab_index":1,"tab_name":format!("Task {address}"),"status":status,"app":"pi","program":program,"title":format!("Task {address}"),"seq":seq,"focused":false,"pinned":address == "t4"});
+    let terminal = |address: &str, parent: Option<&str>, status: &str| json!({"address":address,"name":address,"title":address,"argv":["pi"],"parent":parent,"labels":{},"state":"live","status":status,"report":{"app":"pi"},"program":program,"cwd":"/fixture/project"});
+    let run = |cx: &mut TestAppContext, agents: Vec<Value>, terminals: Vec<Value>| {
+        let mut values = fixture(true, json!({"part":"agents","filter":"needs-you"}), updates("current", "current"));
+        values.insert("panes".into(), json!(agents.iter().map(|a| json!({"pane":a["pane"],"terminal":a["address"],"tab":a["tab"],"title":a["title"],"program":program,"focused":false,"zoomed":false})).collect::<Vec<_>>()));
+        values.insert("spaces".into(), json!([{"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":null,"active":true,"status":"working","tabs":agents.iter().map(|a| json!({"id":a["tab"],"index":1,"name":a["tab_name"],"named":true,"active":false,"status":a["status"],"panes":1,"zoomed":false})).collect::<Vec<_>>()}]));
+        values.insert("agents".into(), json!(agents));
+        values.insert("terminals".into(), json!(terminals));
+        describe_with_effects(cx, &staged, "mods/sheet-side", values, None).unwrap()
+    };
+    let last = |effects: &[(String, Vec<Value>)], name: &str| effects.iter().rev().find(|(n, _)| n == name).map(|(_, args)| args.clone());
+
+    // t5 is working but has a helper that is blocked: the family's state is blocked, so it lists.
+    let agents = vec![agent("t1", "blocked", 1), agent("t2", "done", 2), agent("t3", "working", 3), agent("t4", "idle", 4), agent("t5", "working", 5)];
+    let terminals = vec![terminal("t1", None, "blocked"), terminal("t2", None, "done"), terminal("t3", None, "working"), terminal("t4", None, "idle"), terminal("t5", None, "working"), terminal("t6", Some("t5"), "blocked")];
+    let (tree, effects) = run(cx, agents, terminals);
+    for shown in ["Task t1", "Task t2", "Task t5"] {
+        assert!(tree.contains(shown), "{shown} missing: {tree}");
+    }
+    for hidden in ["Task t3", "Task t4", "Pinned"] {
+        assert!(!tree.contains(hidden), "{hidden} listed: {tree}");
+    }
+    assert_eq!(last(&effects, "setSectionEmpty"), Some(vec![json!(false)]));
+    let order = last(&effects, "setAgentOrder").unwrap();
+    for address in ["t1", "t2", "t3", "t4", "t5"] {
+        assert!(order[0].as_array().unwrap().contains(&json!(address)), "{address} left out of the order: {order:?}");
+    }
+
+    let (tree, effects) = run(cx, vec![agent("t3", "working", 3), agent("t4", "idle", 4)], vec![terminal("t3", None, "working"), terminal("t4", None, "idle")]);
+    assert!(!tree.contains("Task t3") && !tree.contains("Agents show up here"), "{tree}");
+    assert_eq!(last(&effects, "setSectionEmpty"), Some(vec![json!(true)]));
+    assert_eq!(last(&effects, "setAgentOrder").unwrap()[0].as_array().unwrap().len(), 2, "navigation still covers every agent");
 }
 
 /// A mod's localStorage write lands on the executor; one that lands after the

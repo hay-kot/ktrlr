@@ -121,7 +121,7 @@ pub fn write_workspace() -> std::io::Result<()> {
         (
             "agents",
             Instance { name: "sheet-side".into(), props: json!({"part": "agents"}) },
-            &[("pins", "agents.pendingPins"), ("changed", "agents.changed")][..],
+            &[("changed", "agents.changed")][..],
         ),
     ] {
         if let Err(error) = import_shipped_store(&dir, legacy, &destination, keys) {
@@ -596,6 +596,9 @@ pub enum Request {
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
     SetBadge(Option<String>),
+    /// A copy says whether its block has nothing to show; the window hides the block
+    /// when its layout node has `hide_when_empty`.
+    SectionEmpty { copy: u64, empty: bool },
     Refresh,
     /// From `ktrlr do` / `ktrlr status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
@@ -1652,6 +1655,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             AGENT_ORDER.with(|s| *s.borrow_mut() = strings(a.get(0)));
             Ok(HostValue::Null)
         })
+        .function("setSectionEmpty", move |a| {
+            let empty = matches!(a.get(0), Some(HostValue::Bool(true)));
+            request(Request::SectionEmpty { copy, empty });
+            Ok(HostValue::Null)
+        })
         .function("setWindowTitle", |a| {
             let title = match a.get(0) {
                 Some(v) if !v.is_null() => Some(a.string(0)?.to_owned()),
@@ -2686,6 +2694,15 @@ mod tests {
         assert!(agent_order(Vec::new()).is_empty());
         AGENT_ORDER.with(|s| *s.borrow_mut() = vec!["t2".into(), "t1".into(), "t3".into()]);
         assert_eq!(agent_order(available()), vec!["t2", "t1", "t3"]);
+        AGENT_ORDER.with(|s| s.borrow_mut().clear());
+    }
+
+    #[test]
+    fn agent_order_still_covers_every_agent() {
+        let available = || vec!["t1".into(), "t2".into(), "t3".into(), "t4".into()];
+        // A list that shows two agents publishes them first; the rest follow in model order.
+        AGENT_ORDER.with(|s| *s.borrow_mut() = vec!["t3".into(), "t1".into()]);
+        assert_eq!(agent_order(available()), vec!["t3", "t1", "t2", "t4"]);
         AGENT_ORDER.with(|s| s.borrow_mut().clear());
     }
 

@@ -127,6 +127,7 @@
                   "id": "agents",
                   "title": "Agents",
                   "type": "block",
+                  "hide_when_empty": true,
                   "size": {
                     "weight": 1
                   },
@@ -134,7 +135,8 @@
                   "content": {
                     "mod": "sheet-side",
                     "props": {
-                      "part": "agents"
+                      "part": "agents",
+                      "filter": "needs-you"
                     }
                   }
                 }

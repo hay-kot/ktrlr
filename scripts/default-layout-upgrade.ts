@@ -111,10 +111,8 @@ try {
   await stop();
 
   const oldTabs = await store("tabs");
-  const offline = JSON.parse(offlineHc("run", "--bg", "--no-parent", "--json", ...argv));
-  const pendingPin = "agent-offline/" + offline.address;
   const oldAge = { s: "working", at: Date.now() - 42 * 60 * 1000 };
-  const oldAgents = { changed: JSON.stringify({ [first.terminal]: oldAge }), pins: JSON.stringify([pendingPin]) };
+  const oldAgents = { changed: JSON.stringify({ [first.terminal]: oldAge }) };
   const repair = {
     offline: {
       machine: { name: "offline", target: "ssh-wrapper", via: true, session: "dev", state: "unreachable" },
@@ -148,23 +146,8 @@ try {
   assert.equal((await read("shared.json"))["space.colors"][second.space], "#8b5cf6");
   assert.equal((await read("shared.json"))['["sidebar.width","main"]'], 390);
   assert.deepEqual(await store("agents"), oldAgents);
-  const pinsStorePath = await sidebarStorePath("agents.pendingPins");
-  const pendingPins = async () => JSON.parse((await read(pinsStorePath))["agents.pendingPins"]);
-  assert.deepEqual(await pendingPins(), [pendingPin]);
   sandbox("hc", "machine", "add", "--name", "agent-offline", "--via", "sh -c", "--session", offlineSession);
-  await until(async () => {
-    assertPinned(pendingPin);
-    assert.deepEqual(await pendingPins(), []);
-  });
-  run("pin.remove", { terminal: pendingPin });
-  const pinLabel = () => JSON.parse(sandbox("hc", "get", pendingPin, "--json")).labels?.["ktrlr.pinned"];
-  await until(async () => assert(!pinLabel()));
-  start(candidate);
-  await until(async () => assert.equal(shown().space, second.space));
-  assert.deepEqual(await pendingPins(), []);
-  assert(!pinLabel());
   assert.deepEqual(await store("agents"), oldAgents);
-  console.log("The offline pin was restored on reconnect and stayed unpinned after removal and restart.");
   assert.deepEqual(await store("spaces"), oldSpaces);
   assert.deepEqual(await store("tabs"), oldTabs);
 
