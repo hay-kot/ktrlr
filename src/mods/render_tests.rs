@@ -2156,3 +2156,33 @@ fn toast_shows_a_quiet_detail_line_under_the_body(cx: &mut TestAppContext) {
     let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
     assert!(!tree.contains(".text_size[Number(11.5)]"), "no detail, no third line: {tree}");
 }
+
+/// t-q80l7mf5: an agent that needs you gets an amber bar on the toast's left edge (the color of its
+/// dot), and every toast's mark sits level with the title, not in the middle of the toast.
+#[gpui::test]
+fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let tree = |cx: &mut TestAppContext, level: &str| {
+        let mut p = props();
+        p.as_object_mut().unwrap().extend(json!({"title":"ktrlr-gate needs you","body":"approve Bash: rm -rf target","detail":"hay-kot/ktrlr · Claude","level":level,"fitHeight":true}).as_object().unwrap().clone());
+        describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap()
+    };
+    let attr = |line: &str, name: &str| line.split(&format!(".{name}[Str(\"")).nth(1).and_then(|r| r.split('"').next()).map(str::to_owned);
+    for level in ["error", "info", "success"] {
+        let tree = tree(cx, level);
+        let lines: Vec<&str> = tree.lines().collect();
+        let mark = lines.iter().position(|l| l.contains("\"toast-mark\"")).unwrap_or_else(|| panic!("no mark: {tree}"));
+        assert!(lines[mark - 1].contains(".items_start"), "{level}: the mark and the text line up at the top: {tree}");
+        assert!(lines[mark + 1].contains("text \"\\u{200b}\""), "{level}: the mark's row is one title line tall: {tree}");
+        let dot = attr(lines[mark + 2], "bg").unwrap();
+        let bar = lines.iter().find(|l| l.contains("\"toast-bar\""));
+        if level == "error" {
+            let bar = bar.unwrap_or_else(|| panic!("no bar: {tree}"));
+            assert_eq!(attr(bar, "bg"), Some(dot), "a blocked toast's bar is its amber dot's color: {tree}");
+            assert!(bar.contains(".absolute") && bar.contains(".w[Number(2.0)]"), "the bar is a 2 px strip over the edge, not a border: {tree}");
+        } else {
+            assert!(bar.is_none(), "{level}: no bar: {tree}");
+        }
+    }
+}

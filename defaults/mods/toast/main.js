@@ -3,7 +3,8 @@
 // run its action (e.g. go to the agent) and dismiss it. A notification with
 // `actions` ([{ label, name, args }]) shows them as buttons instead: each runs
 // its command and dismisses (no `name`: just dismisses), and a click on the
-// body does nothing. With `sticky` it stays until dismissed.
+// body does nothing. With `sticky` it stays until dismissed. An `error` one
+// (an agent that needs you) carries an amber bar on its left edge.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -25,8 +26,10 @@ export default class Toast extends View {
       .when(p.fitHeight, (el) => el.w_full().min_h(70).flex_none().py(12))
       .when(!p.fitHeight, (el) => el.size_full())
       .px(18)
-      .gap(12)
       .items_center()
+      .relative()
+      // Inset, so it clears the frame's rounded corners.
+      .when(p.level === "error", (el) => el.child(div().id("toast-bar").absolute().left(6).top(10).bottom(10).w(2).rounded(1).bg(t.blocked)))
       .bg(t.popover)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -35,7 +38,10 @@ export default class Toast extends View {
         if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);
       })
-      .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"]))
+      .child(h_flex().flex_1().min_w(0).gap(12).items_start()
+      // The title's line height, whatever the font: the mark sits level with the title however many lines follow.
+      .child(h_flex().id("toast-mark").flex_none().items_center().text_size(13).child("\u200b")
+        .child(p.icon ? image(p.icon).w(18).h(18).flex_none() : div().size(8).rounded(4).flex_none().bg(t[DOT[p.level] ?? "accent"])))
       .child(
         v_flex()
           .flex_1()
@@ -58,6 +64,6 @@ export default class Toast extends View {
               .text_size(12).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
-      );
+      ));
   }
 }
