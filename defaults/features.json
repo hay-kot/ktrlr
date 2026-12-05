@@ -3,10 +3,10 @@
     {
       "id": "sessions",
       "title": "Coding sessions",
-      "about": "Work in a git checkout: a Files panel to read the code, a Changes panel with every diff and a commit box, and worktrees so each agent gets its own branch.",
+      "about": "Work in a git checkout: a Files panel to read the code, and a Changes panel with every diff and a commit box.",
       "default": true,
       "adds": {
-        "mods": ["files", "changes", "worktree"],
+        "mods": ["files", "changes"],
         "nodes": ["sessions"],
         "commands": ["sessions.focus"],
         "pages": [{ "layout": "code", "title": "Code", "icon": "code" }]

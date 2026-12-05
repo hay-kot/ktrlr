@@ -298,12 +298,6 @@ those files or the generated guide. The app rewrites them on start.
   `page.filter {id?, filter}` (what a Code tab's sidebar lists: machine:,
   repo:, tag:, status:, kind:), `page.duplicate {id?}`. Code opens several tabs.
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
-- `worktrees.directory` in settings.json sets the shipped New worktree destination,
-  e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:
-  `~/.ktrlr/worktrees`; checkouts use `<directory>/<repo>/<branch>` (slashes in
-  branches become dashes). Use an absolute path or `~` / `~/...`, resolved on the
-  space's machine. Read on dialog open; existing checkouts stay put. No clones
-  needed, and the app does not read the TUI's config.toml.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for
   Ctrl/Cmd-clicked terminal links. They are trusted JavaScript with command
   and network access. `mod.json` declares link rules. A personal layout's

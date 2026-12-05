@@ -436,7 +436,7 @@ mod tests {
         reset_for_test();
         assert!(mod_enabled("changes") && command_enabled("changes.refresh"));
         install(parse(r#"{ "sessions": false }"#).unwrap());
-        assert!(!mod_enabled("changes") && !mod_enabled("worktree"));
+        assert!(!mod_enabled("changes") && !mod_enabled("files"));
         assert!(!command_enabled("changes.refresh"));
         assert!(mod_enabled("agents") && command_enabled("space.new") && command_enabled("agents.next"));
         assert!(refusal(mod_owner("files")).unwrap().contains("Coding sessions"));

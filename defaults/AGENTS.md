@@ -85,7 +85,7 @@ prints the video's path and a poster PNG beside it.
 |---|---|---|
 | `layouts/<name>.json` | the window and its whole look: blocks, theme, fonts, backgrounds, pane frames; one file per layout (`main`, `terminals`, `win98`, any you add) | live |
 | `keys.json` | what every key does | live |
-| `settings.json` | the person: zoom, sounds, fonts, layout options, worktree directory | live |
+| `settings.json` | the person: zoom, sounds, fonts, layout options | live |
 | `features.json` | which features are on (see Features below) | live |
 | `mods/<name>/` | panels: small JavaScript programs | live (hot reload) |
 | `AGENTS.local.md` | the person's notes on their setup, for agents | never written by Ktrlr |
@@ -1120,15 +1120,6 @@ What's about the user, never a look:
   program. When a popup goes, the keyboard goes back to the terminal that opened
   it, else the active pane. It belongs to no space or tab. `launcher.open {id}`
   does the same and answers `shown`. Applied live.
-- `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
-  New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
-  slashes become dashes). Default: `~/.ktrlr/worktrees`. Use an absolute path or
-  `~` / `~/...`; Windows paths work too. The setting lives in this app's
-  settings.json; the path and `~` refer to the space's machine, including remote
-  spaces. Read when New worktree opens; existing checkouts are not moved, and
-  Open / Remove worktree still use Git's checkout list. No mod clones needed.
-  The app does not read the TUI's config.toml; set its `[worktrees] directory`
-  to the same place if both should create checkouts together.
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
   (default 1, 0.8..2) and `terminal_scroll_speed` (default 1, 0.1..5):
   terminal row height, column width and wheel/trackpad speed, used where the
@@ -1236,8 +1227,8 @@ palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
 and agents can use every feature either way.
 
 The features: `sessions` (Coding sessions: the Code page, the sessions tree
-in the sidebar, which takes the plain spaces list's place, the Files and
-Changes panels and the worktree dialogs; on by default), `tasks` (the
+in the sidebar, which takes the plain spaces list's place, and the Files and
+Changes panels; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
 `chats` (the Chats page, see "Chats"; on by default)
 and `drive` (off by default; its views are still to come). Pages need no
@@ -1518,14 +1509,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   as examples of sidebar, tab and pane header mods.
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
-  include `menu`, `prompt`, `confirm`, `help`, `toast`, `peek`, and `worktree` (git worktrees as spaces: the space menu's New worktree,
-  Open worktree (the repo's checkouts, filtered; one already shown is gone
-  to) and Remove worktree open it as a dialog with props `{space, folder?,
-  action: "new" | "open" | "remove"}` (the repo: folder, else where the
-  space's first terminal is), or with `{branch, tab?, argv?}` to make one at once with
-  that first tab; checkouts go to
-  `<worktrees.directory>/<repo>/<branch>` on the space's machine (default
-  `~/.ktrlr/worktrees`; see settings.json above); the
+  include `menu`, `prompt`, `confirm`, `help`, `toast` and `peek`. The
   default sidebar nests worktree spaces under their repo's and shows each
   space's repo, branch, ahead/behind and uncommitted changes). Shipped mods
   are Ktrlr's; duplicate with `mod.clone` before editing.

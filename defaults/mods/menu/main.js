@@ -1,25 +1,10 @@
 // Context menus (Ktrlr's items). Opened as a popup with
 // props { tab: "pane" | "tab" | "space" | "page" | "global", target }.
-// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
-// a command "worktree" opens the worktree dialog instead.
+// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args].
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, modEnabled, viewKinds, setShared } from "ktrlr";
-
-// Where a space is now: its first terminal's live folder, else where it was made.
-function place(s) {
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-}
-
-// A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
-async function checkout(folder, on) {
-  const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
-  const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
-  if (top.code !== 0 || common.code !== 0) return null;
-  return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
-}
+import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared } from "ktrlr";
 
 // The space a pane is in.
 function spaceOf(pane) {
@@ -27,7 +12,7 @@ function spaceOf(pane) {
   return tab && spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tab))?.id;
 }
 
-function items(p, git) {
+function items(p) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
@@ -80,8 +65,6 @@ function items(p, git) {
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
-        ...(git && modEnabled("worktree") ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
-        ...(git === "linked" && modEnabled("worktree") ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
         ["Close", "space.close", { id: tg.id }],
       ];
     default:
@@ -98,7 +81,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -160,34 +143,24 @@ function shortcut(name, args) {
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
-    this.git = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    const p = props();
-    const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
-    const folder = space && place(space);
-    if (folder)
-      cx.spawn(async (cx) => {
-        this.git = await checkout(folder, space.machine).catch(() => null);
-        cx.notify();
-      });
   }
 
   choose(i, cx) {
-    const it = items(props(), this.git)[i];
+    const it = items(props())[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
     // The page bar edits the tab's name in place.
     if (it[1] === "page-bar.rename") setShared("page-bar.rename", it[2].id);
     // The filter field is the shown tab's: show the tab, then give the field the keyboard.
     else if (it[1] === "page.filter") { run("page.select", it[2]); run("page.filter", it[2]); }
-    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git);
+    const list = items(props());
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
