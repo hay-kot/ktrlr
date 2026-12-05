@@ -13,7 +13,6 @@ import {
 
 const NAME = "approvals";
 const I = (name) => `mods/${NAME}/${name}.svg`;
-const CHANGED_KEY = "approvals.changed";
 
 async function orcClient() {
   const config = await readTextFile(`${modDir()}/config.json`).catch(() => null);
@@ -27,7 +26,6 @@ export default class Approvals extends View {
     this.error = null;
     this.loading = false;
     this.pending = readJson(localStorage, CACHE_KEY);
-    this.seenChange = shared(CHANGED_KEY);
     if (this.inSlot) {
       cx.timer.every(POLL_MS, (cx) => this.refresh(cx));
     } else {
@@ -71,6 +69,13 @@ export default class Approvals extends View {
     if (toast) notify({ ...toast, action: { name: "mod.open", args: { name: NAME } } });
     this.pending = pending;
     writeJson(localStorage, CACHE_KEY, pending);
+    this.publish();
+  }
+
+  // The pill counts what this says, so an answer in the list shows on it at
+  // once instead of at the pill's next poll.
+  publish() {
+    const pending = this.inSlot ? this.pending ?? [] : this.shown();
     setShared(SHARED_KEY, { count: pending.length, ids: pending.map((a) => a.id) });
   }
 
@@ -81,15 +86,10 @@ export default class Approvals extends View {
     this.prepare();
     writeJson(localStorage, CACHE_KEY, this.pending);
     writeJson(localStorage, RECENT_KEY, recent);
+    this.publish();
   }
 
-  render(cx) {
-    // The list says when it decided something, so the pill counts again at once.
-    const change = shared(CHANGED_KEY);
-    if (change !== this.seenChange) {
-      this.seenChange = change;
-      if (this.inSlot) this.refresh(cx);
-    }
+  render(_cx) {
     const t = theme();
     return this.inSlot ? this.pill(t) : this.list(t);
   }
@@ -97,12 +97,12 @@ export default class Approvals extends View {
   // ---- the pill ------------------------------------------------------------
 
   pill(t) {
-    const n = this.pending?.length ?? 0;
+    const n = shared(SHARED_KEY)?.count ?? this.pending?.length ?? 0;
     const tone = this.error ? "error" : n > 0 ? "attention" : "idle";
     const color = tone === "error" ? t.ansi1 : t.muted;
     const tip = this.error
       ? `Approvals: ${this.error}`
-      : this.pending == null ? "Loading approvals" : n ? `${n} approval${n > 1 ? "s" : ""} waiting` : "No approvals waiting";
+      : this.pending == null && n === 0 ? "Loading approvals" : n ? `${n} approval${n > 1 ? "s" : ""} waiting` : "No approvals waiting";
     // Always the same width, never removed: with nothing waiting it fades.
     return h_flex().id("approvals-slot").size_full().items_center().justify_center()
       .child(h_flex().id("approvals-pill").h(26).w(46).gap(5).items_center().justify_center().rounded(7)
@@ -183,6 +183,7 @@ export default class Approvals extends View {
     const next = shown[shown.findIndex((x) => x.id === a.id) + 1];
     this.deciding.add(a.id);
     this.rowErrors.delete(a.id);
+    this.publish();
     if (keyboard && next) {
       this.current = next.id;
       this.fields.get(next.id)?.note.focus();
@@ -194,12 +195,12 @@ export default class Approvals extends View {
         this.pending = (this.pending ?? []).filter((x) => x.id !== a.id);
         this.recent = [saved, ...this.recent.filter((r) => r.id !== a.id)].slice(0, 8);
         writeJson(localStorage, RECENT_KEY, this.recent);
-        setShared(CHANGED_KEY, Date.now());
       } catch (e) {
         this.rowErrors.set(a.id, e.message);
         notify({ title: "Couldn't record the answer", body: e.message, level: "error" });
       }
       this.deciding.delete(a.id);
+      this.publish();
       cx.notify();
     });
   }

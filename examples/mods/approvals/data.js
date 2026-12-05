@@ -2,7 +2,7 @@
 // `exec` is passed in, so the pill, the list and the tests share one copy.
 // orc owns every approval; the mod only keeps what it needs to paint fast.
 
-export const POLL_MS = 20000;
+export const POLL_MS = 3000;
 export const CACHE_KEY = "approvals-cache";
 export const SEEN_KEY = "approvals-seen";
 export const RECENT_KEY = "approvals-recent";

@@ -1,6 +1,6 @@
 # Approvals
 
-The orchestrator's pending approvals in ktrlr's page bar. A pill in the status slot shows how many wait, polls every 20 s and toasts each new request once. A click on it (or "Show orchestrator approvals" in the palette) opens the list: approve, deny, pick an answer (keys 1-9), write your own, or reply with a note. Cmd+Enter submits the row the keys are on and moves to the next; Cmd+Shift+Enter denies.
+The orchestrator's pending approvals in ktrlr's page bar. A pill in the status slot shows how many wait, polls every 3 s and toasts each new request once. A click on it (or "Show orchestrator approvals" in the palette) opens the list: approve, deny, pick an answer (keys 1-9), write your own, or reply with a note. Cmd+Enter submits the row the keys are on and moves to the next; Cmd+Shift+Enter denies.
 
 orc owns every approval. The mod only runs `orc approval ls` and `orc approval decide` and keeps a small cache so it paints at once.
 

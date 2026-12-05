@@ -126,13 +126,12 @@ class FakeInput {
   type(text: string, cx: unknown) { this.text = text; this.handlers.change?.({}, cx); }
 }
 
-async function mod(slot: boolean, orc: (args: string[]) => { code: number; stdout: string; stderr: string } | Promise<never>) {
+async function mod(slot: boolean, orc: (args: string[]) => { code: number; stdout: string; stderr: string } | Promise<never>, shared: Record<string, unknown> = {}) {
   const dir = new URL("../examples/mods/approvals/", import.meta.url);
   const strip = (src: string) => src.replace(/^import [^;]*;\n/gms, "");
   const data = await import("../examples/mods/approvals/data.js");
   const text = strip(await readFile(new URL("main.js", dir), "utf8")).replace("export default class Approvals", "return class Approvals");
   const store = new Map<string, string>();
-  const shared: Record<string, unknown> = {};
   const notified: unknown[] = [];
   const ran: unknown[] = [];
   const execs: string[][] = [];
@@ -235,7 +234,7 @@ test("the list: digits pick, Cmd+Enter submits and moves on, a refused answer co
   await list.settle();
   expect(decided).toEqual([["approval", "decide", "8", "answer", "--note", "", "--other", "", "--pick", "2", "--json"]]);
   expect(list.render().findById("ap-row-8")).toBeUndefined();
-  expect(typeof list.shared["approvals.changed"]).toBe("number");
+  expect(list.shared["approvals.pending"]).toEqual({ count: 1, ids: [9] });
 
   refuse = true;
   key("enter", { platform: true });
@@ -243,4 +242,26 @@ test("the list: digits pick, Cmd+Enter submits and moves on, a refused answer co
   expect(decided[1]).toEqual(["approval", "decide", "9", "approve", "--note", "", "--other", "", "--json"]);
   expect(list.render().findById("ap-row-9")).toBeDefined();
   expect(list.notified).toEqual([{ title: "Couldn't record the answer", body: "approval 9 is already answered", level: "error" }]);
+});
+
+test("an answer in the list shows on the pill at once, before its next poll", async () => {
+  const shared: Record<string, unknown> = {};
+  let pending = [approval(1), approval(2)];
+  const orc = (args: string[]) => {
+    if (args[1] === "decide") {
+      pending = pending.filter((a) => a.id !== Number(args[2]));
+      return { code: 0, stderr: "", stdout: JSON.stringify(approval(Number(args[2]), { status: "approved" })) };
+    }
+    return listing(pending)(args);
+  };
+  const pill = await mod(true, orc, shared);
+  const tip = () => pill.render().findById("approvals-pill")!.calls.tooltip;
+  expect(tip()).toEqual(["2 approvals waiting"]);
+
+  const list = await mod(false, orc, shared);
+  (list.render().calls.on_key_down[0] as (e: unknown, cx: unknown) => void)({ key: "enter", modifiers: { platform: true } }, list.cx);
+  expect(tip()).toEqual(["1 approval waiting"]);
+  await list.settle();
+  expect(tip()).toEqual(["1 approval waiting"]);
+  expect(pill.timers.length).toBe(1);
 });
