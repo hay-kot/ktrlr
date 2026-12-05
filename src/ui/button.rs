@@ -15,7 +15,9 @@ pub enum ButtonKind {
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A form button. `grow` makes it take the free width of its row; `kbd` shows
-/// a key chip after the label; a disabled button ignores clicks and fades.
+/// a key chip after the label. An enabled primary is the full warm accent with
+/// ink picked for contrast; a disabled button is neutral, ignores clicks and
+/// shows a not-allowed cursor.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -56,12 +58,14 @@ impl Button {
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let primary = self.kind == ButtonKind::Primary;
-        // The ink on the amber fill; the canvas color reads on both themes.
-        let on_warm = c("canvas");
-        let fg = if primary { on_warm } else { c("foreground") };
-        let chip_bg = if primary { Hsla { a: 0.14, ..on_warm } } else { c("raised") };
-        let chip_fg = if primary { Hsla { a: 0.7, ..on_warm } } else { c("dim") };
-        let warm_fill = Hsla { a: 0.62, ..warm() };
+        let fill = warm();
+        let ink = ink_on(fill);
+        let (fg, chip_fg, chip_bg) = match (primary, self.disabled) {
+            (true, false) => (ink, Hsla { a: 0.72, ..ink }, Hsla { a: 0.14, ..ink }),
+            (_, true) => (c("dim"), c("dim"), c("hover")),
+            (false, false) => (c("foreground"), c("dim"), c("raised")),
+        };
+        let shade = |by: f32| Hsla { l: (fill.l + by).clamp(0.0, 1.0), ..fill };
         div()
             .id(self.id)
             .flex()
@@ -72,17 +76,19 @@ impl RenderOnce for Button {
             .px(z(16.0))
             .rounded(z(10.0))
             .text_size(z(13.0))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(fg)
             .when(self.grow, |d| d.flex_1())
             .when(!self.grow, |d| d.flex_none())
-            .when(primary, |d| d.bg(warm_fill))
+            // A disabled primary drops the accent for a neutral fill, so it never
+            // reads as a weaker version of the enabled one.
+            .when(primary && !self.disabled, |d| d.bg(fill).hover(move |s| s.bg(shade(0.06))).active(move |s| s.bg(shade(-0.06))))
+            .when(primary && self.disabled, |d| d.bg(c("raised")).border_1().border_color(c("border")))
             .when(!primary, |d| d.border_1().border_color(c("ring")))
-            .when(self.disabled, |d| d.opacity(0.45))
+            .when(self.disabled, |d| d.cursor(CursorStyle::OperationNotAllowed))
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
-                    .when(primary, |d| d.hover(|s| s.bg(Hsla { a: 0.75, ..warm() })))
-                    .when(!primary, |d| d.hover(|s| s.bg(c("hover"))))
+                    .when(!primary, |d| d.hover(|s| s.bg(c("hover"))).active(|s| s.bg(c("raised"))))
                     .when_some(self.on_click, |d, handler| d.on_click(move |event, window, cx| handler(event, window, cx)))
             })
             .child(self.label)
@@ -90,8 +96,37 @@ impl RenderOnce for Button {
     }
 }
 
+/// Near-black or white, whichever contrasts more with `fill` (WCAG relative luminance).
+pub fn ink_on(fill: Hsla) -> Hsla {
+    let luminance = |color: Rgba| {
+        let channel = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+    };
+    let l = luminance(fill.to_rgb());
+    let dark = hsla(0.0, 0.0, 0.07, 1.0);
+    let contrast = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
+    if contrast(l, luminance(dark.to_rgb())) >= contrast(l, 1.0) { dark } else { hsla(0.0, 0.0, 1.0, 1.0) }
+}
+
 /// A key chip: the shortcut a control answers to, in the colors of the
 /// surface it sits on.
 pub fn kbd(keys: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
     div().flex().flex_none().items_center().h(z(20.0)).px(z(6.0)).rounded(z(5.0)).bg(bg).text_color(fg).text_size(z(10.5)).font_weight(FontWeight::NORMAL).child(keys.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ink_on;
+    use gpui::{Hsla, Rgba};
+
+    fn hex(v: u32) -> Hsla {
+        Rgba { r: ((v >> 16) & 0xff) as f32 / 255.0, g: ((v >> 8) & 0xff) as f32 / 255.0, b: (v & 0xff) as f32 / 255.0, a: 1.0 }.into()
+    }
+
+    #[test]
+    fn ink_is_dark_on_both_hive_ambers_and_white_on_a_dark_accent() {
+        assert!(ink_on(hex(0xe5a33a)).l < 0.2, "hive");
+        assert!(ink_on(hex(0xfbbf24)).l < 0.2, "hive-light");
+        assert!(ink_on(hex(0x1d4ed8)).l > 0.9);
+    }
 }
