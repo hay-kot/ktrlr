@@ -1968,6 +1968,51 @@ including a small herdr-core skill you can install with the user's permission.
   terminal there (`vps/t7`), `hc exec --on <machine> git status` runs one
   command there and prints exactly its output.
 
+## Reaching ktrlr's terminals from a phone or another computer
+
+Ktrlr's terminals keep running in herdr-core on the computer the app runs on,
+so any ssh client can reach them: a phone, a laptop, another desk.
+
+- Network: put both ends on one private network, such as Tailscale or another
+  VPN, and connect to the computer by its name there (Tailscale's MagicDNS
+  name). Do not open ssh to the internet for this.
+- SSH on the computer: on macOS turn on System Settings > General > Sharing >
+  Remote Login; on Linux run sshd. Use key auth: add the client's whole public
+  key line (`ssh-ed25519 AAAA... name`) to `~/.ssh/authorized_keys`, not the
+  `SHA256:...` fingerprint an app shows. On a phone, Blink (with mosh for a
+  link that survives sleep and network changes) and Termius work.
+- Keep the computer awake: on macOS turn on "Prevent automatic sleeping when
+  the display is off" (Energy settings), or run `caffeinate -s` while away;
+  a sleeping computer drops every ssh link.
+- One core session: ktrlr's terminals live in herdr-core session `ktrlr`. A
+  plain `hc`, and stock Herdr clients, use the session `default`, which is
+  empty here. Over ssh, set `HC_SESSION=ktrlr` first:
+  `HC_SESSION=ktrlr hc ls` lists the terminals, `HC_SESSION=ktrlr hc` opens
+  the picker, `HC_SESSION=ktrlr hc attach t7` takes one over and `ctrl+\`
+  detaches. `hc attach --observe t7` only watches. Typing into an agent's
+  terminal drives that agent, as at the desk.
+- Clients that cannot pass environment, such as the Herdr phone app: set the
+  session for every ssh command in the shell's always-read file. For zsh, in
+  `~/.zshenv`:
+  ```sh
+  [[ -n $SSH_CONNECTION && -z $HC_SESSION ]] && export HC_SESSION=ktrlr
+  ```
+  zsh reads `~/.zshenv` for every shell, also the non-interactive one that
+  `ssh host hc ...` starts. A login-only file (`~/.zprofile`, `~/.zlogin`)
+  is read only for a login shell, so a client that runs a command over ssh
+  never sees it. For bash, which reads no file for `ssh host cmd` except
+  `~/.bashrc` when sshd starts it, put this near the top of `~/.bashrc`,
+  before any line that returns for a non-interactive shell:
+  ```sh
+  if [ -n "$SSH_CONNECTION" ] && [ -z "$HC_SESSION" ]; then export HC_SESSION=ktrlr; fi
+  ```
+  The `-z` check keeps a session the client set itself.
+- Troubleshooting: an empty list means the wrong session (check
+  `echo $HC_SESSION` over ssh). `hc: command not found` over ssh means PATH
+  is set only in a login file: add `hc`'s folder to PATH in `~/.zshenv` (or
+  `~/.bashrc`) too. Check both with `ssh <host> 'which hc; hc --version;
+  echo $HC_SESSION'`.
+
 ## The ktrl daemon (`ktrl`)
 
 `ktrl` is the command line of the ktrl daemon, which keeps tasks and

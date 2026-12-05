@@ -106,6 +106,11 @@ const CONFIG_SKILLS: &[(&str, &str, &[&str])] = &[
         "Configure the ktrl daemon: daemon.json (repo roots, per-repo rules and agent profiles, agent workspaces), machines, coding sessions and chats, tasks, runs, pins (`ktrl pin add|remove|move|list`) and the ktrl command line.",
         &["The ktrl daemon (`ktrl`)"],
     ),
+    (
+        "ktrlr-remote-access",
+        "Reach ktrlr's terminals and agents from a phone or another computer: a VPN such as Tailscale, ssh with key auth, keeping the computer awake, and herdr-core session ktrlr (HC_SESSION in ~/.zshenv for clients like the Herdr phone app).",
+        &["Reaching ktrlr's terminals from a phone or another computer"],
+    ),
 ];
 
 /// `guide` split at its level-two headings, outside code fences: the opening
