@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.23] - 2026-12-05
+
+- fix: set offline on the sort menu's group headings
+- fix: name a launcher's missing cwd instead of the shell
+- feat: show sessions from every machine in the tree, dimmed when offline
+- feat: sort the sessions section by priority, repository, machine or tag
+- feat: list back and forward in the macos window menu
+- feat: go back and forward through tasks and sessions a page showed
+- feat: keep agent pins in the daemon, not as a core label
+- feat: let a mod register a view kind that opens as a pane
+
 ## [0.1.22] - 2026-12-05
 
 - feat: route session ops to the machine that owns them
