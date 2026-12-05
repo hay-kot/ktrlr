@@ -534,12 +534,14 @@ struct Shared {
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
     /// project list: a Drive view reads again when the count it last saw moves.
     drive_changes: HashMap<Option<String>, u64>,
+    /// `drive.show` events until `take_drive_shows` hands them out.
+    drive_shows: Vec<DriveShow>,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -574,6 +576,11 @@ impl Shared {
             self.apply_schedule_changed(&machine, &data);
         } else if kind == "drive.changed" {
             *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
+        } else if kind == "drive.show" {
+            if let (Some(session), Some(project), Some(path)) = (data["session"].as_str(), data["project"].as_str(), data["path"].as_str()) {
+                let title = data["title"].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+                self.drive_shows.push(DriveShow { session: session.to_owned(), project: project.to_owned(), path: path.to_owned(), title });
+            }
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
         } else if kind == "pins" {
@@ -695,6 +702,26 @@ pub fn with_sessions<T>(f: impl FnOnce(&Sessions) -> T) -> T {
 /// The sessions whose create failed since the last call, each once.
 pub fn take_failed_creates() -> Vec<String> {
     std::mem::take(&mut shared().sessions.failed_creates)
+}
+
+/// An agent's request to show a Drive document beside its session (`drive.show`), ids as the hub qualifies them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriveShow {
+    pub session: String,
+    pub project: String,
+    pub path: String,
+    pub title: Option<String>,
+}
+
+/// The `drive.show` requests seen since the last call, in order. Only events count: a snapshot is never a request.
+pub fn take_drive_shows() -> Vec<DriveShow> {
+    std::mem::take(&mut shared().drive_shows)
+}
+
+/// Queues a `drive.show` request without waking the watchers, which belong to windows in other tests on other threads.
+#[cfg(test)]
+pub fn push_drive_show(show: DriveShow) {
+    shared().drive_shows.push(show);
 }
 
 /// Reads the session and task state together, under one lock.
@@ -1033,6 +1060,20 @@ mod tests {
         assert_eq!(tasks.seqs[LOCAL_MACHINE], 7);
         tasks.apply(LOCAL_MACHINE, 8, "task.deleted", json!({"id": "t-2"}));
         assert!(!tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"), "a deleted task leaves the list");
+    }
+
+    #[test]
+    fn a_drive_show_event_queues_a_request_and_a_snapshot_does_not() {
+        let mut shared = Shared::new();
+        shared.apply_snapshot(1, serde_json::from_value(json!({"machine": "box", "sessions": [], "runs": []})).unwrap());
+        assert!(shared.drive_shows.is_empty());
+        let data = json!({ "machine": "box", "session": "box/s-1", "project": "box/drive/hay-kot/ktrlr", "path": "plans/x.md", "title": "X plan" });
+        shared.apply_event(Event { seq: 2, machine: "box".into(), kind: "drive.show".into(), data });
+        shared.apply_event(Event { seq: 3, machine: "local".into(), kind: "drive.show".into(), data: json!({ "session": "s-2", "project": "local/drive/p", "path": "a.md" }) });
+        assert_eq!(shared.drive_shows, [
+            DriveShow { session: "box/s-1".into(), project: "box/drive/hay-kot/ktrlr".into(), path: "plans/x.md".into(), title: Some("X plan".into()) },
+            DriveShow { session: "s-2".into(), project: "local/drive/p".into(), path: "a.md".into(), title: None },
+        ]);
     }
 
     #[test]

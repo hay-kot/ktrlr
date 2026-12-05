@@ -990,6 +990,7 @@ impl AppWindow {
                     }
                     this.settle_sessions(cx);
                     this.toast_failed_creates(window, cx);
+                    this.open_drive_shows(window, cx);
                     cx.notify();
                 }).is_err() {
                     break;
@@ -1919,6 +1920,49 @@ impl AppWindow {
         .detach();
     }
 
+    /// Shows each Drive document an agent asked for in the background of its session's space, marked unseen. The same
+    /// document already open in that space is marked unseen again instead of opening twice.
+    fn open_drive_shows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        for show in crate::daemon::take_drive_shows() {
+            let Some(space) = self.model.space(&show.session) else {
+                tracing::debug!("drive.show for {}: this window has no space for it", show.session);
+                continue;
+            };
+            let open = space.tabs.iter().find(|t| {
+                t.root.panes().into_iter().any(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::drive_view::VIEW && props["project"] == show.project.as_str() && props["path"] == show.path.as_str()))
+            });
+            let tab = match open.map(|t| t.id.clone()) {
+                Some(tab) => tab,
+                None => {
+                    let props = json!({ "project": show.project, "path": show.path });
+                    match self.new_view_tab(Some(show.session.clone()), show.title.as_deref().unwrap_or("Drive"), crate::drive_view::VIEW, props, false) {
+                        Ok(added) => match added["tab"].as_str() {
+                            Some(tab) => tab.to_owned(),
+                            None => continue,
+                        },
+                        Err(e) => {
+                            tracing::debug!("drive.show for {}: {e}", show.session);
+                            continue;
+                        }
+                    }
+                }
+            };
+            // A visible tab in the active window is already seen: the refresh would clear the mark at once.
+            let shown = self.window_active && self.visible_tab_ids().contains(&tab);
+            if !shown && let Some(t) = self.model.tab_mut(&tab) {
+                t.unseen = true;
+                t.settled = None;
+            }
+            changed = true;
+        }
+        if changed {
+            self.sync_pane_views(window, cx);
+            self.publish_model(cx);
+            self.save();
+        }
+    }
+
     /// Opens the failure toast of each session whose create failed, once its
     /// run has ended and says why. The session event comes before the run's
     /// own, so the headline is not there yet when the failure is first seen.
@@ -2568,6 +2612,11 @@ impl AppWindow {
         self.model.pane_of(addr).and_then(|p| self.terms.get(&p)).or_else(|| self.terms.get(block).filter(|t| t.address == addr))
     }
 
+    /// The tabs the screen draws: the selected tab when a `tab` block shows it.
+    fn visible_tab_ids(&self) -> Vec<String> {
+        self.model.active_tab().filter(|_| self.shows_tab()).map(|c| c.id.clone()).into_iter().collect()
+    }
+
     /// What's on screen now, for done-vs-seen.
     fn visible_addresses(&self) -> Vec<String> {
         let (terms, _) = self.visible();
@@ -2828,7 +2877,7 @@ impl AppWindow {
         if self.window_active {
             let visible = self.visible_addresses();
             self.model.mark_seen(&visible);
-            let visible_tabs: Vec<String> = self.shown_chrome().visible_blocks().iter().filter_map(|n| self.model.tab_of(&n.id)).map(|c| c.id.clone()).collect();
+            let visible_tabs = self.visible_tab_ids();
             self.model.mark_tabs_seen(&visible_tabs);
         }
         self.share_seen(cx);
@@ -10655,6 +10704,63 @@ mod tests {
         view.update(cx, |this, _| {
             assert!(!this.pane_views.contains_key(&split), "closing the pane drops its view");
             assert!(this.pane_views.contains_key(&pane));
+        });
+    }
+
+    #[test]
+    fn drive_show_adds_a_background_tab_and_reuses_the_open_document() {
+        in_own_process("drive_show_tabs");
+    }
+
+    #[gpui::test]
+    fn drive_show_tabs(cx: &mut gpui::TestAppContext) {
+        use crate::daemon::{DriveShow, push_drive_show};
+        use serde_json::json;
+        if !running_alone("drive_show_tabs") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}, {"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let show = |session: &str, path: &str| DriveShow { session: session.into(), project: "local/drive/a/app".into(), path: path.into(), title: Some("X plan".into()) };
+        let tab = view.update_in(cx, |this, window, cx| {
+            this.window_active = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let drive_tabs = |this: &super::AppWindow| this.model.space("s-1").unwrap().tabs.iter().filter(|t| t.id != "a").map(|t| (t.id.clone(), t.unseen, t.settled)).collect::<Vec<_>>();
+
+            push_drive_show(show("s-9", "plans/x.md"));
+            this.open_drive_shows(window, cx);
+            assert!(this.model.space("s-9").is_none() && drive_tabs(this).is_empty(), "a session with no space here is dropped");
+
+            push_drive_show(show("s-1", "plans/x.md"));
+            this.open_drive_shows(window, cx);
+            let tabs = drive_tabs(this);
+            assert_eq!(tabs.len(), 1);
+            let (tab, unseen, _) = tabs[0].clone();
+            assert!(unseen, "it arrives unseen");
+            assert_eq!(this.model.active_tab().unwrap().id, "a", "and in the background");
+            assert_eq!(this.model.tab(&tab).unwrap().name, "X plan");
+
+            this.model.tab_mut(&tab).unwrap().unseen = false;
+            this.model.tab_mut(&tab).unwrap().settled = Some(1);
+            push_drive_show(show("s-1", "plans/x.md"));
+            this.open_drive_shows(window, cx);
+            assert_eq!(drive_tabs(this), [(tab.clone(), true, None)], "the same document is marked again and comes back from settled");
+
+            push_drive_show(show("s-1", "plans/y.md"));
+            this.open_drive_shows(window, cx);
+            assert_eq!(drive_tabs(this).len(), 2, "another document gets its own tab");
+
+            this.model.select_tab(&tab);
+            tab
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, cx| {
+            this.sync(window, cx);
+            assert!(!this.model.tab(&tab).unwrap().unseen, "the tab clears once it is shown");
         });
     }
 
