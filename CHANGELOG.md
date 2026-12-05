@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.46] - 2026-12-05
+
+### Features
+- [CLI only] Clean up old finished work in bulk, on any machine: recycled sessions and done or cancelled tasks older than a week by default. Sessions with work at risk are skipped and listed. Try it: `ktrl session prune --older-than 7d`, or `ktrl task prune`.
+
+### Fixes
+- Waiting on sessions with `ktrl session wait`, or sending with `--wait`, works past a minute. A wait also ends at once with the machine's name when a watched session's machine goes offline.
+- An agent that opens the Code page shows the Code tab you have open instead of adding another one.
+- Unnamed terminal tabs take the same name as their sidebar row instead of "shell".
+
 ## [0.1.45] - 2026-12-05
 
 ### Features
