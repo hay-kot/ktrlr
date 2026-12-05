@@ -10,9 +10,10 @@ use syntect::{
     util::LinesWithEndings,
 };
 
-/// Loading the default syntax definitions deserializes a few megabytes, so share
-/// one set across every highlighter instance.
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+/// bat's syntax set through two-face: syntect's defaults plus TypeScript, TOML,
+/// Dockerfile and more. Loading it deserializes a few megabytes, so share one set
+/// across every highlighter instance.
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
 /// A small, WASM-compatible example adapter for Base's parser-independent
 /// highlighting API. Syntect identifies scopes; the application-owned resolver
@@ -359,6 +360,50 @@ mod tests {
         assert!(runs.iter().all(|(r, _)| r.end <= code.len()));
         assert_eq!(highlight_code("rs", code, &styles), runs, "a file extension finds the same syntax");
         assert!(highlight_code("no-such-language", code, &styles).is_empty());
+    }
+
+    /// The release notices ship the licenses of two-face's bundled syntaxes from
+    /// this file, so it must match the crate version in Cargo.lock.
+    /// `KTRLR_BLESS_SYNTAX_LICENSES=1` rewrites it after a two-face bump.
+    #[test]
+    fn two_face_syntax_licenses_match_the_notices_copy() {
+        let mut text = String::from(
+            "Syntax definitions bundled by two-face (from bat), as ktrlr-shell embeds them.\n\
+             Generated from two_face::acknowledgement::listing().\n",
+        );
+        for license in two_face::acknowledgement::listing().for_syntaxes() {
+            text.push_str(&format!(
+                "\n==== {} ({:?}) ====\n\n{}\n",
+                license.rel_path.display(),
+                license.ty,
+                license.text.trim_end()
+            ));
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../licenses/two-face-syntaxes.txt");
+        if std::env::var_os("KTRLR_BLESS_SYNTAX_LICENSES").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let saved = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            saved == text,
+            "{} is stale: rerun with KTRLR_BLESS_SYNTAX_LICENSES=1, then `just notices`",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn two_face_languages_highlight() {
+        let keyword: gpui::Hsla = gpui::rgb(0x112233).into();
+        let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword)]));
+        for language in ["ts", "typescript", "tsx", "toml", "dockerfile"] {
+            assert!(find_syntax(language).is_some(), "{language}");
+        }
+        let ts = "const x: number = 1;\n";
+        let runs = highlight_code("ts", ts, &styles);
+        assert!(runs.iter().any(|(r, _)| &ts[r.clone()] == "const"), "{runs:?}");
+        let toml = "[package]\nname = \"ktrlr\"\n";
+        assert!(!highlight_code("toml", toml, &styles).is_empty());
     }
 
     #[test]

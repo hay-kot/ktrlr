@@ -78,6 +78,13 @@
       ]
     },
     {
+      "name": "Syntax definitions bundled by two-face 0.5.3 (from bat 0.27.0)",
+      "source": "https://codeberg.org/CosmicHarper/two-face/src/tag/v0.5.3+bat-0.27.0/generated/acknowledgements_full.md",
+      "files": [
+        "licenses/two-face-syntaxes.txt"
+      ]
+    },
+    {
       "name": "Taffy",
       "source": "https://github.com/DioxusLabs/taffy/tree/v0.15.1",
       "files": [

@@ -336,7 +336,7 @@ impl DriveView {
             .pl(z(12.0 + 14.0 * entry.depth() as f32))
             .pr(z(10.0))
             .text_size(z(12.5))
-            .text_color(if entry.kind == Kind::Other { c("dim") } else { c("foreground") })
+            .text_color(c("foreground"))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
             .child(div().flex_none().child(leading))
