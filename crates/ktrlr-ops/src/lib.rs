@@ -157,6 +157,7 @@ impl Catalog {
                 info::<agent::sessions::SessionDelete>(),
                 info::<agent::sessions::SessionRead>(),
                 info::<agent::sessions::SessionSend>(),
+                info::<agent::sessions::SessionWait>(),
                 info::<agent::repos::RepoList>(),
                 info::<agent::repos::RepoInfo>(),
                 info::<agent::repos::RepoStatus>(),

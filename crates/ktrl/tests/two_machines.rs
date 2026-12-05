@@ -220,6 +220,25 @@ fn two_machines_session_show() {
 }
 
 #[test]
+fn two_machines_session_wait() {
+    let f = Fixture::new(State::Active, State::Active);
+    let both = f.machines.local.json(&["session", "wait", &format!("local/{SAME_ID}"), &Fixture::qualified(), "--timeout", "0"]);
+    let ids: Vec<&str> = both["sessions"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
+    assert_eq!((ids, both["timed_out"].as_bool()), (vec![SAME_ID, "box/s-same0001"], Some(true)), "{both}");
+
+    // The hub waits on its copy of box's sessions, fed by box's events: stopping the session on box itself ends the wait.
+    let waited = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| f.machines.local.json(&["session", "wait", &Fixture::qualified(), "--until", "done", "--timeout", "30"]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        f.machines.remote.json(&["session", "stop", SAME_ID]);
+        waiter.join().unwrap()
+    });
+    assert_eq!((waited["matched"].clone(), waited["timed_out"].as_bool()), (json!(["box/s-same0001"]), Some(false)), "{waited}");
+    assert_eq!((waited["sessions"][0]["state"].as_str(), waited["sessions"][0]["machine"].as_str()), (Some("stopped"), Some(REMOTE)));
+    assert_eq!(f.here()["state"], "active", "the local session with the same id is not the one that stopped");
+}
+
+#[test]
 fn two_machines_session_update() {
     let f = Fixture::new(State::Active, State::Active);
     let updated = f.machines.local.json(&["session", "update", &Fixture::qualified(), "--name", "Renamed", "--add-tag", "moved"]);

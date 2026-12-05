@@ -17,7 +17,7 @@ use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
+use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, SessionWait, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
@@ -244,7 +244,7 @@ fn watch(inner: &Arc<Inner>) {
 }
 
 /// Lists the session's terminals from core when the watcher has not loaded them yet.
-fn refresh_if_cold(inner: &Arc<Inner>) {
+pub(crate) fn refresh_if_cold(inner: &Arc<Inner>) {
     ensure_watching(inner);
     if inner.state().live.loaded {
         return;
@@ -840,6 +840,8 @@ pub fn session_handlers(router: &mut Router) {
         let read = inner.terminals.read(&address, input.lines.unwrap_or(DEFAULT_LINES))?;
         Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete })
     });
+
+    router.bind_free::<SessionWait>(|inner, _, input| crate::machines::session_wait(inner, input));
 
     router.bind_free::<SessionSend>(|inner, _, input| {
         let (_, _, address) = target(inner, &input.session, input.terminal.as_deref())?;

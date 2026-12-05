@@ -441,6 +441,61 @@ fn status_from_core_reaches_views_and_subscribers() {
     assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"][0]["status"], "done");
 }
 
+/// Reports the agent's status as core does: on the record too, so a later label event that carries the record keeps it.
+fn agent_status(h: &Harness, seq: u64, state: &str) {
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    let status = Status { state: state.into(), ..Status::default() };
+    h.fake.core.lock().unwrap().terminals.get_mut(&agent.address).unwrap().status = Some(status.clone());
+    h.changes.send(vec![Change::Event(Event { seq, terminal: agent.address, kind: EventKind::Status { status: Some(status), records: BTreeMap::new(), reported: true, status_ms: None } })]).unwrap();
+}
+
+#[test]
+fn session_wait_answers_when_an_agent_reaches_a_status_or_the_timeout_passes() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("w");
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    agent_status(&h, 1, "working");
+    wait_for_status(&mut conn, &id, "working");
+
+    let now = conn.call("session.wait", json!({"sessions": ["s"], "until": ["ready"], "timeout": 0})).unwrap();
+    assert_eq!((now["timed_out"].as_bool(), now["matched"].clone()), (Some(true), json!([])), "{now}");
+    assert_eq!(now["sessions"][0]["status"], "working");
+    assert_eq!(kind(&conn.call("session.wait", json!({"sessions": ["nope"]})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("session.wait", json!({"sessions": ["s"], "until": ["asleep"]})).unwrap_err()), "invalid");
+
+    let mut waiter = h.conn();
+    let started = Instant::now();
+    let pending = std::thread::spawn(move || waiter.call("session.wait", json!({"sessions": [id, "s"], "until": ["blocked", "ready"], "timeout": 30})).unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    agent_status(&h, 2, "idle");
+    let woke = pending.join().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(20), "it answered on the event, not the timeout");
+    assert_eq!(woke["timed_out"], false);
+    assert_eq!(woke["matched"].as_array().unwrap().len(), 1, "the same session named twice is watched once: {woke}");
+    assert_eq!(woke["sessions"][0]["status"], "idle");
+
+    let mut waiter = h.conn();
+    let pending = std::thread::spawn(move || waiter.call("session.wait", json!({"sessions": ["s"], "timeout": 30})).unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    agent_status(&h, 3, "blocked");
+    let changed = pending.join().unwrap();
+    assert_eq!((changed["timed_out"].as_bool(), changed["sessions"][0]["status"].as_str()), (Some(false), Some("blocked")), "without until, any change answers");
+
+    conn.call("session.stop", json!({"session": "s"})).unwrap();
+    let stopped = conn.call("session.wait", json!({"sessions": ["s"], "until": ["working"], "timeout": 30})).unwrap();
+    assert_eq!((stopped["timed_out"].as_bool(), stopped["sessions"][0]["state"].as_str()), (Some(false), Some("stopped")), "a stopped session cannot reach a status");
+}
+
+fn wait_for_status(conn: &mut Conn, session: &str, status: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    while conn.call("session.show", json!({"session": session})).unwrap()["status"] != status {
+        assert!(Instant::now() < deadline, "session {session} never reports {status}: {}", conn.call("session.show", json!({"session": session})).unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn an_orchestrator_reads_and_types_into_a_session() {
     let h = Harness::start();

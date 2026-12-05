@@ -834,3 +834,72 @@ impl Op for SessionSend {
     type In = SessionSendIn;
     type Out = SentOut;
 }
+
+/// The agent statuses `session.wait` can wait for, and `ready` for idle or done.
+pub const WAIT_STATUSES: [&str; 5] = ["blocked", "working", "done", "idle", "ready"];
+/// Seconds `session.wait` waits when it gives no timeout.
+pub const DEFAULT_WAIT_TIMEOUT: f64 = 300.0;
+/// The most sessions one `session.wait` watches.
+pub const MAX_WAIT_SESSIONS: usize = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionWaitIn {
+    /// The sessions to watch: ids, or active or stopped sessions' names or slugs. Ids of another machine start with its name (box/s-1a2b).
+    #[arg(index = 1, required = true, num_args = 1..)]
+    pub sessions: Vec<String>,
+    /// Answer once a session's status is one of these: blocked, working, done, idle, or ready (idle or done). Repeat for more. Default: any change of status.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "until", value_name = "STATUS", value_delimiter = ',')]
+    pub until: Vec<String>,
+    /// Seconds to wait. Default: 300. 0 checks once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub timeout: Option<f64>,
+}
+
+impl Validate for SessionWaitIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.sessions.is_empty() {
+            return Err(invalid("give at least one session"));
+        }
+        if self.sessions.len() > MAX_WAIT_SESSIONS {
+            return Err(invalid(format!("wait on at most {MAX_WAIT_SESSIONS} sessions")));
+        }
+        if let Some(bad) = self.until.iter().find(|s| !WAIT_STATUSES.contains(&s.as_str())) {
+            return Err(invalid(format!("until {bad:?} is not one of {}", WAIT_STATUSES.join(", "))));
+        }
+        if self.timeout.is_some_and(|t| !(0.0..=86_400.0).contains(&t)) {
+            return Err(invalid("timeout is between 0 and 86400 seconds"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionWaitOut {
+    /// The ids of the sessions that met the condition. A session that stopped, was recycled or was deleted while watched is here too.
+    pub matched: Vec<String>,
+    /// Each watched session as it is now, in the order asked. A deleted session is missing.
+    pub sessions: Vec<SessionView>,
+    /// True when the timeout passed with nothing matched.
+    pub timed_out: bool,
+}
+
+pub struct SessionWait;
+
+impl Op for SessionWait {
+    const SPEC: Spec = Spec {
+        name: "session.wait",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Wait until sessions' agents reach a status, with a timeout",
+        guidance: "Block until one of the sessions has an agent status in until (blocked, working, done, idle, or ready for idle or done), \
+                   or, without until, until any of their statuses changes from what it was at the call. \
+                   A session that already matches answers at once. A session that is not active or creating (stopped, recycled, deleted) counts as matched, since it will not change. \
+                   The sessions may be on different machines. The answer lists the matched ids and every session's current view; \
+                   timed_out is true when timeout seconds (default 300) passed first. Use it instead of polling session.list.",
+    };
+    type In = SessionWaitIn;
+    type Out = SessionWaitOut;
+}

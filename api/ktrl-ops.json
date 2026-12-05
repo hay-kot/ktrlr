@@ -7834,6 +7834,382 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Block until one of the sessions has an agent status in until (blocked, working, done, idle, or ready for idle or done), or, without until, until any of their statuses changes from what it was at the call. A session that already matches answers at once. A session that is not active or creating (stopped, recycled, deleted) counts as matched, since it will not change. The sessions may be on different machines. The answer lists the matched ids and every session's current view; timed_out is true when timeout seconds (default 300) passed first. Use it instead of polling session.list.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "sessions": {
+            "description": "The sessions to watch: ids, or active or stopped sessions' names or slugs. Ids of another machine start with its name (box/s-1a2b).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timeout": {
+            "description": "Seconds to wait. Default: 300. 0 checks once.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "until": {
+            "description": "Answer once a session's status is one of these: blocked, working, done, idle, or ready (idle or done). Repeat for more. Default: any change of status.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "title": "SessionWaitIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.wait",
+      "output_schema": {
+        "$defs": {
+          "Kind": {
+            "description": "What a session is for.",
+            "oneOf": [
+              {
+                "const": "code",
+                "description": "A checkout with an agent and shells.",
+                "type": "string"
+              },
+              {
+                "const": "chat",
+                "description": "An agent in an agent workspace folder: no repository, no clone, and no shell behind the agent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "The command a terminal runs, by name, for terminals a rule gave one. The rest are plain shells.",
+                "type": "object"
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine its core runs on (`local` for this one), from the address.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "machine",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "SessionView": {
+            "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+            "properties": {
+              "agent_session_id": {
+                "default": null,
+                "description": "The id the agent keeps its conversation under (`--session-id`, `--resume`). Only chats have one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "branch": {
+                "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/Kind",
+                "default": "code"
+              },
+              "launch": {
+                "$ref": "#/$defs/Launch"
+              },
+              "machine": {
+                "description": "The machine the session runs on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owned": {
+                "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The checkout on this machine.",
+                "type": "string"
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              },
+              "refuses": {
+                "default": [],
+                "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "remote": {
+                "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "owner/repo from the remote, empty when there is none.",
+                "type": "string"
+              },
+              "run_id": {
+                "default": null,
+                "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slug": {
+                "description": "The name as a slug: unique among active and stopped sessions.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/State"
+              },
+              "status": {
+                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "default": [],
+                "description": "Labels for finding sessions, in the order they were added. Rules are in `tags`.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "terminals": {
+                "description": "Agents first, then by name.",
+                "items": {
+                  "$ref": "#/$defs/SessionTerminal"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "workspace": {
+                "default": null,
+                "description": "A chat's workspace on this machine: the folder name under the root, or the absolute path of an external workspace.\nClients see it as `<machine>/workspace/<key>`, which the daemon and the hub write into the view.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "name",
+              "slug",
+              "remote",
+              "repo",
+              "path",
+              "owned",
+              "state",
+              "launch",
+              "props",
+              "created_at",
+              "updated_at",
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "matched": {
+            "description": "The ids of the sessions that met the condition. A session that stopped, was recycled or was deleted while watched is here too.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sessions": {
+            "description": "Each watched session as it is now, in the order asked. A deleted session is missing.",
+            "items": {
+              "$ref": "#/$defs/SessionView"
+            },
+            "type": "array"
+          },
+          "timed_out": {
+            "description": "True when the timeout passed with nothing matched.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "matched",
+          "sessions",
+          "timed_out"
+        ],
+        "title": "SessionWaitOut",
+        "type": "object"
+      },
+      "summary": "Wait until sessions' agents reach a status, with a timeout",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Attach a progress note, a decision or a handoff to an item, and answer with the comment. The id of an item on another machine starts with its name (box/t-1a2b), and the comment lands there.",
       "input_schema": {

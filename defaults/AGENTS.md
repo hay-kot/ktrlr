@@ -2185,6 +2185,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   working, done, idle), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait]`, `--key escape` to press
   keys. `ktrl terminal list|read|send|keys` do the same for any core terminal.
+  `ktrl session wait <session>... [--until done,blocked] [--timeout 600]`
+  sleeps until one of them reaches a status (`ready` is idle or done; no
+  `--until` is any change) instead of polling the list.
 - A session's life: `ktrl session stop <session>` ends its terminals and
   keeps the checkout and the name (state `stopped`); `ktrl session start
   <session>` runs its agent (no prompt) and shells again in the same

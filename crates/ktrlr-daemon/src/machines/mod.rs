@@ -18,6 +18,7 @@ mod qualify;
 mod relay;
 mod remote;
 mod route;
+mod session_wait;
 mod tasks;
 mod workspace_route;
 mod drive_route;
@@ -43,6 +44,7 @@ use conn::Conn;
 use link::{Progress, Wake};
 pub(crate) use remote::remote_snapshots;
 pub(crate) use route::{Routed, route};
+pub(crate) use session_wait::wait as session_wait;
 
 use crate::config::Config;
 use crate::run_service::{RunHandle, RunSpec, start};
