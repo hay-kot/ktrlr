@@ -2200,6 +2200,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `remote`, or `path` when the remote is empty, to `ktrl session create`.
 - `ktrl repo info <path> [--machine box]` says which repo and branch a folder on that
   machine is in (`status`: `repo`, `folder` or `unknown`: ask again later).
+- `ktrl repo status <path> [--machine box] [--counts]` lists the changed files of the
+  repo a folder is in (`state`, `root`, `has_head`, `entries` of `path` and `xy`; `--counts`
+  adds `add`, `del` and `binary`). `ktrl repo diff <root> <file> [--whole] [--has-head]`
+  shows one file's diff (`kind`, `lines`). `ktrl repo commit <root> --message <m>` stages
+  everything and commits; git's message comes back as the error.
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

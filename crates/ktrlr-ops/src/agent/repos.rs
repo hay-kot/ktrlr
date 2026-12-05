@@ -128,3 +128,214 @@ impl Op for RepoInfo {
     type In = RepoInfoIn;
     type Out = RepoInfoOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RepoStatusIn {
+    /// A folder on the machine. It may be inside a repository.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The machine the folder is on. Default: local, the daemon's own machine.
+    #[serde(default = "local_name")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// Also count added and deleted lines of each tracked entry.
+    #[serde(default)]
+    #[arg(long)]
+    pub counts: bool,
+}
+
+impl Validate for RepoStatusIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        validate_folder(&self.machine, &self.path)
+    }
+}
+
+fn validate_folder(machine: &str, path: &str) -> Result<(), RpcError> {
+    if machine.trim().is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, "give the machine's name"));
+    }
+    if path.trim().is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, "give the folder's path"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StatusEntry {
+    /// Relative to the repository's top folder.
+    pub path: String,
+    /// The two status characters as git prints them: `??` untracked, `M ` staged, ` M` unstaged, `UU` a conflict.
+    pub xy: String,
+    /// Added lines. Set only when counts was asked; 0 for an entry with no diff row (an untracked file).
+    #[serde(default)]
+    pub add: Option<u32>,
+    /// Deleted lines, set like add.
+    #[serde(default)]
+    pub del: Option<u32>,
+    /// git has no line counts for the file.
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoStatusOut {
+    pub machine: String,
+    pub path: String,
+    pub state: FolderStatus,
+    /// The repository's top folder. Set when state is repo.
+    #[serde(default)]
+    pub root: Option<String>,
+    /// The repository has a first commit.
+    #[serde(default)]
+    pub has_head: bool,
+    /// At most 5000 entries.
+    #[serde(default)]
+    pub entries: Vec<StatusEntry>,
+    /// The entries git printed, also those cut from entries.
+    #[serde(default)]
+    pub total: u32,
+    /// entries holds fewer than total.
+    #[serde(default)]
+    pub limited: bool,
+}
+
+pub struct RepoStatus;
+
+impl Op for RepoStatus {
+    const SPEC: Spec = Spec {
+        name: "repo.status",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the changed files of the git repository a folder is in",
+        guidance: "Runs git on that machine, about a folder on that machine, without writing under .git. \
+                   state is repo, folder (git says it is no repository) or unknown (git could not say; ask again later), as for repo.info. \
+                   entries are the files git reports, untracked files one by one, with renames shown as a delete and an add. \
+                   A failing git status is an error that carries git's message. \
+                   counts adds the line counts of tracked entries, against HEAD, or against the index and the work tree when the repository has no commit yet.",
+    };
+    type In = RepoStatusIn;
+    type Out = RepoStatusOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RepoDiffIn {
+    /// The repository's top folder on the machine, as repo.status gives it.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The file, relative to path.
+    #[arg(index = 2)]
+    pub file: String,
+    /// The machine the folder is on. Default: local, the daemon's own machine.
+    #[serde(default = "local_name")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// Show the whole file as added lines, for an untracked file, instead of asking git.
+    #[serde(default)]
+    #[arg(long)]
+    pub whole: bool,
+    /// The repository has a first commit: diff against HEAD, not against the index.
+    #[serde(default)]
+    #[arg(long)]
+    pub has_head: bool,
+}
+
+impl Validate for RepoDiffIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        validate_folder(&self.machine, &self.path)?;
+        if self.file.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "give the file"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffKind {
+    /// lines holds the diff, from its first `@@` line.
+    Text,
+    /// The file holds a NUL byte, so it has no text diff.
+    Binary,
+    /// The file could not be read.
+    Unreadable,
+    /// git printed no hunk: a binary change, or no change at all.
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoDiffOut {
+    pub machine: String,
+    pub kind: DiffKind,
+    /// At most 1500 lines.
+    #[serde(default)]
+    pub lines: Vec<String>,
+    /// The line count of the file. Set for a whole file of kind text.
+    #[serde(default)]
+    pub added: Option<u32>,
+}
+
+pub struct RepoDiff;
+
+impl Op for RepoDiff {
+    const SPEC: Spec = Spec {
+        name: "repo.diff",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Show the diff of one file in a git repository",
+        guidance: "Runs git on that machine, without writing under .git. \
+                   With whole, the daemon reads the file itself and shows every line as added, for a file git does not track yet; a file that is absolute or climbs out of path with .. is refused. \
+                   Without it, the diff is against HEAD when has_head is set, else against the index. \
+                   kind says what lines holds: text (the diff from its first @@ line, at most 1500 lines), binary, unreadable (missing, or a read failed) or none (git printed no hunk).",
+    };
+    type In = RepoDiffIn;
+    type Out = RepoDiffOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RepoCommitIn {
+    /// The repository's top folder on the machine, as repo.status gives it.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The commit message.
+    #[arg(long)]
+    pub message: String,
+    /// The machine the folder is on. Default: local, the daemon's own machine.
+    #[serde(default = "local_name")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for RepoCommitIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        validate_folder(&self.machine, &self.path)?;
+        if self.message.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "give a commit message"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoCommitOut {
+    pub machine: String,
+    pub path: String,
+}
+
+pub struct RepoCommit;
+
+impl Op for RepoCommit {
+    const SPEC: Spec = Spec {
+        name: "repo.commit",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stage every change in a git repository and commit it",
+        guidance: "Runs `git add -A` and then `git commit -m <message>` on that machine, in the repository's top folder. \
+                   A failing git (nothing to commit, a hook, a missing identity) is a conflict error that carries git's message. \
+                   When the machine is offline, nothing changed.",
+    };
+    type In = RepoCommitIn;
+    type Out = RepoCommitOut;
+}

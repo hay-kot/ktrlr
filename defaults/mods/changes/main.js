@@ -1,29 +1,31 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "ktrlr";
+import { spaces, panes, focused, daemonCall, watchFolder, theme, settings, window, props } from "ktrlr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
-const scans = globalThis[Symbol.for("ktrlr.repoStatus.v2")] ??= new Map();
+const scans = globalThis[Symbol.for("ktrlr.repoStatus.v3")] ??= new Map();
 
-async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
-  const repo = JSON.stringify([on, root]), now = Date.now();
+async function repoStatus(cwd, on, counts, { after, visiting, urgent, allowInactive }, cx, current) {
+  const repo = JSON.stringify([on, cwd]), now = Date.now();
   for (const [key, scan] of scans) {
     if (scan.pollAt <= now || (!scan.pollAt && scan.task.is_done())) scans.delete(key);
   }
   while (current()) {
     let scan = scans.get(repo);
     const pending = scan && !scan.pollAt && !scan.task.is_done();
-    const reusable = scan?.status?.code === 0 && Date.now() < scan.pollAt
+    const reusable = scan?.status?.state === "repo" && (scan.counts || !counts) && Date.now() < scan.pollAt
       && (scan.started >= after || (!urgent && Date.now() < scan.watchAt));
     if (!reusable && (!pending || (visiting && scan.started !== undefined && scan.started < after))) {
       if (!allowInactive && window()?.active === false) return null;
-      const next = {};
+      const next = { counts };
       next.task = cx.spawn(async cx => {
         await cx.sleep(25); // Let both listeners for a watch batch join before starting Git.
         if (!allowInactive && window()?.active === false) return;
         next.started = Date.now();
         try {
-          next.status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
+          const reply = await daemonCall("repo.status", { path: cwd, machine: on ?? "local", counts });
+          if (reply.ok) next.status = reply.result;
+          else next.error = new Error(reply.error.message);
         } catch (error) {
           next.error = error;
         } finally {
@@ -31,7 +33,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
           const delay = duration < 500 ? 0 : Math.min(60000, 5 * duration);
           next.watchAt = finished + delay;
           next.pollAt = finished + Math.max(10000, delay);
-          if (next.status?.code !== 0 && scans.get(repo) === next) scans.delete(repo);
+          if (next.status?.state !== "repo" && scans.get(repo) === next) scans.delete(repo);
         }
       });
       scans.set(repo, next);
@@ -41,6 +43,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
     while (current() && !scan.pollAt && !scan.task.is_done()) await cx.sleep(50);
     if (!current()) return null;
     if (!scan.pollAt) continue; // The scanning copy closed or reloaded.
+    if (counts && scan.status?.state === "repo" && !scan.counts) continue; // A scan started for the files tree has no line counts.
     return scan;
   }
   return null;
@@ -53,10 +56,6 @@ function location() {
   return { cwd: pane?.cwd || f?.cwd || space?.folder, on };
 }
 const key = () => JSON.stringify(location());
-// Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
-// the folder watch would see it, and every refresh would start the next one.
-const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
-const countLines = (text) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
 const wideGlyph = /[\p{Ideographic}\p{Emoji_Presentation}\p{Extended_Pictographic}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/gu;
 
 // Keep room for spacing marks and give wide glyphs at least two columns.
@@ -172,46 +171,31 @@ export default class Changes extends View {
     this.loading = true;
     cx.spawn(async (cx) => {
       try {
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on });
-        if (!this.current(context)) return;
-        if (top.code !== 0) { this.root = null; this.files = []; this.setLines([]); this.open = null; this.error = "Not a git repository"; return; }
-        const root = top.stdout.trim(), git = (args) => exec("git", [...READ, ...args], { cwd: root, on });
-        this.watch(root, context, cx);
-        const scan = await repoStatus(root, on, request, cx, () => this.context === context);
+        // Until the first scan names the repo's top folder, the folder itself is watched.
+        this.watch(context.root ?? cwd, context, cx);
+        const scan = await repoStatus(cwd, on, true, request, cx, () => this.context === context);
         if (!scan || !this.current(context)) return;
         const { status, started, pollAt, watchAt } = scan;
+        if (status?.state === "folder") { this.root = null; this.files = []; this.setLines([]); this.open = null; this.error = "Not a git repository"; return; }
         context.lastStatus = started;
         context.pollAt = pollAt;
         context.watchAt = watchAt;
         // A failed scan still answers the edit that asked for it: retrying at once would spin.
         if (context.dirtyAt <= started) context.dirtyAt = 0;
         if (scan.error) throw scan.error;
-        if (status.code !== 0) throw new Error(status.stderr);
+        if (status.state !== "repo") throw new Error("Cannot read this folder's git status");
+        const root = status.root, hasHead = status.has_head;
+        context.root = root;
+        this.watch(root, context, cx);
         if (request.urgent && request.after > started) context.catchUp = true;
-        const entries = status.stdout.split("\0").filter(Boolean), shown = entries.slice(0, 1000);
-        const tracked = shown.some(entry => !entry.startsWith("??"));
-        const hasHead = tracked && (await git(["rev-parse", "--verify", "HEAD"])).code === 0;
-        const stats = {};
-        const results = !tracked ? [] : hasHead ? [await git(["diff", "HEAD", "--numstat", "-z", "--no-renames"])] : [await git(["diff", "--cached", "--numstat", "-z", "--no-renames"]), await git(["diff", "--numstat", "-z", "--no-renames"])];
-        for (const result of results) {
-          if (result.code !== 0) throw new Error(result.stderr);
-          for (const entry of result.stdout.split("\0")) {
-            const [a, d, ...parts] = entry.split("\t");
-            if (!parts.length) continue;
-            const path = parts.join("\t"), old = stats[path] ?? { add: 0, del: 0 };
-            stats[path] = { add: old.add + (Number(a) || 0), del: old.del + (Number(d) || 0), binary: a === "-" };
-          }
-        }
-        const files = [];
-        for (const entry of shown) {
-          const xy = entry.slice(0, 2), path = entry.slice(3), fresh = xy === "??";
-          const conflict = xy.includes("U") || xy === "AA" || xy === "DD";
+        const entries = status.entries, shown = entries.slice(0, 1000);
+        const files = shown.map(({ path, xy, add, del, binary }) => {
+          const fresh = xy === "??", conflict = xy.includes("U") || xy === "AA" || xy === "DD";
           const s = conflict ? "U" : xy.includes("D") ? "D" : fresh || xy.includes("A") ? "A" : "M";
-          const stat = stats[path] ?? { add: 0, del: 0 };
-          files.push({ path, status: s, fresh, ...stat });
-        }
+          return { path, status: s, fresh, add: add ?? 0, del: del ?? 0, binary };
+        });
         if (!this.current(context)) return;
-        this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = entries.length > 1000; this.error = null;
+        this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.limited = status.limited || entries.length > 1000; this.error = null;
         if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
         // The first file's diff shows until you pick another.
         if (!this.open && !this.closed && files.length) this.open = files[0].path;
@@ -230,21 +214,15 @@ export default class Changes extends View {
   async load(path, context) {
     const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
     if (!file) return;
-    let lines;
-    if (file.fresh || (!this.hasHead && file.status === "A")) {
-      const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
-      if (text === null) lines = ["Cannot preview this file (binary, too large, or unreadable)"];
-      else if (text.includes("\0")) lines = ["Binary file · no text diff"];
-      else {
-        file.add = countLines(text);
-        lines = [`@@ -0,0 +1,${file.add} @@`, ...text.slice(0, 400000).replace(/\n$/, "").split("\n").slice(0, 1500).map(l => `+${l}`)];
-      }
-    } else {
-      const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--", path], { cwd: root, on });
-      if (r.code !== 0) throw new Error(r.stderr);
-      const all = r.stdout.replace(/\n$/, "").split("\n"), first = all.findIndex((l) => l.startsWith("@@"));
-      lines = first < 0 ? [file.binary ? "Binary file changed" : "No text diff available"] : all.slice(first);
-    }
+    const whole = file.fresh || (!this.hasHead && file.status === "A");
+    const reply = await daemonCall("repo.diff", { path: root, machine: on ?? "local", file: path, whole, has_head: this.hasHead });
+    if (!reply.ok) throw new Error(reply.error.message);
+    const diff = reply.result;
+    let lines = diff.lines;
+    if (diff.kind === "unreadable") lines = ["Cannot preview this file (binary, too large, or unreadable)"];
+    else if (diff.kind === "binary") lines = ["Binary file · no text diff"];
+    else if (diff.kind === "none") lines = [file.binary ? "Binary file changed" : "No text diff available"];
+    else if (whole) file.add = diff.added;
     if (this.current(context) && this.open === path) this.setLines(lines.slice(0, 1500).map(line => line.length > 4000 ? line.slice(0, 4000) + "… (line truncated)" : line));
   }
 
@@ -272,10 +250,8 @@ export default class Changes extends View {
     this.busy = true; this.note = null;
     cx.spawn(async (cx) => {
       try {
-        for (const args of [["add", "-A"], ["commit", "-m", message]]) {
-          const r = await exec("git", args, { cwd: root, on });
-          if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
-        }
+        const reply = await daemonCall("repo.commit", { path: root, machine: on ?? "local", message });
+        if (!reply.ok) throw new Error(reply.error.message.trim());
         if (this.current(context)) { this.message = ""; this.input.set_value(""); }
       } catch (e) { if (this.current(context)) this.note = `Commit failed: ${e}`; }
       finally { this.busy = false; this.refresh(cx, true); cx.notify(); }

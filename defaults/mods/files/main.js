@@ -1,30 +1,32 @@
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, window, props } from "ktrlr";
+import { spaces, panes, focused, exec, readTextFile, daemonCall, watchFolder, theme, settings, window, props } from "ktrlr";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
-const scans = globalThis[Symbol.for("ktrlr.repoStatus.v2")] ??= new Map();
+const scans = globalThis[Symbol.for("ktrlr.repoStatus.v3")] ??= new Map();
 
-async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
-  const repo = JSON.stringify([on, root]), now = Date.now();
+async function repoStatus(cwd, on, counts, { after, visiting, urgent, allowInactive }, cx, current) {
+  const repo = JSON.stringify([on, cwd]), now = Date.now();
   for (const [key, scan] of scans) {
     if (scan.pollAt <= now || (!scan.pollAt && scan.task.is_done())) scans.delete(key);
   }
   while (current()) {
     let scan = scans.get(repo);
     const pending = scan && !scan.pollAt && !scan.task.is_done();
-    const reusable = scan?.status?.code === 0 && Date.now() < scan.pollAt
+    const reusable = scan?.status?.state === "repo" && (scan.counts || !counts) && Date.now() < scan.pollAt
       && (scan.started >= after || (!urgent && Date.now() < scan.watchAt));
     if (!reusable && (!pending || (visiting && scan.started !== undefined && scan.started < after))) {
       if (!allowInactive && window()?.active === false) return null;
-      const next = {};
+      const next = { counts };
       next.task = cx.spawn(async cx => {
         await cx.sleep(25); // Let both listeners for a watch batch join before starting Git.
         if (!allowInactive && window()?.active === false) return;
         next.started = Date.now();
         try {
-          next.status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
+          const reply = await daemonCall("repo.status", { path: cwd, machine: on ?? "local", counts });
+          if (reply.ok) next.status = reply.result;
+          else next.error = new Error(reply.error.message);
         } catch (error) {
           next.error = error;
         } finally {
@@ -32,7 +34,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
           const delay = duration < 500 ? 0 : Math.min(60000, 5 * duration);
           next.watchAt = finished + delay;
           next.pollAt = finished + Math.max(10000, delay);
-          if (next.status?.code !== 0 && scans.get(repo) === next) scans.delete(repo);
+          if (next.status?.state !== "repo" && scans.get(repo) === next) scans.delete(repo);
         }
       });
       scans.set(repo, next);
@@ -42,6 +44,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
     while (current() && !scan.pollAt && !scan.task.is_done()) await cx.sleep(50);
     if (!current()) return null;
     if (!scan.pollAt) continue; // The scanning copy closed or reloaded.
+    if (counts && scan.status?.state === "repo" && !scan.counts) continue; // A scan started for the files tree has no line counts.
     return scan;
   }
   return null;
@@ -178,23 +181,19 @@ export default class Files extends View {
           if (!this.current(context)) return;
           await this.loadFolder(path, context);
         }
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
-        if (!this.current(context)) return;
+        const scan = await repoStatus(cwd, on, false, request, cx, () => this.context === context);
+        if (!scan || !this.current(context)) return;
+        const { status, started, pollAt, watchAt } = scan;
         const marks = {};
         let covered = dirtyAtListing;
-        if (top?.code === 0) {
-          const root = top.stdout.trim();
-          const scan = await repoStatus(root, on, request, cx, () => this.context === context);
-          if (!scan || !this.current(context)) return;
-          const { status, started, pollAt, watchAt } = scan;
+        if (status?.state === "repo" || scan.error) {
           context.lastStatus = started;
           context.pollAt = pollAt;
           context.watchAt = watchAt;
           covered = Math.min(dirtyAtListing, started);
           if (request.urgent && request.after > started) context.catchUp = true;
-          if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
-            const xy = entry.slice(0, 2);
-            marks[under(root, entry.slice(3))] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+          for (const { path, xy } of status?.entries.slice(0, TOTAL) ?? []) {
+            marks[under(status.root, path)] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
           }
         } else {
           context.watchAt = Date.now();

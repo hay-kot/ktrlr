@@ -1594,6 +1594,158 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Runs `git add -A` and then `git commit -m <message>` on that machine, in the repository's top folder. A failing git (nothing to commit, a hook, a missing identity) is a conflict error that carries git's message. When the machine is offline, nothing changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine the folder is on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "message": {
+            "description": "The commit message.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The repository's top folder on the machine, as repo.status gives it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "message"
+        ],
+        "title": "RepoCommitIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo.commit",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "path"
+        ],
+        "title": "RepoCommitOut",
+        "type": "object"
+      },
+      "summary": "Stage every change in a git repository and commit it",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Runs git on that machine, without writing under .git. With whole, the daemon reads the file itself and shows every line as added, for a file git does not track yet; a file that is absolute or climbs out of path with .. is refused. Without it, the diff is against HEAD when has_head is set, else against the index. kind says what lines holds: text (the diff from its first @@ line, at most 1500 lines), binary, unreadable (missing, or a read failed) or none (git printed no hunk).",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "file": {
+            "description": "The file, relative to path.",
+            "type": "string"
+          },
+          "has_head": {
+            "default": false,
+            "description": "The repository has a first commit: diff against HEAD, not against the index.",
+            "type": "boolean"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine the folder is on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The repository's top folder on the machine, as repo.status gives it.",
+            "type": "string"
+          },
+          "whole": {
+            "default": false,
+            "description": "Show the whole file as added lines, for an untracked file, instead of asking git.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "file"
+        ],
+        "title": "RepoDiffIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo.diff",
+      "output_schema": {
+        "$defs": {
+          "DiffKind": {
+            "oneOf": [
+              {
+                "const": "text",
+                "description": "lines holds the diff, from its first `@@` line.",
+                "type": "string"
+              },
+              {
+                "const": "binary",
+                "description": "The file holds a NUL byte, so it has no text diff.",
+                "type": "string"
+              },
+              {
+                "const": "unreadable",
+                "description": "The file could not be read.",
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "description": "git printed no hunk: a binary change, or no change at all.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "added": {
+            "default": null,
+            "description": "The line count of the file. Set for a whole file of kind text.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/DiffKind"
+          },
+          "lines": {
+            "default": [],
+            "description": "At most 1500 lines.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "kind"
+        ],
+        "title": "RepoDiffOut",
+        "type": "object"
+      },
+      "summary": "Show the diff of one file in a git repository",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "The facts are read with git on that machine, about a folder on that machine. status is repo, folder (git says it is no repository) or unknown (git could not say). When status is unknown, ask again later. A repository without commits is still a repo, with its branch. A linked worktree gives its own top and branch, and the main checkout's common_dir. ahead and behind count the branch against its upstream, and are null when it has none.",
       "input_schema": {
@@ -1912,6 +2064,155 @@
         "type": "object"
       },
       "summary": "List the repositories a coding session can start in",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Runs git on that machine, about a folder on that machine, without writing under .git. state is repo, folder (git says it is no repository) or unknown (git could not say; ask again later), as for repo.info. entries are the files git reports, untracked files one by one, with renames shown as a delete and an add. A failing git status is an error that carries git's message. counts adds the line counts of tracked entries, against HEAD, or against the index and the work tree when the repository has no commit yet.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "counts": {
+            "default": false,
+            "description": "Also count added and deleted lines of each tracked entry.",
+            "type": "boolean"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine the folder is on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "path": {
+            "description": "A folder on the machine. It may be inside a repository.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "RepoStatusIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo.status",
+      "output_schema": {
+        "$defs": {
+          "FolderStatus": {
+            "oneOf": [
+              {
+                "const": "repo",
+                "description": "The folder is in a git repository (a linked worktree counts).",
+                "type": "string"
+              },
+              {
+                "const": "folder",
+                "description": "git says the folder is not in a repository.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "git could not say: it is missing, it failed, or the repository has no commits yet.",
+                "type": "string"
+              }
+            ]
+          },
+          "StatusEntry": {
+            "properties": {
+              "add": {
+                "default": null,
+                "description": "Added lines. Set only when counts was asked; 0 for an entry with no diff row (an untracked file).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "binary": {
+                "default": false,
+                "description": "git has no line counts for the file.",
+                "type": "boolean"
+              },
+              "del": {
+                "default": null,
+                "description": "Deleted lines, set like add.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "Relative to the repository's top folder.",
+                "type": "string"
+              },
+              "xy": {
+                "description": "The two status characters as git prints them: `??` untracked, `M ` staged, ` M` unstaged, `UU` a conflict.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "xy"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "entries": {
+            "default": [],
+            "description": "At most 5000 entries.",
+            "items": {
+              "$ref": "#/$defs/StatusEntry"
+            },
+            "type": "array"
+          },
+          "has_head": {
+            "default": false,
+            "description": "The repository has a first commit.",
+            "type": "boolean"
+          },
+          "limited": {
+            "default": false,
+            "description": "entries holds fewer than total.",
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "root": {
+            "default": null,
+            "description": "The repository's top folder. Set when state is repo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/$defs/FolderStatus"
+          },
+          "total": {
+            "default": 0,
+            "description": "The entries git printed, also those cut from entries.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "state"
+        ],
+        "title": "RepoStatusOut",
+        "type": "object"
+      },
+      "summary": "List the changed files of the git repository a folder is in",
       "toolset": "sessions"
     },
     {

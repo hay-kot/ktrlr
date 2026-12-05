@@ -17,16 +17,21 @@ pub(crate) fn read(input: RepoInfoIn) -> Result<RepoInfoOut, RpcError> {
     Ok(inspect(&input.path))
 }
 
-fn git(path: &str, args: &[&str]) -> Option<(bool, String, String)> {
+/// Runs git in `path` and answers success, stdout and stderr. None when git did not run or outlived `GIT_TIMEOUT`.
+pub(crate) fn git(path: &str, args: &[&str]) -> Option<(bool, String, String)> {
+    git_within(path, args, GIT_TIMEOUT)
+}
+
+pub(crate) fn git_within(path: &str, args: &[&str], timeout: Duration) -> Option<(bool, String, String)> {
     let mut command = Command::new("git");
     command.arg("-C").arg(Path::new(path)).args(args).envs(GIT_ENV);
-    let output = capture_command(command, None, GIT_TIMEOUT).ok()?;
+    let output = capture_command(command, None, timeout).ok()?;
     Some((output.code == 0, String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned()))
 }
 
 /// git prints one path and a trailing newline. A folder name may hold a
 /// newline, so the output is never split into lines.
-fn one_line(out: &str) -> String {
+pub(crate) fn one_line(out: &str) -> String {
     out.strip_suffix('\n').unwrap_or(out).to_owned()
 }
 

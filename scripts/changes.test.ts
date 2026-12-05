@@ -18,39 +18,53 @@ const never = new Promise<void>(() => {});
 type Answer<T> = T & { wait?: Promise<void>; fail?: boolean };
 
 // The panel on a machine with git repos /repo-a and /repo-b; any other folder is not a repo.
-// Each git status in a repo, and each read of a file, takes the next answer queued for it, after its
+// Each repo.status in a repo, and each repo.diff of a file, takes the next answer queued for it, after its
 // wait; without one, a repo has one untracked file (a.txt, b.txt) and a file reads "text".
 async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {}, reads: Record<string, Answer<{ text: string }>[]> = {}, both = false, startDelay = 50) {
   const at = { cwd: "/repo-a", active: true };
   const directoryEntries = new Set(["a.txt"]);
-  const asked: string[] = [], vm = {};
+  const asked: string[] = [], calls: [string, any][] = [], vm = {};
+  let commitReply: unknown = { ok: true, result: {} };
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "daemonCall", "watchFolder", "window", "globalThis", "Date",
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
     () => [{ active: true, folder: at.cwd, machine: null }], () => [], () => null,
-    async (command: string, args: string[], { cwd }: { cwd: string }) => {
-      if (command === "sh") return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
-      const repo = /^\/repo-[ab]/.exec(cwd)?.[0];
-      if (!repo) return { code: 128, stdout: "", stderr: "not a git repository" };
-      if (args.includes("--show-toplevel")) return { code: 0, stdout: `${repo}\n`, stderr: "" };
-      if (args.includes("status")) {
-        asked.push(repo);
-        const answer = statuses[repo]?.shift() ?? { files: [`${repo.slice(-1)}.txt`] };
-        await answer.wait;
-        if (answer.fail) return { code: 128, stdout: "", stderr: "fatal: bad object HEAD" };
-        return { code: 0, stdout: answer.files.map(f => `?? ${f}\0`).join(""), stderr: "" };
-      }
-      if (args.includes("HEAD")) return { code: 128, stdout: "", stderr: "no HEAD" };
-      return { code: 0, stdout: "", stderr: "" };
+    async (command: string) => {
+      expect(command).toBe("sh");
+      return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
     },
     async (path: string) => {
       const answer = reads[path]?.shift() ?? { text: "text\n" };
       await answer.wait;
       return answer.text;
+    },
+    async (method: string, params: { path: string, file?: string }) => {
+      const repo = /^\/repo-[ab]/.exec(params.path)?.[0];
+      if (method === "repo.status") {
+        calls.push([method, params]);
+        if (!repo) return { ok: true, result: { state: "folder", entries: [] } };
+        asked.push(repo);
+        const answer = statuses[repo]?.shift() ?? { files: [`${repo.slice(-1)}.txt`] };
+        await answer.wait;
+        if (answer.fail) return { ok: false, error: { kind: "internal", message: "fatal: bad object HEAD" } };
+        return { ok: true, result: { state: "repo", root: repo, has_head: false, total: answer.files.length, limited: false,
+          entries: answer.files.map(path => ({ path, xy: "??", ...(params.counts ? { add: 0, del: 0 } : {}), binary: false })) } };
+      }
+      if (method === "repo.commit") {
+        calls.push([method, params]);
+        return commitReply;
+      }
+      expect(method).toBe("repo.diff");
+      calls.push([method, params]);
+      // The daemon reads an untracked file itself; the canned text stands for it.
+      const answer = reads[`${params.path}/${params.file}`]?.shift() ?? { text: "text\n" };
+      await answer.wait;
+      const added = answer.text.split("\n").length - Number(answer.text.endsWith("\n"));
+      return { ok: true, result: { kind: "text", added, lines: [`@@ -0,0 +1,${added} @@`, ...answer.text.replace(/\n$/, "").split("\n").map(l => `+${l}`)] } };
     },
     () => {
       let deliver!: (paths: string[]) => void;
@@ -100,7 +114,8 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
     await settled();
   };
   return {
-    view, files, cx, show, asked, edit, at,
+    view, files, cx, show, asked, calls, edit, at,
+    failCommit: (message: string) => { commitReply = { ok: false, error: { kind: "conflict", message } }; },
     wait,
     poll: async () => { for (const tick of ticks) tick(cx); await settled(); await wait(50); },
     paths: () => view.files.map((f: { path: string }) => f.path),
@@ -244,4 +259,28 @@ test("Files and Changes space out watch scans, pause while unfocused and catch u
   expect(h.files.marks).toEqual({ "/repo-a/a.txt": "A" });
   await h.poll();
   expect(h.asked).toEqual(["/repo-a", "/repo-a"]);
+});
+
+test("Changes asks the daemon for status with counts, and for the whole file of an untracked one", async () => {
+  const h = await panel({}, {}, true);
+  expect(h.calls[0]).toEqual(["repo.status", { path: "/repo-a", machine: "local", counts: true }]);
+  expect(h.calls.filter(([method]) => method === "repo.status").length).toBe(1);
+  expect(h.calls.find(([method]) => method === "repo.diff")).toEqual(["repo.diff", { path: "/repo-a", machine: "local", file: "a.txt", whole: true, has_head: false }]);
+});
+
+test("Changes commits through repo.commit and shows git's message when it fails", async () => {
+  const h = await panel();
+  h.view.message = "  fix it ";
+  h.view.commit(h.cx);
+  await settled();
+  await h.wait(50);
+  expect(h.calls.find(([method]) => method === "repo.commit")).toEqual(["repo.commit", { path: "/repo-a", machine: "local", message: "fix it" }]);
+  expect(h.view.note).toBeNull();
+
+  h.failCommit("nothing to commit, working tree clean");
+  h.view.message = "again";
+  h.view.commit(h.cx);
+  await settled();
+  await h.wait(50);
+  expect(h.view.note).toBe("Commit failed: Error: nothing to commit, working tree clean");
 });

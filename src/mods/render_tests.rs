@@ -387,29 +387,33 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
             let mut values = fixture(true, Value::Null, updates("current", "current"));
             values.insert("focused".into(), Value::Null);
             let ktrlr = module(values, Rc::new(RefCell::new(Calls::default())))
-                .async_function("exec", move |a| {
-                    let args = strings(a.get(1));
-                    let (output, blocked) = if a.string(0)? == "sh" {
-                        ("f\0recovered.txt\0", false)
-                    } else if args.iter().any(|arg| arg == "--show-toplevel") {
-                        ("/fixture/project\n", false)
-                    } else {
-                        assert!(args.iter().any(|arg| arg == "status"), "{args:?}");
+                .async_function("exec", |a| {
+                    assert_eq!(a.string(0)?, "sh");
+                    Ok(std::future::ready(Ok(to_host(&json!({"code":0,"stdout":"f\0recovered.txt\0","stderr":""})))))
+                })
+                .async_function("daemonCall", move |a| {
+                    let method = a.string(0)?.to_owned();
+                    let blocked = if method == "repo.status" {
                         calls.set(calls.get() + 1);
-                        ("?? recovered.txt\0", started && calls.get() == 1)
+                        started && calls.get() == 1
+                    } else {
+                        assert_eq!(method, "repo.diff");
+                        reads.set(reads.get() + 1);
+                        false
+                    };
+                    let reply = if method == "repo.status" {
+                        json!({"ok":true,"result":{"state":"repo","root":"/fixture/project","has_head":false,"total":1,"limited":false,
+                            "entries":[{"path":"recovered.txt","xy":"??","add":0,"del":0,"binary":false}]}})
+                    } else {
+                        json!({"ok":true,"result":{"kind":"text","added":1,"lines":["@@ -0,0 +1,1 @@","+recovered diff"]}})
                     };
                     Ok(async move {
                         if blocked {
                             std::future::pending().await
                         } else {
-                            Ok(to_host(&json!({"code":0,"stdout":output,"stderr":""})))
+                            Ok(to_host(&reply))
                         }
                     })
-                })
-                .async_function("readTextFile", move |a| {
-                    assert_eq!(a.string(0)?, "/fixture/project/recovered.txt");
-                    reads.set(reads.get() + 1);
-                    Ok(std::future::ready(Ok("recovered diff".into())))
                 });
             let executor = cx.executor();
             let epoch = executor.now();

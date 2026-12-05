@@ -615,6 +615,93 @@ fn two_machines_repo_info() {
     assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
 }
 
+/// A git repository with one untracked file, in a folder both machines can read.
+fn scratch_repo() -> (tempfile::TempDir, String) {
+    let folder = tempfile::Builder::new().prefix("ktrl-repo-").tempdir_in("/tmp").unwrap();
+    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    for args in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@example.com"], &["config", "commit.gpgsign", "false"]] {
+        assert!(std::process::Command::new("git").arg("-C").arg(&path).args(args).status().unwrap().success(), "git {args:?}");
+    }
+    std::fs::write(folder.path().join("new.txt"), "a\nb\n").unwrap();
+    (folder, path)
+}
+
+#[test]
+fn two_machines_repo_status() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    let (_folder, path) = scratch_repo();
+
+    let here = machines.local.json(&["repo", "status", &path, "--counts"]);
+    assert!(here["machine"] == "local" && here["state"] == "repo" && here["root"] == path.as_str(), "{here}");
+    assert_eq!((here["entries"][0]["path"].as_str(), here["entries"][0]["xy"].as_str(), here["entries"][0]["add"].as_u64()), (Some("new.txt"), Some("??"), Some(0)), "{here}");
+    let there = machines.local.json(&["repo", "status", &path, "--machine", REMOTE]);
+    assert!(there["machine"] == REMOTE && there["state"] == "repo" && there["entries"][0]["add"].is_null(), "the hub names the machine that answered: {there}");
+
+    let nowhere = machines.local.run(&["repo", "status", &path, "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["repo", "status", " "]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
+fn two_machines_repo_diff() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    let (_folder, path) = scratch_repo();
+
+    let here = machines.local.json(&["repo", "diff", &path, "new.txt", "--whole"]);
+    assert!(here["machine"] == "local" && here["kind"] == "text" && here["added"] == 2 && here["lines"][1] == "+a", "{here}");
+    let there = machines.local.json(&["repo", "diff", &path, "new.txt", "--whole", "--machine", REMOTE]);
+    assert!(there["machine"] == REMOTE && there["kind"] == "text", "the hub names the machine that answered: {there}");
+
+    let nowhere = machines.local.run(&["repo", "diff", &path, "new.txt", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let outside = machines.local.run(&["repo", "diff", &path, "../x", "--whole"]);
+    assert_eq!(outside.status.code(), Some(2), "{}", String::from_utf8_lossy(&outside.stderr));
+}
+
+#[test]
+fn two_machines_repo_commit() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    let (_folder, path) = scratch_repo();
+
+    let there = machines.local.json(&["repo", "commit", &path, "--message", "first", "--machine", REMOTE]);
+    assert!(there["machine"] == REMOTE && there["path"] == path.as_str(), "the hub names the machine that answered: {there}");
+    let status = machines.local.json(&["repo", "status", &path]);
+    assert!(status["has_head"] == true && status["entries"].as_array().unwrap().is_empty(), "{status}");
+    let again = machines.local.run(&["repo", "commit", &path, "--message", "again"]);
+    assert_eq!(again.status.code(), Some(4), "nothing to commit is a conflict: {}", String::from_utf8_lossy(&again.stderr));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("nothing to commit"), "{}", String::from_utf8_lossy(&again.stderr));
+    let blank = machines.local.run(&["repo", "commit", &path, "--message", " "]);
+    assert_eq!(blank.status.code(), Some(2), "{}", String::from_utf8_lossy(&blank.stderr));
+}
+
+#[test]
+fn a_commit_to_an_offline_machine_fails_at_once_and_changes_nothing() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+    let (_folder, path) = scratch_repo();
+    assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    machines.local.wait_for_link(REMOTE, "offline");
+
+    let started = Instant::now();
+    let output = machines.local.run(&["repo", "commit", &path, "--message", "nope", "--machine", REMOTE]);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(output.status.code(), Some(5), "unavailable: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("box is offline; nothing changed"), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!std::path::Path::new(&path).join(".git/refs/heads/main").exists(), "nothing was committed");
+}
+
 #[test]
 fn two_machines_repo_list() {
     let machines = Machines::new();
