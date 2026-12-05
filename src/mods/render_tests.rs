@@ -848,6 +848,25 @@ fn tabs_leave_room_for_macos_traffic_lights(cx: &mut TestAppContext) {
     }
 }
 
+/// hc-e0jy8fg4: plain terminal tabs no longer all read "shell": a tab nobody named goes by its
+/// terminal's sidebar name (`display`), and a rename still wins.
+#[gpui::test]
+fn session_tabs_name_unnamed_terminal_tabs_like_the_sidebar(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let tab = |id: &str, name: &str, named: bool| json!({"id":id,"index":1,"name":name,"named":named,"active":id == "tab1","status":null,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null});
+    let shell = json!({"key":"zsh","name":"zsh","icon":null,"tint":false,"shell":true,"agent":false});
+    let pane = |id: &str, tab: &str, display: &str| json!({"pane":id,"terminal":format!("t-{id}"),"tab":tab,"title":"zsh","name":null,"display":display,"program":shell,"focused":false,"zoomed":false});
+    let mut values = fixture(true, props(), updates("current", "current"));
+    values.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"branch":null,"active":true,"status":null,"tabs":[tab("tab1", "shell", false), tab("tab2", "shell", false), tab("tab3", "logs", true)]}]));
+    values.insert("panes".into(), json!([pane("p1", "tab1", "api"), pane("p2", "tab2", "~"), pane("p3", "tab3", "web")]));
+    let tree = describe_with_values(cx, &staged, "mods/session-tabs", values, None).unwrap();
+    for want in ["\"api\"", "\"~\"", "\"logs\""] {
+        assert!(tree.contains(want), "{want} missing: {tree}");
+    }
+    assert!(!tree.contains("\"shell\"") && !tree.contains("\"web\""), "{tree}");
+}
+
 #[gpui::test]
 fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);

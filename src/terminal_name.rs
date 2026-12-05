@@ -14,10 +14,16 @@ pub struct Facts<'a> {
     pub cwd: Option<&'a str>,
 }
 
+/// A name a person gave: not empty and not the default tab name.
+pub fn is_given(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && name != DEFAULT_TAB_NAME
+}
+
 /// A rename wins, then the program that is not the shell, then the cwd's last folder (`~` for home).
 pub fn display_name(facts: &Facts, home: &str) -> String {
     let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-    given(facts.renamed.filter(|n| n.trim() != DEFAULT_TAB_NAME))
+    given(facts.renamed.filter(|n| is_given(n)))
         .or_else(|| given(facts.program))
         .or_else(|| facts.cwd.map(|cwd| folder_name(cwd, home)))
         .unwrap_or_else(|| "terminal".into())
@@ -87,6 +93,14 @@ mod tests {
     fn the_default_tab_name_is_no_rename() {
         assert_eq!(name(Some("shell"), None, Some("/work/api")), "api");
         assert_eq!(name(Some(" "), Some("npm run dev"), None), "npm run dev");
+    }
+
+    #[test]
+    fn only_a_name_other_than_the_default_is_given() {
+        assert!(is_given("logs"));
+        assert!(!is_given("shell"));
+        assert!(!is_given(" shell "));
+        assert!(!is_given(""));
     }
 
     #[test]

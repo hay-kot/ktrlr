@@ -806,7 +806,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
                 "id": c.id,
                 "index": i + 1,
                 "name": Model::tab_name(p, c),
-                "named": !c.name.is_empty(),
+                "named": crate::terminal_name::is_given(&c.name),
                 "active": Some(&c.id) == active.as_ref(),
                 "status": m.rollup(&addresses(&c.root)),
                 "panes": c.root.panes().len(),
@@ -866,6 +866,17 @@ mod tests {
         assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), ["1", "review", "3"]);
         m.space_mut("p1").unwrap().name = "api".into();
         assert_eq!(m.space_name(m.space("p1").unwrap(), "/home/me"), "api");
+    }
+
+    /// hc-e0jy8fg4: the default tab name is not a name, so the tab bars name the tab by its terminal.
+    #[test]
+    fn a_tab_named_shell_by_default_is_not_named() {
+        let mut m = Model::default();
+        m.add_space("p1", "", "/home/me", Tab::new("c1", "shell", "x1", "t1"));
+        m.add_tab("p1", Tab::new("c2", "logs", "x2", "t2"));
+        let p = m.space("p1").unwrap().clone();
+        let named: Vec<_> = space_json(&m, &p, 0, None, "/home/me")["tabs"].as_array().unwrap().iter().map(|t| t["named"].clone()).collect();
+        assert_eq!(named, [serde_json::json!(false), serde_json::json!(true)]);
     }
 
     #[test]

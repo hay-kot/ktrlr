@@ -264,7 +264,7 @@ const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").repla
 function tabLabel(tab, lead) {
   if (tab.view && !tab.named) return tab.view.title;
   const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : prog ?? "Terminal";
+  const base = tab.named ? tab.name : lead?.display ?? prog ?? "Terminal";
   if (!lead?.program?.agent || tab.named) return base;
   const live = clean(lead.title);
   const restates = prog && live.toLowerCase().startsWith(prog.toLowerCase());

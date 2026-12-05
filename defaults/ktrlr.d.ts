@@ -191,7 +191,7 @@ export interface TabInfo {
   index: number;
   /** Its name, or its position ("2") when nobody named it. */
   name: string;
-  /** Someone named it (tab.rename, tab.new {name}). */
+  /** Someone named it (tab.rename, tab.new {name}). The default name "shell" is not a name: show the lead pane's `display` instead. */
   named: boolean;
   /** The one its space shows. */
   active: boolean;
@@ -366,6 +366,10 @@ export interface PaneInfo {
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;
+  /** A terminal's name in the sidebar: a rename, else its program when not the shell, else its folder (`~` for home). */
+  display?: string;
+  /** A quiet second label when another terminal's `display` reads the same: its parent folder or machine. */
+  detail?: string | null;
   /** Its live folder, and the git branch there. */
   cwd: string | null;
   branch: string | null;
