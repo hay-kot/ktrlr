@@ -193,6 +193,12 @@ mod tests {
         let first = take_lock(&path).unwrap();
         assert_eq!(take_lock(&path).unwrap_err().kind(), ErrorKind::Unavailable);
         drop(first);
-        assert!(take_lock(&path).is_ok());
+        // A child that another test module forked can share the descriptor until it execs, outside FORKS:
+        // the lock must come free soon, not at once.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while take_lock(&path).is_err() {
+            assert!(std::time::Instant::now() < deadline, "the lock stayed held after its file dropped");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
