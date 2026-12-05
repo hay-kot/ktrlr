@@ -106,6 +106,9 @@ pub(crate) struct CoreMachine {
     pub state: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
+    /// The herdr-core session core reaches there; None is that machine's default session.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 pub(crate) const LIST_TIMEOUT: Duration = Duration::from_secs(10);

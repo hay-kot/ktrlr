@@ -63,6 +63,8 @@ pub(crate) struct Entry {
     pub via: bool,
     pub core_state: Option<String>,
     pub core_version: Option<String>,
+    /// The herdr-core session core reaches on the machine (None: its default).
+    pub core_session: Option<String>,
     pub link: LinkState,
     pub version: Option<String>,
     pub machine_id: Option<String>,
@@ -251,8 +253,21 @@ pub(crate) fn view(name: &str, entry: &Entry) -> MachineView {
         machine_id: entry.machine_id.clone(),
         last_seen: entry.last_seen,
         error: entry.error.clone(),
-        warning: entry.warning.clone(),
+        warning: [session_warning(name, entry), entry.warning.clone()].into_iter().flatten().reduce(|a, b| format!("{a}; {b}")),
     }
+}
+
+/// Core reaches the machine in another herdr-core session than the one ktrl uses there:
+/// the hub's core then cannot see the terminals of that machine's sessions.
+fn session_warning(name: &str, entry: &Entry) -> Option<String> {
+    let session = entry.core_session.as_deref();
+    (session != Some(core_client::pin::SESSION)).then(|| {
+        format!(
+            "core reaches {name} in herdr-core session {}, but ktrl there runs its terminals in {}: run `ktrl machine update {name}` to fix it",
+            session.unwrap_or("default"),
+            core_client::pin::SESSION
+        )
+    })
 }
 
 fn local_view(inner: &Inner) -> MachineView {
@@ -311,6 +326,7 @@ pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
                 entry.via = m.via;
                 entry.core_state = m.state.clone();
                 entry.core_version = m.version.clone();
+                entry.core_session = m.session.clone();
             });
         }
         // A machine core no longer lists has no cache either, also one removed while this daemon was down.
@@ -459,6 +475,53 @@ fn run_in_thread(inner: &Arc<Inner>, kind: &str, title: String, work: impl FnOnc
     Ok((run_id, rx))
 }
 
+/// `hc machine add` for `target` in ktrl's core session there (`pin::SESSION`).
+fn add_args<'a>(target: &'a str, via: bool, name: Option<&'a str>) -> Vec<&'a str> {
+    let mut args = vec!["machine", "add"];
+    if via {
+        args.extend(["--via", target]);
+    } else {
+        args.push(target);
+    }
+    args.extend(["--json", "--session", core_client::pin::SESSION]);
+    if let Some(name) = name {
+        args.extend(["--name", name]);
+    }
+    args
+}
+
+/// Core must reach the machine in the herdr-core session ktrl uses there, or the
+/// hub cannot see the terminals of that machine's sessions. Core has no command
+/// that changes an entry's session, so a wrong entry is removed and added again;
+/// the machine's terminals keep running. A failed add puts the old entry back.
+fn session_step(inner: &Arc<Inner>, catalog: &dyn MachineCatalog, run: &RunHandle, name: &str) -> Result<(), RpcError> {
+    in_step(run, "Check the core session", |step| {
+        let want = core_client::pin::SESSION;
+        let listed = sync(inner)?;
+        let m = listed.iter().find(|m| m.name == name).ok_or_else(|| no_machine(name))?;
+        if m.session.as_deref() == Some(want) {
+            step.log(&format!("core reaches {name} in session {want}"));
+            return Ok(());
+        }
+        let target = m.target.clone().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core lists no target for {name}, so it cannot add it again in session {want}")))?;
+        let had = m.session.clone();
+        step.log(&format!("core reaches {name} in session {}: adding it again in session {want}; its terminals keep running", had.as_deref().unwrap_or("default")));
+        hc_step(catalog, step, &["machine", "rm", name, "--json"])?;
+        if let Err(e) = hc_step(catalog, step, &add_args(&target, m.via, Some(name))) {
+            let mut back = add_args(&target, m.via, Some(name));
+            back.retain(|a| *a != "--session" && *a != want);
+            if let Some(had) = &had {
+                back.extend(["--session", had.as_str()]);
+            }
+            let restored = hc_step(catalog, step, &back).is_ok();
+            sync(inner)?;
+            return Err(if restored { e } else { RpcError::new(e.kind(), format!("{}; core no longer lists {name}: add it again with `ktrl machine add {target} --name {name}`", e.message)) });
+        }
+        sync(inner)?;
+        Ok(())
+    })
+}
+
 fn install_step(inner: &Arc<Inner>, run: &RunHandle, name: &str) -> Result<(), RpcError> {
     in_step(run, "Install ktrl", |step| {
         if has_argv_override(inner, name) {
@@ -496,11 +559,7 @@ fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcErro
     let (run_id, outcome) = run_in_thread(inner, ADD_KIND, format!("Add machine {}", input.target), move |run| {
         let inner = &worker_inner;
         in_step(run, "Add to herdr-core", |step| {
-            let mut args = vec!["machine", "add", target.as_str(), "--json"];
-            if let Some(name) = &input.name {
-                args.extend(["--name", name.as_str()]);
-            }
-            hc_step(catalog.as_ref(), step, &args)?;
+            hc_step(catalog.as_ref(), step, &add_args(&target, false, input.name.as_deref()))?;
             let listed = sync(inner)?;
             let host = host_of(&target);
             let m = listed.iter().find(|m| m.name == wanted).or_else(|| input.name.is_none().then(|| listed.iter().find(|m| m.target.as_deref() == Some(target.as_str()) || m.host.as_deref() == Some(host.as_str()))).flatten()).ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core did not list {wanted} after adding it")))?;
@@ -511,6 +570,7 @@ fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcErro
         if run.is_cancelled() {
             return Err(cancelled());
         }
+        session_step(inner, catalog.as_ref(), run, &name)?;
         install_step(inner, run, &name)?;
         open_link_step(inner, run, &name, 0, false)
     })?;
@@ -530,6 +590,7 @@ fn update_machine(inner: &Arc<Inner>, input: MachineUpdateIn) -> Result<MachineU
         let name = name.clone();
         move |run| {
             let inner = &worker_inner;
+            session_step(inner, catalog.as_ref(), run, &name)?;
             in_step(run, "Update herdr-core", |step| hc_step(catalog.as_ref(), step, &["machine", "update", &name, "--json"]).map(|_| ()))?;
             sync(inner)?;
             install_step(inner, run, &name)?;

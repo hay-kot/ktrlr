@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn box_listed(local: &Scratch) {
-    local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23"}]}).to_string());
+    local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string());
 }
 
 fn config(argv: &[String], link: Value) -> Value {
@@ -96,7 +96,7 @@ fn a_via_machine_links_through_cores_command_with_the_remote_ktrl_line_last() {
     let script = format!("#!/bin/sh\nfor last; do :; done\nprintf '%s|%s\\n' \"$1\" \"$last\" >> \"{log}\"\nexec {remote}\n", log = machines.local.path("via.log").display(), remote = remote.join(" "));
     machines.local.write_executable("fake-via.sh", &script);
     let command = format!("sh {} --app box", machines.local.path("fake-via.sh").display());
-    machines.local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": command, "via": true, "host": "box", "state": "connected", "version": "0.1.23"}]}).to_string());
+    machines.local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": command, "via": true, "host": "box", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string());
 
     let linked = wait_for_link(&machines.local, REMOTE, "connected");
     assert_eq!(linked["target"], command.as_str());
@@ -259,17 +259,44 @@ fn machine_add_adds_to_core_then_links_and_the_run_records_the_steps() {
     let machines = Machines::new();
     // The override stands for the install: it skips it, as the guidance says.
     machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
-    machines.local.write_file("after-add.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected"}]}).to_string());
+    machines.local.write_file("after-add.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "session": "ktrlr"}]}).to_string());
 
     let added = machines.local.json(&["machine", "add", "box.example", "--name", REMOTE, "--wait"]);
     assert_eq!(added["name"], REMOTE);
     assert_eq!(added["machine"]["link"], "connected", "{added}");
-    assert!(machines.local.hc_calls().contains("machine add box.example --json --name box"), "{}", machines.local.hc_calls());
+    assert!(machines.local.hc_calls().contains("machine add box.example --json --session ktrlr --name box"), "{}", machines.local.hc_calls());
 
     let run = machines.local.json(&["run", "show", added["run_id"].as_str().unwrap()]);
     assert_eq!((run["run"]["kind"].as_str(), run["run"]["status"].as_str()), (Some("machine.add"), Some("succeeded")), "{run}");
     let steps: Vec<&str> = run["steps"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
-    assert_eq!(steps, ["Add to herdr-core", "Install ktrl", "Open the link"]);
+    assert_eq!(steps, ["Add to herdr-core", "Check the core session", "Install ktrl", "Open the link"]);
+}
+
+/// hc-llh8imex: core added the machine in its default herdr-core session, where
+/// ktrl there runs no terminals. The list says so, and machine update adds it
+/// again in ktrl's session.
+#[test]
+fn a_machine_core_reaches_in_another_session_is_flagged_and_update_adds_it_again() {
+    let machines = Machines::new();
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+    machines.local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": null}]}).to_string());
+    // A connect reads core's list again at once.
+    machines.local.run(&["machine", "connect", REMOTE]);
+    let listed = machines.local.json(&["machine", "list"]);
+    let warning = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).unwrap_or_else(|| panic!("{listed}"))["warning"].as_str().unwrap_or_default().to_owned();
+    assert!(warning.contains("session default") && warning.contains("ktrl machine update box"), "{listed}");
+
+    machines.local.write_file("after-add.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23", "session": "ktrlr"}]}).to_string());
+    let updated = machines.local.json(&["machine", "update", REMOTE, "--wait"]);
+    let calls = machines.local.hc_calls();
+    let rm = calls.find("machine rm box --json").expect(&calls);
+    let add = calls.find("machine add box.example --json --session ktrlr --name box").expect(&calls);
+    assert!(rm < add, "{calls}");
+    let listed = machines.local.json(&["machine", "list"]);
+    let after = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).unwrap().clone();
+    assert!(after["warning"].is_null(), "{listed}");
+    let run = machines.local.json(&["run", "show", updated["run_id"].as_str().unwrap()]);
+    assert_eq!(run["run"]["status"], "succeeded", "{run}");
 }
 
 #[test]

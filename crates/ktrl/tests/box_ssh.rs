@@ -111,6 +111,13 @@ impl Hub<'_> {
         self.json(&["machine", "update", BOX, "--wait"])
     }
 
+    /// Core's own row for the box.
+    fn core_row(&self) -> Value {
+        let out = self.hc(&["machine", "ls", "--json"]);
+        let listed: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("hc machine ls: {}", String::from_utf8_lossy(&out.stderr)));
+        listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == BOX).cloned().unwrap_or(Value::Null)
+    }
+
     fn machine(&self) -> Value {
         self.json(&["machine", "list"])["machines"].as_array().unwrap().iter().find(|m| m["name"] == BOX).cloned().unwrap_or(Value::Null)
     }
@@ -171,6 +178,9 @@ fn machine_add_over_real_ssh_refuses_an_unknown_host_key_then_links_once_it_is_k
     let linked = hub.machine();
     assert_eq!(linked["link"], "connected", "{linked}");
     assert_eq!(linked["version"], VERSION);
+    // A person's `hc machine add --install` used the box's default core session; update moved it to ktrl's (hc-llh8imex).
+    assert_eq!(hub.core_row()["session"], "ktrlr", "{}", hub.core_row());
+    assert!(linked["warning"].is_null(), "{linked}");
 
     let status = the_box.exec(&[&the_box.remote_ktrl(), "daemon", "status"]);
     let remote: Value = serde_json::from_slice(&status.stdout).unwrap_or_else(|_| panic!("ktrl on the box: {}", String::from_utf8_lossy(&status.stderr)));

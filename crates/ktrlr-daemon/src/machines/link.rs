@@ -344,6 +344,6 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
 
 impl Entry {
     pub(super) fn new(target: Option<String>, via: bool) -> Self {
-        Entry { target, via, core_state: None, core_version: None, link: LinkState::Connecting, version: None, machine_id: None, last_seen: None, error: None, warning: None }
+        Entry { target, via, core_state: None, core_version: None, core_session: None, link: LinkState::Connecting, version: None, machine_id: None, last_seen: None, error: None, warning: None }
     }
 }
