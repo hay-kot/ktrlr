@@ -35,6 +35,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 const HEADER_HEIGHT: f32 = 30.0;
 const HANDLE: f32 = 6.0;
+/// How long a risk check runs before its dialog shows loading: a quick answer opens no loading state at all.
+const RISK_LOADING_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 // The three native buttons plus their trailing breathing room (also used by the tabs mod).
 const TRAFFIC_LIGHT_WIDTH: f32 = 64.0;
@@ -677,6 +679,8 @@ pub struct AppWindow {
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
     session_risk: Option<(Entity<crate::session_risk::SessionRisk>, Subscription)>,
+    /// The risk check a person's Recycle or Delete is waiting on, by its dialog's id. A new ask or a close drops it.
+    risk_waiting: Option<gpui::EntityId>,
     /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
     session_tags: Option<(Entity<crate::session_tags::SessionTags>, Subscription)>,
     /// A yes/no question (`ask`) with the subscription that answers it.
@@ -844,6 +848,7 @@ impl AppWindow {
             failed_creates: Vec::new(),
             new_session: None,
             session_risk: None,
+            risk_waiting: None,
             session_tags: None,
             question: None,
             pending: HashMap::new(),
@@ -4391,28 +4396,50 @@ impl AppWindow {
         .detach();
     }
 
-    /// A person's Recycle or Delete: the risk dialog opens at once, loading,
-    /// and fills in when the daemon answers. A recycle with nothing at risk
-    /// closes it and goes ahead.
+    /// A person's Recycle or Delete. The daemon checks for work at risk first,
+    /// with no dialog: a recycle with nothing at risk goes ahead without one,
+    /// and a dialog that opened and closed again in a blink read as a flash
+    /// (hc-az9er13m). The dialog opens with the answer, or loading once the
+    /// check has taken `RISK_LOADING_DELAY`.
     fn ask_session_risk(&mut self, lifecycle: crate::session_risk::Lifecycle, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = cx.new(|cx| crate::session_risk::SessionRisk::loading(lifecycle, label.clone(), cx));
-        self.show_session_risk(dialog.clone(), lifecycle, id.clone(), label.clone(), window, cx);
+        let token = dialog.entity_id();
+        self.close_session_risk(window, cx);
+        self.risk_waiting = Some(token);
+        let waiting = move |this: &Self| this.risk_waiting == Some(token);
+        let shown = move |this: &Self| this.session_risk.as_ref().is_some_and(|(d, _)| d.entity_id() == token);
+
+        let loading = dialog.clone();
+        let (loading_id, loading_label) = (id.clone(), label.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(RISK_LOADING_DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if waiting(this) && !shown(this) {
+                    this.show_session_risk(loading, lifecycle, loading_id, loading_label, window, cx);
+                }
+            });
+        })
+        .detach();
+
         let calls = self.session_calls.clone();
         let session = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { calls.risk(&session) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                // Cancelled, or replaced by another dialog, while the daemon looked.
-                if this.session_risk.as_ref().map(|(d, _)| d.entity_id()) != Some(dialog.entity_id()) {
+                // Cancelled, or replaced by another ask, while the daemon looked.
+                if !waiting(this) {
                     return;
                 }
+                if matches!(&result, Ok(risk) if risk.is_empty()) && lifecycle == crate::session_risk::Lifecycle::Recycle {
+                    this.close_session_risk(window, cx);
+                    return this.session_lifecycle(lifecycle.command(), id, label, false, true, window, cx);
+                }
                 match result {
-                    Ok(risk) if risk.is_empty() && lifecycle == crate::session_risk::Lifecycle::Recycle => {
-                        this.close_session_risk(window, cx);
-                        this.session_lifecycle(lifecycle.command(), id, label, false, true, window, cx);
-                    }
                     Ok(risk) => dialog.update(cx, |d, cx| d.set_risk(risk, cx)),
                     Err(message) => dialog.update(cx, |d, cx| d.set_failed(message, cx)),
+                }
+                if !shown(this) {
+                    this.show_session_risk(dialog, lifecycle, id, label, window, cx);
                 }
             });
         })
@@ -4465,6 +4492,7 @@ impl AppWindow {
     }
 
     fn close_session_risk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.risk_waiting = None;
         if self.session_risk.take().is_some() {
             self.restore_focus(window, cx);
             cx.notify();
@@ -9559,7 +9587,7 @@ mod tests {
 
             let before = this.overlays.len();
             this.run("session.delete", json!({ "id": "s-2" }), window, cx);
-            assert!(this.session_risk.is_some() && this.overlays.len() == before, "a person sees the risk dialog before a delete");
+            assert!(this.risk_waiting.is_some() && this.overlays.len() == before, "a person goes through the risk check before a delete");
         });
     }
 
@@ -9799,7 +9827,7 @@ mod tests {
         in_own_process("session_lifecycle_is_optimistic");
     }
 
-    /// hc-dn5aeo4z: the risk dialog opens loading and fills in; a confirmed
+    /// hc-dn5aeo4z, hc-az9er13m: the risk dialog opens only with an answer that needs it; a confirmed
     /// recycle or delete takes the session and its terminals out of the tree
     /// at once; a failed call puts the row back marked; a stop dims at once.
     #[gpui::test]
@@ -9827,13 +9855,14 @@ mod tests {
         let before = ids(&view, cx);
         assert!(before.contains(&session) && before.contains(&terminal));
 
-        // The dialog is there at once, loading, with the primary off.
+        // No dialog while the daemon looks: a quick answer must not flash one (hc-az9er13m).
         view.update_in(cx, |this, window, cx| this.run("session.recycle", json!({ "id": "s-1" }), window, cx));
-        let dialog = view.update(cx, |this, _| this.session_risk.as_ref().map(|(d, _)| d.clone())).expect("the dialog opens before the daemon answers");
-        dialog.update(cx, |d, _| assert_eq!(d.state(), &RiskState::Loading));
+        assert!(view.update(cx, |this, _| this.session_risk.is_none()), "no dialog before the daemon answers");
         assert!(fake.calls.lock().unwrap().is_empty());
 
-        // Nothing at risk: a recycle closes the dialog and goes ahead.
+        // Nothing at risk: a recycle goes ahead and never opens the dialog, also after the loading delay.
+        cx.run_until_parked();
+        cx.executor().advance_clock(super::RISK_LOADING_DELAY * 2);
         cx.run_until_parked();
         assert!(view.update(cx, |this, _| this.session_risk.is_none()));
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.recycle".to_owned(), json!({ "session": "s-1" }))], "no force when nothing was at risk");
@@ -10145,7 +10174,7 @@ mod tests {
             this.model.space_mut("p1").unwrap().tabs.push(crate::model::Tab::new("c", "c", "pc", "t3"));
             let overlays = this.overlays.len();
             this.run("space.close", json!({ "id": "s-1" }), window, cx);
-            assert!(this.session_risk.is_some() && this.question.is_none() && this.overlays.len() == overlays, "a session's close is its Recycle, never the close-space confirm");
+            assert!(this.risk_waiting.is_some() && this.question.is_none() && this.overlays.len() == overlays, "a session's close is its Recycle, never the close-space confirm");
             this.close_session_risk(window, cx);
 
             // The last tab of a session closes the tab and keeps the session.

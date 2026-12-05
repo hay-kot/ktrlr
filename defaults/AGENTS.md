@@ -842,8 +842,9 @@ The main ones:
   tree with a Start button; `spaces()[i].sessionState` is "active", "stopped" or null for
   a plain space. Recycle and delete refuse a checkout with uncommitted or unpushed work:
   a person gets a dialog that lists it, a script gets the error, and `force: true` goes
-  on anyway. A person's recycle or delete opens that dialog at once with a loading line
-  and fills it in; a recycle with nothing at risk goes ahead with no confirm. A
+  on anyway. A person's recycle or delete checks first and opens that dialog with the
+  answer (with a loading line only when the check takes over 300 ms); a recycle with
+  nothing at risk goes ahead with no dialog at all. A
   confirmed recycle or delete takes the session out of the tree at once, and a failed
   call puts it back marked "recycle failed" or "delete failed" with a toast; a stop
   dims the row as "stopping..." until the daemon says stopped. The tree's X and the
