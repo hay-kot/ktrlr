@@ -147,6 +147,32 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   }
 });
 
+test("the agent menu lists only installed agents", async () => {
+  const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
+  const checked = [
+    { key: "claude", name: "Claude Code", run: ["claude"], installed: true },
+    { key: "cursor", name: "Cursor", run: ["agent"], installed: false },
+    { key: "opencode", name: "OpenCode", run: ["opencode"], installed: false },
+  ];
+  const globals = {
+    View: class {}, modEnabled: () => true, spaces: () => [], shared: () => ({}), setShared: () => {},
+    knownAgents: async () => checked,
+    theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
+    div: element, svg: element, image: element, h_flex: element, v_flex: element,
+  };
+  const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
+  const menu = new NewMenu();
+  let task: Promise<void>;
+  menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
+  await task!;
+  const text = textOf(menu.render().node);
+  expect(text).toContain("Claude Code");
+  expect(text).not.toContain("Cursor");
+  expect(text).not.toContain("OpenCode");
+  expect(text).not.toContain("not installed");
+});
+
 for (const sort of ["priority", "grouped"]) test(`${sort} render reads panes once and refreshes labels on the next render`, () => {
   const list = Array.from({ length: 64 }, (_, i) => ({
     address: `t${i}`, pane: `p${i}`, tab: `tab${i}`, space: "s1", space_name: "Project",
