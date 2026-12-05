@@ -135,7 +135,7 @@ Core ops over this machine's [herdr-core](https://github.com/herdrdev/herdr-core
 | --- | --- |
 | `terminal.list` | Live terminals with their labels and status report. `label: ["k=v", ...]` narrows; `all` includes kept terminals whose program ended |
 | `terminal.read` | The screen plus `lines` (default 200) of history, as text |
-| `terminal.send` | Paste text and press enter. A program that reports `blocked` gets nothing unless `force`; `if: "idle"` or `"working"` types only on that status; `wait` answers when the turn ends (up to `timeout`, default 180 s) |
+| `terminal.send` | Paste text and press enter. A program that reports `blocked` gets nothing unless `force`; `if` types only on that status, else it is a `conflict` and nothing is typed: `idle` or `working` is the program's own word, which core checks with the send; `done` (a finished turn nobody has looked at, by `ktrlr.seen` in docs/labels.md) or `ready` (idle or done) is the status people see, which the daemon checks before it sends with core's `if: "idle"`; `wait` answers when the turn ends (up to `timeout`, default 180 s) |
 | `terminal.keys` | Press keys in order, in core's names (`enter`, `esc`, `ctrl+c`) |
 
 `report` is the program's own OSC 7501 record (`state`, `app`, `kind`, `msg`), as it sent it. `turn` rises each time the program stops working.

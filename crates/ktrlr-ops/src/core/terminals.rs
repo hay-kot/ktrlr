@@ -128,7 +128,7 @@ impl Op for TerminalRead {
 /// How `terminal.send` and `session.send` type text: shared so both read the same.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SendText {
-    /// Type only when the program's status is exactly this: idle or working.
+    /// Type only when the program's status is this: idle, working, done (a finished turn nobody has looked at) or ready (idle or done).
     #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
     #[arg(long = "if", value_name = "STATUS")]
     pub only_if: Option<String>,
@@ -148,8 +148,8 @@ pub struct SendText {
 
 impl SendText {
     pub fn check(&self) -> Result<(), RpcError> {
-        if self.only_if.as_deref().is_some_and(|s| s != "idle" && s != "working") {
-            return Err(RpcError::new(ErrorKind::Invalid, "if is idle or working"));
+        if self.only_if.as_deref().is_some_and(|s| !matches!(s, "idle" | "working" | "done" | "ready")) {
+            return Err(RpcError::new(ErrorKind::Invalid, "if is idle, working, done or ready"));
         }
         if self.timeout.is_some_and(|t| !(0.0..=86_400.0).contains(&t)) {
             return Err(RpcError::new(ErrorKind::Invalid, "timeout is between 0 and 86400 seconds"));

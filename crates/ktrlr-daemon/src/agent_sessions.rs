@@ -26,7 +26,7 @@ use sessions::git::{GitRunner, SYSTEM};
 use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
 
 use crate::{chats, pins};
-use crate::terminals::{DEFAULT_LINES, send_options, sent};
+use crate::terminals::{DEFAULT_LINES, send_text, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
 use crate::{Caller, Inner, Router, State, lock, session_token};
 
@@ -847,7 +847,7 @@ pub fn session_handlers(router: &mut Router) {
         let (_, _, address) = target(inner, &input.session, input.terminal.as_deref())?;
         match &input.text {
             Some(text) => {
-                let result = inner.terminals.send(&address, text, &send_options(&input.options))?;
+                let result = send_text(inner.terminals.as_ref(), &address, text, &input.options)?;
                 Ok(sent(&address, result.turn, result.status))
             }
             None => {

@@ -6402,7 +6402,7 @@
             "type": "boolean"
           },
           "if": {
-            "description": "Type only when the program's status is exactly this: idle or working.",
+            "description": "Type only when the program's status is this: idle, working, done (a finished turn nobody has looked at) or ready (idle or done).",
             "type": [
               "string",
               "null"
@@ -9621,7 +9621,7 @@
             "type": "boolean"
           },
           "if": {
-            "description": "Type only when the program's status is exactly this: idle or working.",
+            "description": "Type only when the program's status is this: idle, working, done (a finished turn nobody has looked at) or ready (idle or done).",
             "type": [
               "string",
               "null"

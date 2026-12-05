@@ -29,6 +29,8 @@ struct Core {
     terminals: BTreeMap<String, Terminal>,
     env: BTreeMap<String, Labels>,
     sent: Vec<(String, String)>,
+    /// The `if` of each send, as core got it.
+    sent_if: Vec<Option<String>>,
     keys: Vec<(String, Vec<String>)>,
     screens: BTreeMap<String, String>,
     /// Every `label` call, also one for an address the fake does not have.
@@ -136,10 +138,11 @@ impl Terminals for Fake {
         Ok(ReadResult { text, complete: true, how: "screen".into(), why: None })
     }
 
-    fn send(&self, terminal: &str, text: &str, _options: &SendOptions) -> Result<SendResult, RpcError> {
+    fn send(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult, RpcError> {
         let mut core = self.core.lock().unwrap();
         core.terminals.get(terminal).ok_or_else(|| missing(terminal))?;
         core.sent.push((terminal.into(), text.into()));
+        core.sent_if.push(options.only_if.clone());
         Ok(SendResult { turn: 1, status: Some("working".into()), started: Some(true), wait: None })
     }
 
@@ -494,6 +497,34 @@ fn wait_for_status(conn: &mut Conn, session: &str, status: &str) {
         assert!(Instant::now() < deadline, "session {session} never reports {status}: {}", conn.call("session.show", json!({"session": session})).unwrap());
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn send_if_done_or_ready_checks_the_status_people_see_and_leaves_the_raw_check_to_core() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("w");
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    agent_status(&h, 1, "idle");
+    wait_for_status(&mut conn, &id, "idle");
+
+    let refused = conn.call("session.send", json!({"session": "s", "text": "next", "if": "done"})).unwrap_err();
+    assert_eq!(kind(&refused), "conflict", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("is idle, not done"), "{refused}");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing typed");
+
+    conn.call("session.send", json!({"session": "s", "text": "ready", "if": "ready"})).unwrap();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    h.fake.core.lock().unwrap().terminals.get_mut(&agent.address).unwrap().turn = 1;
+    conn.call("terminal.send", json!({"terminal": agent.address, "text": "done", "if": "done"})).unwrap();
+    conn.call("session.send", json!({"session": "s", "text": "plain", "if": "working"})).unwrap();
+    let core = h.fake.core.lock().unwrap();
+    let texts: Vec<&str> = core.sent.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(texts, ["ready", "done", "plain"]);
+    assert_eq!(core.sent_if, [Some("idle".to_owned()), Some("idle".to_owned()), Some("working".to_owned())], "done and ready reach core as idle, which core checks with the send");
+    drop(core);
+    assert_eq!(kind(&conn.call("session.send", json!({"session": "s", "text": "x", "if": "asleep"})).unwrap_err()), "invalid");
 }
 
 #[test]
