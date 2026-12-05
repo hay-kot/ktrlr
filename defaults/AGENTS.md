@@ -131,7 +131,9 @@ the highlighted line shows where it will land.
   ...), as in Ktrlr; `tab.rename` names it ("fix login"). A space
   has one or more; closing the last one closes the space (it stays in
   `recent`).
-  The + menu opens agents in unnamed tabs. The tab bar follows the
+  The + menu opens agents in unnamed tabs. In the plain terminals space
+  (and with no space open), + starts a terminal at once: agents and views
+  belong to sessions. The tab bar follows the
   agent and shows the shell again after exit. Double-click a tab to set its name.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
   `settled` on each tab. The shipped layouts don't use it (they list every

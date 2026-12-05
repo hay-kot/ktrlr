@@ -27,6 +27,7 @@ export default class SessionTabs extends View {
   render() {
     const t = theme();
     const space = spaces().find(s => s.active);
+    const plain = !space || space.plain;
     const all = panes();
     const tabs = space?.tabs ?? [];
     const ids = tabs.map(c => c.id);
@@ -79,9 +80,11 @@ export default class SessionTabs extends View {
       .children(tabs.map(item))
       .children(views.map(viewItem))
       .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted)
-        .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("New tab")
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip(plain ? "New terminal" : "New tab")
         .on_mouse_down("left", stop)
-        .on_click(() => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 420 }))
+        // Plain terminals are terminals only: agents and views belong to sessions.
+        .on_click(() => plain ? run("tab.new", { space: space?.id ?? "terminals" })
+          : openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 420 }))
         .child(svg("mods/workspace-chrome/plus.svg").size(14)));
   }
 }
