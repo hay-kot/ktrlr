@@ -27,7 +27,6 @@
     {
       "id": "page",
       "type": "row",
-      "resizable": false,
       "divider": {
         "width": 1,
         "color": "border"

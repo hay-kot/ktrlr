@@ -1,8 +1,9 @@
 // The page bar's + menu: the pages that open as tabs (pageKinds() that
-// aren't pinned), then Settings, and turning on more pages.
+// aren't pinned), then Settings, and turning on more pages. With
+// `props.sidebar`, the sidebar button's menu instead: hide it, move it.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { pageKinds, run, theme, closeOverlay, props } from "ktrlr";
+import { pageKinds, run, theme, closeOverlay, props, layout } from "ktrlr";
 
 const ICONS = new Set(["code", "chats", "tasks", "inbox", "board"]);
 const icon = name => `mods/page-bar/${ICONS.has(name) ? name : "page"}.svg`;
@@ -19,8 +20,18 @@ export default class PageMenu extends View {
       .on_click(() => { closeOverlay(props().overlay); action(); })
       .child(svg(path).size(14).text_color(t.muted)).child(div().flex_1().child(name));
   }
+  sidebarMenu(t) {
+    const page = (layout()?.children ?? []).find(c => c.id === "page")?.children ?? [];
+    const right = page.length > 1 && page[page.length - 1]?.id === "sidebar";
+    const hidden = page.find(c => c.id === "sidebar")?.hidden;
+    return v_flex().w_full().h(10 + 2 * 31).bg(t.popover).p(5).text_size(12.8)
+      .id("page-menu").track_focus(this.handle)
+      .child(this.row("page-menu-sidebar-toggle", "mods/page-bar/sidebar.svg", hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" })))
+      .child(this.row("page-menu-sidebar-flip", "mods/page-bar/sidebar.svg", right ? "Move sidebar to the left" : "Move sidebar to the right", () => run("layout.flip", { id: "sidebar" })));
+  }
   render() {
     const t = theme();
+    if (props().sidebar) return this.sidebarMenu(t);
     const kinds = pageKinds().filter(k => !k.pinned);
     const rows = kinds.length + 2;
     return v_flex().w_full().h(10 + rows * 31 + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(12.8)

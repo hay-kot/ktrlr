@@ -33,6 +33,7 @@ const NAMED = [
   ["tab.move", { by: 1 }, "Tab", "Move tab right", "tab reorder"],
   ["page.move", { by: -1 }, "Page", "Move page left", "page tab reorder"],
   ["page.move", { by: 1 }, "Page", "Move page right", "page tab reorder"],
+  ["layout.flip", { id: "sidebar" }, "Page", "Move sidebar to the other side", "sidebar left right side"],
   ["pane.split", { direction: "right" }, "Pane", "Split right", "vertical"],
   ["pane.split", { direction: "down" }, "Pane", "Split down", "horizontal"],
   ["pane.close", {}, "Pane", "Close pane", "kill"],

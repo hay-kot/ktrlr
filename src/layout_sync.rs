@@ -37,6 +37,44 @@ pub struct NodeState {
     pub font_size: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<PaneClick>,
+    /// Moved to the start or the end of its row or column (a sidebar put on
+    /// the other side).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<End>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum End {
+    Start,
+    End,
+}
+
+/// Which end of its parent a node sits at, among two or more children.
+pub fn end_of(root: &Node, id: &str) -> Option<End> {
+    let siblings = root.parent_of(id)?.children();
+    if siblings.len() < 2 {
+        return None;
+    }
+    if siblings.first().is_some_and(|c| c.id == id) {
+        Some(End::Start)
+    } else if siblings.last().is_some_and(|c| c.id == id) {
+        Some(End::End)
+    } else {
+        None
+    }
+}
+
+/// Moves a node to the start or the end of its parent's children.
+pub fn move_to_end(root: &mut Node, id: &str, end: End) {
+    let Some(parent) = root.parent_of(id).map(|p| p.id.clone()) else { return };
+    let Some(children) = root.find_mut(&parent).and_then(Node::children_mut) else { return };
+    let Some(at) = children.iter().position(|c| c.id == id) else { return };
+    let node = children.remove(at);
+    match end {
+        End::Start => children.insert(0, node),
+        End::End => children.push(node),
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -89,7 +127,7 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none()
+        self.size.is_none() && self.hidden.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none()
     }
 }
 
@@ -148,6 +186,10 @@ impl State {
             if PaneClick::of(n) != PaneClick::of(f) {
                 ns.pane = PaneClick::of(n);
             }
+            let end = end_of(now, &n.id);
+            if end.is_some() && end != end_of(file, &n.id) {
+                ns.end = end;
+            }
             if !ns.is_empty() {
                 s.nodes.insert(n.id.clone(), ns);
             }
@@ -194,6 +236,11 @@ impl State {
                 set_active(n, Some(a.clone()));
             }
         }
+        for (id, ns) in &self.nodes {
+            if let Some(end) = ns.end {
+                move_to_end(root, id, end);
+            }
+        }
         for (id, fs) in &self.floats {
             let Some(f) = root.find_float_mut(id) else { continue };
             if let Some(e) = fs.edge {
@@ -233,6 +280,9 @@ impl State {
             }
             if PaneClick::of(o) != PaneClick::of(n) {
                 ns.pane = None;
+            }
+            if end_of(old, id) != end_of(new, id) {
+                ns.end = None;
             }
         }
         self.nodes.retain(|_, ns| !ns.is_empty());
@@ -282,6 +332,13 @@ pub fn without_clicks(file: &Node, now: &Node) -> Node {
             }
         }
     }
+    for n in file.walk() {
+        if let Some(end) = end_of(file, &n.id)
+            && end_of(&out, &n.id) != Some(end)
+        {
+            move_to_end(&mut out, &n.id, end);
+        }
+    }
     out.look.theme = file.look.theme.clone();
     out
 }
@@ -319,6 +376,29 @@ mod tests {
 
     fn node(j: Value) -> Node {
         serde_json::from_value(j).unwrap()
+    }
+
+    #[test]
+    fn a_sidebar_moved_to_the_other_side_is_a_click() {
+        let file = node(json!({"id":"root","type":"row","children":[
+            {"id":"sidebar","type":"column","size":{"px":268},"children":[]},
+            {"id":"work","type":"column","children":[]}]}));
+        let mut now = file.clone();
+        move_to_end(&mut now, "sidebar", End::End);
+        let ids = |n: &Node| n.children().iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&now), ["work", "sidebar"]);
+        let clicks = State::between(&file, &now);
+        assert_eq!(clicks.nodes["sidebar"].end, Some(End::End));
+        assert_eq!(text_of(&without_clicks(&file, &now)), text_of(&file), "the move is not a structure edit");
+        let mut again = file.clone();
+        clicks.apply(&mut again);
+        assert_eq!(ids(&again), ["work", "sidebar"]);
+        let mut moved_back = clicks.clone();
+        let edited = node(json!({"id":"root","type":"row","children":[
+            {"id":"work","type":"column","children":[]},
+            {"id":"sidebar","type":"column","children":[]}]}));
+        moved_back.forget_edited(&file, &edited);
+        assert!(moved_back.nodes.get("sidebar").is_none_or(|ns| ns.end.is_none()), "the file moving it wins");
     }
 
     #[test]

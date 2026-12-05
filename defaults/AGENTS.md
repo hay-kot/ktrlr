@@ -896,7 +896,8 @@ The main ones:
   right and left open and close, Enter shows a session or focuses a terminal,
   Escape goes back to the pane).
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
-  `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
+  `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
+  its row or column), `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
@@ -1111,6 +1112,10 @@ close with their ×. The window keeps the open tabs; no layout file changes.
 - `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
   kind is pinned) and shows it.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
+- Each page's sidebar is its own: drag its edge to resize it, Cmd+B
+  (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
+  `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page
+  keeps its own size, side and hidden state, as clicks, not file edits.
 - `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
   dragging a tab does. The order is yours and stays. Session tabs drag the
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]

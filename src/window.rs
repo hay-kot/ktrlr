@@ -1307,6 +1307,11 @@ impl AppWindow {
     }
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
+        // The start page and the page tabs depend on which features are on:
+        // read features.json before either, or the tabs of features that are
+        // on look gone and are dropped. read_config reads it again and reports
+        // a broken file.
+        let _ = crate::features::load();
         let saved = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
         let name = start_layout(saved.as_deref());
         // A layout whose mods are gone starts on Ktrlr's instead of a wall of errors.
@@ -4103,6 +4108,15 @@ impl AppWindow {
                     "layout.show" => false,
                     _ => true,
                 };
+            }
+            "layout.flip" => {
+                let id = Self::arg(a, "id").unwrap_or_default();
+                let chrome = self.chrome_mut();
+                let Some(end) = layout_sync::end_of(chrome, id) else {
+                    return self.fail(format!("{id:?} isn't at either end of a row or column in the shown layout"));
+                };
+                let to = if end == layout_sync::End::Start { layout_sync::End::End } else { layout_sync::End::Start };
+                layout_sync::move_to_end(self.chrome_mut(), id, to);
             }
             "layout.resize" => {
                 let id = Self::arg(a, "id").unwrap_or_default();
