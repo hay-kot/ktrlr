@@ -1,5 +1,9 @@
 # ktrlr changelog
 
+## [0.1.25] - 2026-12-05
+
+- feat: route run and repo ops to every machine
+
 ## [0.1.24] - 2026-12-05
 
 - fix: refresh third-party notices for the daemon's workspaces dependency
