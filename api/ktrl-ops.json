@@ -6459,6 +6459,102 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "session.delete every session in one of state (recycled by default; failed and corrupted on request) that was not updated for older_than (default 7d), with the checkout the daemon made. Active and stopped sessions are never pruned. A session whose checkout has work at risk stays and is listed in skipped. dry_run answers the list and deletes nothing.",
+      "input_schema": {
+        "$defs": {
+          "PruneState": {
+            "description": "The states `session.prune` takes: none of them holds a running agent or work a person left.",
+            "enum": [
+              "recycled",
+              "failed",
+              "corrupted"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dry_run": {
+            "description": "Answer what would go, and remove nothing.",
+            "type": "boolean"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose sessions to prune. Default: local.",
+            "type": "string"
+          },
+          "older_than": {
+            "description": "Only sessions not updated for this long: 90s, 30m, 12h or 7d. Default: 7d.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "The states to remove: recycled, failed, corrupted. Repeat for more. Default: recycled.",
+            "items": {
+              "$ref": "#/$defs/PruneState"
+            },
+            "type": "array"
+          }
+        },
+        "title": "SessionPruneIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.prune",
+      "output_schema": {
+        "$defs": {
+          "PruneSkip": {
+            "properties": {
+              "error": {
+                "description": "Why it stayed: the error session.delete gave.",
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "error"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "deleted": {
+            "description": "The removed sessions. With dry_run, the ones that would go.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "skipped": {
+            "description": "Sessions that qualified but stayed, such as a checkout with work at risk.",
+            "items": {
+              "$ref": "#/$defs/PruneSkip"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deleted",
+          "skipped",
+          "dry_run"
+        ],
+        "title": "SessionPruneOut",
+        "type": "object"
+      },
+      "summary": "Delete recycled (or failed, corrupted) sessions not updated for a while",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text.",
       "input_schema": {
@@ -9793,6 +9889,75 @@
         "type": "object"
       },
       "summary": "Get the next actionable task of an epic",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "write",
+      "guidance": "Delete every item whose status is one of status (done and cancelled by default) and that was not updated for older_than (default 7d), with its comments. An epic or parent goes only when every item under it goes too, and then they go together; one with a task still open or recent stays, and so do the items under it that qualify. dry_run answers the list and deletes nothing.",
+      "input_schema": {
+        "$defs": {
+          "PruneStatus": {
+            "description": "The finished statuses `task.prune` takes.",
+            "enum": [
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dry_run": {
+            "description": "Answer what would go, and remove nothing.",
+            "type": "boolean"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose items to prune. Default: local.",
+            "type": "string"
+          },
+          "older_than": {
+            "description": "Only items not updated for this long: 90s, 30m, 12h or 7d. Default: 7d.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "The statuses to remove: done, cancelled. Repeat for both. Default: both.",
+            "items": {
+              "$ref": "#/$defs/PruneStatus"
+            },
+            "type": "array"
+          }
+        },
+        "title": "TaskPruneIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.prune",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "deleted": {
+            "description": "The removed items, children before the epic or parent they were under. With dry_run, the ones that would go.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted",
+          "dry_run"
+        ],
+        "title": "TaskPruneOut",
+        "type": "object"
+      },
+      "summary": "Delete finished tasks not updated for a while, whole epics included",
       "toolset": "tasks"
     },
     {

@@ -1,6 +1,8 @@
-use ktrlr_ops::core::tasks::{TaskComment, TaskCreate, TaskDelete, TaskDeleteOut, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
+use ktrlr_ops::core::tasks::{DEFAULT_PRUNE_AGE, PruneStatus, TaskComment, TaskCreate, TaskDelete, TaskDeleteOut, TaskPrune, TaskPruneOut, parse_age, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
-use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, StatusFilter, TaskError};
+use std::collections::BTreeMap;
+
+use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, StatusFilter, TaskError, Timestamp};
 
 use crate::{Ctx, EventHub, Router};
 
@@ -106,6 +108,22 @@ pub fn task_handlers(router: &mut Router) {
         Ok(TaskDeleteOut { id: input.id })
     });
 
+    router.bind::<TaskPrune>(|ctx, input| {
+        let age = parse_age(input.older_than.as_deref().unwrap_or(DEFAULT_PRUNE_AGE))?;
+        let cutoff = Timestamp::now().0.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX).saturating_mul(1_000_000_000));
+        let statuses = if input.status.is_empty() { vec![PruneStatus::Done, PruneStatus::Cancelled] } else { input.status };
+        let finished = |item: &Item| statuses.iter().any(|s| matches!((s, item.status), (PruneStatus::Done, Status::Done) | (PruneStatus::Cancelled, Status::Cancelled)));
+        let items = ctx.state.tasks.all().map_err(task_error)?;
+        let deleted = prunable(&items, |item| finished(item) && item.updated_at.0 < cutoff);
+        if !input.dry_run {
+            for id in &deleted {
+                let changes = ctx.state.tasks.delete(id).map_err(task_error)?;
+                publish_changes(&mut ctx.state.hub, changes);
+            }
+        }
+        Ok(TaskPruneOut { deleted, dry_run: input.dry_run })
+    });
+
     router.bind::<TaskComment>(|ctx, input| {
         let (comment, changes) = ctx.state.tasks.comment(&input.id, &input.message, input.props.unwrap_or_default()).map_err(task_error)?;
         publish_changes(&mut ctx.state.hub, changes);
@@ -124,4 +142,35 @@ pub fn task_handlers(router: &mut Router) {
         publish_changes(&mut ctx.state.hub, changes);
         Ok(claimed)
     });
+}
+
+/// The items that qualify and have only qualifying items under them, each after every item under it, so the store's refusal to delete a parent with children never fires.
+fn prunable(items: &[Item], qualifies: impl Fn(&Item) -> bool) -> Vec<String> {
+    let mut children: BTreeMap<&str, Vec<&Item>> = BTreeMap::new();
+    for item in items {
+        let mut parents = vec![item.parent_id.as_str(), item.epic_id.as_str()];
+        parents.dedup();
+        for parent in parents.into_iter().filter(|p| !p.is_empty()) {
+            children.entry(parent).or_default().push(item);
+        }
+    }
+    // An item's height is 0 with nothing under it, else one more than its highest child; None when it or anything under it stays.
+    fn height<'a>(item: &'a Item, children: &BTreeMap<&str, Vec<&'a Item>>, qualifies: &dyn Fn(&Item) -> bool, memo: &mut BTreeMap<&'a str, Option<usize>>) -> Option<usize> {
+        if let Some(known) = memo.get(item.id.as_str()) {
+            return *known;
+        }
+        let mut found = qualifies(item).then_some(0);
+        for child in children.get(item.id.as_str()).into_iter().flatten() {
+            found = match (found, height(child, children, qualifies, memo)) {
+                (Some(own), Some(below)) => Some(own.max(below + 1)),
+                _ => None,
+            };
+        }
+        memo.insert(&item.id, found);
+        found
+    }
+    let mut memo = BTreeMap::new();
+    let mut going: Vec<(usize, &str)> = items.iter().filter_map(|item| height(item, &children, &qualifies, &mut memo).map(|h| (h, item.id.as_str()))).collect();
+    going.sort();
+    going.into_iter().map(|(_, id)| id.to_owned()).collect()
 }

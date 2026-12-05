@@ -1745,3 +1745,24 @@ fn two_machines_kv_list() {
     assert_eq!(rows, [("lane", REMOTE), ("lane2", REMOTE)], "{listed}");
     assert_eq!(machines.local.json(&["kv", "list", "orc"])["entries"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn two_machines_session_prune() {
+    let f = Fixture::new(State::Recycled, State::Recycled);
+    let pruned = f.machines.local.json(&["session", "prune", "--older-than", "0s", "--machine", REMOTE]);
+    assert_eq!(pruned["deleted"], json!(["box/s-same0001"]), "{pruned}");
+    assert_ne!(f.machines.remote.run(&["session", "show", SAME_ID]).status.code(), Some(0), "gone on box");
+    assert_eq!(f.here()["state"], "recycled", "the local session with the same id stays");
+}
+
+#[test]
+fn two_machines_task_prune() {
+    let machines = Machines::new();
+    machines.local.seed_tasks("Same title", Status::Done);
+    machines.remote.seed_tasks("Same title", Status::Done);
+    machines.link(json!({}));
+    let pruned = machines.local.json(&["task", "prune", "--older-than", "0s", "--machine", REMOTE]);
+    assert_eq!(pruned["deleted"], json!(["box/t-same0001"]), "the open epic stays: {pruned}");
+    assert_ne!(machines.remote.run(&["task", "show", "t-same0001"]).status.code(), Some(0), "gone on box");
+    assert_eq!(machines.local.json(&["task", "show", "t-same0001"])["task"]["status"], "done", "the local task with the same id stays");
+}

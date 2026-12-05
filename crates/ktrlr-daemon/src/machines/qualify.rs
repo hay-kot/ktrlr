@@ -22,6 +22,15 @@ fn qualify_id_field(machine: &str, object: &mut Value, key: &str) {
     }
 }
 
+/// Every id in the array under `key`.
+fn qualify_ids(machine: &str, object: &mut Value, key: &str) {
+    for id in object.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Value::String(text) = id {
+            *text = qualify(machine, text);
+        }
+    }
+}
+
 /// A core address (`t7`) as the hub's own core routes it (`box/t7`). One that already names a machine stays.
 fn qualify_address(machine: &str, address: &mut String) {
     if !address.contains('/') {
@@ -273,6 +282,7 @@ fn task_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
         "task.create" | "task.update" | "task.next" => task_item(machine, reply),
         "task.delete" => qualify_id_field(machine, reply, "id"),
+        "task.prune" => qualify_ids(machine, reply, "deleted"),
         "task.comment" => task_comment(machine, reply),
         "task.show" => {
             if let Some(task) = reply.get_mut("task") {
@@ -305,6 +315,12 @@ pub(crate) fn session_reply(machine: &str, method: &str, reply: &mut Value) {
         }
         "session.risk" => qualify_field(machine, reply, "session"),
         "session.delete" => qualify_field(machine, reply, "id"),
+        "session.prune" => {
+            qualify_ids(machine, reply, "deleted");
+            for skip in reply.get_mut("skipped").and_then(Value::as_array_mut).into_iter().flatten() {
+                qualify_field(machine, skip, "id");
+            }
+        }
         "session.read" => {
             qualify_field(machine, reply, "session");
             if let Some(Value::String(address)) = reply.get_mut("address") {

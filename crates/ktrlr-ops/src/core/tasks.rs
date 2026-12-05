@@ -409,3 +409,84 @@ impl Op for TaskNext {
     type In = TaskNextIn;
     type Out = Item;
 }
+
+/// The default age `task.prune` and `session.prune` keep: a week.
+pub const DEFAULT_PRUNE_AGE: &str = "7d";
+
+/// `30m`, `12h`, `7d` or `90s` as seconds.
+pub fn parse_age(text: &str) -> Result<u64, RpcError> {
+    let text = text.trim();
+    let bad = || RpcError::new(ErrorKind::Invalid, format!("older_than {text:?} is a number and a unit: 90s, 30m, 12h or 7d"));
+    let unit = text.chars().last().ok_or_else(bad)?;
+    let scale = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        _ => return Err(bad()),
+    };
+    let number: u64 = text[..text.len() - 1].parse().map_err(|_| bad())?;
+    number.checked_mul(scale).ok_or_else(bad)
+}
+
+/// The finished statuses `task.prune` takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum PruneStatus {
+    Done,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TaskPruneIn {
+    /// The statuses to remove: done, cancelled. Repeat for both. Default: both.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "status", value_enum)]
+    pub status: Vec<PruneStatus>,
+    /// Only items not updated for this long: 90s, 30m, 12h or 7d. Default: 7d.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub older_than: Option<String>,
+    /// Answer what would go, and remove nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub dry_run: bool,
+    /// The machine whose items to prune. Default: local.
+    #[serde(default = "local_machine")]
+    #[arg(long, default_value = super::machines::LOCAL)]
+    pub machine: String,
+}
+
+fn local_machine() -> String {
+    super::machines::LOCAL.to_owned()
+}
+
+impl Validate for TaskPruneIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        parse_age(self.older_than.as_deref().unwrap_or(DEFAULT_PRUNE_AGE)).map(drop)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskPruneOut {
+    /// The removed items, children before the epic or parent they were under. With dry_run, the ones that would go.
+    pub deleted: Vec<String>,
+    pub dry_run: bool,
+}
+
+pub struct TaskPrune;
+
+impl Op for TaskPrune {
+    const SPEC: Spec = Spec {
+        name: "task.prune",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Delete finished tasks not updated for a while, whole epics included",
+        guidance: "Delete every item whose status is one of status (done and cancelled by default) and that was not updated for older_than (default 7d), with its comments. \
+                   An epic or parent goes only when every item under it goes too, and then they go together; one with a task still open or recent stays, and so do the items under it that qualify. \
+                   dry_run answers the list and deletes nothing.",
+    };
+    type In = TaskPruneIn;
+    type Out = TaskPruneOut;
+}

@@ -903,3 +903,75 @@ impl Op for SessionWait {
     type In = SessionWaitIn;
     type Out = SessionWaitOut;
 }
+
+/// The states `session.prune` takes: none of them holds a running agent or work a person left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum PruneState {
+    Recycled,
+    Failed,
+    Corrupted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionPruneIn {
+    /// The states to remove: recycled, failed, corrupted. Repeat for more. Default: recycled.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "state", value_enum)]
+    pub state: Vec<PruneState>,
+    /// Only sessions not updated for this long: 90s, 30m, 12h or 7d. Default: 7d.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub older_than: Option<String>,
+    /// Answer what would go, and remove nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub dry_run: bool,
+    /// The machine whose sessions to prune. Default: local.
+    #[serde(default = "local_machine")]
+    #[arg(long, default_value = crate::core::machines::LOCAL)]
+    pub machine: String,
+}
+
+fn local_machine() -> String {
+    crate::core::machines::LOCAL.to_owned()
+}
+
+impl Validate for SessionPruneIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        crate::core::tasks::parse_age(self.older_than.as_deref().unwrap_or(crate::core::tasks::DEFAULT_PRUNE_AGE)).map(drop)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PruneSkip {
+    pub id: String,
+    /// Why it stayed: the error session.delete gave.
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionPruneOut {
+    /// The removed sessions. With dry_run, the ones that would go.
+    pub deleted: Vec<String>,
+    /// Sessions that qualified but stayed, such as a checkout with work at risk.
+    pub skipped: Vec<PruneSkip>,
+    pub dry_run: bool,
+}
+
+pub struct SessionPrune;
+
+impl Op for SessionPrune {
+    const SPEC: Spec = Spec {
+        name: "session.prune",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Delete recycled (or failed, corrupted) sessions not updated for a while",
+        guidance: "session.delete every session in one of state (recycled by default; failed and corrupted on request) that was not updated for older_than (default 7d), \
+                   with the checkout the daemon made. Active and stopped sessions are never pruned. A session whose checkout has work at risk stays and is listed in skipped. \
+                   dry_run answers the list and deletes nothing.",
+    };
+    type In = SessionPruneIn;
+    type Out = SessionPruneOut;
+}

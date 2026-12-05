@@ -2090,7 +2090,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl task list [<epic>] [--status all]`, `ktrl task show <id>`,
   `ktrl task update <id> --status done`, `ktrl task delete <id>` (refused while
   tasks are under it), `ktrl task comment <id> "note"`,
-  `ktrl task next <epic> --assign`. `ktrl task <verb> --help` for the rest.
+  `ktrl task next <epic> --assign`, `ktrl task prune [--older-than 7d]
+  [--dry-run]` (finished items, whole epics only when all of it is
+  finished). `ktrl task <verb> --help` for the rest.
 - `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`
   (`<machine_id>/<session id>` in a session's terminal; any other string is
   stored as given). Without it, assign fails, and a session of another machine
@@ -2208,7 +2210,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   ends the terminals; resets a clone the daemon made to the default branch;
   removes a worktree session's worktree and branch. `ktrl session delete
   <session> [--force]` also removes the checkout the daemon made and forgets
-  the session. Both refuse with a `conflict` (the risk is in the error's
+  the session; `ktrl session prune [--older-than 7d] [--state failed]
+  [--dry-run]` deletes old recycled ones in bulk. Both refuse with a `conflict` (the risk is in the error's
   `detail`) when the checkout has work at risk, unless `--force`. A folder
   given by `--path` is never reset, removed or risk-checked by them.
 - The new-session dialog (`session.new`) is the person's way to make one. It is

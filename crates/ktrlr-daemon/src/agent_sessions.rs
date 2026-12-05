@@ -17,7 +17,7 @@ use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoCommit, RepoDiff, RepoInfo, RepoList, RepoListOut, RepoStatus};
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::LOCAL;
-use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, SessionWait, StateFilter};
+use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionEnd, SessionEndOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, SessionWait, StateFilter, SessionPrune, SessionPruneOut, PruneSkip, PruneState};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
@@ -801,6 +801,27 @@ fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result
     Ok((view.session.id.clone(), found.name.clone(), found.address.clone()))
 }
 
+fn prune(inner: &Arc<Inner>, input: ktrlr_ops::agent::sessions::SessionPruneIn) -> Result<SessionPruneOut, RpcError> {
+    use ktrlr_ops::core::tasks::{DEFAULT_PRUNE_AGE, parse_age};
+    let age = parse_age(input.older_than.as_deref().unwrap_or(DEFAULT_PRUNE_AGE))?;
+    let cutoff = Timestamp::now().0.saturating_sub(i64::try_from(age).unwrap_or(i64::MAX).saturating_mul(1_000_000_000));
+    let states = if input.state.is_empty() { vec![PruneState::Recycled] } else { input.state };
+    let wanted = |state: SessionState| states.iter().any(|s| matches!((s, state), (PruneState::Recycled, SessionState::Recycled) | (PruneState::Failed, SessionState::Failed) | (PruneState::Corrupted, SessionState::Corrupted)));
+    let all = inner.state().sessions.list().map_err(session_error)?;
+    let ids: Vec<String> = all.into_iter().filter(|s| wanted(s.state) && s.updated_at.0 < cutoff).map(|s| s.id).collect();
+    if input.dry_run {
+        return Ok(SessionPruneOut { deleted: ids, skipped: Vec::new(), dry_run: true });
+    }
+    let (mut deleted, mut skipped) = (Vec::new(), Vec::new());
+    for id in ids {
+        match delete(inner, &id, false) {
+            Ok(_) => deleted.push(id),
+            Err(e) => skipped.push(PruneSkip { id, error: e.message }),
+        }
+    }
+    Ok(SessionPruneOut { deleted, skipped, dry_run: false })
+}
+
 pub(crate) fn wants(filter: StateFilter, state: SessionState) -> bool {
     match filter {
         StateFilter::All => true,
@@ -896,6 +917,8 @@ pub fn session_handlers(router: &mut Router) {
         let read = inner.terminals.read(&address, input.lines.unwrap_or(DEFAULT_LINES))?;
         Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete })
     });
+
+    router.bind_free::<SessionPrune>(|inner, _, input| prune(inner, input));
 
     router.bind_free::<SessionWait>(|inner, _, input| crate::machines::session_wait(inner, input));
 
