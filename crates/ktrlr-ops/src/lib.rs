@@ -184,7 +184,9 @@ impl Catalog {
     /// The published op catalog: the protocol generation and [`Catalog::describe`].
     /// `ktrl ops` prints it and `api/ktrl-ops.json` locks it.
     pub fn document(&self) -> Value {
-        serde_json::json!({"generation": ktrlr_proto::GENERATION, "ops": self.describe()})
+        sorted_keys(
+            serde_json::json!({"generation": ktrlr_proto::GENERATION, "ops": self.describe()}),
+        )
     }
 
     pub fn get(&self, name: &str) -> Option<&OpInfo> {
@@ -193,5 +195,26 @@ impl Catalog {
 
     pub fn iter(&self) -> impl Iterator<Item = &OpInfo> {
         self.ops.iter()
+    }
+}
+
+/// Rebuilds every object with its keys in sorted order. serde_json keeps
+/// insertion order when any crate in the build turns on `preserve_order`
+/// (gpui does), so without this the catalog's bytes depend on which crates
+/// are built together, and the lock in `api/ktrl-ops.json` breaks.
+fn sorted_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k, sorted_keys(v)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted_keys).collect()),
+        other => other,
     }
 }
