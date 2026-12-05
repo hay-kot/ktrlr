@@ -42,6 +42,7 @@ const PENDING: &[(&str, &str)] = &[
     ("session.update", "hc-jtfeobb8"),
     ("task.comment", "hc-jtfeobb8"),
     ("task.create", "hc-jtfeobb8"),
+    ("task.delete", "hc-jtfeobb8"),
     ("task.list", "hc-jtfeobb8"),
     ("task.next", "hc-jtfeobb8"),
     ("task.show", "hc-jtfeobb8"),
