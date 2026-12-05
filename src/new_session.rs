@@ -572,6 +572,12 @@ impl NewSession {
         })
     }
 
+    /// A select's popover draws deferred, so its search box is not inside the
+    /// dialog's focus subtree; ask the fields too.
+    fn holds_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx) || self.focused_field(window, cx).is_some()
+    }
+
     fn focus_field(&self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let handle = match field {
             Field::Repo => self.repo.read(cx).focus_handle().clone(),
@@ -601,7 +607,7 @@ impl NewSession {
     /// because the inputs bind Tab, Enter and Esc as actions that would
     /// otherwise win.
     fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.focus.contains_focused(window, cx) {
+        if !self.holds_focus(window, cx) {
             return false;
         }
         let m = keystroke.modifiers;
@@ -631,7 +637,7 @@ impl NewSession {
 
 impl Render for NewSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus.contains_focused(window, cx) {
+        if !self.holds_focus(window, cx) {
             self.focus_field(Field::Repo, window, cx);
         }
         self.name.update(cx, |s, _| s.set_editor_style(ui::input_style()));
@@ -679,7 +685,7 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::{Agent, Backend, Check, Failure, NewSession, Preselect, Repo, SessionRef, check, create_input, default_name, looks_like_remote, name_taken, preselect, repo_rows, slugify};
     use crate::ui::SelectItem;
-    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div};
+    use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
 
@@ -805,5 +811,41 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(*created.lock().unwrap(), vec![json!({ "name": "fix-the-bug", "machine": "local", "path": "/code/docs", "agent": "claude", "prompt": "Fix the bug" })]);
+    }
+
+    #[gpui::test]
+    fn the_repo_popover_keeps_the_keyboard_in_its_search_until_esc(cx: &mut TestAppContext) {
+        struct Host(Entity<NewSession>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        cx.update(ktrlr_shell::init);
+        let backend = Arc::new(Fake { created: Arc::new(Mutex::new(Vec::new())) });
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, window, cx))));
+        cx.run_until_parked();
+        let dialog = cx.read(|cx| host.read(cx).0.clone());
+        let repo = cx.read(|cx| dialog.read(cx).repo.clone());
+        let search_focused = |cx: &mut VisualTestContext| cx.update(|window, cx| repo.read(cx).has_focus(window, cx) && !repo.read(cx).focus_handle().is_focused(window));
+        let picked = |cx: &mut VisualTestContext| cx.read(|cx| repo.read(cx).selected().map(|s| s.label.to_string()));
+
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(search_focused(cx), "opening by key puts the caret in the search");
+        cx.simulate_input("o");
+        cx.run_until_parked();
+        assert!(search_focused(cx), "the dialog does not take the keyboard back while the popover is open");
+        cx.simulate_keystrokes("down up enter");
+        cx.run_until_parked();
+        assert_eq!(picked(cx).as_deref(), Some("docs"), "typing filters and the arrows move");
+        assert!(cx.update(|window, cx| dialog.read(cx).name.read(cx).focus_handle(cx).is_focused(window)), "picking moves on to the name");
+
+        cx.simulate_keystrokes("shift-tab enter");
+        cx.simulate_input("zzz");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| repo.read(cx).focus_handle().is_focused(window)), "Esc closes back to the select");
+        assert_eq!(picked(cx).as_deref(), Some("docs"));
     }
 }
