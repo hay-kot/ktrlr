@@ -4,9 +4,9 @@
 //! Rows and rules come from `crate::sessions`; this draws them and turns
 //! clicks and keys into the window's own commands.
 
-use super::{AppWindow, Kind, Span, c, home};
+use super::{AppWindow, Kind, Span, c};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
-use crate::sessions::{DaemonSessions, ModelSessions, Session, SessionSource, TerminalFacts};
+use crate::sessions::{DaemonSessions, Session, SessionSource, TerminalFacts};
 use crate::settings::{self, z};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -43,14 +43,10 @@ impl AppWindow {
                 facts.insert(addr.to_owned(), TerminalFacts { title, program });
             }
         }
-        let home = home();
         let focused = m.focused_pane();
+        // Only the daemon's sessions: terminals of any other space are listed under Terminals.
         let mut sessions = crate::daemon::with_sessions(|d| DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions());
-        // A daemon session's space is the session; any other space still shows as one.
-        let spaces = ModelSessions { model: m, home: &home, facts: &facts, focused_pane: focused.as_deref() }.sessions();
-        let daemon_ids: std::collections::HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
-        sessions.extend(spaces.into_iter().filter(|space| !daemon_ids.contains(&space.id)));
-        // A plain space keeps its color in shared state, as spaces always did.
+        // A session colored while it was a plain space keeps that color.
         let colors = crate::mods::shared(crate::sessions::SPACE_COLORS).unwrap_or_default();
         for s in &mut sessions {
             if s.color.is_none() {

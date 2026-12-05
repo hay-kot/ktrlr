@@ -2406,6 +2406,7 @@ impl AppWindow {
         let session_views = crate::session_views::load(&self.space_ids());
         let view_kinds = crate::features::views();
         let session_colors: HashMap<String, String> = self.sessions(cx).into_iter().filter_map(|s| Some((s.id, s.color?))).collect();
+        let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         let spaces: Vec<Value> = m
             .spaces
             .iter()
@@ -2417,6 +2418,7 @@ impl AppWindow {
                 let mut json = model::space_json(m, p, i, branch.as_deref(), &home);
                 json["views"] = Value::Array(session_views.shown(&p.id, &view_kinds));
                 json["color"] = session_colors.get(&p.id).map_or(Value::Null, |c| json!(c));
+                json["session"] = json!(crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
                 json
             })

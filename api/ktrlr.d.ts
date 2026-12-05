@@ -146,6 +146,10 @@ export interface SpaceInfo {
   /** Its machine's space for plain terminals (id `terminals`): no session owns
    *  them, and the sidebar lists them under Terminals, not as a space. */
   plain: boolean;
+  /** It is a ktrl daemon session's space (`ktrl session list`): the sessions
+   *  tree lists it. The sidebar lists the terminals of every other space,
+   *  plain or not, under Terminals. */
+  session: boolean;
   /** The git branch of the terminal it shows first, if any. */
   branch: string | null;
   /** The shown space. */

@@ -1,7 +1,6 @@
 //! Coding sessions as the sidebar tree shows them: machine > repo > session >
-//! terminal. The ktrl daemon's sessions come first (`DaemonSessions`); a space
-//! that holds no daemon session still shows as one (`ModelSessions`), so plain
-//! terminals keep their place in the tree.
+//! terminal. Only the ktrl daemon's sessions (`DaemonSessions`): the terminals
+//! of every other space are listed under Terminals (`spaces()[i].session`).
 
 pub mod notify;
 pub mod tree;
@@ -151,81 +150,12 @@ fn static_status(word: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// Sessions from the window's spaces.
-pub struct ModelSessions<'a> {
-    pub model: &'a Model,
-    pub home: &'a str,
-    /// What the window knows about each terminal, by address.
-    pub facts: &'a HashMap<String, TerminalFacts>,
-    /// The pane with the keyboard, when it is in a tab.
-    pub focused_pane: Option<&'a str>,
-}
-
-impl SessionSource for ModelSessions<'_> {
-    fn sessions(&self) -> Vec<Session> {
-        let m = self.model;
-        m.spaces
-            .iter()
-            .filter(|space| !space.holds_plain_terminals())
-            .map(|space| {
-                let active = m.active.as_deref() == Some(space.id.as_str());
-                let mut terminals = Vec::new();
-                for tab in &space.tabs {
-                    for node in tab.root.terminals() {
-                        let Some(address) = node.terminal().filter(|a| !a.is_empty()) else { continue };
-                        let status = m.status(address);
-                        // A settled tab is put away: it shows again when an agent in it needs the person.
-                        if tab.settled.is_some() && status != Some("blocked") {
-                            continue;
-                        }
-                        let facts = self.facts.get(address).cloned().unwrap_or_default();
-                        let program = facts.program.as_ref();
-                        let text = |k: &str| program.and_then(|p| p.get(k)).and_then(serde_json::Value::as_str).map(str::to_owned);
-                        let agent = status.is_some() || program.and_then(|p| p.get("agent")).and_then(serde_json::Value::as_bool) == Some(true);
-                        // An agent goes by its program ("claude"), a shell by what its program titled it.
-                        let named = if agent { [text("key"), facts.title] } else { [facts.title, text("key")] };
-                        // A tab named for its one terminal ("ui", "api") names that terminal too.
-                        let tab_name = (!tab.name.is_empty() && tab.root.terminals().len() == 1).then(|| tab.name.clone());
-                        let named = named.map(|n| n.filter(|n| n != address));
-                        let label = [node.title.clone(), tab_name]
-                            .into_iter()
-                            .chain(named)
-                            .flatten()
-                            .map(|s| s.trim().to_owned())
-                            .find(|s| !s.is_empty())
-                            .unwrap_or_else(|| if agent { "agent" } else { "terminal" }.into());
-                        let tint = program.and_then(|p| p.get("tint")).and_then(serde_json::Value::as_bool).unwrap_or(true);
-                        terminals.push(SessionTerminal {
-                            address: address.to_owned(),
-                            pane: node.id.clone(),
-                            label,
-                            status,
-                            focused: active && self.focused_pane == Some(node.id.as_str()),
-                            agent,
-                            icon: text("icon").filter(|_| agent).map(|icon| (icon, tint)),
-                        });
-                    }
-                }
-                let first = terminals.first().and_then(|t| m.folder_info.get(&t.address));
-                Session {
-                    id: space.id.clone(),
-                    machine: space.machine.clone(),
-                    repo: first.and_then(|f| {
-                        let common = f.repo.as_deref()?;
-                        Some(match f.origin.as_deref().and_then(origin_slug) {
-                            Some(slug) => Repo { key: slug.clone(), name: slug },
-                            None => Repo { key: common.to_owned(), name: repo_name(common) },
-                        })
-                    }),
-                    name: m.space_name(space, self.home),
-                    branch: first.and_then(|f| f.branch.clone()),
-                    active,
-                    color: None,
-                    terminals,
-                }
-            })
-            .collect()
-    }
+/// Whether a space is a coding session's, which the tree lists; the sidebar
+/// lists the terminals of every other space under Terminals. `daemon` is the
+/// daemon's session ids once it answered: until then every space but the
+/// plain one counts, so no session jumps to Terminals and back at start.
+pub fn is_session(space: &str, plain: bool, daemon: Option<&std::collections::HashSet<String>>) -> bool {
+    daemon.map_or(!plain, |ids| ids.contains(space))
 }
 
 /// A repo's name from its git common dir: the folder holding `.git`, a bare
@@ -281,43 +211,13 @@ mod tests {
     }
 
     #[test]
-    fn spaces_become_sessions_with_their_terminals_and_repo() {
-        let mut m = Model::default();
-        let mut tab = Tab::with_pane("tab1", "", Node::block("p1", Content::Terminal { terminal: "t1".into() }));
-        tab.root = Node::container("tab1", Axis::Row, vec![
-            Node::block("p1", Content::Terminal { terminal: "t1".into() }),
-            Node::block("p2", Content::Terminal { terminal: "t2".into() }),
-        ]);
-        m.add_space("s1", "", "/src/ktrlr", tab);
-        m.folder_info.insert("t1".into(), FolderInfo { top: "/src/ktrlr-wt".into(), branch: Some("feat/x".into()), repo: Some("/src/ktrlr/.git".into()), origin: Some("git@github.com:hay-kot/ktrlr.git".into()) });
-        m.agents.insert("t1".into(), Agent { word: Some("blocked".into()), app: Some("claude".into()), seen: true, turn: 0, seen_turn: None, seq: 1, since: 0 });
-        let claude = serde_json::json!({ "key": "claude", "icon": "icons/claude.svg", "tint": false, "agent": true });
-        let facts = HashMap::from([
-            ("t1".to_owned(), TerminalFacts { title: Some("✳ Fix the tree".into()), program: Some(claude) }),
-            ("t2".to_owned(), TerminalFacts { title: Some("zsh".into()), program: None }),
-        ]);
-        let sessions = ModelSessions { model: &m, home: "/home/me", facts: &facts, focused_pane: Some("p2") }.sessions();
-        let [s] = sessions.as_slice() else { panic!("{sessions:?}") };
-        assert_eq!(s.repo, Some(Repo { key: "hay-kot/ktrlr".into(), name: "hay-kot/ktrlr".into() }));
-        assert_eq!(s.terminals[0].icon, Some(("icons/claude.svg".into(), false)));
-        assert!(s.terminals[0].agent && !s.terminals[1].agent && s.terminals[1].icon.is_none());
-        assert_eq!(s.branch.as_deref(), Some("feat/x"));
-        assert!(s.active);
-        let labels: Vec<_> = s.terminals.iter().map(|t| (t.label.as_str(), t.status, t.focused)).collect();
-        assert_eq!(labels, [("claude", Some("blocked"), false), ("zsh", None, true)]);
-        assert_eq!(s.status(), Some("blocked"));
-    }
-
-    #[test]
-    fn a_shell_goes_by_its_tab_name_never_its_address() {
-        let mut m = Model::default();
-        m.add_space("s1", "", "/w", Tab::with_pane("tab1", "ui", Node::block("p1", Content::Terminal { terminal: "t1".into() })));
-        let other = Tab::with_pane("tab2", "", Node::block("p2", Content::Terminal { terminal: "t2".into() }));
-        m.space_mut("s1").unwrap().tabs.push(other);
-        let facts = HashMap::from([("t2".to_owned(), TerminalFacts { title: Some("t2".into()), program: Some(serde_json::json!({ "key": "zsh" })) })]);
-        let sessions = ModelSessions { model: &m, home: "/home/me", facts: &facts, focused_pane: None }.sessions();
-        let labels: Vec<_> = sessions[0].terminals.iter().map(|t| t.label.as_str()).collect();
-        assert_eq!(labels, ["ui", "zsh"]);
+    fn only_daemon_sessions_are_sessions_once_the_daemon_answers() {
+        let ids = std::collections::HashSet::from(["s-1".to_owned()]);
+        assert!(is_session("s-1", false, Some(&ids)));
+        assert!(!is_session("p3", false, Some(&ids)), "a leftover space (the '~' one) goes to Terminals");
+        assert!(!is_session("terminals", true, Some(&ids)));
+        assert!(is_session("p3", false, None), "before the daemon answers nothing moves");
+        assert!(!is_session("terminals", true, None));
     }
 
     #[test]

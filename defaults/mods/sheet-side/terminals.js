@@ -3,9 +3,9 @@ import { h_flex } from "gpui-base";
 import { panes, spaces, run } from "ktrlr";
 import { appIcon, mark } from "./agents.js";
 
-// Terminals no session owns: the panes of each machine's plain terminals space.
+// Terminals no session owns: the panes of every space that is not a daemon session's.
 export function plainTerminals() {
-  const plain = spaces().filter(s => s.plain);
+  const plain = spaces().filter(s => !s.session);
   const tabs = new Map(plain.flatMap(s => s.tabs.map(tab => [tab.id, { tab, machine: s.machine }])));
   const panesIn = new Map();
   for (const p of panes()) if (p.terminal && tabs.has(p.tab)) panesIn.set(p.tab, (panesIn.get(p.tab) ?? 0) + 1);

@@ -275,10 +275,10 @@ A layout is a tree of nodes. Four types:
   pane's agent or the first agent in navigation order. `{ "view": "sessions" }`
   is the app's own sessions tree: repo > session > its terminals, with each
   agent's status (machines on top when sessions are on more than one). It
-  shows the ktrl daemon's sessions (`ktrl session list`) and every space
-  that holds none, except the plain terminals space: `sheet-side` with
-  `props: {part: "terminals"}` lists those terminals (`spaces()[i].plain`)
-  under Terminals, with a + for a new one.
+  shows only the ktrl daemon's sessions (`ktrl session list`). `sheet-side`
+  with `props: {part: "terminals"}` lists the terminals of every other space
+  (`spaces()[i].session` false: the plain terminals space, and spaces that
+  `space.new` made) under Terminals, with a + for a new one.
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
   `"header"` (a mod that draws tabs, or `"tabs"` for a plain built-in strip).
