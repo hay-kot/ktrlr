@@ -14,6 +14,7 @@
 #   scripts/sandbox log           the window's log
 #   scripts/sandbox opened        links the window asked to open (logged, never opened)
 #   scripts/sandbox hc <args>     hc against the sandbox core
+#   scripts/sandbox ktrl <args>   the ktrl beside the window's binary, against the sandbox's daemon
 #   scripts/sandbox down          stop everything and delete it
 #
 # KTRLR_APP_SANDBOX=<name> runs a second one side by side. KTRLR_APP_BIN runs
@@ -112,5 +113,6 @@ case ${1:-} in
   log) cat "$root/app.log" ;;
   opened) cat "$root/opened" 2>/dev/null || true ;;
   hc) shift; exec hc "$@" ;;
-  *) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  ktrl) shift; exec "$(dirname "$bin")/ktrl" "$@" ;;
+  *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

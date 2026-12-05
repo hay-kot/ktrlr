@@ -55,7 +55,7 @@ Run `just trim` after each slice you push. Every release bumps the workspace ver
 
 Never run a bare `target/*/ktrlr` (no arguments) without `KTRLR_APP_HOME` pointing at a scratch home: it opens a second window on your real setup. Set `KTRLR_HC_SESSION` to a test name as well, so the test uses its own core session. Subcommands and `--help` only talk.
 
-On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do <command> [json]`, `status`, `shot` (screenshot), `move|click|drag` (pointer input, window px), `type`, `key <keysym> [Control_L ...]`, `hc ...`, `restart`, `down`. It has its own core session, home and headless display (Weston + Xwayland) under `/var/tmp/ktrlr-sandbox`. Never fake input on a real display. Run `scripts/sandbox down` when done.
+On Linux, test UI changes in the sandbox: `scripts/sandbox up`, then `do <command> [json]`, `status`, `shot` (screenshot), `move|click|drag` (pointer input, window px), `type`, `key <keysym> [Control_L ...]`, `hc ...`, `ktrl ...`, `restart`, `down`. It has its own core session, home and headless display (Weston + Xwayland) under `/var/tmp/ktrlr-sandbox`. Never fake input on a real display. Run `scripts/sandbox down` when done.
 
 Clean up what you start. A session that launches the app, a `ktrl` daemon or capture fixtures stops them when the check or screenshot is done, and always before it posts `DONE:`. Run `just dev-stop` before a handoff or a stop: it ends every dev app, daemon and scratch core started from this checkout, and nothing else. A dev build's daemon stops with the app that started it, and tests tie theirs to the test process (`KTRLR_DAEMON_EXIT_WITH`).
 

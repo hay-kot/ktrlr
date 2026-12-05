@@ -71,9 +71,20 @@ async function hasPanel(id: string) {
   assert.equal(nodes.panel.hidden, false);
   assert.equal(nodes["panel-body"]?.active ?? "files", id);
 }
-function assertPinned(address: string) {
-  const record = JSON.parse(sandbox("hc", "get", address, "--json"));
-  assert.equal(record.labels["ktrlr.pinned"], "1");
+// The release pins with the core label ktrlr.pinned. The candidate's daemon
+// keeps pins itself: it moves a labeled pin into its list and clears the
+// label, so the release no longer sees that pin after a downgrade.
+function pinLabel(address: string) {
+  return JSON.parse(sandbox("hc", "get", address, "--json")).labels?.["ktrlr.pinned"];
+}
+function assertReleasePinned(address: string) {
+  assert.equal(pinLabel(address), "1");
+}
+function assertDaemonPinned(address: string) {
+  const { pins } = JSON.parse(sandbox("ktrl", "pin", "list"));
+  assert(pins.some((p: { machine: string; kind: string; target: string }) =>
+    p.machine === "local" && p.kind === "terminal" && p.target === address), JSON.stringify(pins));
+  assert(!pinLabel(address), "the daemon clears the label it moved");
 }
 async function stop() {
   run("window.close");
@@ -101,10 +112,10 @@ try {
   run("layout.resize", { id: "panel", px: 411 });
   run("layout.resize", { id: "sidebar", px: 44 });
   await until(async () => assert.equal(JSON.parse((await store("agents")).changed)[first.terminal]?.s, "working"));
-  run("pin.add", { terminal: first.terminal });
+  run("terminal.pin", { terminal: first.terminal, pinned: true });
   await until(async () => {
     await hasPanel("changes");
-    assertPinned(first.terminal);
+    assertReleasePinned(first.terminal);
     assert.equal((await clicks()).sidebar.size.px, 44);
     assert.equal(JSON.parse((await store("tabs")).panels)[second.space], "changes");
   });
@@ -131,7 +142,7 @@ try {
   await until(async () => {
     assert.equal(shown().space, second.space);
     await hasPanel("changes");
-    assertPinned(first.terminal);
+    assertDaemonPinned(first.terminal);
     const nodes = await clicks();
     assert.equal(nodes.sidebar.size.px, 44);
     assert.equal(nodes.panel.size.px, 411);
@@ -163,7 +174,6 @@ try {
   assert.equal((await read("layouts/main.json")).preview, undefined);
   assert.equal(await file("layouts/main-edited.json").exists(), false);
   assert.deepEqual(await panelChoices(), newTabs);
-  assertPinned(first.terminal);
 
   // Re-pair while on the old layout. The live new Spaces list must clear its own
   // stale repair in the same file that received the imported fold and repair.
@@ -194,8 +204,8 @@ try {
   await until(async () => assert.equal(shown().space, first.space));
   assert.deepEqual(await panelChoices(), { ...newTabs, [first.space]: null });
   assert.deepEqual(await store("tabs"), oldTabs);
-  assertPinned(first.terminal);
-  console.log("Layout clicks, shared colors and core pins survived the update. The old and new mods kept separate stores.");
+  assertDaemonPinned(first.terminal);
+  console.log("Layout clicks, shared colors and the release's pin survived the update; the daemon keeps the pin. The old and new mods kept separate stores.");
 
   // Real edits are still rescued when crossing the version boundary either way.
   await stop();
