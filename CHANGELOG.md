@@ -1,5 +1,19 @@
 # ktrlr changelog
 
+## [0.1.45] - 2026-12-05
+
+### Features
+- [CLI only] Store small JSON records under a namespace and key, on any machine, and write only if a record is still at the version you read. Try it: `ktrl kv set <ns> <key> '<json>' --version 0`, then `ktrl kv list <ns>`.
+- [CLI only] Wait until sessions on any machine reach a status such as done or blocked, instead of polling. Waits longer than a minute end early for now. Try it: `ktrl session wait <session> --until done --timeout 50`.
+- [CLI only] Send to a session only when its agent is ready or done, judged by the status you see. Try it: `ktrl session send <session> "text" --if ready`.
+- [Backend only] Each session's agent reports how much of its context it has used, read from its status line. Try it: `ktrl session list`, then look for `context`.
+
+### Improvements
+- Code highlighting in Drive and in mod editors covers TypeScript, TSX, TOML and Dockerfiles.
+
+### Fixes
+- A send that its readiness check refuses reports a conflict instead of an internal error.
+
 ## [0.1.44] - 2026-12-05
 
 ### Features
