@@ -8,7 +8,8 @@
 # It matches processes by their executable path under this checkout, so it
 # never touches an installed Ktrlr (/Applications/Ktrlr.app), its daemon, or
 # other checkouts. A dev app that runs on the real core session ("ktrlr")
-# keeps that session: other clients use it.
+# keeps that session: other clients use it. A dev app started without
+# KTRLR_HC_SESSION runs on "ktrlr-dev" (src/build_info.rs, dev_env).
 set -euo pipefail
 
 checkout=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -70,8 +71,10 @@ stopped=0
 apps=$(ours ktrlr)
 for pid in $apps; do
   say "stopping app $pid ($(exe_of "$pid"))"
+  # The app sets HC_SESSION from KTRLR_HC_SESSION itself, so an inherited HC_SESSION says nothing,
+  # and ps shows only the environment it started with.
   session=$(env_of "$pid" KTRLR_HC_SESSION)
-  [[ -n $session ]] || session=$(env_of "$pid" HC_SESSION)
+  [[ -n $session ]] || session=ktrlr-dev
   if [[ -n $session && $session != ktrlr ]]; then
     sessions+=("$session")
     states+=("$(env_of "$pid" XDG_STATE_HOME)")

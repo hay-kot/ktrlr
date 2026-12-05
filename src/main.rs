@@ -86,7 +86,7 @@ The terminals run in herdr-core (`hc`), which keeps them alive when the
 window closes. `hc --help`: start, read, wait on and talk to terminals and
 agents. The app shows them and arranges them in sessions and tabs.
 
-Home: ~/.config/ktrlr (KTRLR_APP_HOME picks another).
+Home: ~/.config/ktrlr (KTRLR_APP_HOME picks another; a dev build uses ~/.config/ktrlr-dev).
 ";
 
 /// The folder tests put their scratch data in: `KTRLR_TEST_TMPDIR` if set, else /var/tmp.
@@ -127,9 +127,16 @@ fn prepare_wsl_check() -> Result<(), String> {
 }
 
 /// Overrides an `HC_SESSION` inherited from a shell, so ktrlr's terminals never
-/// mix with another herdr-core client's.
+/// mix with another herdr-core client's. A dev build first moves to its own home and core session.
 fn use_ktrlr_core_session() {
-    // SAFETY: first thing in main, before any other thread starts.
+    let set = |key: &str| std::env::var_os(key).is_some_and(|v| !v.is_empty());
+    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| "/".into()).join(".config"));
+    for (key, value) in build_info::dev_env(build_info::dev().is_some(), set, &config) {
+        // SAFETY: first thing in main, before any other thread starts.
+        unsafe { std::env::set_var(key, value) };
+    }
+    // SAFETY: as above.
     unsafe { std::env::set_var("HC_SESSION", core_client::pin::session_name()) };
 }
 

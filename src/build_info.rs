@@ -29,9 +29,32 @@ fn stamped(title: &str, dev: Option<Dev>) -> String {
     dev.map_or_else(|| title.to_owned(), |d| format!("{title} ({})", d.label()))
 }
 
+/// What a dev build sets before anything reads it, so a bare `target/debug/ktrlr` never shares the installed
+/// app's home, daemon, control socket or core session: without this it attaches to the installed daemon,
+/// or raises the installed window and exits. Each variable already set wins (scripts, tests, the sandbox).
+pub fn dev_env(dev: bool, set: impl Fn(&str) -> bool, config_home: &std::path::Path) -> Vec<(&'static str, std::ffi::OsString)> {
+    if !dev {
+        return Vec::new();
+    }
+    [("KTRLR_APP_HOME", config_home.join("ktrlr-dev").into_os_string()), ("KTRLR_HC_SESSION", "ktrlr-dev".into())]
+        .into_iter()
+        .filter(|(key, _)| !set(key))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_dev_build_gets_its_own_home_and_core_session() {
+        let config = std::path::Path::new("/Users/h/.config");
+        let none = |_: &str| false;
+        assert_eq!(dev_env(true, none, config), [("KTRLR_APP_HOME", "/Users/h/.config/ktrlr-dev".into()), ("KTRLR_HC_SESSION", "ktrlr-dev".into())]);
+        assert_eq!(dev_env(true, |k| k == "KTRLR_APP_HOME", config), [("KTRLR_HC_SESSION", "ktrlr-dev".into())], "a scratch home stays");
+        assert!(dev_env(true, |_| true, config).is_empty());
+        assert!(dev_env(false, none, config).is_empty(), "a release build keeps the real home");
+    }
 
     #[test]
     fn a_dev_label_names_what_it_knows() {
