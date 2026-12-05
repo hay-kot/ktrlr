@@ -61,14 +61,66 @@ Some things really belong to one machine. Name them, with the reason, where they
 
 A control that cannot work for another machine yet stays visible, faded, with a tooltip that says why, and an hc item (ui-design: no layout shift; Hive mistake 4: features hidden instead of routed).
 
+### 8. Agent-facing data lives on the agent's machine
+
+Anything written for an agent to read (review feedback, archives, logs, handoff notes) is written on the machine where the agent runs, or served by an op. Hive wrote sent and dismissed review feedback under the client's data dir, so an agent on a server never saw it (Hive mistake 8).
+
+### 9. Remote calls fail fast and say nothing changed
+
+- Every call to another machine has a deadline. A write that times out or fails reports that nothing changed, and leaves no half-made state (Hive mistake 9: a delete that waited 8 minutes, then removed the clone and kept the row).
+- A failed call is not a reason to mark the machine offline, and a slow but healthy machine is not down after 5 s.
+- Compatibility is checked once, at `hello` (`generation`, the catalog version), not per op (Hive mistake 10: an "older server answers Unimplemented" path per RPC).
+
+### 10. One word, one surface
+
+- "Machine" means one thing. Nothing else in the CLI, ops or UI is a server or host (Hive mistake 11: `--server` meant a remote hive host and a Drive server).
+- The CLI, MCP, the app and mods all reach the daemon through the op catalog. `ktrl` serves MCP from the same catalog, so a `machine` input on an op reaches every surface at once. A new surface that calls a store or a service directly is a finding (Hive mistake 5: MCP and the desktop never reached servers).
+
+## Hive's patterns, and where each one is checked
+
+From `.hive/research/hive-remote-machine-mistakes.md`. The numbers in brackets are the checklist sections above.
+
+| Pattern | What it looks like | Checked by |
+|---|---|---|
+| 1. Implicit local | a bare id, path or link means "here" when the machine is missing | [1] review; `tests/multi_machine.rs` ops and tables |
+| 2. Read here, about there | a view or op reads the local store, path or terminal for a target elsewhere | [3], [6]; the git and disk lists in `tests/multi_machine.rs` |
+| 3. Hidden instead of routed | a control hidden or refused for a remote target, with no item | [7] review; grep below |
+| 4. Surface without routing | a new surface calls a local service, not the op catalog | [10]; `the_app_links_no_domain_store` |
+| 5. Path or env as identity | caller found by cwd, pid or env var | [6] review |
+| 6. Client decides for the server | client options, config, paths or temp files decide on another machine | [2], [3], [4] review |
+| 7. Agent data on the wrong machine | archives, reviews, notes written where the agent is not | [8] review |
+| 8. Happy-path transport | no deadline, no "nothing changed", no hostile-machine harness | [9] review; step 8 harness |
+| 9. Per-feature compatibility | a version check per op | [9]: `hello` only |
+| 10. Vocabulary drift | more than one meaning for machine or server | [10] review |
+| 11. Tests lag features | no two-machine test per op | tests section below |
+
+## Audit checks
+
+Run these for a full audit (the last one is `.hive/research/multi-machine-audit.md`). The gate runs the mechanical ones on every commit.
+
+1. Every op, CLI command, MCP tool, mod API call and UI action takes a machine, from an input or its target's address, or is classified machine-free with a reason. Gate: `every_op_takes_a_machine_or_a_machine_qualified_target`.
+2. Every stored record has a machine, and every id or absolute path column that is shown, linked or sent elsewhere carries one. Gate: `every_persisted_record_has_a_machine`.
+3. A fixture of two machines with the same ids, names and paths shows each op touches only its target.
+4. Grep views and mods for `this machine`, `this computer`, `here only`, `local only`, `not here`, `remote` guards and `unwrap_or(LOCAL)`. Each hit is home-only with a reason, or links an hc item.
+5. Caller identity is a machine-issued token. Grep for `current_dir`, `env::var` and `KTRLR_SESSION` where a caller is resolved.
+6. Forms take their options from the target machine's daemon. Grep op inputs for paths that the client fills in.
+7. Agent-facing outputs are written on the agent's machine or served by an op.
+8. Every remote call has a deadline, failed writes report no change, and the step 8 harness covers slow, frozen, noisy-login, old-version and unknown-TERM machines.
+9. One handshake (`hello`) gates compatibility.
+10. "Machine" means one thing everywhere.
+11. Every catalog op has a two-machine test, listed from the catalog so a new op fails until it has one. Until step 8 there is no second daemon, so this waits for the step 8 harness.
+12. A view of another machine's data gets that machine's events through the hub, never a poll or the local event bus. Gate: the git list in `tests/multi_machine.rs` stops new polling mods.
+
 ## Reviewing a diff
 
 For each new or changed op, table, event, config read, path, spawn, create flow or view, ask:
 
 1. Does it name its machine (checklist 1, 2, 5)?
 2. Does anything decide on this computer for another one: a path, the env, config, a list of options (3, 4)?
-3. Does the app or a mod reach domain data without an op (6)?
+3. Does the app, a mod or a new surface reach domain data without an op (6, 10)?
 4. Is anything machine-specific left unnamed or hidden (7)?
+5. Is agent-facing data written where the agent runs (8)?
+6. Does a call to another machine have a deadline, and does a failure leave nothing half-made (9)?
 
 A finding goes on the hc item that owns the commit, with the file and line and the checklist number.
 
