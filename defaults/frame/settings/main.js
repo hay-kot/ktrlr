@@ -1030,6 +1030,16 @@ export default class Settings extends View {
             : u.checks
               ? [result, check("st-check-core")]
               : ["Not checked: a build from source looks for no updates.", null];
+    const d = u.daemon;
+    const daemon = d.state === "connected"
+      ? d.newer
+        ? `Running ${d.version}, newer than this app. Ktrlr uses it and leaves it running; update Ktrlr to match.`
+        : d.replaced
+          ? `Running. Ktrlr replaced the older ${d.replaced} when it started.`
+          : "Running."
+      : d.state === "starting"
+        ? "Starting\u2026"
+        : `${d.error ?? "Not running."}${d.hint ? ` ${d.hint}` : ""}`;
     return v_flex().w_full().gap(26)
       .child(this.group(t, "Ktrlr", [
         this.row(t, `Ktrlr ${u.app.version}`, app[0], h_flex().max_w_full().flex_wrap().gap(8)
@@ -1038,7 +1048,10 @@ export default class Settings extends View {
       ]))
       .child(this.group(t, "herdr-core", [
         this.row(t, `herdr-core ${c.version ?? ""}`, core[0], core[1] ?? div()),
-      ], "Ktrlr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."));
+      ], "Ktrlr looks for both every hour and tells you in the corner. herdr-core runs your terminals, so they keep running through its updates."))
+      .child(this.group(t, "ktrl daemon", [
+        this.row(t, `ktrl daemon ${d.version ?? ""}`, daemon, div()),
+      ], "It keeps tasks for the app, the ktrl command and agents. Ktrlr starts it and updates it with the app; it keeps running when Ktrlr quits."));
   }
 
 

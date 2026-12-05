@@ -3,7 +3,7 @@ set -euo pipefail
 
 [[ $(uname -s) == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release --locked
+cargo build --release --locked -p ktrlr -p ktrl
 
 app="$HOME/Applications/Ktrlr.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
@@ -11,6 +11,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$HOME/.local/bin"
 cp target/release/ktrlr "$app/Contents/MacOS/Ktrlr.new"
 mv -f "$app/Contents/MacOS/Ktrlr.new" "$app/Contents/MacOS/Ktrlr"
 chmod +x "$app/Contents/MacOS/Ktrlr"
+cp target/release/ktrl "$app/Contents/MacOS/ktrl.new"
+mv -f "$app/Contents/MacOS/ktrl.new" "$app/Contents/MacOS/ktrl"
 cp assets/icons/Ktrlr.icns "$app/Contents/Resources/Ktrlr.icns"
 
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -34,7 +36,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 PLIST
 # Finder does not inherit a login shell's PATH; hc must still be discoverable.
 /usr/libexec/PlistBuddy -c "Add :LSEnvironment:PATH string $HOME/.local/bin:/opt/homebrew/bin:$PATH" "$app/Contents/Info.plist"
+codesign --force --sign - "$app/Contents/MacOS/ktrl"
 codesign --force --sign - "$app"
 ln -sfn "$app/Contents/MacOS/Ktrlr" "$HOME/.local/bin/ktrlr"
+ln -sfn "$app/Contents/MacOS/ktrl" "$HOME/.local/bin/ktrl"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
 echo "Installed $app. Quit and reopen Ktrlr to use the new build."

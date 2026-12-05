@@ -29,7 +29,8 @@ ours() {
 
 start_scratch() {
   mkdir -p "$KTRLR_APP_HOME"
-  (cd "$here/.." && cargo build --locked -q 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
+  # ktrl too: the app starts the daemon with the ktrl beside it.
+  (cd "$here/.." && cargo build --locked -q -p ktrlr -p ktrl 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
   # Only the app gets these: a changed XDG_STATE_HOME makes cargo rerun build scripts.
   # The scratch core's state (machines, terminals) stays with the scratch home.
   KTRLR_HC_SESSION=ktrlr-capture HC_SESSION=ktrlr-capture XDG_STATE_HOME=$root/state KTRLR_APP_NO_SOUND=1 \
@@ -71,6 +72,9 @@ case ${1:-} in
       echo "stopped the scratch Ktrlr" >&2
     fi
     rm -f "$root/pid"
+    # The scratch home has its own daemon (data under $KTRLR_APP_HOME/data).
+    ktrl=$(dirname "$bin")/ktrl
+    if [[ -n ${scratch:-} && -x $ktrl ]]; then "$ktrl" daemon stop >/dev/null 2>&1 || true; fi
     hc=$HOME/.local/share/ktrlr/bin/hc
     if [[ -n ${scratch:-} && -x $hc ]]; then HC_SESSION=ktrlr-capture XDG_STATE_HOME=$root/state "$hc" server stop >/dev/null 2>&1 || true; fi
     ;;

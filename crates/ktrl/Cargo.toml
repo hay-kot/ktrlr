@@ -1,6 +1,6 @@
 [package]
 name = "ktrl"
-version = "0.1.0"
+version.workspace = true
 description = "The ktrl command line: tasks and the daemon that owns them."
 license.workspace = true
 publish.workspace = true
@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+ktrlr-client = { path = "../ktrlr-client" }
 ktrlr-daemon = { path = "../ktrlr-daemon" }
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }

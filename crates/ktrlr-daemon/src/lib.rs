@@ -2,7 +2,6 @@
 //! talk JSON-RPC over a Unix socket (`ktrlr-proto`); every op is declared in
 //! `ktrlr-ops` and bound to a handler here.
 
-pub mod client;
 pub mod config;
 mod events;
 mod logging;

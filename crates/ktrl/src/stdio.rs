@@ -5,7 +5,7 @@ pub fn relay(paths: &Paths) -> Result<(), RpcError> {
     use std::io::{self, Write};
     use std::net::Shutdown;
 
-    let socket = ktrlr_daemon::client::connect_raw(paths)?;
+    let socket = ktrlr_client::connect_raw(paths, &crate::launcher()?)?;
     let mut to_daemon = socket.try_clone().map_err(io_error)?;
     let mut from_daemon = socket.try_clone().map_err(io_error)?;
 

@@ -4281,10 +4281,11 @@ dependencies = [
 
 [[package]]
 name = "ktrl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
+ "ktrlr-client",
  "ktrlr-daemon",
  "ktrlr-ops",
  "ktrlr-proto",
@@ -4309,7 +4310,9 @@ dependencies = [
  "gpui-pre-wgpu",
  "gpui-pre-windows",
  "image",
+ "ktrlr-client",
  "ktrlr-core-client",
+ "ktrlr-proto",
  "ktrlr-shell",
  "libc",
  "notify",
@@ -4336,6 +4339,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrlr-client"
+version = "0.1.1"
+dependencies = [
+ "ktrlr-proto",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "ktrlr-core-client"
 version = "0.1.0"
 dependencies = [
@@ -4347,7 +4359,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ktrlr-ops",

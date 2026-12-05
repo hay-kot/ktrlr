@@ -8,7 +8,8 @@ pub struct Paths {
     /// `KTRLR_APP_HOME`, else `$XDG_CONFIG_HOME/ktrlr`, else `~/.config/ktrlr`:
     /// the app's own rule (`mods::app_dir`), so both share one home.
     pub config_home: PathBuf,
-    /// `KTRLR_DATA_HOME`, else `$XDG_DATA_HOME/ktrlr`, else `~/.local/share/ktrlr`.
+    /// `KTRLR_DATA_HOME`, else `$KTRLR_APP_HOME/data`, else
+    /// `$XDG_DATA_HOME/ktrlr`, else `~/.local/share/ktrlr`.
     pub data_home: PathBuf,
     /// Locks and, by default, the socket.
     pub run_dir: PathBuf,
@@ -26,7 +27,9 @@ impl Paths {
     pub fn from_lookup(env: impl Fn(&str) -> Option<OsString>, home: &Path) -> Self {
         let var = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
         let config_home = var("KTRLR_APP_HOME").unwrap_or_else(|| var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("ktrlr"));
-        let own_data = var("KTRLR_DATA_HOME");
+        // A home of its own (tests, the capture scratch app, experiments)
+        // keeps its data too, so it never meets the real daemon.
+        let own_data = var("KTRLR_DATA_HOME").or_else(|| var("KTRLR_APP_HOME").map(|home| home.join("data")));
         let data_home = own_data.clone().unwrap_or_else(|| var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("ktrlr"));
         // A data home of its own (tests, experiments) keeps its socket too, so
         // two of them never meet in one XDG_RUNTIME_DIR.
@@ -83,5 +86,11 @@ mod tests {
         assert_eq!((p.config_home.as_path(), p.socket.as_path()), (Path::new("/a"), Path::new("/t/run/daemon.sock")));
         let p = paths(&[("KTRLR_SOCKET", "/s.sock")]);
         assert_eq!(p.socket, Path::new("/s.sock"));
+    }
+
+    #[test]
+    fn an_app_home_of_its_own_keeps_its_data_and_socket() {
+        let p = paths(&[("KTRLR_APP_HOME", "/a"), ("XDG_RUNTIME_DIR", "/r"), ("XDG_DATA_HOME", "/d")]);
+        assert_eq!((p.data_home.as_path(), p.socket.as_path()), (Path::new("/a/data"), Path::new("/a/data/run/daemon.sock")));
     }
 }

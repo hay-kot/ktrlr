@@ -6,6 +6,7 @@ mod bench;
 mod commands;
 mod control;
 mod core_bin;
+mod daemon;
 mod events;
 mod files;
 mod keys;
@@ -203,6 +204,7 @@ fn main() {
     };
     #[cfg(target_os = "macos")]
     core_bin::install_cli_link();
+    daemon::start();
     if let Ok(core) = &core {
         update::after_update(core.clone());
     }

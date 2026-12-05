@@ -1,6 +1,6 @@
 [package]
 name = "ktrlr-daemon"
-version = "0.1.0"
+version.workspace = true
 description = "The ktrl daemon: one writer for tasks, with a JSON-RPC socket and an event stream."
 license.workspace = true
 publish.workspace = true

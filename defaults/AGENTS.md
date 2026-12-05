@@ -1543,9 +1543,10 @@ including a small herdr-core skill you can install with the user's permission.
 
 `ktrl` is the command line of the ktrl daemon, which keeps tasks (and,
 later, more) for any client: this app, agents, scripts, other tools. The
-app doesn't install `ktrl` yet; it is on PATH only where someone built it
-from the ktrlr repo (`cargo install --path crates/ktrl`). Every
-`ktrl` op starts the daemon when it isn't running. All ops answer with one
+app ships its own `ktrl` and links it at `~/.local/bin/ktrl`. It starts the
+daemon when it opens, replaces one older than itself and keeps one that
+is newer; `ktrlr status` shows the daemon under `daemon`. Every `ktrl` op
+also starts the daemon when it isn't running. All ops answer with one
 JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 3 not found, 4 conflict, 5 unavailable).
 

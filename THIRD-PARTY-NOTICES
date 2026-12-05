@@ -3,7 +3,7 @@ Ktrlr third-party notices
 Regenerate with just notices. See licenses/README.md.
 
 Input-SHA256: e98b4d2498ff99fa3b7a34359b69f4a870d13b16a6ba3e5fdaa423ee291baab9 Cargo.lock
-Input-SHA256: 6a22dd6b81f6d8adafd73faeb4577798b04fe30197e81fecb6aac16439966117 Cargo.toml
+Input-SHA256: 28fb1890707f3ea9d7a9d6f8569cf28a02b2fa11f995252c7f6eaccf0a7ed3a7 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -11,8 +11,8 @@ Input-SHA256: 30f0c136e3c88e422d0791acd97238870f9054a9729bc34cf2ff0d4ed8cac4ad a
 Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd assets/fonts/OFL.txt
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: fbc6bf4ca768aadc8a6fed045721777034e8d4e2679af7cac7facac54dbce432 crates/ghostty-sys/build.rs
-Input-SHA256: 78a79976a57653055fa631655629279e512b6f90d8ea9a01d443452f878fc6f9 crates/ktrl/Cargo.toml
-Input-SHA256: f7b7147eda586876001b17598f606b3753e146dd356b7645ef84a79acfac3642 crates/ktrlr-daemon/Cargo.toml
+Input-SHA256: 8a4a592c1271c809f72b8ac077e0978f371c6cff253108c879596cf17e37f7a8 crates/ktrl/Cargo.toml
+Input-SHA256: b9ea2863edcbc3a952e7360183333fab39213a4aeef2fc98eb81f496c46b0def crates/ktrlr-daemon/Cargo.toml
 Input-SHA256: e9c1e72eeb995e2be1a50c1b812da5645064950a1c22974c3caa85b76bce0fc6 crates/ktrlr-ops/Cargo.toml
 Input-SHA256: 342ba942757707176fafaf65b90f2c6275444415700386a780b67a5a463ef54d crates/ktrlr-proto/Cargo.toml
 Input-SHA256: c71670b1aeeb8002aff405055474bf988b0686e3cedd0b91353afc0f5ceaaf60 crates/ktrlr-shell/Cargo.toml
@@ -2758,7 +2758,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ktrlr 0.1.0
+  ktrlr 0.1.1
 
                                  Apache License
                            Version 2.0, January 2004
@@ -2964,7 +2964,7 @@ Apache License 2.0 (Apache-2.0)
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ktrlr 0.1.0
+  ktrlr 0.1.1
   codespan-reporting 0.13.1 — https://github.com/brendanzab/codespan
   crypto-primes 0.7.2 — https://github.com/entropyxyz/crypto-primes
   self_cell 1.3.0 — https://github.com/Voultapher/self_cell
@@ -11784,6 +11784,8 @@ Apache License 2.0 (Apache-2.0)
   llrt_zlib 0.9.0-beta — https://github.com/awslabs/llrt
   ktrlr-core-client 0.1.0
   ghostty-sys 0.0.0
+  ktrlr-client 0.1.1
+  ktrlr-proto 0.1.0
   gpui-fps 0.11.0 — https://github.com/longbridge/gpui-kit/tree/main/crates/fps
   accesskit 0.24.1 — https://github.com/AccessKit/accesskit
   accesskit_atspi_common 0.19.1 — https://github.com/AccessKit/accesskit
@@ -11994,12 +11996,12 @@ limitations under the License.
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ktrlr 0.1.0
-  ktrlr 0.1.0
-  ktrlr 0.1.0
-  ktrlr 0.1.0
-  ktrlr 0.1.0
-  ktrlr 0.1.0
+  ktrlr 0.1.1
+  ktrlr 0.1.1
+  ktrlr 0.1.1
+  ktrlr 0.1.1
+  ktrlr 0.1.1
+  ktrlr 0.1.1
   gpui-pre 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-apple 0.3.14 — https://github.com/zed-industries/zed
   gpui-pre-linux 0.3.14 — https://github.com/zed-industries/zed
@@ -12247,9 +12249,9 @@ Apache License
 
 ----------------------------------------------------------------------
 Apache License 2.0 (Apache-2.0)
-  ktrlr 0.1.0
-  ktrlr 0.1.0
-  ktrlr 0.1.0
+  ktrlr 0.1.1
+  ktrlr 0.1.1
+  ktrlr 0.1.1
   ktrlr-shell 0.7.1
   gpui-base 0.11.0 — https://github.com/longbridge/gpui-kit
 

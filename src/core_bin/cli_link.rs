@@ -1,10 +1,16 @@
-//! The DMG has no installer to put the app's CLI on PATH.
+//! The DMG has no installer to put the app's CLIs on PATH: `ktrlr` and the
+//! `ktrl` the bundle carries beside it.
 
 use std::io;
 use std::path::Path;
 
+/// `exe` is the program `name` inside some Ktrlr.app.
+fn in_ktrlr_bundle(exe: &Path, name: &str) -> bool {
+    exe.ends_with(Path::new("Ktrlr.app/Contents/MacOS").join(name))
+}
+
 fn ktrlr_bundle(exe: &Path) -> bool {
-    exe.is_absolute() && exe.ends_with("Ktrlr.app/Contents/MacOS/Ktrlr")
+    exe.is_absolute() && in_ktrlr_bundle(exe, "Ktrlr")
 }
 
 fn installed_bundle(exe: &Path) -> bool {
@@ -17,25 +23,36 @@ pub(super) fn ensure(home: &Path, exe: &Path) -> io::Result<()> {
     if !installed_bundle(exe) {
         return Ok(());
     }
-    let link = home.join(".local/bin/ktrlr");
-    match std::fs::symlink_metadata(&link) {
+    let bin = home.join(".local/bin");
+    link(&bin.join("ktrlr"), exe, "Ktrlr")?;
+    let ktrl = exe.with_file_name("ktrl");
+    if ktrl.is_file() {
+        link(&bin.join("ktrl"), &ktrl, "ktrl")?;
+    }
+    Ok(())
+}
+
+/// Points `link` at `target`, replacing only a link into another Ktrlr
+/// bundle: a file or a link elsewhere is the person's own.
+fn link(link: &Path, target: &Path, name: &str) -> io::Result<()> {
+    match std::fs::symlink_metadata(link) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            let target = std::fs::read_link(&link)?;
-            if target == exe {
+            let current = std::fs::read_link(link)?;
+            if current == target {
                 return Ok(());
             }
-            let resolved = if target.is_absolute() { target } else { link.parent().unwrap().join(target) };
-            if !ktrlr_bundle(&resolved) {
+            let resolved = if current.is_absolute() { current } else { link.parent().unwrap().join(current) };
+            if !in_ktrlr_bundle(&resolved, name) {
                 return Ok(());
             }
-            std::fs::remove_file(&link)?;
+            std::fs::remove_file(link)?;
         }
         Ok(_) => return Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
     std::fs::create_dir_all(link.parent().unwrap())?;
-    std::os::unix::fs::symlink(exe, link)
+    std::os::unix::fs::symlink(target, link)
 }
 
 #[cfg(test)]
@@ -97,6 +114,33 @@ mod tests {
             ensure(&home, Path::new(skipped)).unwrap();
             assert!(link.symlink_metadata().is_err(), "{skipped}");
         }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn links_the_bundled_ktrl_when_the_bundle_has_one() {
+        let home = std::env::temp_dir().join(format!("ktrlr-ktrl-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let exe = home.join("Applications/Ktrlr.app/Contents/MacOS/Ktrlr");
+        let link = home.join(".local/bin/ktrl");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        ensure(&home, &exe).unwrap();
+        assert!(link.symlink_metadata().is_err(), "no ktrl in the bundle, no link");
+
+        let ktrl = exe.with_file_name("ktrl");
+        std::fs::write(&ktrl, "ktrl").unwrap();
+        ensure(&home, &exe).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), ktrl);
+
+        std::fs::remove_file(&link).unwrap();
+        symlink("/old/Ktrlr.app/Contents/MacOS/ktrl", &link).unwrap();
+        ensure(&home, &exe).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), ktrl, "an older bundle's link moves");
+
+        std::fs::remove_file(&link).unwrap();
+        symlink(home.join("src/target/release/ktrl"), &link).unwrap();
+        ensure(&home, &exe).unwrap();
+        assert_eq!(std::fs::read_link(&link).unwrap(), home.join("src/target/release/ktrl"), "a build from source stays");
         std::fs::remove_dir_all(home).unwrap();
     }
 }

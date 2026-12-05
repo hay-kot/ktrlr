@@ -9,15 +9,18 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ktrlr_proto::{
-    ErrorKind, GENERATION, HelloParams, HelloResult, Message, Paths, RpcError, read_line, request,
-    write_line,
+    ErrorKind, GENERATION, HelloParams, HelloResult, Message, Paths, RpcError, SubscribeParams,
+    SubscribeResult, Topic, read_line, request, write_line,
 };
 use serde_json::{Value, json};
+
+use crate::{Connected, Launcher, Notice, replaces};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
-/// Long enough for any op; short enough that a stuck daemon fails the call.
+/// Long enough for any op, and four daemon heartbeats; short enough that a
+/// stuck daemon fails the call or the subscription.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const LOG_LIMIT: u64 = 10 << 20;
 
@@ -33,7 +36,7 @@ pub struct Client {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
     next_id: u64,
-    version: String,
+    hello: Option<HelloResult>,
 }
 
 impl Client {
@@ -46,45 +49,70 @@ impl Client {
             reader: BufReader::new(stream),
             writer,
             next_id: 1,
-            version: String::new(),
+            hello: None,
         })
     }
 
-    fn hello(&mut self, caller: Option<String>) -> Result<(), RpcError> {
+    fn greet(&mut self, client: &str, caller: Option<String>) -> Result<(), RpcError> {
         let params = HelloParams {
             generation: Some(GENERATION),
-            client: Some(format!("ktrl {}", env!("CARGO_PKG_VERSION"))),
+            client: Some(client.to_string()),
             caller,
         };
         let result = self.call(
             "hello",
             serde_json::to_value(params).expect("hello params serialize"),
         )?;
-        let hello: HelloResult = serde_json::from_value(result)
-            .map_err(|e| unavailable(format!("bad hello reply: {e}")))?;
-        self.version = hello.version;
+        self.hello = Some(
+            serde_json::from_value(result)
+                .map_err(|e| unavailable(format!("bad hello reply: {e}")))?,
+        );
         Ok(())
+    }
+
+    /// The daemon's `hello` reply.
+    pub fn hello(&self) -> &HelloResult {
+        self.hello
+            .as_ref()
+            .expect("a client is greeted before it is handed out")
     }
 
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id += 1;
         write_line(&mut self.writer, &request(json!(id), method, params)).map_err(io_error)?;
-        let mut line = Vec::new();
         loop {
-            if !read_line(&mut self.reader, &mut line).map_err(io_error)? {
-                return Err(unavailable("the daemon closed the connection"));
-            }
-            let text = std::str::from_utf8(&line)
-                .map_err(|e| unavailable(format!("daemon sent invalid UTF-8: {e}")))?;
-            match Message::parse(text)? {
-                Message::Response {
-                    id: reply_id,
-                    result,
-                } if reply_id == json!(id) => return result,
-                _ => {}
+            if let Message::Response {
+                id: reply_id,
+                result,
+            } = self.read()?
+                && reply_id == json!(id)
+            {
+                return result;
             }
         }
+    }
+
+    fn read(&mut self) -> Result<Message, RpcError> {
+        let mut line = Vec::new();
+        if !read_line(&mut self.reader, &mut line).map_err(io_error)? {
+            return Err(unavailable("the daemon closed the connection"));
+        }
+        let text = std::str::from_utf8(&line)
+            .map_err(|e| unavailable(format!("daemon sent invalid UTF-8: {e}")))?;
+        Message::parse(text)
+    }
+
+    /// Turns this connection into an event stream. Empty `topics` means every
+    /// topic. The reply holds the snapshot and the seq that events follow.
+    pub fn subscribe(mut self, topics: Vec<Topic>) -> Result<(SubscribeResult, Events), RpcError> {
+        let reply = self.call(
+            "events.subscribe",
+            serde_json::to_value(SubscribeParams { topics }).expect("subscribe params serialize"),
+        )?;
+        let reply = serde_json::from_value(reply)
+            .map_err(|e| unavailable(format!("bad subscribe reply: {e}")))?;
+        Ok((reply, Events { client: self }))
     }
 
     /// The connection for a byte relay. The read timeout is cleared because a
@@ -96,65 +124,118 @@ impl Client {
     }
 }
 
-/// Connects to the daemon, starting it when absent and replacing it when its
-/// version differs from this build's, then sends `hello`.
-pub fn connect(paths: &Paths, caller: Option<String>) -> Result<Client, RpcError> {
-    let mut client = greeted(paths, caller.clone(), true)?;
-    if client.version != env!("CARGO_PKG_VERSION") {
-        // A CLI and a daemon of different builds must not talk: replace the
-        // daemon once, then use whatever answers.
-        let _ = client.call("daemon.stop", json!({}));
-        drop(client);
-        wait_until_gone(paths, STOP_TIMEOUT)?;
-        client = greeted(paths, caller, true)?;
+/// The notifications after `events.subscribe`.
+pub struct Events {
+    client: Client,
+}
+
+impl Events {
+    /// Blocks for the next notification. Fails with `unavailable` when the
+    /// daemon goes away or sends nothing, not even a heartbeat, for a minute.
+    pub fn next(&mut self) -> Result<Notice, RpcError> {
+        loop {
+            let Message::Notification { method, params } = self.client.read()? else {
+                continue;
+            };
+            let parsed = match method.as_str() {
+                "event" => serde_json::from_value(params).map(Notice::Event),
+                "missed" => serde_json::from_value(params).map(Notice::Missed),
+                "heartbeat" => Ok(Notice::Heartbeat),
+                _ => continue,
+            };
+            return parsed.map_err(|e| unavailable(format!("bad {method} notification: {e}")));
+        }
     }
-    Ok(client)
+
+    /// A handle that ends the stream from another thread: shutting it down
+    /// makes a blocked [`Events::next`] return.
+    pub fn closer(&self) -> Result<UnixStream, RpcError> {
+        self.client.writer.try_clone().map_err(io_error)
+    }
+}
+
+/// Connects to the daemon and sends `hello` as `client`. With a `launcher`
+/// it starts the daemon when none answers and replaces one older than this
+/// build. A newer daemon is kept: it may serve clients that need it, and it
+/// speaks this build's protocol as long as `hello` accepted the generation.
+pub fn connect(
+    paths: &Paths,
+    launcher: Option<&Launcher>,
+    client: &str,
+    caller: Option<String>,
+) -> Result<(Client, Connected), RpcError> {
+    let (mut conn, started) = greeted(paths, launcher, client, caller.clone())?;
+    let mut connected = Connected {
+        version: conn.hello().version.clone(),
+        started,
+        replaced: None,
+    };
+    if launcher.is_some() && replaces(&connected.version) {
+        let old = connected.version.clone();
+        let _ = conn.call("daemon.stop", json!({}));
+        drop(conn);
+        wait_until_gone(paths, STOP_TIMEOUT)?;
+        let (again, started) = greeted(paths, launcher, client, caller)?;
+        conn = again;
+        connected = Connected {
+            version: conn.hello().version.clone(),
+            started,
+            replaced: Some(old),
+        };
+    }
+    Ok((conn, connected))
 }
 
 /// Like [`connect`], but never starts or replaces a daemon.
-pub fn connect_existing(paths: &Paths) -> Result<Client, RpcError> {
-    greeted(paths, None, false)
+pub fn connect_existing(paths: &Paths, client: &str) -> Result<Client, RpcError> {
+    greeted(paths, None, client, None).map(|(client, _)| client)
 }
 
 /// Connects without `hello`, starting the daemon when absent. The remote end
 /// of a relay speaks the protocol itself.
-pub fn connect_raw(paths: &Paths) -> Result<UnixStream, RpcError> {
-    stream_to(paths, true)
+pub fn connect_raw(paths: &Paths, launcher: &Launcher) -> Result<UnixStream, RpcError> {
+    stream_to(paths, Some(launcher)).map(|(stream, _)| stream)
 }
 
 /// Stops the running daemon and waits for it to go. `false` means none was running.
-pub fn stop(paths: &Paths) -> Result<bool, RpcError> {
-    let mut client = match connect_existing(paths) {
-        Ok(client) => client,
+pub fn stop(paths: &Paths, client: &str) -> Result<bool, RpcError> {
+    let mut conn = match connect_existing(paths, client) {
+        Ok(conn) => conn,
         Err(e) if e.kind() == ErrorKind::Unavailable => return Ok(false),
         Err(e) => return Err(e),
     };
-    client.call("daemon.stop", json!({}))?;
-    drop(client);
+    conn.call("daemon.stop", json!({}))?;
+    drop(conn);
     wait_until_gone(paths, STOP_TIMEOUT)?;
     Ok(true)
 }
 
-fn greeted(paths: &Paths, caller: Option<String>, start: bool) -> Result<Client, RpcError> {
-    let mut client = Client::new(stream_to(paths, start)?)?;
-    client.hello(caller)?;
-    Ok(client)
+fn greeted(
+    paths: &Paths,
+    launcher: Option<&Launcher>,
+    client: &str,
+    caller: Option<String>,
+) -> Result<(Client, bool), RpcError> {
+    let (stream, started) = stream_to(paths, launcher)?;
+    let mut conn = Client::new(stream)?;
+    conn.greet(client, caller)?;
+    Ok((conn, started))
 }
 
-fn stream_to(paths: &Paths, start: bool) -> Result<UnixStream, RpcError> {
+fn stream_to(paths: &Paths, launcher: Option<&Launcher>) -> Result<(UnixStream, bool), RpcError> {
     match UnixStream::connect(&paths.socket) {
-        Ok(stream) => return Ok(stream),
+        Ok(stream) => return Ok((stream, false)),
         Err(e) if is_absent(&e) => {}
         Err(e) => return Err(io_error(e)),
     }
-    if !start {
+    let Some(launcher) = launcher else {
         return Err(unavailable(format!(
             "no ktrl daemon answers on {}",
             paths.socket.display()
         ))
         .hint("any ktrl op starts one"));
-    }
-    start_daemon(paths)
+    };
+    start_daemon(paths, launcher)
 }
 
 fn is_absent(e: &io::Error) -> bool {
@@ -164,8 +245,9 @@ fn is_absent(e: &io::Error) -> bool {
     )
 }
 
-/// Serialises starters on `start.lock`, so clients that race spawn one daemon.
-fn start_daemon(paths: &Paths) -> Result<UnixStream, RpcError> {
+/// Serialises starters on `start.lock`, so clients that race spawn one
+/// daemon. `true` means this call spawned it.
+fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(UnixStream, bool), RpcError> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -183,14 +265,14 @@ fn start_daemon(paths: &Paths) -> Result<UnixStream, RpcError> {
 
     // Another starter may have finished while this one waited for the lock.
     if let Ok(stream) = UnixStream::connect(&paths.socket) {
-        return Ok(stream);
+        return Ok((stream, false));
     }
-    let mut child = spawn_daemon(paths)?;
+    let mut child = spawn_daemon(paths, launcher)?;
     let deadline = Instant::now() + START_TIMEOUT;
     let log_hint = format!("see {}", paths.log().display());
     loop {
         match UnixStream::connect(&paths.socket) {
-            Ok(stream) => return Ok(stream),
+            Ok(stream) => return Ok((stream, true)),
             Err(e) if !is_absent(&e) => return Err(io_error(e)),
             Err(_) => {}
         }
@@ -212,28 +294,34 @@ fn start_daemon(paths: &Paths) -> Result<UnixStream, RpcError> {
     }
 }
 
-fn spawn_daemon(paths: &Paths) -> Result<Child, RpcError> {
+fn spawn_daemon(paths: &Paths, launcher: &Launcher) -> Result<Child, RpcError> {
     let log = open_log(paths)
         .map_err(|e| unavailable(format!("cannot open {}: {e}", paths.log().display())))?;
-    let exe = std::env::current_exe()
-        .map_err(|e| unavailable(format!("cannot find the ktrl executable: {e}")))?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(&launcher.exe);
     command
         .args(["daemon", "run"])
+        // The daemon resolves its own paths; these keep it on the ones this
+        // client resolved, whatever the caller's environment says.
+        .env("KTRLR_APP_HOME", &paths.config_home)
+        .env("KTRLR_DATA_HOME", &paths.data_home)
+        .env("KTRLR_SOCKET", &paths.socket)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
     // SAFETY: setsid is async-signal-safe and the closure does nothing else.
-    // A new session keeps the daemon alive when the CLI's terminal closes.
+    // A new session keeps the daemon alive when the client's terminal closes.
     unsafe {
         command.pre_exec(|| {
             libc::setsid();
             Ok(())
         });
     }
-    command
-        .spawn()
-        .map_err(|e| unavailable(format!("cannot start the ktrl daemon: {e}")))
+    command.spawn().map_err(|e| {
+        unavailable(format!(
+            "cannot start the ktrl daemon ({}): {e}",
+            launcher.exe.display()
+        ))
+    })
 }
 
 fn open_log(paths: &Paths) -> io::Result<File> {

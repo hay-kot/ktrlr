@@ -5,11 +5,12 @@ set -euo pipefail
 
 [[ $(uname -s) == Linux ]] || { echo 'This installer is for Linux.' >&2; exit 1; }
 cd "$(dirname "$0")/.."
-cargo build --release --locked
+cargo build --release --locked -p ktrlr -p ktrl
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
 ln -sfn "$PWD/target/release/ktrlr" "$HOME/.local/bin/ktrlr"
+ln -sfn "$PWD/target/release/ktrl" "$HOME/.local/bin/ktrl"
 cp assets/icons/ktrlr.svg "$data/icons/hicolor/scalable/apps/ktrlr.svg"
 # The scalable icon turns to mush at panel sizes; the PNGs carry a simpler 16 and 32 px variant.
 cp -R assets/icons/hicolor/. "$data/icons/hicolor/"

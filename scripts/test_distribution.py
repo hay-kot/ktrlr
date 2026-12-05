@@ -194,18 +194,19 @@ printf 'dev PATH added' >> "$3"''')
         sign.chmod(0o755)
         release = checkout / "target/release"
         release.mkdir(parents=True)
-        for name in ("ktrlr", "ktrlr.exe"):
+        for name in ("ktrlr", "ktrlr.exe", "ktrl", "ktrl.exe"):
             (release / name).write_bytes(b"test binary")
         self.stub("cargo", "exit 0")
-        for os_name, arch, target, prefix in (
-            ("Linux", "x86_64", "linux-x86_64", "ktrlr"),
-            ("Darwin", "arm64", "macos-aarch64", "Ktrlr.app/Contents/Resources"),
-            ("MINGW64_NT", "x86_64", "windows-x86_64", "ktrlr"),
+        for os_name, arch, target, prefix, ktrl in (
+            ("Linux", "x86_64", "linux-x86_64", "ktrlr", "ktrlr/ktrl"),
+            ("Darwin", "arm64", "macos-aarch64", "Ktrlr.app/Contents/Resources", "Ktrlr.app/Contents/MacOS/ktrl"),
+            ("MINGW64_NT", "x86_64", "windows-x86_64", "ktrlr", "ktrlr/ktrl.exe"),
         ):
             with self.subTest(target=target):
                 result = self.run_script(checkout / "scripts/package", os_name, arch)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 with tarfile.open(checkout / f"dist/ktrlr-{target}.tar.gz") as archive:
+                    self.assertEqual(archive.extractfile(ktrl).read(), b"test binary", "the app ships its ktrl")
                     for name in ("LICENSE", "THIRD-PARTY-NOTICES"):
                         self.assertEqual(
                             archive.extractfile(f"{prefix}/{name}").read(),

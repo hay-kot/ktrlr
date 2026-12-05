@@ -4,7 +4,11 @@
 set -euo pipefail
 
 app=${1:?usage: mac-sign app-or-dmg}
+# Nested code is signed before the bundle that seals it.
+nested=()
+[[ $app != *.dmg && -f $app/Contents/MacOS/ktrl ]] && nested+=("$app/Contents/MacOS/ktrl")
 if [[ $app != *.dmg && -z ${APPLE_CERTIFICATE_P12:-} && -z ${APPLE_CERTIFICATE_PASSWORD:-} ]]; then
+  for code in ${nested[@]+"${nested[@]}"}; do codesign --force --sign - "$code"; done
   codesign --force --sign - "$app"
   exit 0
 fi
@@ -40,6 +44,9 @@ identity=$(security find-identity -v -p codesigning "$keychain" | awk '/"Develop
 if [[ $app == *.dmg ]]; then
   codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$app"
 else
+  for code in ${nested[@]+"${nested[@]}"}; do
+    codesign --force --options runtime --timestamp --keychain "$keychain" --sign "$identity" "$code"
+  done
   # QuickJS uses MAP_JIT; hardened runtime otherwise blocks hot mod code.
   codesign --force --options runtime --timestamp --entitlements "$(dirname "$0")/macos-entitlements.plist" --keychain "$keychain" --sign "$identity" "$app"
 fi

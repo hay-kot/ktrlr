@@ -4,7 +4,6 @@
 use std::process::ExitCode;
 
 use clap::{Arg, Command, error::ErrorKind as ClapKind};
-use ktrlr_daemon::client;
 use ktrlr_ops::{Catalog, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
@@ -30,7 +29,10 @@ fn root() -> Command {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(daemon)
-        .subcommand(Command::new("ops").about("Print the op catalog as JSON: every op, its layer and its schemas"))
+        .subcommand(
+            Command::new("ops")
+                .about("Print the op catalog as JSON: every op, its layer and its schemas"),
+        )
         .subcommand(
             Command::new("mcp")
                 .about("Serve the ops as an MCP server on stdio")
@@ -78,10 +80,11 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         return match daemon.subcommand_name() {
             Some("run") => ktrlr_daemon::run(paths).map(|()| None).map_err(internal),
             Some("stdio") => stdio::relay(&paths).map(|()| None),
-            Some("status") => client::connect_existing(&paths)?
+            Some("status") => ktrlr_client::connect_existing(&paths, &client_name())?
                 .call("daemon.status", json!({}))
                 .map(Some),
-            Some("stop") => client::stop(&paths).map(|stopped| Some(json!({"stopped": stopped}))),
+            Some("stop") => ktrlr_client::stop(&paths, &client_name())
+                .map(|stopped| Some(json!({"stopped": stopped}))),
             _ => unreachable!("clap requires a daemon subcommand"),
         };
     }
@@ -110,9 +113,32 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     }
     let (op, input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
-    client::connect(&paths, caller)?
-        .call(op.spec.name, input)
-        .map(Some)
+    connect(&paths, caller)?.call(op.spec.name, input).map(Some)
+}
+
+fn client_name() -> String {
+    format!("ktrl {}", ktrlr_client::VERSION)
+}
+
+/// This executable starts the daemon, so the CLI and the daemon it starts are
+/// one build.
+fn launcher() -> Result<ktrlr_client::Launcher, RpcError> {
+    std::env::current_exe()
+        .map(ktrlr_client::Launcher::new)
+        .map_err(|e| {
+            RpcError::new(
+                ErrorKind::Unavailable,
+                format!("cannot find the ktrl executable: {e}"),
+            )
+        })
+}
+
+pub(crate) fn connect(
+    paths: &Paths,
+    caller: Option<String>,
+) -> Result<ktrlr_client::Client, RpcError> {
+    let launcher = launcher()?;
+    ktrlr_client::connect(paths, Some(&launcher), &client_name(), caller).map(|(client, _)| client)
 }
 
 /// `daemon run` fails with an `RpcError` for expected refusals (lock held, socket

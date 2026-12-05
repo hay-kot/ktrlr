@@ -2,7 +2,7 @@
 
 use std::io::{BufRead, Write};
 
-use ktrlr_daemon::client::{self, Client};
+use ktrlr_client::Client;
 use ktrlr_ops::{Catalog, mcp};
 use ktrlr_proto::{ErrorKind, Message, Paths, RpcError, read_line, reply, write_line};
 use serde_json::{Value, json};
@@ -134,7 +134,7 @@ impl Server {
 
     fn try_call(&mut self, method: &str, arguments: Value) -> Result<Value, RpcError> {
         if self.client.is_none() {
-            self.client = Some(client::connect(&self.paths, self.caller.clone())?);
+            self.client = Some(crate::connect(&self.paths, self.caller.clone())?);
         }
         let client = self.client.as_mut().expect("connected above");
         client.call(method, arguments)

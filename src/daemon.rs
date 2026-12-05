@@ -1,0 +1,224 @@
+//! The app's link to the ktrl daemon, its backend for tasks.
+//!
+//! A supervisor thread connects at start: it runs the `ktrl` beside the app's
+//! own executable to start a daemon when none answers, replaces one older
+//! than this build, and keeps one that is newer (other clients may need it;
+//! `status()` says so). It then follows the task event stream and reconnects
+//! with backoff when the daemon goes away, starting it again. Calls go over a
+//! second connection that never starts a daemon: that is the supervisor's job.
+//!
+//! The daemon outlives the app. Quitting never stops it: `ktrl`, MCP servers
+//! and other clients share it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::Duration;
+
+use ktrlr_client::{Launcher, Notice};
+use ktrlr_proto::{ErrorKind, Paths, RpcError, Topic};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+/// The daemon as Settings and `ktrlr status` show it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Status {
+    /// `starting`, `connected` or `failed`; `off` where the daemon does not run.
+    pub state: &'static str,
+    pub version: Option<String>,
+    /// The daemon is newer than this app. It is kept, not replaced.
+    pub newer: bool,
+    /// The older daemon this app replaced when it connected.
+    pub replaced: Option<String>,
+    pub error: Option<String>,
+    pub hint: Option<String>,
+}
+
+/// The tasks the daemon streams, kept current from its events.
+#[derive(Debug, Default)]
+pub struct Tasks {
+    /// False until the first snapshot arrives.
+    pub loaded: bool,
+    pub seq: u64,
+    pub items: BTreeMap<String, Value>,
+    /// Bumped for a task on each of its comment events, so an open detail
+    /// view knows to fetch its comments again.
+    pub comment_revs: HashMap<String, u64>,
+}
+
+impl Tasks {
+    fn replace(&mut self, seq: u64, items: Vec<Value>) {
+        self.loaded = true;
+        self.seq = seq;
+        self.items = items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))).collect();
+        // Comments may have changed while events were lost.
+        for rev in self.comment_revs.values_mut() {
+            *rev += 1;
+        }
+    }
+
+    /// Applies one event. Events at or below the current seq are already in
+    /// the state (a `missed` snapshot covers them) and are dropped.
+    fn apply(&mut self, seq: u64, kind: &str, data: Value) {
+        if seq <= self.seq {
+            return;
+        }
+        self.seq = seq;
+        match kind {
+            "task.created" | "task.updated" => {
+                if let Some(id) = data["id"].as_str() {
+                    self.items.insert(id.to_owned(), data);
+                }
+            }
+            "task.comment.created" => {
+                if let Some(id) = data["item_id"].as_str() {
+                    *self.comment_revs.entry(id.to_owned()).or_default() += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct Shared {
+    status: Status,
+    tasks: Tasks,
+    watchers: Vec<async_channel::Sender<()>>,
+}
+
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), watchers: Vec::new() }));
+
+fn shared() -> MutexGuard<'static, Shared> {
+    SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Changes something and wakes every watcher once.
+fn change(f: impl FnOnce(&mut Shared)) {
+    let mut s = shared();
+    f(&mut s);
+    s.watchers.retain(|w| !matches!(w.try_send(()), Err(async_channel::TrySendError::Closed(_))));
+}
+
+pub fn status() -> Status {
+    shared().status.clone()
+}
+
+fn client_name() -> String {
+    format!("ktrlr {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// The `ktrl` that ships beside this executable: in the app bundle, the
+/// release folder, or `target/<profile>` for a build from source.
+pub fn ktrl_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.with_file_name(format!("ktrl{}", std::env::consts::EXE_SUFFIX)))
+}
+
+/// Starts the supervisor. Call once, at app start.
+pub fn start() {
+    if cfg!(windows) {
+        change(|s| s.status = Status { state: "off", error: Some("the ktrl daemon does not run on Windows yet".into()), ..Status::default() });
+        return;
+    }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-daemon".into()).spawn(supervise) {
+        change(|s| s.status = failed(&RpcError::new(ErrorKind::Internal, format!("cannot start the daemon thread: {e}"))));
+    }
+}
+
+fn failed(e: &RpcError) -> Status {
+    Status { state: "failed", error: Some(e.message.clone()), hint: Some(e.data.hint.clone()).filter(|h| !h.is_empty()), ..Status::default() }
+}
+
+fn supervise() {
+    let paths = Paths::from_env();
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        let launcher = ktrl_path().filter(|p| p.is_file()).map(Launcher::new);
+        match follow(&paths, launcher.as_ref()) {
+            // It ran and then went away (daemon.stop, a crash, a replacement
+            // by a newer client): try again soon.
+            Ok(()) => backoff = Duration::from_secs(1),
+            Err(mut e) => {
+                if launcher.is_none() && e.kind() == ErrorKind::Unavailable {
+                    e = e.hint("ktrl is not beside the app to start one; build it with `cargo build -p ktrl`");
+                }
+                tracing::warn!("ktrl daemon: {}", e.message);
+                change(|s| s.status = failed(&e));
+            }
+        }
+        std::thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// One connection's life: connect, subscribe, apply events until the stream
+/// ends. Ok means it was connected and the daemon then went away.
+fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
+    change(|s| s.status.state = "starting");
+    let (client, connected) = ktrlr_client::connect(paths, launcher, &client_name(), None)?;
+    if let Some(old) = &connected.replaced {
+        tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
+    }
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks])?;
+    change(|s| {
+        s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
+        s.tasks.replace(reply.seq, reply.snapshot.tasks.unwrap_or_default());
+    });
+    loop {
+        match events.next() {
+            Ok(Notice::Event(event)) => change(|s| s.tasks.apply(event.seq, &event.kind, event.data)),
+            Ok(Notice::Missed(missed)) => change(|s| s.tasks.replace(missed.seq, missed.snapshot.tasks.unwrap_or_default())),
+            Ok(Notice::Heartbeat) => {}
+            Err(e) => {
+                tracing::info!("ktrl daemon stream ended: {}", e.message);
+                change(|s| s.status.state = "starting");
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// For `ktrlr status`.
+pub fn report() -> Value {
+    let s = shared();
+    json!({ "daemon": s.status, "tasks": s.tasks.loaded.then_some(s.tasks.items.len()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_after_the_snapshot_apply_and_older_ones_drop() {
+        let mut tasks = Tasks::default();
+        tasks.replace(4, vec![json!({"id": "t-1", "title": "a"})]);
+        tasks.apply(4, "task.created", json!({"id": "t-0"}));
+        assert!(!tasks.items.contains_key("t-0"), "seq 4 is in the snapshot");
+        tasks.apply(5, "task.updated", json!({"id": "t-1", "title": "b"}));
+        tasks.apply(6, "task.created", json!({"id": "t-2"}));
+        tasks.apply(7, "task.comment.created", json!({"id": "tc-1", "item_id": "t-2"}));
+        assert_eq!(tasks.items["t-1"]["title"], "b");
+        assert!(tasks.items.contains_key("t-2"));
+        assert_eq!(tasks.comment_revs["t-2"], 1);
+        assert_eq!(tasks.seq, 7);
+    }
+
+    #[test]
+    fn a_missed_snapshot_replaces_everything_and_refreshes_comments() {
+        let mut tasks = Tasks::default();
+        tasks.replace(1, vec![json!({"id": "t-1"})]);
+        tasks.apply(2, "task.comment.created", json!({"item_id": "t-1"}));
+        tasks.replace(9, vec![json!({"id": "t-3"})]);
+        assert_eq!(tasks.items.keys().collect::<Vec<_>>(), ["t-3"]);
+        assert_eq!(tasks.comment_revs["t-1"], 2);
+        tasks.apply(9, "task.created", json!({"id": "t-4"}));
+        assert!(!tasks.items.contains_key("t-4"));
+    }
+
+    #[test]
+    fn ktrl_sits_beside_the_app() {
+        let path = ktrl_path().unwrap();
+        assert_eq!(path.parent(), std::env::current_exe().unwrap().parent());
+        assert_eq!(path.file_stem().unwrap(), "ktrl");
+    }
+}

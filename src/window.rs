@@ -4629,6 +4629,7 @@ impl AppWindow {
                     None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
                 }).collect::<Vec<_>>(),
                 "errors": errors,
+                "daemon": crate::daemon::report(),
             });
         }
         json!({ "error": "expected { do }, { ls }, { commands } or { status }" })

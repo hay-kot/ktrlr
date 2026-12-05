@@ -17,10 +17,10 @@ The daemon listens on a Unix socket:
 | What | Where |
 | --- | --- |
 | Socket | `$KTRLR_SOCKET`, else `$XDG_RUNTIME_DIR/ktrlr/daemon.sock`, else `<state>/run/daemon.sock` |
-| State | `$KTRLR_DATA_HOME`, else `$XDG_DATA_HOME/ktrlr`, else `~/.local/share/ktrlr` |
+| State | `$KTRLR_DATA_HOME`, else `$KTRLR_APP_HOME/data`, else `$XDG_DATA_HOME/ktrlr`, else `~/.local/share/ktrlr` |
 | Config | `$KTRLR_APP_HOME`, else `$XDG_CONFIG_HOME/ktrlr`, else `~/.config/ktrlr` |
 
-With `KTRLR_DATA_HOME` set, the socket defaults to `<state>/run/daemon.sock` even when `XDG_RUNTIME_DIR` is set. That keeps a test or experiment daemon apart from the real one.
+With `KTRLR_DATA_HOME` or `KTRLR_APP_HOME` set, the socket defaults to `<state>/run/daemon.sock` even when `XDG_RUNTIME_DIR` is set. That keeps a test or experiment daemon, and a scratch app's, apart from the real one.
 
 There are two other ways in:
 
@@ -155,7 +155,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 - `daemon.status` returns `{ version, pid, socket, data_home, config_home, started_at }`.
 - `daemon.stop` replies `{}`, then closes every connection and exits.
 
-`ktrl` stops and restarts a daemon whose `version` differs from its own, so the CLI and the daemon never skew.
+`ktrl` and the ktrlr app share one version with the daemon. Each stops and restarts a daemon that is older than itself, so a client never talks to a daemon that lacks its ops. A newer daemon is kept: it speaks the same generation, and other clients may need it. The app says so in its status.
 
 ## Config
 

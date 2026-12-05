@@ -1,16 +1,19 @@
 [workspace]
-members = ["crates/ghostty-sys", "crates/ktrlr-shell", "crates/ktrl", "crates/ktrlr-daemon", "crates/ktrlr-ops", "crates/ktrlr-proto", "crates/tasks", "crates/workspaces"]
+members = ["crates/ghostty-sys", "crates/ktrlr-shell", "crates/ktrl", "crates/ktrlr-client", "crates/ktrlr-daemon", "crates/ktrlr-ops", "crates/ktrlr-proto", "crates/tasks", "crates/workspaces"]
 exclude = ["crates/ktrlr-shell/rquickjs-compat", "vendor/gpui-kit", "vendor/gpui-pre", "vendor/gpui-pre-wgpu", "vendor/gpui-pre-apple", "vendor/gpui-pre-linux", "vendor/gpui-pre-macos", "vendor/gpui-pre-windows", "vendor/quickjs-jit-runtime", "vendor/zed-xim", "vendor/xim-ctext"]
 resolver = "2"
 
 [workspace.package]
+# The app, ktrl and the daemon are one release: scripts/release bumps this,
+# and a daemon's hello.version names the build that started it.
+version = "0.1.1"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [package]
 name = "ktrlr"
-version = "0.1.1"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -21,6 +24,8 @@ gpui = { package = "gpui-pre", version = "=0.3.14", features = ["render-to-image
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 ktrlr-shell = { path = "crates/ktrlr-shell" }
 ktrlr-core-client = { path = "crates/core-client" }
+ktrlr-client = { path = "crates/ktrlr-client" }
+ktrlr-proto = { path = "crates/ktrlr-proto" }
 gpui-base = { path = "vendor/gpui-kit/crates/base" }
 anyhow = "1"
 async-channel = "2"

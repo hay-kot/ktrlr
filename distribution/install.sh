@@ -72,6 +72,7 @@ if [ "$os" = linux ]; then
   rm -rf "$home"
   mv "$home.new" "$home"
   ln -sfn "$home/ktrlr" "$bin/ktrlr"
+  [ -x "$home/ktrl" ] && ln -sfn "$home/ktrl" "$bin/ktrl"
   mkdir -p "$data/applications" "$data/icons/hicolor/scalable/apps"
   cp "$home/ktrlr.svg" "$data/icons/hicolor/scalable/apps/ktrlr.svg"
   [ -d "$home/icons" ] && cp -R "$home/icons/." "$data/icons/hicolor/"
@@ -121,6 +122,7 @@ else
   rm -rf "$app"
   mv "$tmp/Ktrlr.app" "$app"
   ln -sfn "$app/Contents/MacOS/Ktrlr" "$bin/ktrlr"
+  [ -x "$app/Contents/MacOS/ktrl" ] && ln -sfn "$app/Contents/MacOS/ktrl" "$bin/ktrl"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" 2>/dev/null || true
 fi
 

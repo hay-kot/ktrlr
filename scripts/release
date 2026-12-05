@@ -75,8 +75,9 @@ else
   if [[ $(cargo_version) != "$version" ]]; then
     say "setting the version to $version"
     sed -i '' "1,/^version = \".*\"/s/^version = \".*\"/version = \"$version\"/" Cargo.toml
-    # Only the ktrlr package changes, so this never touches a dependency.
-    cargo update --offline --quiet -p ktrlr
+    # Only workspace packages change (they share the version), so this never
+    # touches a dependency.
+    cargo update --offline --quiet --workspace
   fi
   if ! grep -q "^## \[$version\]" CHANGELOG.md; then
     say "adding $version to CHANGELOG.md"

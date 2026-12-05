@@ -138,6 +138,7 @@ fn updates(app: &str, core: &str) -> Value {
     json!({
         "app": {"version":"0.1.0", "updates":app != "source", "ready": (app == "ready").then_some("0.1.1")},
         "core": {"version":"0.1.5", "ready":(core == "ready").then_some("0.1.6"), "managed":(core == "managed").then_some("homebrew"), "error":(core == "error").then_some("offline"), "updating":core == "updating"},
+        "daemon": {"state":"connected", "version":"0.1.0", "newer":false, "replaced":null, "error":null, "hint":null},
         "checked":1700000000, "checks":app != "source", "checking":false
     })
 }
@@ -1392,6 +1393,17 @@ fn settings_sections_and_updates(cx: &mut TestAppContext) {
         let mut p = props();
         p["section"] = json!(section);
         describe(cx, &staged, "frame/settings", true, p, updates("current", "current"), None).unwrap();
+    }
+    for (daemon, shown) in [
+        (json!({"state":"connected", "version":"0.2.0", "newer":true, "replaced":null, "error":null, "hint":null}), "newer than this app"),
+        (json!({"state":"failed", "version":null, "newer":false, "replaced":null, "error":"no ktrl daemon answers", "hint":"build ktrl"}), "no ktrl daemon answers build ktrl"),
+    ] {
+        let mut p = props();
+        p["section"] = json!("updates");
+        let mut update = updates("current", "current");
+        update["daemon"] = daemon;
+        let tree = describe(cx, &staged, "frame/settings", true, p, update, None).unwrap();
+        assert!(tree.contains(shown), "{shown}: {tree}");
     }
     let mut p = props();
     p["section"] = json!("features");
