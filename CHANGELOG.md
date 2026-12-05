@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.39] - 2026-12-05
+
+### Features
+- A Drive page, and a Drive view for any pane, show the plans, research and notes agents save to Drive on all your machines, and refresh when documents change. Drive is off by default: turn it on in features.json. HTML documents do not show yet.
+- The Code sidebar ends with a Chats section grouped by workspace. It shows running and recent chats and folds older ones into one row. Clicking a stopped chat resumes it, and chats a schedule started carry a clock badge.
+- The Ktrlr workspace chat can walk you through reaching your terminals and agents from a phone or another computer: a private network, ssh keys and keeping the computer awake.
+
+### Fixes
+- The key names in the help for sending keys to a terminal match what it accepts, such as `ctrl+c` and `esc`.
+
 ## [0.1.38] - 2026-12-05
 
 ### Features
