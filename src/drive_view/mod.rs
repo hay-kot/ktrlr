@@ -283,14 +283,14 @@ impl DriveView {
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.project.is_none() {
+            return note(no_project(&self.projects)).into_any_element();
+        }
         let entries = match &self.entries {
             Load::Ready(entries) => entries,
             Load::Loading => return note("Loading…").into_any_element(),
             Load::Failed(e) => return note(e.clone()).into_any_element(),
         };
-        if self.project.is_none() {
-            return note("Pick a project").into_any_element();
-        }
         if entries.is_empty() {
             return note("No documents in this project").into_any_element();
         }
@@ -372,6 +372,15 @@ fn starts_with_heading(body: &str, title: &str) -> bool {
     body.lines().find(|l| !l.trim().is_empty()).and_then(|l| l.strip_prefix("# ")).is_some_and(|h| h.trim() == title.trim())
 }
 
+/// What the tree says before a project shows: an empty Drive says so instead of loading forever.
+fn no_project(projects: &Load<Projects>) -> &'static str {
+    match projects {
+        Load::Loading => "Loading…",
+        Load::Ready(p) if p.projects.is_empty() => "No Drive projects yet. Documents agents write under the Drive folder show here.",
+        _ => "Pick a project",
+    }
+}
+
 fn note(text: impl Into<SharedString>) -> Div {
     div().p(z(16.0)).text_size(z(12.0)).text_color(c("dim")).child(text.into())
 }
@@ -429,6 +438,14 @@ mod tests {
         fn read(&self, project: &str, path: &str) -> Result<Document, String> {
             Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone() })
         }
+    }
+
+    #[test]
+    fn an_empty_drive_says_so_instead_of_loading() {
+        use super::{Load, no_project};
+        assert!(no_project(&Load::Ready(Projects::default())).starts_with("No Drive projects"));
+        assert_eq!(no_project(&Load::Loading), "Loading…");
+        assert_eq!(no_project(&Load::Failed("x".into())), "Pick a project");
     }
 
     #[test]
