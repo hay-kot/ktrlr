@@ -1508,6 +1508,100 @@ fn a_local_pin_whose_terminal_is_gone_is_dropped_at_start() {
     }
 }
 
+fn finished(address: &str, seq: u64) -> Change {
+    Change::Event(Event { seq, terminal: address.into(), kind: EventKind::Finished { exit_code: Some(0), reason: None } })
+}
+
+/// Core reuses an address, so a pin that outlived its terminal would land on the next one. Only a terminal the watch saw live ends its pin.
+#[test]
+fn a_terminal_pin_ends_with_its_terminal() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    conn.call("session.list", json!({})).unwrap();
+    for (machine, target) in [("local", "t1"), ("local", "t2"), ("local", "t3"), ("local", "t5"), ("box", "t1")] {
+        conn.call("pin.add", json!({"machine": machine, "kind": "terminal", "target": target})).unwrap();
+    }
+    conn.call("pin.add", json!({"kind": "session", "target": "t1"})).unwrap();
+    sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
+
+    h.changes.send(vec![Change::Snapshot(vec![live("t1"), live("t2"), live("t3")])]).unwrap();
+    h.changes.send(vec![finished("t1", 1)]).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(pins_of(&mut conn, json!({})).len(), 6, "a terminal that exits keeps its address and its pin until core removes it");
+    h.changes.send(vec![Change::Event(Event { seq: 2, terminal: "t1".into(), kind: EventKind::Removed })]).unwrap();
+    let event = sub.event_until(|kind, _| kind == "pins");
+    let targets: Vec<(&str, &str)> = event["pins"].as_array().unwrap().iter().map(|p| (p["kind"].as_str().unwrap(), p["target"].as_str().unwrap())).collect();
+    assert_eq!(targets, [("terminal", "t2"), ("terminal", "t3"), ("terminal", "t5"), ("terminal", "t1"), ("session", "t1")], "one event with the pin of t1 gone");
+
+    h.changes.send(vec![Change::Event(Event { seq: 3, terminal: "t2".into(), kind: EventKind::Removed })]).unwrap();
+    sub.event_until(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 4);
+
+    h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
+    sub.event_until(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 3);
+    let left: Vec<(String, String)> = pins_of(&mut conn, json!({}));
+    assert_eq!(left, [local("t5"), ("box".to_owned(), "t1".to_owned()), local("t1")], "t5 was never seen live, box/t1 is another machine's, and the session pin is not a terminal");
+
+    h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(pins_of(&mut conn, json!({})).len(), 3, "a snapshot that changes nothing drops nothing");
+}
+
+#[test]
+fn a_terminal_that_exits_and_restarts_keeps_its_pin() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    conn.call("session.list", json!({})).unwrap();
+    conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
+    h.changes.send(vec![Change::Snapshot(vec![live("t1")])]).unwrap();
+    h.changes.send(vec![finished("t1", 1)]).unwrap();
+    h.changes.send(vec![Change::Event(Event { seq: 2, terminal: "t1".into(), kind: EventKind::Restarted(live("t1")) })]).unwrap();
+    h.changes.send(vec![Change::Snapshot(vec![live("t1")])]).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
+}
+
+#[test]
+fn deleting_or_recycling_a_session_drops_its_pin() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let ids: Vec<String> = ["alpha", "beta", "gamma"].iter().map(|name| create(&mut conn, json!({"name": name, "path": h.folder(name), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned()).collect();
+    for id in &ids {
+        conn.call("pin.add", json!({"kind": "session", "target": id})).unwrap();
+    }
+    conn.call("pin.add", json!({"machine": "box", "kind": "session", "target": ids[0]})).unwrap();
+    sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
+    let pinned = |conn: &mut Conn| -> Vec<(String, String)> { pins_of(conn, json!({})) };
+
+    conn.call("session.stop", json!({"session": ids[0]})).unwrap();
+    assert_eq!(pinned(&mut conn).len(), 4, "a stopped session keeps its pin");
+
+    conn.call("session.recycle", json!({"session": ids[0]})).unwrap();
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"].as_array().unwrap().len(), 3, "recycling drops the pin of that session only; box has a session with the same id");
+    assert!(pinned(&mut conn).contains(&("box".to_owned(), ids[0].clone())));
+
+    conn.call("session.delete", json!({"session": ids[1]})).unwrap();
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"].as_array().unwrap().len(), 2);
+    assert_eq!(pinned(&mut conn), [local(&ids[2]), ("box".to_owned(), ids[0].clone())]);
+}
+
+#[test]
+fn deleting_a_chat_drops_its_pin() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    chat_folder(&h);
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("pin.add", json!({"kind": "session", "target": id})).unwrap();
+    sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
+    conn.call("session.delete", json!({"session": id})).unwrap();
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"], json!([]));
+}
+
 fn pin_label(address: &str, value: &str) -> Terminal {
     let labels = BTreeMap::from([("ktrlr.pinned".to_owned(), value.to_owned())]);
     Terminal { address: address.into(), state: "live".into(), labels, ..Terminal::default() }

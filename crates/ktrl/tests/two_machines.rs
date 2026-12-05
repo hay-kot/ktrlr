@@ -275,6 +275,34 @@ fn two_machines_session_delete() {
     assert!(std::path::Path::new(&f.path()).is_dir(), "a folder the daemon never made is never removed");
 }
 
+fn hub_pins(f: &Fixture) -> Vec<(String, String, String)> {
+    let listed = f.machines.local.json(&["pin", "list"]);
+    listed["pins"].as_array().unwrap().iter().map(|p| (p["machine"].as_str().unwrap().to_owned(), p["kind"].as_str().unwrap().to_owned(), p["target"].as_str().unwrap().to_owned())).collect()
+}
+
+fn pin(machine: &str, kind: &str, target: &str) -> (String, String, String) {
+    (machine.to_owned(), kind.to_owned(), target.to_owned())
+}
+
+/// The hub keeps the pin of a remote session and learns of the delete or recycle from the remote's event.
+#[test]
+fn a_remote_session_delete_drops_its_pin_on_the_hub() {
+    let f = Fixture::new(State::Stopped, State::Stopped);
+    for machine in [REMOTE, "local"] {
+        f.machines.local.json(&["pin", "add", "session", SAME_ID, "--machine", machine]);
+    }
+    f.machines.local.json(&["pin", "add", "terminal", "t7", "--machine", REMOTE]);
+
+    f.machines.local.json(&["session", "recycle", &Fixture::qualified()]);
+    common::wait_for("the recycled session's pin to go", || !hub_pins(&f).contains(&pin(REMOTE, "session", SAME_ID)));
+    assert_eq!(hub_pins(&f), [pin("local", "session", SAME_ID), pin(REMOTE, "terminal", "t7")], "the local session with the same id and the remote terminal keep their pins");
+
+    f.machines.local.json(&["pin", "add", "session", SAME_ID, "--machine", REMOTE]);
+    f.machines.local.json(&["session", "delete", &Fixture::qualified()]);
+    common::wait_for("the deleted session's pin to go", || !hub_pins(&f).contains(&pin(REMOTE, "session", SAME_ID)));
+    assert_eq!(hub_pins(&f), [pin("local", "session", SAME_ID), pin(REMOTE, "terminal", "t7")]);
+}
+
 #[test]
 fn two_machines_session_create() {
     let machines = Machines::new();
@@ -1504,4 +1532,23 @@ fn two_machines_schedule_run() {
     assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "the remote still has only its own chat");
     let missing = local.run(&["schedule", "run", "--workspace", "box/workspace/nope", "--schedule", "daily"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+/// A link that is down, and a cache that goes stale, say nothing about the machine's sessions: its pins stay, and stay after it comes back.
+#[test]
+fn a_machine_going_offline_keeps_its_pins() {
+    let f = Fixture::new(State::Active, State::Active);
+    f.machines.local.json(&["pin", "add", "session", SAME_ID, "--machine", REMOTE]);
+    f.machines.local.json(&["pin", "add", "terminal", "t7", "--machine", REMOTE]);
+    let pins = [pin(REMOTE, "session", SAME_ID), pin(REMOTE, "terminal", "t7")];
+
+    assert_eq!(f.machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    f.machines.local.wait_for_link(REMOTE, "offline");
+    f.machines.local.json(&["session", "list"]);
+    assert_eq!(hub_pins(&f), pins);
+
+    f.machines.local.json(&["machine", "connect", REMOTE]);
+    f.machines.local.wait_for_link(REMOTE, "connected");
+    f.machines.local.json(&["session", "list"]);
+    assert_eq!(hub_pins(&f), pins, "a reconnect snapshot drops no pin either");
 }

@@ -1963,7 +1963,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   pins a terminal (`t7`) or a session or chat (`s-1a2b`) on any machine; `pin
   remove`, `pin move` (same arguments) and `pin list [--machine box]` follow. The
   list order is the pin order, and every answer is `{pins}` in that order. The
-  daemon keeps pins and sends the whole list on the `pins` topic. `--before`
+  daemon keeps pins and sends the whole list on the `pins` topic. A pin ends
+  with its target: a local terminal when core removes it (one that exits and is
+  kept keeps its pin), a session or chat when it is
+  deleted or recycled (stopping keeps it). A pin on another machine's terminal
+  stays until `pin remove`, and an offline machine loses no pin. `--before`
   names another pin as `kind:target`, with the machine prefix for another
   machine (`terminal:box/t7`).
 - One call makes one session or many: `ktrl session create --input <file|->`

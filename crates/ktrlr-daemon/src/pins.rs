@@ -2,9 +2,11 @@
 //! They are records of this daemon, one per machine-qualified target, and
 //! every change goes out as a `pins` event with the whole list.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use core_client::types::Labels;
+use core_client::watch::{Change, EventKind};
 use ktrlr_ops::agent::pins::{PinAdd, PinAddIn, PinList, PinListIn, PinMove, PinMoveIn, PinRef, PinRemove, PinRemoveIn, PinsOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
@@ -71,6 +73,81 @@ pub fn pin_handlers(router: &mut Router) {
     router.bind::<PinRemove>(|ctx: &mut Ctx, input| remove_pin(ctx.state, &input));
     router.bind::<PinMove>(|ctx: &mut Ctx, input| move_pin(ctx.state, &input));
     router.bind::<PinList>(|ctx: &mut Ctx, input| list_pins(ctx.state, &input));
+}
+
+/// Drops the pin of a session that is deleted or no longer holds its name (recycled, corrupted). A stopped session keeps it: the Pinned list shows it dimmed.
+/// Callers pass only what the session's own machine reported, never a machine that merely went quiet.
+pub(crate) fn forget_session(state: &mut State, machine: &str, id: &str) {
+    forget(state, (machine, PinKind::Session, id));
+}
+
+/// Drops the pins of local terminals that ended. Core hands an address to the next terminal, so a pin that outlived its terminal would land on a stranger.
+fn forget_terminals(state: &mut State, addresses: &BTreeSet<String>) {
+    for address in addresses {
+        forget(state, (LOCAL_MACHINE, PinKind::Terminal, address));
+    }
+}
+
+fn forget(state: &mut State, key: sessions::PinKey<'_>) {
+    match state.sessions.unpin(key) {
+        Ok(true) => {
+            if let Ok(pins) = state.sessions.pins() {
+                publish(state, &pins);
+            }
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "cannot drop a pin whose target is gone"),
+    }
+}
+
+/// The local terminals the core watch has seen live. A terminal pin ends only
+/// for an address in this set: a pin made before the watch learned of its
+/// terminal, or for a terminal it never lists, is never dropped here. Remote
+/// addresses (`box/t7`) are left out, because the local core losing its link to
+/// a machine looks the same as that machine's terminals ending.
+#[derive(Default)]
+pub(crate) struct SeenTerminals {
+    live: BTreeSet<String>,
+}
+
+impl SeenTerminals {
+    /// Takes one batch of changes. Answers the seen addresses that ended in it.
+    /// An address that ended and came back inside the batch counts as live.
+    fn apply(&mut self, changes: &[Change]) -> BTreeSet<String> {
+        let mut ended = BTreeSet::new();
+        for change in changes {
+            match change {
+                Change::Snapshot(terminals) => {
+                    let listed: BTreeSet<String> = terminals.iter().filter(|t| is_local(&t.address)).map(|t| t.address.clone()).collect();
+                    ended.extend(self.live.difference(&listed).cloned());
+                    self.live = listed;
+                }
+                Change::Event(event) if is_local(&event.terminal) => match &event.kind {
+                    EventKind::Created(t) | EventKind::Restarted(t) if is_local(&t.address) => {
+                        self.live.insert(t.address.clone());
+                    }
+                    // Not Finished: a kept terminal holds its address after it exits and can be restarted, so its pin stays until core removes it.
+                    EventKind::Removed if self.live.remove(&event.terminal) => {
+                        ended.insert(event.terminal.clone());
+                    }
+                    _ => {}
+                },
+                Change::Event(_) | Change::Closed => {}
+            }
+        }
+        ended.retain(|address| !self.live.contains(address));
+        ended
+    }
+
+    /// Drops the pins of the terminals that ended in `changes`.
+    pub(crate) fn follow(&mut self, state: &mut State, changes: &[Change]) {
+        let ended = self.apply(changes);
+        forget_terminals(state, &ended);
+    }
+}
+
+fn is_local(address: &str) -> bool {
+    sessions::machine_of(address) == LOCAL_MACHINE
 }
 
 /// Pins used to be the core label `ktrlr.pinned` on a terminal. Moves each one

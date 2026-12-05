@@ -20,7 +20,7 @@ use serde_json::Value;
 use sessions::view::{Role, SessionView};
 use sessions::{Kind, Launch, Session, State as SessionState};
 
-use crate::Inner;
+use crate::{Inner, pins};
 use crate::agent_sessions::{self, agent_name, command_argv, live_terminals, login_shell, publish, run_spec, session_error, update_record, wrong_state};
 use crate::agent_workspaces::{self, ChatWorkspace};
 
@@ -157,6 +157,7 @@ pub(crate) fn delete(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcErr
         state.sessions.delete(&session.id).map_err(session_error)?;
         state.live.terminals.remove(&session.id);
         state.live.published.remove(&session.id);
+        pins::forget_session(&mut state, sessions::LOCAL_MACHINE, &session.id);
         state.hub.publish(Topic::Sessions, "session.deleted", serde_json::json!({ "id": session.id }));
     }
     if let Some(key) = &session.workspace {

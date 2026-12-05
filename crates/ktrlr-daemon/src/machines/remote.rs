@@ -15,7 +15,7 @@ use sessions::LOCAL_MACHINE;
 use sessions::view::SessionView;
 
 use super::qualify;
-use crate::{Inner, State};
+use crate::{Inner, State, pins};
 
 /// The cache holds a topic's rows as the remote sent them (bare ids). The topic names are the ones of the events stream.
 const SESSIONS: &str = "sessions";
@@ -97,9 +97,14 @@ pub(crate) fn cached_workspaces(state: &State, machine: &str) -> Option<(Timesta
 
 /// Applies one session event to the cache: the row is replaced, or removed when the session no longer holds its name.
 fn apply_to_cache(state: &mut State, machine: &str, kind: &str, data: &Value) {
-    let Some((_, mut rows)) = cached_sessions(state, machine) else { return };
     let Some(id) = data["id"].as_str() else { return };
-    let holds_name = kind != "session.deleted" && serde_json::from_value::<SessionView>(data.clone()).is_ok_and(|view| view.session.state.holds_name());
+    let view = serde_json::from_value::<SessionView>(data.clone()).ok();
+    let holds_name = kind != "session.deleted" && view.as_ref().is_some_and(|view| view.session.state.holds_name());
+    // Only the machine's own word ends a pin: a delete event, or a view that parsed and no longer holds the name. The pin is the hub's, so it goes even when the session cache was never filled. A link that is down sends no event, so it never gets here.
+    if kind == "session.deleted" || view.as_ref().is_some_and(|view| !view.session.state.holds_name()) {
+        pins::forget_session(state, machine, id);
+    }
+    let Some((_, mut rows)) = cached_sessions(state, machine) else { return };
     rows.retain(|row| row["id"].as_str() != Some(id));
     if holds_name {
         rows.push(data.clone());

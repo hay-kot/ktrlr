@@ -23,9 +23,9 @@ use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
-use sessions::{Kind, Risk, remote, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
+use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
 
-use crate::chats;
+use crate::{chats, pins};
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
 use crate::{Caller, Inner, Router, State, lock, session_token};
@@ -187,6 +187,8 @@ pub(crate) fn ensure_watching(inner: &Arc<Inner>) {
 
 fn watch(inner: &Arc<Inner>) {
     let mut backoff = Duration::from_secs(1);
+    // Kept across streams: a terminal that ended while core was unreachable is missing from the next snapshot.
+    let mut seen = pins::SeenTerminals::default();
     while !inner.stopping.load(Ordering::SeqCst) {
         match inner.terminals.watch() {
             Ok(mut stream) => {
@@ -198,7 +200,12 @@ fn watch(inner: &Arc<Inner>) {
                     for change in &changes {
                         board.apply(change);
                     }
-                    let ended = set_live(&mut inner.state(), board.all().cloned());
+                    let ended = {
+                        let mut state = inner.state();
+                        let ended = set_live(&mut state, board.all().cloned());
+                        seen.follow(&mut state, &changes);
+                        ended
+                    };
                     stop_ended(inner, ended);
                     if closed {
                         break;
@@ -337,6 +344,9 @@ pub(crate) fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> S
         tracing::error!(session = %next.id, error = %e, "cannot save a session");
     }
     state.live.terminals.remove(&next.id);
+    if !to.holds_name() {
+        pins::forget_session(&mut state, LOCAL_MACHINE, &next.id);
+    }
     publish(&mut state, &next, "session.updated")
 }
 
@@ -680,6 +690,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     state.sessions.delete(&session.id).map_err(session_error)?;
     state.live.terminals.remove(&session.id);
     state.live.published.remove(&session.id);
+    pins::forget_session(&mut state, LOCAL_MACHINE, &session.id);
     state.hub.publish(Topic::Sessions, "session.deleted", serde_json::json!({ "id": session.id }));
     Ok(SessionDeleteOut { id: session.id, removed })
 }
