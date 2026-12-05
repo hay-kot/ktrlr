@@ -111,8 +111,15 @@ quickjs-jit-runtime = { path = "vendor/quickjs-jit-runtime" }
 [profile.release.build-override]
 strip = "none"
 
+# Full debug info made each checkout's target/ tens of GB, and several
+# session checkouts filled the disk. Line tables keep file:line in
+# backtraces; dependencies get none. Test builds inherit this profile.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = 0
 
 # Workspace members are excluded from `"*"`; keep the mod runtime optimized in dev/sandbox builds.
 [profile.dev.package.ktrlr-shell]

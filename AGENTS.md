@@ -28,7 +28,10 @@ Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Ad
 - `just build`: debug build.
 - `just test`: Bun script tests plus the Rust tests. On macOS and Windows it skips the `ktrlr-shell` tests, as CI does, because some of them fail there and predate the fork.
 - `just install`: release build, installed with the platform installer.
+- `just target-size`: how much disk this checkout's `target/` takes.
 - `just notices`: regenerates `THIRD-PARTY-NOTICES` after a dependency or bundled-asset change (needs `cargo-about` 0.9.3: `cargo install cargo-about --version 0.9.3 --locked --features cli`). `cargo test` fails until you do.
+
+Every session checkout builds into its own `target/`, and together they filled the disk once. Dev and test builds keep only line tables for workspace crates and no debug info for dependencies; set `debug = true` locally when you need a debugger. sccache (`~/.cargo/config.toml`, 20 GiB cap) shares dependency builds across checkouts, but it cannot cache workspace crates, whose incremental data is most of `target/`. In a long-lived session, check `just target-size` now and then. Run `cargo clean -p <crate>` for workspace crates you no longer build, or delete `target/debug/incremental` when it grows past a few GB.
 
 Never run a bare `target/*/ktrlr` (no arguments) without `KTRLR_APP_HOME` pointing at a scratch home: it opens a second window on your real setup. Set `KTRLR_HC_SESSION` to a test name as well, so the test uses its own core session. Subcommands and `--help` only talk.
 

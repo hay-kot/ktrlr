@@ -19,6 +19,12 @@ check: test
 notices:
     bun scripts/notices.ts
 
+# How much disk this checkout's build output takes, biggest parts first.
+[unix]
+target-size:
+    @du -sh target 2>/dev/null || echo "no target/ yet"
+    @du -sh target/*/incremental target/*/deps target/*/build 2>/dev/null | sort -rh
+
 # Regenerates every shipped icon from assets/icons/ktrlr.svg.
 [unix]
 icons:
