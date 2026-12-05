@@ -566,7 +566,7 @@ impl AppWindow {
     fn group_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded == Some(true);
         let repo = match &row.id {
-            NodeId::Repo { repo: Some(repo), .. } => Some(repo.clone()),
+            NodeId::Repo { repo: Some(repo), machine } => Some((repo.clone(), machine.clone())),
             _ => None,
         };
         let offline = row.offline.as_ref().map(Offline::reason);
@@ -582,18 +582,22 @@ impl AppWindow {
             .text_color(c("dim"))
             .text_size(z(11.5))
             .hover(|s| s.bg(c("hover")))
-            .when_some(offline, |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
+            .when_some(offline.clone(), |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
             .when(!open, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
-            .when_some(repo, |d, repo| d.child(self.band_new(repo, cx)))
+            .when_some(repo, |d, (repo, machine)| d.child(self.band_new(repo, machine, offline.clone(), cx)))
             .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, 13.0, c("dim"))))
     }
 
-    /// A repo band's "+": a new session on that repo. It shows on hover, like Hive's.
-    fn band_new(&self, repo: String, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A repo band's "+": a new session on that repo, on the machine the band is grouped under (`None`: this computer).
+    /// It shows on hover, like Hive's. `offline`: why that machine cannot take a session; the button stays, faded.
+    fn band_new(&self, repo: String, machine: Option<String>, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let tip = offline.clone();
+        let key = format!("sessions-band-new-{}-{repo}", machine.as_deref().unwrap_or_default());
         div()
-            .id(SharedString::from(format!("sessions-band-new-{repo}")))
+            .id(SharedString::from(key.clone()))
+            .debug_selector(move || key.clone())
             .flex_none()
             .size(z(20.0))
             .flex()
@@ -604,12 +608,18 @@ impl AppWindow {
             .text_color(c("dim"))
             .opacity(0.0)
             .group_hover(BAND, |s| s.opacity(1.0))
-            .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
-            .cursor_pointer()
+            .when(offline.is_none(), |d| d.hover(|s| s.bg(c("selected")).text_color(c("foreground"))).cursor_pointer())
+            .when_some(tip, |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.run("session.new", json!({ "repo": repo }), window, cx);
+                if offline.is_none() {
+                    let mut input = json!({ "repo": repo });
+                    if let Some(machine) = &machine {
+                        input["machine"] = json!(machine);
+                    }
+                    this.run("session.new", input, window, cx);
+                }
             }))
             .child("+")
     }

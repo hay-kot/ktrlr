@@ -9410,6 +9410,40 @@ mod tests {
         assert!(listed.iter().any(|(id, _)| *id == local) && !listed.iter().any(|(id, _)| *id == remote), "a box snapshot replaces box only: {listed:?}");
     }
 
+    #[test]
+    fn the_plus_on_a_machine_grouped_repo_heading_opens_the_dialog_on_that_machine() {
+        in_own_process("band_new_machine");
+    }
+
+    #[gpui::test]
+    fn band_new_machine(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("band_new_machine") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let row = |id: &str, machine: &str| json!({"id": id, "machine": machine, "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []});
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "connected" })]);
+        crate::daemon::set_sessions_for_test(vec![row("s-1a2b", "local")]);
+        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [row("box/s-1a2b", "box")], "runs": []}));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let dialog = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.new_session.as_ref().map(|(d, _)| d.clone()));
+        assert!(dialog(&view, cx).is_none());
+
+        let plus = cx.debug_bounds("sessions-band-new-box-a/app").expect("box's repo heading has a +").center();
+        cx.simulate_click(plus, Default::default());
+        cx.run_until_parked();
+        let opened = dialog(&view, cx).expect("the + opens the dialog");
+        assert_eq!(cx.read(|cx| opened.read(cx).machine().to_owned()), "box");
+        view.update_in(cx, |this, window, cx| this.close_new_session(window, cx));
+
+        let plus = cx.debug_bounds("sessions-band-new--a/app").or_else(|| cx.debug_bounds("sessions-band-new-local-a/app")).expect("this computer's repo heading has a +").center();
+        cx.simulate_click(plus, Default::default());
+        cx.run_until_parked();
+        let opened = dialog(&view, cx).expect("the + opens the dialog");
+        assert_eq!(cx.read(|cx| opened.read(cx).machine().to_owned()), "local");
+    }
+
     /// Answers the daemon calls a lifecycle makes, and remembers them.
     struct FakeCalls {
         risked: std::sync::Mutex<Vec<String>>,

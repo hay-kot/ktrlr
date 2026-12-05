@@ -76,6 +76,12 @@ with the last-seen time in the tooltip, and what needs the machine is faded
 until the link is back (the daemon also refuses it: "box is offline; nothing
 changed"). `machine:box` in the sidebar filter narrows the tree to one machine.
 
+`session.new` takes `machine` (default this computer). With a linked machine the
+new-session dialog has a Machine select: one whose link is down is faded with the
+reason and cannot be picked, and picking one lists that machine's own repositories
+and agents. The + on a repo heading under a machine opens the dialog on that machine
+and repo. A create that fails shows the daemon's message in the dialog.
+
 A daemon session has a lifecycle the app runs through the daemon:
 
 ```sh

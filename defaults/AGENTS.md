@@ -986,7 +986,11 @@ The main ones:
   agent and an optional prompt. See "The ktrl daemon". Keys: `cmd-n` on macOS,
   `ctrl-shift-n` elsewhere; `space.new` moved to `cmd-shift-n` and `ctrl-alt-n`.
   The sidebar's "+" opens it, and so does the "+" that shows on a repo band when
-  the pointer is over it (with that repo chosen).
+  the pointer is over it (with that repo, and its machine when the tree groups by
+  machine). With a linked machine the dialog has a Machine select above the
+  repository, on this computer unless `machine` says otherwise. A machine whose
+  link is not `connected` stays listed, faded, with the reason, and cannot be
+  picked. Picking a machine asks that machine for its repositories and agents.
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
   its row or column), `layout.move {id, to}` (to index `to` among its row's or
@@ -1896,7 +1900,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   part of the app, not a mod. A closed select shows the repository (owner/repo,
   from `repo.list`); it opens a searchable list on click or when you type
   (a pasted remote shows as a "Use <text>" row). A machine select shows only
-  with several machines; a repo with only a path on another machine is disabled.
+  with several machines. The list holds the picked machine's repositories only
+  (`repo.list` with `machine`), so a path never shows for another machine.
   Then a name (placeholder and default: the prompt's first line as a slug, else
   the repository's name; one that a session already holds on that machine
   is refused before sending), an optional prompt, and an agent select of the

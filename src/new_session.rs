@@ -78,11 +78,6 @@ impl Repo {
         let name = if self.name.is_empty() { self.path.as_deref().unwrap_or(&self.remote) } else { &self.name };
         name.trim_end_matches('/').rsplit('/').next().unwrap_or_default().trim_end_matches(".git").to_owned()
     }
-
-    /// A path exists only on its own machine; a remote can be cloned anywhere.
-    fn unavailable_on(&self, machine: &str) -> bool {
-        !self.pasted && self.remote.is_empty() && self.machine != machine
-    }
 }
 
 fn owner_repo(remote: &str) -> Option<String> {
@@ -112,7 +107,10 @@ pub struct Agent {
 /// Where the dialog's data comes from and where it goes. Every call blocks, so
 /// the dialog runs them on the background executor. Tests supply their own.
 pub trait Backend: Send + Sync + 'static {
-    fn repos(&self) -> Result<Vec<Repo>, Failure>;
+    /// The machines linked to this one, as `machine.list` has them (`name`, `link`, `error`). `local` is not in it.
+    fn machines(&self) -> Vec<Value>;
+    /// The repositories on `machine` only: a path means nothing on another machine.
+    fn repos(&self, machine: &str) -> Result<Vec<Repo>, Failure>;
     fn sessions(&self) -> Result<Vec<SessionRef>, Failure>;
     /// The agents installed on `machine`, the one most picked first.
     fn agents(&self, machine: &str) -> Result<Vec<Agent>, String>;
@@ -123,9 +121,19 @@ pub trait Backend: Send + Sync + 'static {
 pub struct DaemonBackend;
 
 impl Backend for DaemonBackend {
-    fn repos(&self) -> Result<Vec<Repo>, Failure> {
-        let reply = crate::daemon::call("repo.list", json!({}))?;
-        Ok(reply["repos"].as_array().map(|repos| repos.iter().filter_map(Repo::from_json).collect()).unwrap_or_default())
+    fn machines(&self) -> Vec<Value> {
+        crate::daemon::with_machines(|m| m.list())
+    }
+
+    fn repos(&self, machine: &str) -> Result<Vec<Repo>, Failure> {
+        let reply = crate::daemon::call("repo.list", json!({ "machine": machine }))?;
+        // Rows of another machine are dropped even if the daemon sent them: their paths are not this machine's.
+        let repos: Vec<Repo> = reply["repos"].as_array().map(|repos| repos.iter().filter_map(Repo::from_json).filter(|r| r.machine == machine).collect()).unwrap_or_default();
+        let error = reply["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine).and_then(|m| m["error"].as_str()).filter(|e| !e.is_empty());
+        match error {
+            Some(error) if repos.is_empty() => Err(Failure { message: error.to_owned(), hint: String::new() }),
+            _ => Ok(repos),
+        }
     }
 
     fn sessions(&self) -> Result<Vec<SessionRef>, Failure> {
@@ -229,14 +237,12 @@ pub enum Preselect {
 }
 
 /// The repository to start with: the one `want` names (by name, remote,
-/// path or owner/repo), the copy on `machine` first, a pasted remote when it
-/// names none, else the first listed.
-pub fn preselect(repos: &[Repo], want: Option<&str>, machine: &str) -> Preselect {
+/// path or owner/repo), a pasted remote when it names none, else the first listed.
+pub fn preselect(repos: &[Repo], want: Option<&str>) -> Preselect {
     if let Some(want) = want.filter(|w| !w.is_empty()) {
         let bare = want.strip_suffix("/.git").unwrap_or(want);
         let names = |r: &Repo| [Some(r.name.as_str()), Some(r.remote.as_str()), r.path.as_deref()].into_iter().flatten().any(|v| !v.is_empty() && (v == want || v == bare)) || r.label().eq_ignore_ascii_case(want);
-        let found = repos.iter().position(|r| names(r) && r.machine == machine).or_else(|| repos.iter().position(names));
-        if let Some(i) = found {
+        if let Some(i) = repos.iter().position(names) {
             return Preselect::Listed(i);
         }
         if looks_like_remote(want) {
@@ -255,9 +261,8 @@ pub enum Check {
 }
 
 pub fn check(repo: Option<&Repo>, machine: &str, name: &str, sessions: Option<&[SessionRef]>) -> Check {
-    let Some(repo) = repo else { return Check::Incomplete };
-    if repo.unavailable_on(machine) {
-        return Check::Problem(format!("{} is only on {}. Pick a repository with a remote, or change the machine.", repo.label(), machine_label(&repo.machine)));
+    if repo.is_none() {
+        return Check::Incomplete;
     }
     if name.is_empty() {
         return Check::Incomplete;
@@ -292,6 +297,25 @@ pub fn machine_label(machine: &str) -> &str {
     if machine == LOCAL { "This computer" } else { machine }
 }
 
+/// The machine picker's rows: this computer, then each linked machine by name. One whose link is not `connected` stays listed, faded, with why.
+fn machine_items(linked: &[Value]) -> Vec<SelectItem> {
+    let local = SelectItem::new(LOCAL, machine_label(LOCAL)).icon(Icon::Terminal);
+    let others = linked.iter().filter(|m| m["temporary"] != true).filter_map(|m| {
+        let name = m["name"].as_str().filter(|n| !n.is_empty())?;
+        let item = SelectItem::new(name.to_owned(), name.to_owned()).icon(Icon::Terminal);
+        let link = m["link"].as_str().unwrap_or_default();
+        if link == "connected" {
+            return Some(item);
+        }
+        let state = if link.is_empty() { "not connected".to_owned() } else { link.replace('_', " ") };
+        Some(match m["error"].as_str().filter(|e| !e.is_empty()) {
+            Some(error) => item.disabled(format!("{state}: {error}")),
+            None => item.disabled(state),
+        })
+    });
+    std::iter::once(local).chain(others).collect()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Repo,
@@ -316,6 +340,7 @@ pub struct NewSession {
     sessions: Option<Vec<SessionRef>>,
     agents_load: Load,
     machine: String,
+    machine_items: Vec<SelectItem>,
     chosen: Option<Repo>,
     repo: Entity<Select>,
     machines: Entity<Select>,
@@ -386,6 +411,7 @@ impl NewSession {
             sessions: None,
             agents_load: Load::Loading,
             machine: machine.filter(|m| !m.is_empty()).unwrap_or_else(|| LOCAL.into()),
+            machine_items: Vec::new(),
             chosen: None,
             repo,
             machines,
@@ -397,6 +423,12 @@ impl NewSession {
             focus,
             _subscriptions: subscriptions,
         };
+        dialog.sync_machines(cx);
+        // A machine that cannot take a session is no default: the dialog opens on this computer.
+        if dialog.machine_items.iter().any(|i| i.value == dialog.machine && i.disabled) {
+            dialog.machine = LOCAL.into();
+            dialog.sync_machines_selection(cx);
+        }
         dialog.load_all(window, cx);
         dialog
     }
@@ -412,11 +444,24 @@ impl NewSession {
     }
 
     fn load_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.load(window, cx, |b| b.repos(), |this, result, window, cx| this.repos_loaded(result, window, cx));
+        self.load_repos(window, cx);
         self.load_agents(window, cx);
         self.load(window, cx, |b| b.sessions(), |this, result, _, cx| {
             this.sessions = result.ok();
             cx.notify();
+        });
+    }
+
+    /// The repository list is the chosen machine's: a path listed on another machine is no place to start here.
+    fn load_repos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.repos.clear();
+        self.repos_load = Load::Loading;
+        let machine = self.machine.clone();
+        let asked = machine.clone();
+        self.load(window, cx, move |b| b.repos(&asked), move |this, result, window, cx| {
+            if this.machine == machine {
+                this.repos_loaded(result, window, cx);
+            }
         });
     }
 
@@ -425,15 +470,17 @@ impl NewSession {
             Ok(repos) => {
                 self.repos = repos;
                 self.repos_load = Load::Ready;
-                self.chosen = match preselect(&self.repos, self.want.as_deref(), &self.machine) {
+                self.chosen = match preselect(&self.repos, self.want.as_deref()) {
                     Preselect::Listed(i) => Some(self.repos[i].clone()),
                     Preselect::Pasted(text) => Some(Repo::pasted(&text)),
                     Preselect::Nothing => None,
                 };
             }
-            Err(failure) => self.repos_load = Load::Failed(failure.message),
+            Err(failure) => {
+                self.repos_load = Load::Failed(failure.message);
+                self.chosen = self.chosen.take().filter(|r| r.pasted);
+            }
         }
-        self.sync_machines(cx);
         self.sync_repo_select(window, cx);
     }
 
@@ -443,6 +490,12 @@ impl NewSession {
         }
         self.machine = machine;
         self.failure = None;
+        // The same repository on the new machine, when it has one.
+        if let Some(chosen) = self.chosen.take() {
+            self.want = Some(if chosen.remote.is_empty() { chosen.name.clone() } else { chosen.remote.clone() });
+            self.chosen = Some(chosen).filter(|r| r.pasted);
+        }
+        self.load_repos(window, cx);
         self.sync_repo_select(window, cx);
         self.load_agents(window, cx);
     }
@@ -473,19 +526,22 @@ impl NewSession {
         cx.notify();
     }
 
-    fn machine_names(&self) -> Vec<String> {
-        let mut names = vec![LOCAL.to_owned()];
-        // The machine asked for is offered even before it lists a repository.
-        for machine in self.repos.iter().map(|r| &r.machine).chain([&self.machine]) {
-            if !names.contains(machine) {
-                names.push(machine.clone());
-            }
-        }
-        names
+    #[cfg(test)]
+    pub(crate) fn machine(&self) -> &str {
+        &self.machine
     }
 
+    fn many_machines(&self) -> bool {
+        self.machine_items.len() > 1
+    }
+
+    /// Reads the link states again, so a machine that went offline or came back shows at once.
     fn sync_machines(&mut self, cx: &mut Context<Self>) {
-        let items: Vec<SelectItem> = self.machine_names().iter().map(|m| SelectItem::new(m.clone(), machine_label(m).to_owned())).collect();
+        let items = machine_items(&self.backend.machines());
+        if items == self.machine_items {
+            return;
+        }
+        self.machine_items = items.clone();
         let selected = items.iter().find(|i| i.value == self.machine).cloned();
         self.machines.update(cx, |select, cx| {
             select.set_items(items, cx);
@@ -493,16 +549,17 @@ impl NewSession {
         });
     }
 
+    fn sync_machines_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self.machine_items.iter().find(|i| i.value == self.machine).cloned();
+        self.machines.update(cx, |select, cx| select.set_selected(selected, cx));
+    }
+
     fn repo_item(&self, repo: &Repo) -> SelectItem {
         let mut item = SelectItem::new(repo.key(), repo.label()).icon(Icon::GitBranch).keywords([repo.name.clone(), repo.remote.clone(), repo.path.clone().unwrap_or_default()].into_iter().filter(|k| !k.is_empty()));
         if let Some(detail) = repo.path.clone().or_else(|| Some(repo.remote.clone()).filter(|r| !r.is_empty())).filter(|d| *d != repo.label()) {
             item = item.detail(detail);
         }
-        if repo.unavailable_on(&self.machine) {
-            item.disabled(format!("only on {}", machine_label(&repo.machine)))
-        } else {
-            item
-        }
+        item
     }
 
     /// Pushes the repositories and the chosen one into the select, and the
@@ -580,11 +637,11 @@ impl NewSession {
     }
 
     fn fields(&self) -> Vec<Field> {
-        let mut fields = vec![Field::Repo];
-        if self.machine_names().len() > 1 {
+        let mut fields = Vec::new();
+        if self.many_machines() {
             fields.push(Field::Machine);
         }
-        fields.extend([Field::Name, Field::Prompt, Field::Agent]);
+        fields.extend([Field::Repo, Field::Name, Field::Prompt, Field::Agent]);
         fields
     }
 
@@ -666,6 +723,7 @@ impl Render for NewSession {
         if !self.holds_focus(window, cx) {
             self.focus_field(Field::Repo, window, cx);
         }
+        self.sync_machines(cx);
         self.name.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         self.prompt.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
@@ -684,12 +742,12 @@ impl Render for NewSession {
             "Create session"
         };
         let keys = if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl↵" };
-        let many_machines = self.machine_names().len() > 1;
+        let many_machines = self.many_machines();
         div().id("new-session").absolute().inset_0().track_focus(&self.focus).child(
             Dialog::new("new-session-panel", "New session", Icon::Play)
                 .trailing(ui::segmented().child(ui::icon_segment("ns-code", Icon::Code, "Code", true, false)).child(ui::icon_segment("ns-chats", Icon::Chat, "Chats", false, true)))
-                .child(form_field("Repository", false, self.repo.clone()))
                 .when(many_machines, |d| d.child(form_field("Machine", false, self.machines.clone())))
+                .child(form_field("Repository", false, self.repo.clone()))
                 .child(text_field("Session name", false, &self.name, name_focused))
                 .child(text_area_field("Prompt", true, &self.prompt, prompt_focused, 150.0))
                 .child(form_field("Agent", true, self.agent.clone()))
@@ -711,7 +769,7 @@ impl Render for NewSession {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Agent, Backend, Check, Failure, NewSession, Preselect, Repo, SessionRef, check, create_input, default_name, looks_like_remote, name_taken, preselect, repo_rows, slugify};
+    use super::{Agent, Backend, Check, Failure, NewSession, Preselect, Repo, SessionRef, check, create_input, default_name, looks_like_remote, machine_items, name_taken, preselect, repo_rows, slugify};
     use crate::ui::SelectItem;
     use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -760,9 +818,6 @@ mod tests {
         assert_eq!(check(Some(&listed), "local", "app", None), Check::Ready);
         assert!(matches!(check(Some(&listed), "local", "app", Some(&sessions)), Check::Problem(p) if p.contains("already taken")));
         assert!(matches!(check(Some(&listed), "local", "-bad", None), Check::Problem(_)));
-        let elsewhere = repo("app", "", Some("/code/app"), "box");
-        assert!(matches!(check(Some(&elsewhere), "local", "app", None), Check::Problem(p) if p.contains("only on box")));
-        assert_eq!(check(Some(&repo("app", "git@h:o/app.git", None, "box")), "local", "app", None), Check::Ready);
     }
 
     #[test]
@@ -793,28 +848,49 @@ mod tests {
     #[test]
     fn the_repo_arg_preselects_by_name_remote_or_path() {
         let repos = vec![repo("app", "", Some("/code/app"), "local"), repo("docs", "git@h:o/docs.git", Some("/code/docs"), "local")];
-        assert_eq!(preselect(&repos, None, "local"), Preselect::Listed(0));
-        assert_eq!(preselect(&repos, Some("docs"), "local"), Preselect::Listed(1));
-        assert_eq!(preselect(&repos, Some("git@h:o/docs.git"), "local"), Preselect::Listed(1));
-        assert_eq!(preselect(&repos, Some("/code/app/.git"), "local"), Preselect::Listed(0));
-        assert_eq!(preselect(&repos, Some("git@h:o/new.git"), "local"), Preselect::Pasted("git@h:o/new.git".into()));
-        assert_eq!(preselect(&repos, Some("nope"), "local"), Preselect::Listed(0));
-        assert_eq!(preselect(&[], Some("nope"), "local"), Preselect::Nothing);
+        assert_eq!(preselect(&repos, None), Preselect::Listed(0));
+        assert_eq!(preselect(&repos, Some("docs")), Preselect::Listed(1));
+        assert_eq!(preselect(&repos, Some("git@h:o/docs.git")), Preselect::Listed(1));
+        assert_eq!(preselect(&repos, Some("/code/app/.git")), Preselect::Listed(0));
+        assert_eq!(preselect(&repos, Some("git@h:o/new.git")), Preselect::Pasted("git@h:o/new.git".into()));
+        assert_eq!(preselect(&repos, Some("nope")), Preselect::Listed(0));
+        assert_eq!(preselect(&[], Some("nope")), Preselect::Nothing);
         let twice = vec![repo("hive", "git@github.com:hay-kot/hive.git", Some("/a/hive"), "local"), repo("hive", "git@github.com:hay-kot/hive.git", Some("/b/hive"), "box")];
-        assert_eq!(preselect(&twice, Some("Hay-Kot/Hive"), "box"), Preselect::Listed(1), "owner/repo, on the machine asked for");
-        assert_eq!(preselect(&twice, Some("hive"), "local"), Preselect::Listed(0));
+        assert_eq!(preselect(&twice, Some("Hay-Kot/Hive")), Preselect::Listed(0), "owner/repo, first match");
     }
 
     struct Fake {
         created: Arc<Mutex<Vec<Value>>>,
+        /// The machine of each `repo.list` call.
+        asked: Arc<Mutex<Vec<String>>>,
+        machines: Vec<Value>,
+        taken: Vec<SessionRef>,
+        fail: Option<Failure>,
+    }
+
+    impl Fake {
+        fn alone() -> Fake {
+            Fake { created: Default::default(), asked: Default::default(), machines: Vec::new(), taken: Vec::new(), fail: None }
+        }
+
+        fn with_box() -> Fake {
+            Fake { machines: vec![json!({ "name": "box", "link": "connected" })], ..Fake::alone() }
+        }
     }
 
     impl Backend for Fake {
-        fn repos(&self) -> Result<Vec<Repo>, Failure> {
-            Ok(vec![repo("app", "", Some("/code/app"), "local"), repo("docs", "", Some("/code/docs"), "local")])
+        fn machines(&self) -> Vec<Value> {
+            self.machines.clone()
+        }
+        fn repos(&self, machine: &str) -> Result<Vec<Repo>, Failure> {
+            self.asked.lock().unwrap().push(machine.to_owned());
+            Ok(match machine {
+                "local" => vec![repo("app", "", Some("/code/app"), "local"), repo("docs", "", Some("/code/docs"), "local")],
+                other => vec![repo("app", "", Some("/srv/app"), other), repo("api", "", Some("/srv/api"), other)],
+            })
         }
         fn sessions(&self) -> Result<Vec<SessionRef>, Failure> {
-            Ok(Vec::new())
+            Ok(self.taken.clone())
         }
         fn agents(&self, machine: &str) -> Result<Vec<Agent>, String> {
             Ok(match machine {
@@ -824,8 +900,46 @@ mod tests {
         }
         fn create(&self, input: Value) -> Result<Value, Failure> {
             self.created.lock().unwrap().push(input);
-            Ok(json!({ "id": "s-1" }))
+            self.fail.clone().map_or(Ok(json!({ "id": "s-1" })), Err)
         }
+    }
+
+    struct Host(Entity<NewSession>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn open<'a>(cx: &'a mut TestAppContext, backend: Fake, machine: Option<&str>) -> (Entity<NewSession>, &'a mut VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let machine = machine.map(str::to_owned);
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(Arc::new(backend), None, machine, window, cx))));
+        cx.run_until_parked();
+        let dialog = cx.read(|cx| host.read(cx).0.clone());
+        (dialog, cx)
+    }
+
+    fn machine_rows(dialog: &Entity<NewSession>, cx: &mut VisualTestContext) -> Vec<(String, bool, Option<String>)> {
+        cx.read(|cx| dialog.read(cx).machine_items.iter().map(|i| (i.value.to_string(), i.disabled, i.note.as_ref().map(|n| n.to_string()))).collect())
+    }
+
+    fn repo_labels(dialog: &Entity<NewSession>, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.read(|cx| dialog.read(cx).repos.iter().map(|r| format!("{}:{}", r.machine, r.path.clone().unwrap_or_default())).collect())
+    }
+
+    #[test]
+    fn the_machine_rows_fade_a_link_that_is_not_connected_and_say_why() {
+        let linked = vec![
+            json!({ "name": "box", "link": "connected" }),
+            json!({ "name": "vps", "link": "offline", "error": "ssh timed out" }),
+            json!({ "name": "pi", "link": "needs_login" }),
+            json!({ "name": "tmp", "link": "connected", "temporary": true }),
+        ];
+        let items = machine_items(&linked);
+        let rows: Vec<(&str, bool, Option<&str>)> = items.iter().map(|i| (i.value.as_ref(), i.disabled, i.note.as_deref())).collect();
+        assert_eq!(rows, [("local", false, None), ("box", false, None), ("vps", true, Some("offline: ssh timed out")), ("pi", true, Some("needs login"))]);
     }
 
     #[gpui::test]
@@ -838,8 +952,8 @@ mod tests {
         }
         cx.update(ktrlr_shell::init);
         let created = Arc::new(Mutex::new(Vec::new()));
-        let backend = Arc::new(Fake { created: created.clone() });
-        let (_host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, None, window, cx))));
+        let backend = Fake { created: created.clone(), ..Fake::alone() };
+        let (_host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(Arc::new(backend), None, None, window, cx))));
         cx.run_until_parked();
         let secondary = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
 
@@ -855,24 +969,81 @@ mod tests {
     }
 
     #[gpui::test]
-    fn picking_a_machine_lists_that_machines_agents(cx: &mut TestAppContext) {
-        struct Host(Entity<NewSession>);
-        impl Render for Host {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
-            }
-        }
-        cx.update(ktrlr_shell::init);
-        let backend = Arc::new(Fake { created: Arc::new(Mutex::new(Vec::new())) });
-        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, None, window, cx))));
-        cx.run_until_parked();
-        let dialog = cx.read(|cx| host.read(cx).0.clone());
-        let agent = |cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.value.to_string()));
-        assert_eq!(agent(cx).as_deref(), Some("claude"));
+    fn with_one_machine_there_is_no_picker(cx: &mut TestAppContext) {
+        let (dialog, cx) = open(cx, Fake::alone(), None);
+        assert_eq!(machine_rows(&dialog, cx).len(), 1);
+        assert!(cx.read(|cx| !dialog.read(cx).many_machines() && !dialog.read(cx).fields().contains(&super::Field::Machine)));
+    }
+
+    #[gpui::test]
+    fn two_machines_show_a_picker_that_starts_on_this_computer(cx: &mut TestAppContext) {
+        let (dialog, cx) = open(cx, Fake::with_box(), None);
+        assert_eq!(machine_rows(&dialog, cx), [("local".into(), false, None), ("box".into(), false, None)]);
+        assert!(cx.read(|cx| dialog.read(cx).many_machines() && dialog.read(cx).fields().first() == Some(&super::Field::Machine)));
+        assert_eq!(cx.read(|cx| dialog.read(cx).machines.read(cx).selected().map(|i| i.value.to_string())).as_deref(), Some("local"));
+
+        let (dialog, cx) = open(cx, Fake::with_box(), Some("box"));
+        assert_eq!(cx.read(|cx| dialog.read(cx).machines.read(cx).selected().map(|i| i.value.to_string())).as_deref(), Some("box"), "opened from a box repo: box is the default");
+    }
+
+    #[gpui::test]
+    fn a_machine_that_is_not_connected_is_faded_and_cannot_be_the_default(cx: &mut TestAppContext) {
+        let backend = Fake { machines: vec![json!({ "name": "box", "link": "connected" }), json!({ "name": "vps", "link": "offline", "error": "ssh timed out" })], ..Fake::alone() };
+        let (dialog, cx) = open(cx, backend, Some("vps"));
+        let rows = machine_rows(&dialog, cx);
+        assert_eq!(rows[2], ("vps".into(), true, Some("offline: ssh timed out".into())), "listed, faded, with the reason");
+        assert_eq!(cx.read(|cx| dialog.read(cx).machine.clone()), "local", "an offline machine asked for falls back to this computer");
+        assert!(cx.read(|cx| dialog.read(cx).machines.read(cx).selected().is_some_and(|i| i.value.as_ref() == "local")));
+    }
+
+    #[gpui::test]
+    fn picking_a_machine_asks_it_for_repos_and_agents(cx: &mut TestAppContext) {
+        let backend = Fake::with_box();
+        let asked = backend.asked.clone();
+        let (dialog, cx) = open(cx, backend, None);
+        assert_eq!(repo_labels(&dialog, cx), ["local:/code/app", "local:/code/docs"]);
+        assert_eq!(*asked.lock().unwrap(), ["local"]);
 
         dialog.update_in(cx, |d, window, cx| d.machine_picked("box".into(), window, cx));
         cx.run_until_parked();
-        assert_eq!(agent(cx).as_deref(), Some("codex"));
+        assert_eq!(*asked.lock().unwrap(), ["local", "box"]);
+        assert_eq!(repo_labels(&dialog, cx), ["box:/srv/app", "box:/srv/api"], "only box's own paths");
+        assert_eq!(cx.read(|cx| dialog.read(cx).repo.read(cx).selected().map(|i| i.detail.clone())).flatten().as_deref(), Some("/srv/app"));
+        assert_eq!(cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.value.to_string())).as_deref(), Some("codex"));
+    }
+
+    #[gpui::test]
+    fn create_sends_the_picked_machine_and_its_path(cx: &mut TestAppContext) {
+        let backend = Fake::with_box();
+        let created = backend.created.clone();
+        let (dialog, cx) = open(cx, backend, None);
+        dialog.update_in(cx, |d, window, cx| d.machine_picked("box".into(), window, cx));
+        cx.run_until_parked();
+        dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(*created.lock().unwrap(), vec![json!({ "name": "app", "machine": "box", "path": "/srv/app", "agent": "codex" })]);
+    }
+
+    #[gpui::test]
+    fn a_failed_create_stays_in_the_dialog_plainly(cx: &mut TestAppContext) {
+        let backend = Fake { fail: Some(Failure { message: "box is offline; nothing changed".into(), hint: "Reconnect box.".into() }), ..Fake::with_box() };
+        let (dialog, cx) = open(cx, backend, Some("box"));
+        dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| dialog.read(cx).failure.clone()).map(|f| f.message).as_deref(), Some("box is offline; nothing changed"));
+        assert!(!cx.read(|cx| dialog.read(cx).creating));
+    }
+
+    #[gpui::test]
+    fn a_taken_name_blocks_only_on_the_machine_that_holds_it(cx: &mut TestAppContext) {
+        let backend = Fake { taken: vec![SessionRef { machine: "local".into(), slug: "app".into() }], ..Fake::with_box() };
+        let (dialog, cx) = open(cx, backend, None);
+        let check = |dialog: &Entity<NewSession>, cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).check(cx));
+        assert!(matches!(check(&dialog, cx), Check::Problem(p) if p.contains("already taken")), "app is taken here");
+
+        dialog.update_in(cx, |d, window, cx| d.machine_picked("box".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(check(&dialog, cx), Check::Ready, "box has no session named app");
     }
 
     #[gpui::test]
@@ -884,8 +1055,8 @@ mod tests {
             }
         }
         cx.update(ktrlr_shell::init);
-        let backend = Arc::new(Fake { created: Arc::new(Mutex::new(Vec::new())) });
-        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, None, window, cx))));
+        let backend = Fake::alone();
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(Arc::new(backend), None, None, window, cx))));
         cx.run_until_parked();
         let dialog = cx.read(|cx| host.read(cx).0.clone());
         let repo = cx.read(|cx| dialog.read(cx).repo.clone());
