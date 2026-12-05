@@ -223,34 +223,94 @@ fn remove_if_present(path: &Path) {
     }
 }
 
+enum Signal {
+    /// `daemon.json` changed.
+    Edit,
+    /// The watch is live: read the file again, because an edit before this point produced no event.
+    WatchLive,
+    Stop,
+}
+
+/// Keeps the `daemon.json` watch and its reload thread alive. Dropping it stops both.
+pub struct Watch {
+    signals: mpsc::Sender<Signal>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = self.signals.send(Signal::Stop);
+    }
+}
+
 /// Watches `home` (created when missing) and calls `on_change` with the config
-/// after each change to `daemon.json`, starting from `initial` as the last good
-/// config, and the reason when the edit was refused (the config is then the
-/// last good one). Dropping the watcher ends the reload thread.
-pub fn watch(home: &Path, initial: Config, on_change: impl Fn(Config, Option<String>) + Send + 'static) -> notify::Result<notify::RecommendedWatcher> {
+/// after each change to `daemon.json`, starting from `initial` (and its
+/// `initial_error`) as the last good config. The reason is passed when the edit
+/// was refused (the config is then the last good one).
+///
+/// Returns at once: on macOS notify's `watch` rebuilds the FSEvents stream and
+/// waits for its run loop, which takes seconds when fseventsd is busy, and the
+/// daemon must not wait for that before it serves. The reload thread sets the
+/// watch up, then reads the file again, so an edit made before the watch was
+/// live still applies. That read calls `on_change` only when the config or the
+/// error differs from what the caller already has.
+pub fn watch(home: &Path, initial: Config, initial_error: Option<String>, on_change: impl Fn(Config, Option<String>) + Send + 'static) -> io::Result<Watch> {
     fs::create_dir_all(home)?;
-    let (tx, rx) = mpsc::channel::<()>();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        // Only `daemon.json`: the reload writes `daemon.error` into the same
-        // directory, and reacting to it would loop.
+    let (tx, rx) = mpsc::channel::<Signal>();
+    let home = home.to_path_buf();
+    let events = tx.clone();
+    std::thread::Builder::new().name("daemon-config-watch".into()).spawn(move || {
+        let _watcher = start_watcher(&home, events);
+        let mut current = initial;
+        let mut current_error = initial_error;
+        while let Ok(signal) = rx.recv() {
+            let mut settled = matches!(signal, Signal::WatchLive);
+            match signal {
+                Signal::Stop => return,
+                Signal::Edit | Signal::WatchLive => {}
+            }
+            while let Ok(next) = rx.recv_timeout(DEBOUNCE) {
+                match next {
+                    Signal::Stop => return,
+                    Signal::Edit => settled = false,
+                    Signal::WatchLive => {}
+                }
+            }
+            let (next, error) = load_with_error(&home, &current);
+            if settled && next == current && error == current_error {
+                continue;
+            }
+            current = next;
+            current_error = error.clone();
+            on_change(current.clone(), error);
+        }
+    })?;
+    Ok(Watch { signals: tx })
+}
+
+/// Only `daemon.json` counts: the reload writes `daemon.error` into the same
+/// directory, and reacting to it would loop.
+fn start_watcher(home: &Path, signals: mpsc::Sender<Signal>) -> Option<notify::RecommendedWatcher> {
+    let live = signals.clone();
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
             && event.paths.iter().any(|p| p.file_name().is_some_and(|n| n == FILE))
         {
-            let _ = tx.send(());
-        }
-    })?;
-    watcher.watch(home, RecursiveMode::NonRecursive)?;
-    let home = home.to_path_buf();
-    std::thread::spawn(move || {
-        let mut current = initial;
-        while rx.recv().is_ok() {
-            while rx.recv_timeout(DEBOUNCE).is_ok() {}
-            let (next, error) = load_with_error(&home, &current);
-            current = next;
-            on_change(current.clone(), error);
+            let _ = signals.send(Signal::Edit);
         }
     });
-    Ok(watcher)
+    let mut watcher = match watcher {
+        Ok(watcher) => watcher,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot start the daemon.json watcher");
+            return None;
+        }
+    };
+    if let Err(e) = watcher.watch(home, RecursiveMode::NonRecursive) {
+        tracing::warn!(error = %e, "cannot watch daemon.json");
+        return None;
+    }
+    let _ = live.send(Signal::WatchLive);
+    Some(watcher)
 }
 
 #[cfg(test)]
@@ -379,13 +439,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&seen);
-        let _watcher = watch(dir.path(), Config::default(), move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
+        let _watcher = watch(dir.path(), Config::default(), None, move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
 
         write(dir.path(), "{ nope");
         wait_for("daemon.error", || error_file(dir.path()).is_some());
 
         write(dir.path(), r#"{"log": "debug"}"#);
         wait_for("daemon.error to go", || error_file(dir.path()).is_none());
+        wait_for("on_change with debug", || seen.lock().unwrap().last().is_some_and(|l| l == "debug"));
+    }
+
+    #[test]
+    fn an_edit_written_right_after_watch_returns_still_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let _watcher = watch(dir.path(), Config::default(), None, move |c, _| sink.lock().unwrap().push(c.log)).unwrap();
+        write(dir.path(), r#"{"log": "debug"}"#);
         wait_for("on_change with debug", || seen.lock().unwrap().last().is_some_and(|l| l == "debug"));
     }
 }

@@ -24,7 +24,7 @@ pub mod terminals;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ktrlr_proto::{Paths, Topic};
@@ -136,7 +136,8 @@ struct Inner {
     #[cfg(unix)]
     connections: Mutex<server::Connections>,
     /// Dropping it stops the watch and, with it, the reload thread.
-    _config_watcher: notify::RecommendedWatcher,
+    /// Set once the daemon exists, so every change the watch reports (also one made while the watch starts) runs the full change path.
+    config_watcher: Mutex<Option<config::Watch>>,
 }
 
 impl Inner {
@@ -159,37 +160,16 @@ impl Daemon {
         run_service::fail_leftovers(&mut runs);
         agent_sessions::fail_leftovers(&mut sessions);
         let (initial, initial_error) = config::load_with_error(&options.paths.config_home, &Config::default());
-        let on_config = options.on_config.clone();
-        if let Some(on_config) = &on_config {
+        if let Some(on_config) = &options.on_config {
             on_config(&initial);
         }
         let live_config = Arc::new(Mutex::new(initial.clone()));
-        let shared = Arc::clone(&live_config);
-        // The watcher starts before the daemon exists; it publishes once the daemon is set here.
-        let daemon: Arc<OnceLock<Weak<Inner>>> = Arc::default();
-        let reach = Arc::clone(&daemon);
-        let config_watcher = config::watch(&options.paths.config_home, initial, move |config, error| {
-            if let Some(on_config) = &on_config {
-                on_config(&config);
-            }
-            *lock(&shared) = config;
-            if let Some(inner) = reach.get().and_then(Weak::upgrade) {
-                let kind = if error.is_some() { "config.invalid" } else { "config.changed" };
-                {
-                    let mut state = inner.state();
-                    state.config_error = error.clone();
-                    state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
-                }
-                machines::config_changed(&inner);
-                agent_workspaces::reload(&inner);
-            }
-        })?;
         let mut router = Router::default();
         all_handlers(&mut router);
         let terminals = options.terminals.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned()));
         let hub = machines::Hub::open(&options.paths.data_home, options.machines.clone(), options.installer.clone())?;
         let mut state = State::new(tasks, sessions, runs);
-        state.config_error = initial_error;
+        state.config_error = initial_error.clone();
         let resume = agent_sessions::has_active(&state);
         let inner = Inner {
             state: Mutex::new(state),
@@ -208,10 +188,26 @@ impl Daemon {
             socket: Mutex::new(None),
             #[cfg(unix)]
             connections: Mutex::default(),
-            _config_watcher: config_watcher,
+            config_watcher: Mutex::new(None),
         };
         let inner = Arc::new(inner);
-        let _ = daemon.set(Arc::downgrade(&inner));
+        let reach = Arc::downgrade(&inner);
+        let watcher = config::watch(&inner.options.paths.config_home, initial, initial_error, move |config, error| {
+            let Some(inner) = reach.upgrade() else { return };
+            if let Some(on_config) = &inner.options.on_config {
+                on_config(&config);
+            }
+            *lock(&inner.config) = config;
+            let kind = if error.is_some() { "config.invalid" } else { "config.changed" };
+            {
+                let mut state = inner.state();
+                state.config_error = error.clone();
+                state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
+            }
+            machines::config_changed(&inner);
+            agent_workspaces::reload(&inner);
+        })?;
+        *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
         agent_workspaces::start(&inner);
         // Sessions from before a restart keep their status current without waiting for a call.
