@@ -4,7 +4,8 @@
 //! core's own channel to the machine (`hc exec --on`), so a machine core
 //! reaches with `--via` installs as one it reaches over ssh.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -57,11 +58,42 @@ impl ReleaseSource for GithubReleases {
 pub struct CoreInstaller {
     catalog: Arc<dyn MachineCatalog>,
     releases: Arc<dyn ReleaseSource>,
+    /// One install per machine at a time: a second `machine.add` or `machine.update` waits, then finds ktrl there.
+    machines: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl CoreInstaller {
     pub fn new(catalog: Arc<dyn MachineCatalog>, releases: Arc<dyn ReleaseSource>) -> Self {
-        CoreInstaller { catalog, releases }
+        CoreInstaller { catalog, releases, machines: Mutex::default() }
+    }
+
+    fn machine_lock(&self, machine: &str) -> Arc<Mutex<()>> {
+        Arc::clone(self.machines.lock().unwrap_or_else(|e| e.into_inner()).entry(machine.to_owned()).or_default())
+    }
+
+    /// Sends `bytes` to `part` on `machine`, checks that it runs as this version, then moves it to `path`.
+    fn put(&self, machine: &str, path: &str, part: &str, bytes: &[u8], log: &dyn Fn(&str)) -> Result<String, RpcError> {
+        let pieces: Vec<&[u8]> = bytes.chunks(PIECE).collect();
+        for (i, piece) in pieces.iter().enumerate() {
+            let script = if i == 0 { format!("mkdir -p \"$(dirname \"{path}\")\" && cat > \"{part}\"") } else { format!("cat >> \"{part}\"") };
+            let sent = self.sh(machine, &script, Some(piece), PIECE_SECS)?;
+            if sent.code != Some(0) {
+                return Err(install_failed(format!("copying ktrl to {machine} failed: {}", sent.stderr.trim())));
+            }
+            if pieces.len() > 1 {
+                log(&format!("sent {} of {} pieces", i + 1, pieces.len()));
+            }
+        }
+        let verify = format!("test \"$(wc -c < \"{part}\" | tr -d ' ')\" = {} && chmod 755 \"{part}\" && \"{part}\" --version", bytes.len());
+        let check = self.sh(machine, &verify, None, PROBE_SECS)?;
+        if check.code != Some(0) || !check.stdout.contains(VERSION) {
+            return Err(install_failed(format!("the copied ktrl on {machine} did not run as {VERSION}: {:?} {:?}", check.stdout.trim(), check.stderr.trim())));
+        }
+        let moved = self.sh(machine, &format!("mv -f \"{part}\" \"{path}\""), None, PROBE_SECS)?;
+        if moved.code != Some(0) {
+            return Err(install_failed(format!("moving ktrl into place on {machine} failed: {}", moved.stderr.trim())));
+        }
+        Ok(check.stdout.trim().to_owned())
     }
 
     /// Runs `script` in `sh -c` on `machine` with `input` as its stdin.
@@ -101,6 +133,8 @@ impl CoreInstaller {
 
 impl Installer for CoreInstaller {
     fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
+        let lock = self.machine_lock(machine);
+        let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
         let path = remote_ktrl();
         let probe = self.sh(machine, &format!("uname -sm; test -x \"{path}\" && echo present; exit 0"), None, PROBE_SECS)?;
         let mut lines = probe.stdout.lines();
@@ -112,25 +146,22 @@ impl Installer for CoreInstaller {
             return Ok(());
         }
         let bytes = self.build_for(machine, platform, log)?;
-        let pieces: Vec<&[u8]> = bytes.chunks(PIECE).collect();
+        // Its own part file, so a hub on another machine installing at the same time never writes into this one.
+        let part = format!("{path}.part-{:016x}", getrandom::u64().unwrap_or_else(|_| u64::from(std::process::id())));
         log(&format!("copying ktrl ({} MB) to {path}", bytes.len().div_ceil(1 << 20)));
-        for (i, piece) in pieces.iter().enumerate() {
-            let script = if i == 0 { format!("mkdir -p \"$(dirname \"{path}\")\" && cat > \"{path}.part\"") } else { format!("cat >> \"{path}.part\"") };
-            let sent = self.sh(machine, &script, Some(piece), PIECE_SECS)?;
-            if sent.code != Some(0) {
-                return Err(install_failed(format!("copying ktrl to {machine} failed: {}", sent.stderr.trim())));
+        match self.put(machine, &path, &part, &bytes, log) {
+            Ok(version) => {
+                log(&format!("installed {version}"));
+                Ok(())
             }
-            if pieces.len() > 1 {
-                log(&format!("sent {} of {} pieces", i + 1, pieces.len()));
+            Err(mut error) => {
+                let removed = self.sh(machine, &format!("rm -f \"{part}\""), None, PROBE_SECS).is_ok_and(|r| r.code == Some(0));
+                if !removed {
+                    error.message = format!("{}; {part} is left on {machine}", error.message);
+                }
+                Err(error)
             }
         }
-        let finish = format!("test \"$(wc -c < \"{path}.part\" | tr -d ' ')\" = {} && chmod 755 \"{path}.part\" && mv \"{path}.part\" \"{path}\" && \"{path}\" --version", bytes.len());
-        let check = self.sh(machine, &finish, None, PROBE_SECS)?;
-        if check.code != Some(0) || !check.stdout.contains(VERSION) {
-            return Err(install_failed(format!("{path} --version on {machine} said {:?} {:?}", check.stdout.trim(), check.stderr.trim())));
-        }
-        log(&format!("installed {}", check.stdout.trim()));
-        Ok(())
     }
 }
 
@@ -209,18 +240,23 @@ mod tests {
     use super::*;
     use crate::machines::catalog::HcOutput;
 
-    /// A machine behind a fake `hc exec --on`: it answers the probe with `uname`, keeps what is written to the part file, and runs the finish step.
+    /// A machine behind a fake `hc exec --on`: it answers the probe with `uname`, keeps what is written to the part file,
+    /// and runs the verify, move and remove steps. `fail_piece` makes that piece's write fail; `rm_fails` makes the cleanup fail.
+    #[derive(Default)]
     struct FakeMachine {
         uname: String,
-        present: bool,
+        present: Mutex<bool>,
+        fail_piece: Option<usize>,
+        rm_fails: bool,
         part: Mutex<Vec<u8>>,
         installed: Mutex<Option<Vec<u8>>>,
         calls: Mutex<Vec<String>>,
+        pieces_seen: Mutex<usize>,
     }
 
     impl FakeMachine {
         fn new(uname: &str) -> Arc<Self> {
-            Arc::new(FakeMachine { uname: uname.into(), present: false, part: Mutex::default(), installed: Mutex::default(), calls: Mutex::default() })
+            Arc::new(FakeMachine { uname: uname.into(), ..Default::default() })
         }
     }
 
@@ -235,23 +271,35 @@ mod tests {
             let script = *args.last().unwrap();
             self.calls.lock().unwrap().push(script.to_owned());
             if script.starts_with("uname -sm") {
-                return Ok(exec_json(0, &format!("{}\n{}", self.uname, if self.present { "present\n" } else { "" })));
+                let present = *self.present.lock().unwrap();
+                return Ok(exec_json(0, &format!("{}\n{}", self.uname, if present { "present\n" } else { "" })));
             }
-            if script.contains("cat > ") {
-                *self.part.lock().unwrap() = input.unwrap().to_vec();
-                return Ok(exec_json(0, ""));
-            }
-            if script.contains("cat >> ") {
-                self.part.lock().unwrap().extend_from_slice(input.unwrap());
+            if script.contains("cat >") {
+                let mut seen = self.pieces_seen.lock().unwrap();
+                *seen += 1;
+                if self.fail_piece == Some(*seen) {
+                    return Ok(exec_json(1, ""));
+                }
+                // Slow enough that a second install would overlap without the lock.
+                std::thread::sleep(Duration::from_millis(20));
+                let mut part = self.part.lock().unwrap();
+                if script.contains("cat > ") {
+                    part.clear();
+                }
+                part.extend_from_slice(input.unwrap());
                 return Ok(exec_json(0, ""));
             }
             if script.starts_with("test ") {
-                let part = self.part.lock().unwrap().clone();
-                if !script.contains(&format!("= {} &&", part.len())) {
-                    return Ok(exec_json(1, ""));
-                }
-                *self.installed.lock().unwrap() = Some(part);
-                return Ok(exec_json(0, &format!("ktrl {VERSION}\n")));
+                let size = self.part.lock().unwrap().len();
+                return Ok(if script.contains(&format!("= {size} &&")) { exec_json(0, &format!("ktrl {VERSION}\n")) } else { exec_json(1, "") });
+            }
+            if script.starts_with("mv -f ") {
+                *self.installed.lock().unwrap() = Some(std::mem::take(&mut *self.part.lock().unwrap()));
+                *self.present.lock().unwrap() = true;
+                return Ok(exec_json(0, ""));
+            }
+            if script.starts_with("rm -f ") {
+                return Ok(exec_json(if self.rm_fails { 1 } else { 0 }, ""));
             }
             panic!("unexpected script {script}");
         }
@@ -323,6 +371,10 @@ mod tests {
         assert_eq!(machine.installed.lock().unwrap().as_deref(), Some(build.as_slice()));
         let pieces = machine.calls.lock().unwrap().iter().filter(|c| c.contains("cat >")).count();
         assert_eq!(pieces, 3);
+        let calls = machine.calls.lock().unwrap();
+        let part = calls.iter().find_map(|c| c.split("cat > \"").nth(1)).unwrap().trim_end_matches('"').to_owned();
+        assert!(part.starts_with(&format!("{}.part-", remote_ktrl())), "{part}");
+        assert!(calls.iter().all(|c| !c.contains("cat >") || c.contains(&part)), "every piece goes to one part file");
         assert!(log.iter().any(|l| l.contains(&format!("fetching ktrl {VERSION} for {platform}"))), "{log:?}");
     }
 
@@ -353,9 +405,42 @@ mod tests {
         let error = install(&machine, FakeReleases::default()).0.unwrap_err();
         assert!(error.message.contains("which has no ktrl build"), "{}", error.message);
 
-        let machine = Arc::new(FakeMachine { present: true, ..Arc::into_inner(FakeMachine::new(own_uname())).unwrap() });
+        let machine = Arc::new(FakeMachine { uname: own_uname().into(), present: Mutex::new(true), ..Default::default() });
         install(&machine, FakeReleases::default()).0.unwrap();
         assert_eq!(machine.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_piece_removes_the_part_file_and_installs_nothing() {
+        let machine = Arc::new(FakeMachine { uname: own_uname().into(), fail_piece: Some(1), ..Default::default() });
+        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        assert!(error.message.contains("copying ktrl to box failed") && !error.message.contains("is left on"), "{}", error.message);
+        let calls = machine.calls.lock().unwrap();
+        assert!(calls.last().unwrap().starts_with(&format!("rm -f \"{}.part-", remote_ktrl())), "{calls:?}");
+        assert!(machine.installed.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_part_file_that_cannot_be_removed_is_named_in_the_error() {
+        let machine = Arc::new(FakeMachine { uname: own_uname().into(), fail_piece: Some(1), rm_fails: true, ..Default::default() });
+        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        assert!(error.message.contains(&format!("{}.part-", remote_ktrl())) && error.message.ends_with("is left on box"), "{}", error.message);
+        assert_eq!(error.data.detail.as_ref().unwrap()["reason"], "install_failed");
+    }
+
+    #[test]
+    fn two_installs_for_one_machine_upload_once() {
+        let machine = FakeMachine::new(own_uname());
+        let installer = Arc::new(CoreInstaller::new(machine.clone(), Arc::new(FakeReleases::default())));
+        let threads: Vec<_> = (0..2).map(|_| {
+            let installer = Arc::clone(&installer);
+            std::thread::spawn(move || installer.install("box", &|_| {}))
+        }).collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
+        let uploads = machine.calls.lock().unwrap().iter().filter(|c| c.contains("cat > ")).count();
+        assert_eq!(uploads, 1, "the second install waited and found ktrl there");
     }
 
     #[test]
