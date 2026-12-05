@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.20] - 2026-12-05
+
+- feat: fold go to into the command palette with hive's scope tabs
+- feat: link remote machine daemons and add ktrl machine ops
+- fix: update picker and palette script tests for session names
+- feat: open several Code tabs, each with its own sidebar filter
+- feat: add a Runs page that lists every run with filters and its log
+- feat: give the command palette hive's row look
+- feat: go to lists sessions by name, repo and branch, and tabs by label
+
 ## [0.1.19] - 2026-12-05
 
 - feat: resize the task detail panel and reset dividers on double-click
