@@ -4280,6 +4280,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ktrlr-daemon",
+ "ktrlr-ops",
+ "ktrlr-proto",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ktrlr"
 version = "0.1.0"
 dependencies = [

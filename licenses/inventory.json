@@ -4,6 +4,7 @@
     "Cargo.toml",
     "crates/ghostty-sys/Cargo.toml",
     "crates/ghostty-sys/build.rs",
+    "crates/ktrl/Cargo.toml",
     "crates/ktrlr-daemon/Cargo.toml",
     "crates/ktrlr-ops/Cargo.toml",
     "crates/ktrlr-proto/Cargo.toml",
