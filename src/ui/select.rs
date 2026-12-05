@@ -357,7 +357,7 @@ impl Select {
 
 /// The box every popover list sits in: border, fill, rounded corners and the
 /// two shadows. The caller places it and fills it.
-pub(super) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
+pub(crate) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .occlude()
@@ -392,7 +392,7 @@ pub(super) fn search_row(input: &Entity<InputState>) -> Div {
 
 /// One row of a popover list. `at` is the keyboard's row; the others tint
 /// under the pointer when `hoverable`.
-pub(super) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Stateful<Div> {
+pub(crate) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex()

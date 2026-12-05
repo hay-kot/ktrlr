@@ -382,7 +382,21 @@ impl InputModeKind for InputMode {
     /// validation and number stepping live there: together they are ~120 bytes
     /// and their access sites sit inside the shared edit path, so separating
     /// them would cost more in dispatch than it saves.
-    type Extras = ();
+    /// HERDR (B32): plus the textarea's one decoration layer, so a query field
+    /// can color its own tokens.
+    type Extras = TextareaExtras;
+
+    fn reset_annotations(state: &mut InputBaseState<Self>) {
+        state.extras.decorations.clear();
+    }
+
+    fn adjust_annotations(
+        state: &mut InputBaseState<Self>,
+        range: &std::ops::Range<usize>,
+        new_len: usize,
+    ) {
+        state.extras.adjust_for_edit(range, new_len);
+    }
 }
 impl InputModeKind for TextareaMode {
     const MULTI_LINE: bool = true;

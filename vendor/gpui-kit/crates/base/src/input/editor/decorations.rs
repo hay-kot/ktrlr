@@ -1,4 +1,4 @@
-use crate::input::{EditorMode, TextareaExtras, TextareaMode};
+use crate::input::{EditorMode, InputMode, TextareaExtras, TextareaMode};
 use std::{collections::BTreeMap, ops::Range};
 
 use gpui::{App, Context, HighlightStyle, Hsla, Pixels, WeakEntity};
@@ -881,6 +881,19 @@ impl TextareaExtras {
             decoration.range = adjust_range_for_edit(&decoration.range, edited_range, inserted_len);
             !decoration.range.is_empty()
         });
+    }
+}
+
+/// HERDR (B32): a single-line field takes the same one layer as a textarea.
+impl InputBaseState<InputMode> {
+    /// Replace the field's text decorations, as UTF-8 byte ranges into
+    /// [`Self::value`]. Ranges follow later edits, and one whose text is deleted is dropped.
+    pub fn set_decorations(&mut self, decorations: Vec<TextDecoration>, cx: &mut Context<Self>) {
+        let decorations = normalize(&self.text, decorations);
+        if self.extras.decorations != decorations {
+            self.extras.decorations = decorations;
+            cx.notify();
+        }
     }
 }
 

@@ -89,9 +89,11 @@ The form widgets and the dialog are in `src/ui/`, and `src/new_session.rs` is th
 
 ## Filters
 
-Any list that narrows by fields uses `ui::filter` (`src/ui/filter.rs`), not a flat menu of every value. The Filter button opens a two-level popover: level one lists the fields (with "n selected"), level two lists one field's values as checkboxes with a count, checked first and then most used. A search box on level one matches fields and values together. Active values show as removable chips right after the button (click a chip to open its field, X to clear it, Clear to drop all), in a row that keeps its height and clips.
+Any list that narrows by fields uses `ui::filter` (`src/ui/filter.rs`), not a flat menu of every value. The Filter button opens a two-level popover: level one lists the fields (with "n selected"), level two lists one field's values as checkboxes with a count, checked first and then most used. A search box on level one matches fields and values together.
 
-- The owner gives plain `FilterField`s and turns `FilterEvent::Toggle` into its own state (the tasks query text), so chips and checkboxes always show what it holds. See `src/tasks_view/filters.rs`.
+Filters show in one place: the list's query text (Hayden). The dropdown is a builder for it: ticking a value writes its token (`repo:`, `status:`, `tag:` ...) into the query, unticking removes it, and editing the text moves the ticks. No chips row and no separate Clear: an X inside the field clears the query (faded when empty), and the Filter button keeps its count badge. The field colors the tokens (key `dim`, value normal, an unknown key underlined in red) and completes them as you type: keys first, then that key's values from the same lists the dropdown shows (Tab or Enter takes one, Esc closes the list). The syntax is the one agents use, so people and agents share it.
+
+- The owner gives plain `FilterField`s and turns `FilterEvent::Toggle` into its query text, so the checkboxes always show what it holds. Coloring and completion are `query::parts` and `query::complete`; single-line inputs take decorations (vendor patch B32). See `src/tasks_view/filters.rs` and `src/tasks_view/query.rs`. Any other filtered list follows the same pattern.
 - Keys, forwarded from a keystroke interceptor: arrows move, typing searches, Enter enters a field or toggles a value, Space toggles when the search is empty, Esc goes back a level and then closes. `F` opens it when no text field has the keyboard.
 - It hangs from its button like every menu (`ui::MenuAt`), and level two is a `uniform_list`, so a few hundred values stay cheap.
 

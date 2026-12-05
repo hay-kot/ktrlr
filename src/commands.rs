@@ -115,7 +115,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("page.select", &[req("id")], "Show the page tab with this id (pages())."),
     cmd("page.move", &[opt("id"), opt("index"), opt("by")], "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping."),
     cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),
-    cmd("tasks.open", &[opt("id"), opt("view"), opt("query")], "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box."),
+    cmd("tasks.open", &[opt("id"), opt("view"), opt("query")], "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it."),
     cmd("tasks.filter", &[opt("field"), opt("open")], "Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, repo, tag) when given; open false closes it. F does the same in the view."),
     cmd("tasks.detail", &[opt("open")], "Close the shown tasks view's detail panel, or reopen it on the task it closed on. open true or false sets it; without it the panel flips. Esc and the panel's X close it too."),
     cmd("feature.used", &[req("id")], "Say an agent used a feature: when it is off, the person is offered to turn it on (once per run)."),

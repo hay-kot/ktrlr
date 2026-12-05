@@ -130,7 +130,7 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, it goes to the plain terminals space (`terminals`), which holds terminals no session owns and is made with its first tab.
+Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task) or a launcher from settings.json (`launcher`: its id); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks, in the spaces its `where` names; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, it goes to the plain terminals space (`terminals`), which holds terminals no session owns and is made with its first tab.
 
 | Argument | Required |
 |---|---|
@@ -138,6 +138,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 | `space` | no |
 | `folder` | no |
 | `argv` | no |
+| `launcher` | no |
 | `task` | no |
 | `mod` | no |
 | `view` | no |
@@ -174,13 +175,14 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 
 ## `pane.split`
 
-Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) or a view (`view`: tasks, ...; `props` as in tab.new) beside it.
+Split a pane (default: the focused one) "right" or "down" with a new terminal (with argv: an agent, in a shell that stays, as in tab.new; with launcher: a launcher from settings.json), or with a mod (`mod`, its `props`) or a view (`view`: tasks, ...; `props` as in tab.new) beside it.
 
 | Argument | Required |
 |---|---|
 | `direction` | yes |
 | `pane` | no |
 | `argv` | no |
+| `launcher` | no |
 | `mod` | no |
 | `view` | no |
 | `props` | no |
@@ -668,7 +670,7 @@ Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json
 
 ## `page.open`
 
-Open a page of a kind (pageKinds(): code, tasks, ...) and show it. A pinned kind shows its one tab; any other opens a new tab each time.
+Open a page of a kind (pageKinds(): code, tasks, ...) and show it. A single kind (Code, Chats, Inbox) shows its tab when it is open; any other opens a new tab each time.
 
 | Argument | Required |
 |---|---|
@@ -694,7 +696,7 @@ Move a page tab (the shown one if no id) to a position (1 = first), or `by` plac
 
 ## `page.close`
 
-Close a page tab. Pinned pages (Code, Chats, Inbox) don't close: turn their feature off.
+Close a page tab. Any page closes; closing the last one leaves Code.
 
 | Argument | Required |
 |---|---|
@@ -702,7 +704,7 @@ Close a page tab. Pinned pages (Code, Chats, Inbox) don't close: turn their feat
 
 ## `tasks.open`
 
-Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box.
+Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it.
 
 | Argument | Required |
 |---|---|

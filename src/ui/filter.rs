@@ -1,10 +1,9 @@
 //! A Linear-style filter: a popover with two levels, built from the Select's
 //! popover pieces. Level one lists the fields (and, once you type, matching
 //! values from every field); level two lists one field's values with
-//! checkboxes. `chips` draws the active values next to the button that opens
-//! it. The owner holds the truth (a query string, say): it hands the menu
-//! plain `FilterField`s and turns each `FilterEvent::Toggle` back into its own
-//! state, so the checkboxes and the chips always show what the owner has.
+//! checkboxes. The owner holds the truth (a query string, say): it hands the
+//! menu plain `FilterField`s and turns each `FilterEvent::Toggle` back into its
+//! own state, so the checkboxes always show what the owner has.
 //!
 //! The owner forwards keystrokes to `FilterMenu::handle_key` from a
 //! keystroke interceptor (`App::intercept_keystrokes`), because the search
@@ -18,15 +17,13 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
 use super::select::{fuzzy_score, popover_chrome, row, search_row};
-use super::{Anchors, Icon, MenuAt, icon, input_style, placed, warm};
+use super::{Icon, MenuAt, icon, input_style, placed, warm};
 use crate::settings::{self, color as c, z};
 
 const WIDTH: f32 = 280.0;
 const ROW_HEIGHT: f32 = 36.0;
 const ROWS_MAX: f32 = 300.0;
 const POPOVER_PRIORITY: usize = 40;
-/// Chips name this many values, then "+n".
-const CHIP_VALUES: usize = 3;
 
 /// One thing the list can be narrowed by: Status, Repository, Tag.
 #[derive(Clone, Debug, PartialEq)]
@@ -419,111 +416,6 @@ impl Render for FilterMenu {
     }
 }
 
-/// "Open, In Progress, Done, +2".
-fn summary(values: &[&FilterValue]) -> String {
-    let mut text = values.iter().take(CHIP_VALUES).map(|v| v.label.to_string()).collect::<Vec<_>>().join(", ");
-    if values.len() > CHIP_VALUES {
-        text.push_str(&format!(", +{}", values.len() - CHIP_VALUES));
-    }
-    text
-}
-
-/// The strip of active filters, one chip per field with checked values and a
-/// Clear button after them; empty when nothing is checked. It clips instead
-/// of wrapping, so the row it sits in keeps its height. Clicking a chip calls
-/// `on_open` with the field and the place under the chip, the X calls
-/// `on_remove` with the field and its checked values, Clear calls `on_clear`.
-pub fn chips(
-    fields: &[FilterField],
-    anchors: &Anchors,
-    on_open: impl Fn(SharedString, MenuAt, &mut Window, &mut App) + 'static,
-    on_remove: impl Fn(SharedString, Vec<SharedString>, &mut Window, &mut App) + 'static,
-    on_clear: impl Fn(&mut Window, &mut App) + 'static,
-) -> Div {
-    let (on_open, on_remove) = (Rc::new(on_open), Rc::new(on_remove));
-    let mut strip = div().flex().items_center().gap(z(6.0)).min_w_0().overflow_hidden();
-    let mut any = false;
-    for field in fields {
-        let shown: Vec<&FilterValue> = ordered(&field.values).into_iter().map(|i| &field.values[i]).filter(|v| v.checked).collect();
-        if shown.is_empty() {
-            continue;
-        }
-        any = true;
-        let anchor = SharedString::from(format!("filter-chip-{}", field.key));
-        let (open, remove) = (on_open.clone(), on_remove.clone());
-        let (open_key, remove_key) = (field.key.clone(), field.key.clone());
-        let values: Vec<SharedString> = shown.iter().map(|v| v.value.clone()).collect();
-        let tracker = anchors.clone();
-        let tracked = anchor.clone();
-        strip = strip.child(
-            div()
-                .id(anchor.clone())
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(z(24.0))
-                .max_w(z(360.0))
-                .overflow_hidden()
-                .rounded(z(7.0))
-                .border_1()
-                .border_color(c("border"))
-                .text_size(z(12.0))
-                .child(anchors.track(anchor.clone()))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{anchor}-open")))
-                        .flex()
-                        .items_center()
-                        .gap(z(5.0))
-                        .min_w_0()
-                        .h_full()
-                        .pl(z(7.0))
-                        .pr(z(4.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c("hover")))
-                        .child(icon(field.icon, 12.0, c("muted")))
-                        .child(div().flex_none().text_color(c("muted")).child(format!("{}:", field.label)))
-                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("foreground")).child(summary(&shown)))
-                        .on_click(move |event, window, cx| open(open_key.clone(), tracker.below(&tracked, event.position()), window, cx)),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{anchor}-remove")))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .h_full()
-                        .w(z(22.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c("hover")))
-                        .child(icon(Icon::Close, 11.0, c("muted")))
-                        .on_click(move |_, window, cx| remove(remove_key.clone(), values.clone(), window, cx)),
-                ),
-        );
-    }
-    if any {
-        strip = strip.child(
-            div()
-                .id("filter-clear")
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(z(24.0))
-                .px(z(6.0))
-                .rounded(z(6.0))
-                .cursor_pointer()
-                .text_size(z(12.0))
-                .text_color(c("dim"))
-                .hover(|s| s.text_color(c("foreground")))
-                .child("Clear")
-                .on_click(move |_, window, cx| on_clear(window, cx)),
-        );
-    }
-    strip
-}
-
 /// A window with one menu and its events, for tests here and in owners.
 #[cfg(test)]
 pub(crate) mod harness {
@@ -577,7 +469,7 @@ pub(crate) mod harness {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::harness::{below_button, host};
-    use super::{FilterField, FilterValue, Icon, Pinned, ordered, rows, summary};
+    use super::{FilterField, FilterValue, Icon, Pinned, ordered, rows};
     use gpui::TestAppContext;
 
     fn value(name: &str, count: usize, checked: bool) -> FilterValue {
@@ -610,14 +502,6 @@ mod tests {
         let found = rows(&fields, None, "o", &pinned);
         assert!(found.iter().any(|r| matches!(r, super::Row::Field(1))) && found.iter().any(|r| matches!(r, super::Row::Value { field: 0, .. })), "{found:?}");
         assert_eq!(rows(&fields, Some("repo"), "other", &pinned), [super::Row::Value { field: 1, value: 1, qualified: false }]);
-    }
-
-    #[test]
-    fn a_chip_names_three_values_then_counts_the_rest() {
-        let values: Vec<FilterValue> = ["A", "B", "C", "D", "E"].iter().map(|n| value(n, 1, true)).collect();
-        let refs: Vec<&FilterValue> = values.iter().collect();
-        assert_eq!(summary(&refs[..2]), "A, B");
-        assert_eq!(summary(&refs), "A, B, C, +2");
     }
 
     #[gpui::test]
