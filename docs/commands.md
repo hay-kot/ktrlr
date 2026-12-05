@@ -731,9 +731,11 @@ No arguments.
 
 ## `app.palette`
 
-Toggle the command palette: every command by name, with its key; calling again closes it.
+Toggle the command palette: every command and place by name, with its key; calling again closes it. scope opens it on one: all, goto, actions, mods or keys.
 
-No arguments.
+| Argument | Required |
+|---|---|
+| `scope` | no |
 
 ## `app.settings`
 
@@ -786,6 +788,23 @@ Rename a page tab (default: the shown one). An empty name gives it back its page
 |---|---|
 | `id` | no |
 | `name` | yes |
+
+## `page.filter`
+
+Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (active, stopped, creating, failed), kind: (session, terminal), - to negate, other words match a session's name. Empty: everything. Without filter, the sidebar's filter field takes the keyboard.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `filter` | no |
+
+## `page.duplicate`
+
+Open a copy of a page tab (default: the shown one), with its name and filter, right after it.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
 
 ## `page.close`
 

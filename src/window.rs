@@ -5019,7 +5019,8 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == "palette") {
                     self.close_overlay("palette", window, cx);
                 } else {
-                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 620, "height": 0.85 });
+                    let scope = Self::arg(a, "scope").unwrap_or("all");
+                    let spec = json!({ "mod": "frame-palette", "kind": "popup", "at": "top", "offset": 60, "width": 660, "height": 0.85, "props": { "scope": scope } });
                     self.open_overlay("palette".into(), spec, window, cx);
                 }
                 return;

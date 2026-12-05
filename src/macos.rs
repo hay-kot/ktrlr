@@ -118,7 +118,7 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Minimize", "window.minimize"),
             command("Zoom", "window.maximize"),
             MenuItem::separator(),
-            command("Go to Tab…", "mod.open:picker"),
+            command("Go to…", "app.palette:goto"),
             command("Next Tab", "tab.next"),
             command("Previous Tab", "tab.prev"),
             command("Next Space", "space.next"),

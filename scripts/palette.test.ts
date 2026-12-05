@@ -25,6 +25,12 @@ const icons: string[] = [];
 let dark = true;
 const home = "/home/app";
 let disk: Record<string, string> = {};
+let testSpaces: any[] = [];
+let testPanes: any[] = [];
+let testMachines: any[] = [];
+const ran: unknown[][] = [];
+const stored: Record<string, string> = {};
+(globalThis as any).localStorage ??= { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } };
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
 const values = {
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
@@ -37,6 +43,8 @@ const values = {
     { name: "tab.new", args: [{ name: "name", required: false }], about: "New tab." },
   ], layouts: () => ["main", "win98"], shared: () => "main", modEnabled: () => true,
   pages: () => [], pageKinds: () => [],
+  image: element, props: () => ({ overlay: "o1" }), setShared() {}, closeOverlay() {}, openOverlay() {}, run: (...args: unknown[]) => { ran.push(args); },
+  spaces: () => testSpaces, panes: () => testPanes, agents: () => [], machines: () => testMachines, viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks" }],
   themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
   appHome: () => home,
   readdir: async (path: string) => {
@@ -251,4 +259,63 @@ test("the palette deduplicates equivalent arguments and shows the binding for th
     { section: "global", keys: "f6", action: "layout.resize:left" },
     { section: "global", keys: "f7", action: '{"args":{"px":250,"id":"left"},"command":"layout.resize"}' },
   ])).toBe("f7");
+});
+
+function palette(scope = "all") {
+  const view = new Palette();
+  view.query = ""; view.at = 0; view.scroll = 0; view.mods = []; view.recent = []; view.scope = scope; view.handle = {};
+  view.input = { value: () => view.query, set_value(v: string) { view.query = v; }, focus() {} };
+  return view;
+}
+const tab = (id: string, name: string, extra: any = {}) => ({ id, name, named: true, active: false, status: null, ...extra });
+const titles = (view: any) => view.rows().map((r: any) => r.e.title);
+
+test("go to lists sessions' tabs, the ones that need you first, then new work", () => {
+  testSpaces = [
+    { id: "quiet", name: "quiet", title: "Quiet one", tabs: [tab("q1", "notes")] },
+    { id: "busy", name: "busy", title: "Busy one", status: "blocked", active: true, tabs: [tab("b1", "build", { status: "blocked" })] },
+  ];
+  testMachines = [{ name: null, layout: "ready" }, { name: "cloud", layout: "ready" }, { name: "off", layout: "unavailable" }];
+  const view = palette("goto");
+  expect(titles(view)).toEqual(["build", "notes", "New session…", "New terminal", "New Tasks tab", "New terminal on cloud"]);
+  expect(view.rows().map((r: any) => r.e.group).slice(0, 2)).toEqual(["Busy one", "Quiet one"]);
+  ran.length = 0;
+  view.go(view.rows()[5].e);
+  view.go(view.rows()[0].e);
+  expect(ran).toEqual([["space.new", { machine: "cloud" }], ["tab.select", { id: "b1" }]]);
+});
+
+test("go to never labels a session by its space id, but finds it by one", () => {
+  testSpaces = [{ id: "hive-y940sb", name: "hive-y940sb", title: "Fix the login race", tabs: [tab("t1", "1", { named: false })] }];
+  testPanes = [{ tab: "t1", title: "Claude Code", program: { name: "Claude", agent: true } }];
+  const view = palette("goto");
+  const first = view.rows()[0].e;
+  expect([first.group, first.title]).toEqual(["Fix the login race", "Claude"]);
+  view.query = "y940";
+  expect(titles(view)[0]).toBe("Claude");
+  testPanes = [];
+});
+
+test("a prefix typed first picks the scope and Tab cycles the scopes that have entries", () => {
+  testSpaces = [];
+  const view = palette();
+  view.typed("@build");
+  expect([view.scope, view.query]).toEqual(["goto", "build"]);
+  view.typed(">");
+  expect([view.scope, view.query]).toEqual(["actions", ""]);
+  expect(view.scopes().map((c: any) => c.id)).toEqual(["all", "goto", "actions", "keys"]);
+  view.cycle(1);
+  expect(view.scope).toBe("keys");
+  view.cycle(1);
+  expect(view.scope).toBe("all");
+  view.mods = [{ title: "Mine", command: "mine.go", mod: "mine" }];
+  expect(view.scopes().map((c: any) => c.id)).toContain("mods");
+});
+
+test("ctrl+d in go to closes the selected tab", () => {
+  testSpaces = [{ id: "s", name: "s", title: "S", tabs: [tab("t1", "build")] }];
+  const view = palette("goto");
+  ran.length = 0;
+  view.render().calls.on_key_down[0]({ key: "d", modifiers: { control: true } }, { notify() {}, stop_propagation() {} });
+  expect(ran).toEqual([["tab.close", { id: "t1" }]]);
 });

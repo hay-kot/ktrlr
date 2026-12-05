@@ -19,7 +19,7 @@
     "cmd-shift-l": "layout.switch",
     "cmd-n": "session.new",
     "cmd-shift-n": "space.new",
-    "cmd-p": "mod.open:picker",
+    "cmd-p": "app.palette:goto",
     "cmd-shift-p": "app.palette",
     "cmd-,": "app.settings",
     "cmd-d": "pane.split:right",

@@ -52,7 +52,7 @@
     "ctrl-shift-n": "session.new",
     "ctrl-alt-n": "space.new",
     "ctrl-shift-t": "tab.new",
-    "ctrl-shift-k": "mod.open:picker",
+    "ctrl-shift-k": "app.palette:goto",
     "ctrl-shift-p": "app.palette",
     "ctrl-,": "app.settings",
     "ctrl-shift-o": "pane.split:right",

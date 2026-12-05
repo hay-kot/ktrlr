@@ -1,15 +1,18 @@
-// The frame's command palette: everything you can do, by name, with its key.
-// Places (spaces, tabs) stay in the picker. Fuzzy: your letters in
-// order, word starts and runs rank higher. Empty: recent first, then every
-// group. Choices are entries of their own ("Layout: Zen"); commands that need
-// a name ask for it. Mods add entries of their own with `palette` in their
-// mod.json. Enter runs, ↑/↓ move, Esc closes.
+// The frame's command palette: everything you can do and every place you can
+// go, by name, with its key. Scopes across the top narrow it: All, Go to
+// (sessions and their tabs, by name), Actions, Mods (entries mods add with
+// `palette` in their mod.json; only when some do) and Keys (what has a key).
+// A scope's prefix typed first (@ > + ?) or Tab / Shift+Tab switch scope;
+// `app.palette {scope}` opens on one. Fuzzy: your letters in order, word
+// starts and runs rank higher. Empty: recent first, then every group.
+// Choices are entries of their own ("Layout: Zen"); commands that need a
+// name ask for it. Enter runs, ↑/↓ move, ctrl+d closes a tab in Go to, Esc closes.
 // The app's own mod: rewritten from the binary on every start.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, modEnabled, window as win } from "ktrlr";
+import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, spaces, panes, agents, machines, viewKinds, window as win } from "ktrlr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -35,12 +38,11 @@ const COMMAND_ICON = {
   "tab.close": "mods/workspace-chrome/x.svg", "app.help": "frame/settings/keyboard.svg", "app.theme": "frame/settings/palette.svg",
   "app.settings": "mods/page-bar/settings.svg", "session.tasks": "mods/page-bar/tasks.svg",
 };
-const iconOf = (e) => COMMAND_ICON[`${e.name}:${e.args.direction}`] ?? COMMAND_ICON[e.name] ?? GROUP_ICON[e.group] ?? "frame/palette/command.svg";
+const iconOf = (e) => e.icon ?? COMMAND_ICON[`${e.name}:${e.args.direction}`] ?? COMMAND_ICON[e.name] ?? GROUP_ICON[e.group] ?? "frame/palette/command.svg";
 
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
   ["tab.new", {}, "Tab", "New tab", "tab agent new task"],
-  ["mod.open", { name: "picker" }, "Tab", "Go to session or tab…", "switch jump find space"],
   ["tab.rename", {}, "Tab", "Rename tab", "tab"],
   ["tab.close", {}, "Tab", "Close tab", "tab kill"],
   ["tab.next", {}, "Tab", "Next tab", "tab"],
@@ -98,7 +100,7 @@ const HIDDEN = new Set([
   "terminal.park", "terminal.kill", "terminal.show", "agent.focus", "layout.set", "layout.toggle",
   "layout.show", "layout.hide", "layout.resize", "layout.select", "mod.open", "overlay.close",
   "tab.settle", "tab.unsettle",
-  "app.palette", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
+  "app.palette", "tab.select", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
 ]);
 
 function titleOf(name) {
@@ -164,6 +166,7 @@ function modEntry(p, known) {
   }
   const group = typeof p.group === "string" ? p.group.trim() : "";
   return {
+    fromMod: true,
     name: p.command, args, group: group && group !== "Recent" ? group : "Mod",
     title: p.title, words: `${typeof p.words === "string" ? p.words : ""} ${p.mod}`,
     modArgs: c?.args,
@@ -214,6 +217,103 @@ function entries(mods = []) {
   }
   return all;
 }
+
+// ---- Go to: sessions and their tabs, by the names people know them by.
+
+const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+
+// Space colors, kept by space id in shared "space.colors": a theme
+// color name ("ansi6") or a picked #rrggbb. A space seen without one gets
+// the theme color fewest spaces use, once; every mod does the same in the
+// same order, so they agree, and adding or renaming spaces moves nothing.
+const PROJECT_COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
+function spaceColors() {
+  const ids = new Set(spaces().map((p) => p.id));
+  const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
+  let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
+  for (const p of spaces()) {
+    if (kept[p.id] || p.name === "~") continue;
+    const uses = (c) => Object.values(kept).filter((v) => v === c).length;
+    kept[p.id] = PROJECT_COLORS.reduce((best, c) => (uses(c) < uses(best) ? c : best));
+    changed = true;
+  }
+  if (changed) setShared("space.colors", kept);
+  return kept;
+}
+function spaceColor(t, p) {
+  if (p.plain || p.name === "~") return t.dim;
+  const c = p.color ?? spaceColors()[p.id] ?? PROJECT_COLORS[0];
+  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
+}
+
+// Keep the whole leading emoji in the avatar (same rule in spaces).
+const EMOJI = /^(?:[#*0-9]\uFE0F?\u20E3|\p{Regional_Indicator}{2}|(?:\p{Emoji_Presentation}|(?=[\u{1F000}-\u{1FFFF}])\p{Extended_Pictographic}|\p{Extended_Pictographic}(?=\uFE0F)|\p{Emoji_Modifier_Base}(?=\p{Emoji_Modifier}))\uFE0F?[\p{Emoji_Modifier}\u{E0020}-\u{E007F}]*(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)(?![\p{Grapheme_Extend}\p{Emoji_Modifier}\u200D])/u;
+const avatar = (name) => EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
+
+// What the session tab bar calls a tab (session-tabs' label): a name someone
+// gave it, else its view, else its agent's live title or program.
+const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+function tabLabel(tab, lead) {
+  if (tab.view && !tab.named) return tab.view.title;
+  const prog = lead?.program?.name;
+  const base = tab.named ? tab.name : prog ?? "Terminal";
+  if (!lead?.program?.agent || tab.named) return base;
+  const live = clean(lead.title);
+  const restates = prog && live.toLowerCase().startsWith(prog.toLowerCase());
+  return live && live !== lead.terminal && !restates && !/^[~/]/.test(live) ? live : base;
+}
+// The sidebar lists every space that is not a session's under Terminals, so Go to does too.
+const isSession = (w) => !w.plain && w.session !== false;
+const spaceTitle = (w) => (isSession(w) ? w.title ?? w.name : "Terminals");
+const URGENCY = { blocked: 3, done: 2, working: 1 };
+
+// Every tab, session by session: the ones that need you first. The id is
+// searchable (words) but never a label.
+function places() {
+  const shown = panes();
+  const all = agents();
+  const list = spaces().map((w, i) => ({ w, i })).sort((a, b) => (URGENCY[b.w.status] ?? 0) - (URGENCY[a.w.status] ?? 0) || a.i - b.i);
+  // One group a session, one for all the terminals, in the order they first come.
+  const groups = new Map();
+  for (const { w } of list) {
+    const key = isSession(w) ? w.id : "terminals";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(w);
+  }
+  return [...groups.entries()].flatMap(([key, ws]) => ws.flatMap((w) => w.tabs.map((tab) => {
+    const lead = shown.find((p) => p.tab === tab.id && p.program?.agent) ?? shown.find((p) => p.tab === tab.id);
+    const who = all.filter((a) => a.tab === tab.id).map((a) => a.program?.name ?? "agent");
+    const title = tabLabel(tab, lead);
+    return {
+      name: "tab.select", args: { id: tab.id }, id: `tab.select:${JSON.stringify({ id: tab.id })}`,
+      group: spaceTitle(w), title, place: { w, first: ws[0], key, tab, lead, who: who.filter((n) => n !== title).join(" · ") },
+      words: `${w.repo ?? ""} ${w.branch ?? ""} ${who.join(" ")} ${w.id}`,
+    };
+  })));
+}
+
+// New work, named as the + menu names it: in the shown session or terminals.
+function newWork() {
+  const here = spaces().find((w) => w.active);
+  const remote = machines().filter((m) => m.name && m.layout === "ready").map((m) => m.name);
+  const entry = (args, title, icon, name = "tab.new") => ({ name, args, title, icon, group: "New", words: "new create add", id: `${name}:${JSON.stringify(args)}` });
+  return [
+    entry({}, "New session…", "mods/workspace-chrome/plus.svg", "session.new"),
+    entry({ space: here?.id }, "New terminal", "mods/workspace-chrome/terminal.svg"),
+    ...(here ? viewKinds(here.id) : []).map((v) => entry({ space: here.id, view: v.kind }, `New ${v.title} tab`, `mods/page-bar/${v.icon}.svg`)),
+    ...remote.map((m) => entry({ machine: m }, `New terminal on ${m}`, "mods/workspace-chrome/server.svg", "space.new")),
+  ].map((e) => ({ ...e, goto: true }));
+}
+
+// ---- Scopes
+
+const SCOPES = [
+  { id: "all", label: "All", prefix: "" },
+  { id: "goto", label: "Go to", prefix: "@" },
+  { id: "actions", label: "Actions", prefix: ">" },
+  { id: "mods", label: "Mods", prefix: "+" },
+  { id: "keys", label: "Keys", prefix: "?" },
+];
 
 // The global key whose action runs the same command and arguments.
 function keyOf(e, bound) {
@@ -309,8 +409,12 @@ function fuzzy(q, text) {
 export default class Palette extends View {
   init(_props, cx) {
     this.query = "";
-    this.input = InputState.new({ placeholder: "Type a command…" });
-    this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.at = 0; cx.notify(); });
+    this.scope = SCOPES.some((c) => c.id === props()?.scope) ? props().scope : "all";
+    this.input = InputState.new({ placeholder: "Search or run a command…" });
+    this.input.on("change", (_e, cx) => {
+      this.typed(this.input.value());
+      cx.notify();
+    });
     this.input.on("submit", () => this.go(this.rows()[this.at]?.e));
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
@@ -332,6 +436,32 @@ export default class Palette extends View {
     closeOverlay(props().overlay);
   }
 
+  // A scope's prefix typed first switches to it and leaves the rest as the query.
+  typed(value) {
+    const to = this.scopes().find((c) => c.prefix && value.startsWith(c.prefix));
+    if (to) {
+      this.scope = to.id;
+      value = value.slice(to.prefix.length);
+      this.input.set_value(value);
+    }
+    this.query = value;
+    this.at = 0;
+    this.scroll = 0;
+  }
+
+  // Only scopes with something in them: Mods shows once a mod adds entries.
+  scopes() {
+    return SCOPES.filter((c) => c.id !== "mods" || this.mods?.length);
+  }
+
+  cycle(by) {
+    const list = this.scopes();
+    const at = Math.max(0, list.findIndex((c) => c.id === this.scope));
+    this.scope = list[(at + by + list.length) % list.length].id;
+    this.at = 0;
+    this.scroll = 0;
+  }
+
   go(e) {
     if (!e) return;
     this.recent = [e.id, ...this.recent.filter((r) => r !== e.id)].slice(0, 20);
@@ -347,21 +477,36 @@ export default class Palette extends View {
     }
   }
 
+  // The scope's entries; Keys needs the bindings to know.
+  pool(bound) {
+    const actions = entries(this.mods);
+    const goto = [...places(), ...newWork()];
+    if (this.scope === "goto") return goto;
+    if (this.scope === "actions") return actions;
+    if (this.scope === "mods") return actions.filter((e) => e.fromMod);
+    if (this.scope === "keys") return actions.filter((e) => keyOf(e, bound));
+    return [...actions, ...goto];
+  }
+
   // The rows to show: grouped when empty, ranked while typing.
-  rows() {
-    const all = entries(this.mods);
+  rows(bound = keys()) {
+    const all = this.pool(bound);
     const q = this.query.trim().toLowerCase().replace(/\s+/g, "");
     if (!q) {
-      const recent = this.recent.map((id) => all.find((e) => e.id === id)).filter(Boolean).slice(0, 5);
-      const rest = GROUPS.slice(1).flatMap((g) => all.filter((e) => e.group === g && !recent.includes(e)));
-      const others = all.filter((e) => !GROUPS.includes(e.group) && !recent.includes(e));
-      return [...recent.map((e) => ({ e, head: "Recent" })), ...[...rest, ...others].map((e) => ({ e, head: e.group }))];
+      const head = (e) => ({ e, head: e.place?.key ?? e.group, session: e.place?.first });
+      if (this.scope === "goto") return all.map(head);
+      const recent = this.scope === "all" ? this.recent.map((id) => all.find((e) => e.id === id)).filter(Boolean).slice(0, 5) : [];
+      // All: the shown session's tabs after Recent, then the commands; other sessions are a scope away.
+      const here = this.scope === "all" ? all.filter((e) => e.place?.w.active && !recent.includes(e)) : [];
+      const rest = GROUPS.slice(1).flatMap((g) => all.filter((e) => !e.place && e.group === g && !recent.includes(e)));
+      const others = all.filter((e) => !e.place && !GROUPS.includes(e.group) && !recent.includes(e));
+      return [...recent.map((e) => ({ e, head: "Recent" })), ...here.map(head), ...[...rest, ...others].map(head)];
     }
     const rank = (e) => this.recent.indexOf(e.id);
     return all
       .map((e) => {
         const title = fuzzy(q, e.title);
-        const more = fuzzy(q, `${e.group} ${e.title} ${e.name} ${e.words}`);
+        const more = fuzzy(q, `${e.group} ${e.title} ${e.place ? "" : e.name} ${e.words}`);
         const best = title ?? (more && { score: more.score - 4, hits: [] });
         return best && { e, score: best.score, hits: best.hits };
       })
@@ -387,10 +532,33 @@ export default class Palette extends View {
     return h_flex().children(parts.map(([s, h]) => div().text_color(h ? t.accent : on ? t.foreground : t.muted).when(h, (d) => d.font_semibold()).child(s.replace(/ /g, "\u00a0"))));
   }
 
+  // A session's tile and name, with its repo and branch dim, over its tabs.
+  sessionHead(t, w) {
+    return h_flex().gap(8).items_center().text_size(11.5).font_semibold().text_color(t.muted)
+      .child(h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, w)).items_center().justify_center().text_size(9.5).font_bold().text_color("#ffffff").child(avatar(spaceTitle(w))))
+      .child(div().flex_none().child(spaceTitle(w)))
+      .when(Boolean(w.repo || w.branch), (el) => el.child(div().min_w(0).truncate().font_normal().text_color(t.dim).child([w.repo, w.branch].filter(Boolean).join(" · "))));
+  }
+
+  tile(t, e, on) {
+    const ink = on ? t.foreground : t.muted;
+    const program = e.place?.lead?.program;
+    const glyph = e.place?.tab.view ? svg(`mods/page-bar/${e.place.tab.view.icon}.svg`).size(14).text_color(ink)
+      : e.place && program?.icon ? (program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))
+      : svg(e.place ? "mods/workspace-chrome/terminal.svg" : iconOf(e)).size(14).text_color(ink);
+    return h_flex().size(26).flex_none().rounded(6).bg(t.raised).items_center().justify_center().child(glyph);
+  }
+
+  status(t, st) {
+    if (st === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
+    if (st === "blocked" || st === "done") return div().size(7).flex_none().rounded(4).bg(t[st]);
+    return null;
+  }
+
   render() {
     const t = theme();
-    const rows = this.rows();
     const bound = keys();
+    const rows = this.rows(bound);
     this.at = Math.min(this.at, Math.max(0, rows.length - 1));
     // One continuous strip: each row (and the group title before it) at a
     // fixed y. Scrolling moves the strip in pixels, only as far as it takes to
@@ -425,7 +593,10 @@ export default class Palette extends View {
     const list = [];
     rows.forEach((r, i) => {
       const { head, title, row } = tops[i];
-      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(20).pb(7).items_end().text_size(10.5).font_semibold().text_color(t.dim).child(r.head.toUpperCase()));
+      if (head && visible(title, row)) {
+        const heading = place(h_flex(), title, row).px(20).pb(7).items_end();
+        list.push(r.session ? heading.child(this.sessionHead(t, r.session)) : heading.text_size(10.5).font_semibold().text_color(t.dim).child(r.head.toUpperCase()));
+      }
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
       const k = keyOf(r.e, bound);
@@ -442,11 +613,13 @@ export default class Palette extends View {
           .when(on, (el) => el.bg(t.selected))
           .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
           .on_click(() => this.go(r.e))
-          .child(h_flex().size(26).flex_none().rounded(6).bg(t.raised).items_center().justify_center()
-            .child(svg(iconOf(r.e)).size(14).text_color(on ? t.foreground : t.muted)))
+          .child(this.tile(t, r.e, on))
           .child(h_flex().flex_1().min_w(0).gap(8).items_center()
-            .child(div().flex_none().text_color(t.dim).child(`${r.e.group} ›`))
-            .child(div().min_w(0).truncate().child(this.title(t, r.e.title, r.hits, true))))
+            // Under its own group's heading a row needs no category, as in Hive.
+            .when(Boolean(this.query) || r.head === "Recent", (el) => el.child(div().flex_none().text_color(t.dim).child(`${r.e.group} ›`)))
+            .child(div().min_w(0).truncate().child(this.title(t, r.e.title, r.hits, true)))
+            .when(Boolean(r.e.place?.who), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.e.place.who))))
+          .when(Boolean(r.e.place && this.status(t, r.e.place.tab.status)), (el) => el.child(this.status(t, r.e.place.tab.status)))
           .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(formatShortcut(k, mac))))
           // The Enter chip keeps its place on every row, so moving the selection shifts nothing.
           .child(h_flex().w(30).h(20).flex_none().rounded(5).items_center().justify_center().bg(t.accent).text_color(t.accent_foreground)
@@ -463,15 +636,35 @@ export default class Palette extends View {
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") return this.close();
+        const sel = rows[this.at]?.e;
         // Stops at the ends: wrapping jumps out of sight.
         if (k === "down") this.at = Math.min(this.at + 1, rows.length - 1);
         else if (k === "up") this.at = Math.max(this.at - 1, 0);
         else if (k === "pagedown") this.at = Math.min(this.at + SHOWN, rows.length - 1);
         else if (k === "pageup") this.at = Math.max(this.at - SHOWN, 0);
+        else if (k === "tab") this.cycle(e.modifiers.shift ? -1 : 1);
+        else if (k === "d" && e.modifiers.control && sel?.place) {
+          this.close();
+          return run("tab.close", { id: sel.place.tab.id });
+        }
         else return;
         cx.stop_propagation();
         cx.notify();
       })
+      .child(
+        h_flex().h(44).flex_none().px(12).gap(2).items_end().border_b_1().border_color(t.border)
+          .children(this.scopes().map((c) => {
+            const on = c.id === this.scope;
+            return v_flex().id(`scope-${c.id}`).h_full().px(10).justify_end().cursor_pointer()
+              .on_click((_e, cx) => { this.scope = c.id; this.at = 0; this.scroll = 0; this.input.focus(); cx.notify(); })
+              .child(h_flex().flex_1().gap(6).items_center().text_size(13).text_color(on ? t.foreground : t.dim)
+                .when(!on, (el) => el.hover((s) => s.text_color(t.muted)))
+                .when(Boolean(c.prefix), (el) => el.child(div().text_color(t.dim).child(c.prefix)))
+                .child(c.label))
+              // The underline keeps its height on every tab, so switching moves nothing.
+              .child(div().h(2).rounded(1).bg(t.accent).opacity(on ? 1 : 0));
+          })),
+      )
       .child(
         h_flex()
           .h(52)
@@ -503,13 +696,14 @@ export default class Palette extends View {
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(20).py(16).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Sessions and tabs are in Go to.`),
+          : div().px(20).py(16).text_size(13).text_color(t.dim).child(this.query ? `Nothing matches "${this.query}".` : "Nothing here yet."),
       )
       .child(
         h_flex().h(36).flex_none().px(20).gap(18).items_center().border_t_1().border_color(t.border).bg(t.chrome)
           .text_size(11.5).text_color(t.dim)
           .child(hint("↑↓", "navigate"))
-          .child(hint("↵", "run")),
+          .child(hint("↵", "run"))
+          .child(hint("⇥", "scope")),
       );
   }
 }

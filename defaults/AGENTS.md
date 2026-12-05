@@ -221,7 +221,7 @@ groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
 
 Ktrlr also ships `terminals` ("Terminals", with tabs in the title bar and
-a space picker) and `win98` ("Ktrlr 98", a desktop in the `win98` mod).
+a chip that opens Go to) and `win98` ("Ktrlr 98", a desktop in the `win98` mod).
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,
 parentheses and apostrophes, and preserves Unicode file and folder names
 (including Chinese). Directory links expand as folders; their contents load
@@ -984,7 +984,7 @@ The main ones:
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
-- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
+- App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette {scope?}` (again: closes it; `scope`: `all`, `goto`, `actions`, `mods` or `keys`), `app.settings {section?}`
   (sections: `look`, `features`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
 - Tasks (the tasks feature): `tasks.open {id?, view?, query?}` shows the tasks view, switching to the `tasks` layout when no block shows it, selects the task, picks `list` or `board`, and puts `query` in the search box. A layout shows the view anywhere with a block `{ "view": "tasks" }`. The view has a list (epics with their tasks under them) and a board (a column per status); its search box takes `repo:owner/name` (`repo:a/b,c/d` for any of several), `status:open,in_progress`, `type:epic|task`, `tag:a,b` (any) or `tag:a+b` (all), `is:blocked`, `is:assigned|unassigned`, a leading `-` to negate, and plain words for the title or id. The Filter button (or `F` in the view) opens a two-level menu that edits the same text: pick a field, tick values, and the query text changes with it (the text is the only place filters show; the X in the box clears it). The box colors known keys and underlines unknown ones, and completes keys and values as you type (Tab or Enter takes one, Esc closes the list). `tasks.open` with a query leaves the caret after it. `tasks.filter {field?, open?}` opens that menu (at `status`, `type`, `assignee`, `blocked`, `repo` or `tag` when given; `open: false` closes it). `tasks.delete {id, confirmed?}` deletes a task with its comments and blocker links; a person confirms first unless `confirmed` is true, and a task with tasks under it is refused. `tasks.detail {open?}` closes the detail panel or reopens it on the task it closed on (no `open` flips it); in the view, Esc, the panel's X, a second click on the selected task or a click on empty list space close it too.
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
@@ -1373,6 +1373,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   Without this opt-in, navigation and clicks stay unchanged.
 
 - `"palette"` in `mod.json` adds entries each time the command palette opens.
+  They show in All and Actions, and in the palette's Mods scope, which shows only when a mod adds entries.
   For example, `"palette": [{ "title": "TUI sessions", "command": "mod.open", "args": { "name": "tui-sessions" }, "words": "agents" }]`.
   Use an app command with its required arguments in `args`, or this mod's own
   `<mod>.<command>` with no arguments. A mod command needs a shown copy listening
@@ -1403,8 +1404,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   as examples of sidebar, tab and pane header mods.
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
-  include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
-  `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's New worktree,
+  include `menu`, `prompt`, `confirm`, `help`, `toast`, `peek`, and `worktree` (git worktrees as spaces: the space menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the

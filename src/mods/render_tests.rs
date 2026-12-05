@@ -1714,29 +1714,29 @@ fn shipped_layouts_and_keys(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn picker_scrolls_the_selection_into_view(cx: &mut TestAppContext) {
+fn palette_scrolls_the_selection_into_view(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let mut values = fixture(true, props(), updates("current", "current"));
     let tabs: Vec<Value> = (1..=12)
-        .map(|i| json!({"id":format!("tab{i}"),"index":i,"name":format!("Task {i}"),"active":i==1,"status":"done","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null}))
+        .map(|i| json!({"id":format!("tab{i}"),"index":i,"name":format!("Task {i}"),"named":true,"active":i==1,"status":"done","panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null}))
         .collect();
     values.insert("spaces".into(), json!([
-        {"id":"s1","index":1,"name":"Local","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"working","tabs":tabs}
+        {"id":"s1","index":1,"name":"Local","title":"Local","folder":"/fixture/project","machine":null,"branch":"main","active":true,"status":"working","tabs":tabs}
     ]));
-    // Selecting the last row (with the arrows) must scroll it into the visible 320px.
-    let tree = describe_with_values(cx, &staged, "mods/picker", values, Some("this.at = 999; cx.notify();")).unwrap();
+    // Selecting the last row (with the arrows) must scroll it into the visible list.
+    let tree = describe_with_values(cx, &staged, "frame/palette", values, Some("this.scope = 'goto'; this.at = 999; cx.notify();")).unwrap();
     let top = tree.lines()
-        .find(|l| l.contains("pk-new-terminal"))
+        .find(|l| l.contains("pl-") && l.contains(".top[Number(") && l.contains("bg["))
         .unwrap_or_else(|| panic!("selected row missing: {tree}"));
-    let px: f64 = top.split(".top[Number(").nth(1).unwrap_or_else(|| panic!("selected row must be placed inside the scrolled list: {tree}")).split(")").next().unwrap().parse().unwrap();
-    assert!(px <= 320.0 - 32.0, "selected row at {px}px is below the visible list: {tree}");
+    let px: f64 = top.split(".top[Number(").nth(1).unwrap().split(")").next().unwrap().parse().unwrap();
+    assert!(px <= 9.0 * 40.0 - 40.0, "selected row at {px}px is below the visible list: {tree}");
 }
 
 /// Hayden: Go to showed herdr space ids and "1" for tabs. It shows the session's name, repo
 /// and branch, and each tab as the tab bar names it; an id only finds its session.
 #[gpui::test]
-fn picker_names_sessions_and_tabs_like_the_tree(cx: &mut TestAppContext) {
+fn palette_go_to_names_sessions_and_tabs_like_the_tree(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let tab = |id: &str, name: &str, named: bool| json!({"id":id,"index":1,"name":name,"named":named,"active":true,"status":null,"panes":1,"zoomed":false,"settled":false,"settled_at":null,"changed_at":null,"working_since":null});
@@ -1750,15 +1750,20 @@ fn picker_names_sessions_and_tabs_like_the_tree(cx: &mut TestAppContext) {
     values.insert("panes".into(), json!([
         {"pane":"p1","terminal":"t1","tab":"tab1","title":"Claude Code","program":{"key":"claude","name":"Claude","icon":null,"tint":true,"agent":true}}
     ]));
-    let tree = describe_with_values(cx, &staged, "mods/picker", values.clone(), None).unwrap();
-    for want in ["Fix the login race", "hay-kot/hive · fix/login", "\"Claude\"", "\"Tasks\"", "Terminals", "logs", "New session…", "New terminal"] {
+    let tree = describe_with_values(cx, &staged, "frame/palette", values.clone(), Some("this.scope = 'goto'; cx.notify();")).unwrap();
+    for want in ["Fix the login race", "hay-kot/hive · fix/login", "\"Claude\"", "\"Tasks\"", "Terminals", "logs", "New session…", "New terminal", "New Tasks tab", "Go to"] {
         assert!(tree.contains(want), "{want} missing: {tree}");
     }
-    for gone in ["hive-y940sb", "new space", "new tab", "\"1\""] {
+    for gone in ["hive-y940sb", "new space", "\"1\"", "Rename tab"] {
         assert!(!tree.contains(gone), "{gone} shows: {tree}");
     }
-    let tree = describe_with_values(cx, &staged, "mods/picker", values, Some("this.filter = 'y940'; cx.notify();")).unwrap();
-    assert!(tree.contains("Fix the login race") && tree.contains("hive-y940sb"), "an id finds its session, dim: {tree}");
+    let tree = describe_with_values(cx, &staged, "frame/palette", values.clone(), Some("this.scope = 'goto'; this.query = 'y940'; cx.notify();")).unwrap();
+    assert!(tree.contains("Fix the login race") && tree.contains("Claude"), "an id finds its session's tabs: {tree}");
+    // A prefix typed first picks the scope; Tab cycles through the scopes that have entries.
+    let tree = describe_with_values(cx, &staged, "frame/palette", values.clone(), Some("this.typed('@login'); cx.notify();")).unwrap();
+    assert!(tree.contains("Fix the login race") && !tree.contains("Rename tab"), "@ opens Go to: {tree}");
+    let tree = describe_with_values(cx, &staged, "frame/palette", values, Some("this.cycle(-1); cx.notify();")).unwrap();
+    assert!(tree.contains("Keys") && !tree.contains("Mods"), "no mod entries, no Mods scope: {tree}");
 }
 
 #[gpui::test]
