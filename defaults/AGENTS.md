@@ -1901,7 +1901,16 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl machine connect <machine> [--accept]` reconnects now. `--accept` takes
   a new machine id after a machine was rebuilt; without it the link stays in
   `identity_changed`. A link retries after 1 s, 2 s, 5 s, then every 30 s.
-  Sessions, tasks and runs still act on this machine only.
+  Sessions work on every machine. `ktrl session list` merges them: each row
+  names its `machine`, and a session on another machine has an id that starts
+  with the machine's name (`box/s-1a2b`). Give that id to `session show`,
+  `update`, `stop`, `start`, `recycle`, `delete`, `risk`, `open`, `read` and
+  `send`, and `--machine box` to `session create` or `session list`. `machines`
+  in the list says how each machine answered. A machine that is offline is
+  listed from the daemon's last copy of its sessions, marked `stale` with
+  `as_of`; a change to it fails at once with "nothing changed". A path or
+  remote in a create is checked on that machine. A batch create names one
+  machine. Tasks and runs still act on this machine only.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
@@ -1914,8 +1923,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `machines` (`{ "box": { "argv": ["ssh", "-T", "box", "--", "ktrl", "daemon", "stdio"] } }`:
   the command that reaches that machine's `ktrl daemon stdio`, in place of the
   ssh command ktrl builds from core's target; it also skips the ktrl install)
-  and `link` (`connect_ms`, `read_ms`, `write_ms`, `silence_ms`,
-  `backoff_ms`: the deadlines of a link, in milliseconds). Edits apply live; a bad edit keeps the last good
+  and `link` (`connect_ms`, `read_ms`, `write_ms`, `list_ms`, `change_ms`,
+  `silence_ms`, `backoff_ms`: the deadlines of a link, in milliseconds). Edits apply live; a bad edit keeps the last good
   config, writes the reason to `daemon.error` and sends a `config.invalid`
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the

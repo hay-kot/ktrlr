@@ -9,12 +9,13 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use ktrlr_ops::core::machines::LinkState;
-use ktrlr_proto::request;
+use ktrlr_proto::{Snapshot, SubscribeResult, request};
 use ktrlr_tasks::Timestamp;
 use serde_json::json;
 
+use super::conn::Conn;
 use super::relay::{HandshakeError, Input, Line, Relay, Stream, hello, reply_to};
-use super::{Entry, update};
+use super::{Entry, remote, update};
 use crate::config::LinkConfig;
 use crate::{Inner, lock};
 
@@ -117,9 +118,11 @@ fn settings(inner: &Inner, name: &str) -> Settings {
 }
 
 struct Established {
-    _call: Relay,
+    call: Arc<Conn>,
     _events: Relay,
     inbox: Receiver<Input>,
+    /// The remote's seq and snapshot from its `events.subscribe` reply.
+    initial: (u64, Snapshot),
     version: String,
     machine_id: String,
     warning: Option<String>,
@@ -190,17 +193,17 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
     if second.result.machine_id != machine_id {
         return Err(offline("the call and events streams reached different daemons"));
     }
-    events.send(&request(json!(2), "events.subscribe", json!({ "topics": ["config"] })), link.write()).map_err(offline)?;
-    match reply_to(&inbox, Stream::Events, 2, link.read(), &stop) {
-        Ok((Ok(_), _)) => {}
+    events.send(&request(json!(2), "events.subscribe", json!({ "topics": remote::TOPICS })), link.write()).map_err(offline)?;
+    let initial = match reply_to(&inbox, Stream::Events, 2, link.read(), &stop) {
+        Ok((Ok(reply), _)) => serde_json::from_value::<SubscribeResult>(reply).map_err(|e| offline(format!("events.subscribe answered with something else: {e}")))?,
         Ok((Err(e), _)) => return Err(offline(format!("events.subscribe refused: {}", e.message))),
         Err(what) => return Err(transport_failure(&what, &events)),
-    }
+    };
     if let Some(inner) = weak.upgrade() {
         inner.machines.peers.set(name, &machine_id);
     }
     let warning = greeting.noise.or(second.noise);
-    Ok(Established { _call: call, _events: events, inbox, version: greeting.result.version, machine_id, warning })
+    Ok(Established { call: Conn::new(name, call), _events: events, inbox, initial: (initial.seq, initial.snapshot), version: greeting.result.version, machine_id, warning })
 }
 
 /// Why a connected link ended.
@@ -221,13 +224,14 @@ fn watch(weak: &Weak<Inner>, name: &str, link: &Established, wake: &Wake) -> End
             return Ended::Kicked;
         }
         match link.inbox.recv_timeout(Duration::from_millis(100)) {
-            Ok(Input { stream: Stream::Events, line: Line::Text(_) }) => {
+            Ok(Input { stream: Stream::Events, line: Line::Text(text) }) => {
                 last_heard = Instant::now();
                 if let Some(inner) = weak.upgrade() {
+                    remote::apply_line(&inner, name, &text);
                     update(&inner, name, |entry| entry.last_seen = Some(Timestamp::now()));
                 }
             }
-            Ok(Input { line: Line::Text(_), .. }) => {}
+            Ok(Input { stream: Stream::Call, line: Line::Text(text) }) => link.call.deliver(&text),
             Ok(Input { stream, line: Line::Eof }) => return Ended::Lost(format!("the {} stream ended", if stream == Stream::Events { "events" } else { "call" })),
             Err(RecvTimeoutError::Disconnected) => return Ended::Lost("the transport ended".to_owned()),
             Err(RecvTimeoutError::Timeout) => {}
@@ -247,6 +251,17 @@ fn set_failure(weak: &Weak<Inner>, name: &str, failed: &Failed) {
             entry.error = Some(failed.error.clone());
             entry.warning = None;
         });
+    }
+}
+
+/// Takes the call stream out of use: calls that wait fail, and later ones find the machine offline at once.
+fn drop_conn(weak: &Weak<Inner>, name: &str, conn: &Arc<Conn>) {
+    conn.close();
+    if let Some(inner) = weak.upgrade() {
+        let mut conns = lock(&inner.machines.conns);
+        if conns.get(name).is_some_and(|held| Arc::ptr_eq(held, conn)) {
+            conns.remove(name);
+        }
     }
 }
 
@@ -286,6 +301,9 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
             }
             Ok(link) => {
                 let Some(inner) = weak.upgrade() else { return };
+                // The cache and the subscribers get the machine's state before anything shows it connected.
+                remote::apply_snapshot(&inner, &name, link.initial.0, link.initial.1.clone(), "snapshot");
+                lock(&inner.machines.conns).insert(name.clone(), Arc::clone(&link.call));
                 update(&inner, &name, |entry| {
                     entry.link = LinkState::Connected;
                     entry.version = Some(link.version.clone());
@@ -297,7 +315,9 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
                 drop(inner);
                 progress.finished.fetch_add(1, Ordering::SeqCst);
                 failures = 0;
-                match watch(&weak, &name, &link, &wake) {
+                let ended = watch(&weak, &name, &link, &wake);
+                drop_conn(&weak, &name, &link.call);
+                match ended {
                     Ended::Stopped => return,
                     Ended::Kicked => {
                         show_connecting = true;

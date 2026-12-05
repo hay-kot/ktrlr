@@ -4290,6 +4290,7 @@ dependencies = [
  "ktrlr-daemon",
  "ktrlr-ops",
  "ktrlr-proto",
+ "ktrlr-sessions",
  "serde_json",
  "tempfile",
 ]

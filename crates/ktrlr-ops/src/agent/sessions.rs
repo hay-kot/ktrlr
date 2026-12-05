@@ -3,9 +3,11 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use ktrlr_tasks::Timestamp;
 use sessions::Risk;
 use sessions::view::SessionView;
 
+use crate::core::machines::LinkState;
 use crate::core::tasks::{is_false, parse_props};
 use crate::core::terminals::{SendText, SentOut};
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -332,6 +334,10 @@ pub enum StateFilter {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionListIn {
+    /// Only this machine's sessions: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
     /// Only sessions in this state, or all. Default: every session that holds its name: active, stopped, creating and failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
@@ -350,8 +356,28 @@ impl Validate for SessionListIn {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionListOut {
-    /// Oldest first.
+    /// Local sessions first, oldest first, then each linked machine's. Each carries its machine; ids of another machine are qualified (`box/s-1a2b`).
     pub sessions: Vec<SessionView>,
+    /// Every machine the list asked, so a machine that is missing never looks like no rows.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+/// How one machine took part in a merged list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineStatus {
+    pub name: String,
+    /// The link's state: connected, offline, and so on.
+    pub state: LinkState,
+    /// When the rows of this machine were true. Set for rows that came from the hub's cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<Timestamp>,
+    /// Why the machine gave no live rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The rows of this machine come from the hub's cache, not from the machine.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stale: bool,
 }
 
 pub struct SessionList;
@@ -367,7 +393,9 @@ impl Op for SessionList {
                    A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: \
                    blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, \
                    and the session's status is the most urgent of them. \
-                   Each session carries its tags. With tags, only sessions that have every given tag are listed.",
+                   Each session carries its tags. With tags, only sessions that have every given tag are listed. \
+                   The list merges every linked machine: each session names its machine, and the id of a session on another machine starts with its name (box/s-1a2b); give that id to the other session ops. \
+                   machines says how each machine answered. A machine that is offline answers from the hub's last copy of its sessions with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
     };
     type In = SessionListIn;
     type Out = SessionListOut;

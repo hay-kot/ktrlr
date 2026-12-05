@@ -481,6 +481,10 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     });
     loop {
         match events.next() {
+            // Other machines' sessions and runs reach the hub's stream since remote machines slice 2a. Until the
+            // app keys its stores by machine (slice 2b, hc-td959r9h), they would land as local records: skip them.
+            Ok(Notice::Event(event)) if event.machine != LOCAL_MACHINE => {}
+            Ok(Notice::Missed(missed)) if missed.snapshot.machine != LOCAL_MACHINE => {}
             Ok(Notice::Event(event)) if event.kind.starts_with("session.") => change(|s| s.sessions.apply(event.seq, event.data)),
             Ok(Notice::Event(event)) if event.kind.starts_with("machine.") => change(|s| s.machines.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Event(event)) if event.kind.starts_with("run.") => change(|s| s.runs.apply(event.seq, &event.kind, event.data)),
@@ -500,6 +504,8 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         }
     }
 }
+
+const LOCAL_MACHINE: &str = "local";
 
 /// Calls one daemon method, blocking. Run it off the UI thread.
 pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {

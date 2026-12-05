@@ -50,6 +50,10 @@ pub struct LinkConfig {
     pub read_ms: u64,
     /// Write one line to the transport.
     pub write_ms: u64,
+    /// Wait for a machine's rows when a list merges every machine's. A machine that does not answer in this time is listed from the hub's cache.
+    pub list_ms: u64,
+    /// Wait for the reply to a call that changes something on a machine.
+    pub change_ms: u64,
     /// Without any line from the events stream for this long, the machine is offline.
     pub silence_ms: u64,
     /// The wait before each reconnect attempt; the last one repeats.
@@ -58,7 +62,7 @@ pub struct LinkConfig {
 
 impl Default for LinkConfig {
     fn default() -> Self {
-        LinkConfig { connect_ms: 5_000, read_ms: 10_000, write_ms: 15_000, silence_ms: 60_000, backoff_ms: vec![1_000, 2_000, 5_000, 30_000] }
+        LinkConfig { connect_ms: 5_000, read_ms: 10_000, write_ms: 15_000, list_ms: 3_000, change_ms: 15_000, silence_ms: 60_000, backoff_ms: vec![1_000, 2_000, 5_000, 30_000] }
     }
 }
 
@@ -73,6 +77,14 @@ impl LinkConfig {
 
     pub fn write(&self) -> Duration {
         Duration::from_millis(self.write_ms)
+    }
+
+    pub fn list(&self) -> Duration {
+        Duration::from_millis(self.list_ms)
+    }
+
+    pub fn change(&self) -> Duration {
+        Duration::from_millis(self.change_ms)
     }
 
     pub fn silence(&self) -> Duration {

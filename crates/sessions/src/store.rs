@@ -57,7 +57,13 @@ CREATE INDEX sessions_state ON sessions(state);
 ALTER TABLE sessions ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';
 ",
 // Tags are a JSON array: a session has few, and the list filter runs on the loaded records.
-"ALTER TABLE sessions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';"];
+"ALTER TABLE sessions ADD COLUMN tags TEXT NOT NULL DEFAULT '[]';",
+// The hub's cache of what another machine's daemon last sent, for answering while it is offline. One row per machine and topic, replaced whole.
+"
+CREATE TABLE machine_snapshots (
+  machine TEXT NOT NULL, topic TEXT NOT NULL, as_of INTEGER NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (machine, topic));
+"];
 
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags";
 
@@ -91,6 +97,43 @@ impl SessionStore {
             tx.commit()?;
         }
         Ok(SessionStore { conn })
+    }
+
+    /// Replaces what the hub last learned of `machine`'s `topic`. `payload` is JSON the caller defines.
+    pub fn put_snapshot(&mut self, machine: &str, topic: &str, as_of: Timestamp, payload: &str) -> Result<(), SessionError> {
+        self.conn.execute("INSERT OR REPLACE INTO machine_snapshots (machine, topic, as_of, payload) VALUES (?, ?, ?, ?)", params![machine, topic, as_of.0, payload])?;
+        Ok(())
+    }
+
+    /// When the snapshot was taken and its payload, or None when the hub holds none.
+    pub fn snapshot(&self, machine: &str, topic: &str) -> Result<Option<(Timestamp, String)>, SessionError> {
+        let found = self
+            .conn
+            .query_row("SELECT as_of, payload FROM machine_snapshots WHERE machine = ? AND topic = ?", params![machine, topic], |row| Ok((Timestamp(row.get(0)?), row.get(1)?)))
+            .optional()?;
+        Ok(found)
+    }
+
+    /// The machines the hub holds snapshots of.
+    pub fn snapshot_machines(&self) -> Result<Vec<String>, SessionError> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT machine FROM machine_snapshots ORDER BY machine")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Forgets everything cached for `machine`.
+    pub fn drop_snapshots(&mut self, machine: &str) -> Result<(), SessionError> {
+        self.conn.execute("DELETE FROM machine_snapshots WHERE machine = ?", params![machine])?;
+        Ok(())
+    }
+
+    /// Moves what is cached for `from` to `to`, replacing anything cached for `to`.
+    pub fn rename_snapshots(&mut self, from: &str, to: &str) -> Result<(), SessionError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM machine_snapshots WHERE machine = ?", params![to])?;
+        tx.execute("UPDATE machine_snapshots SET machine = ? WHERE machine = ?", params![to, from])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Inserts or replaces the record with this id.
@@ -457,6 +500,23 @@ mod tests {
         let version: u32 = again.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
         assert_eq!(version, MIGRATIONS.len() as u32);
         assert_eq!(old.machine, "local", "rows from before the machine column are this daemon's own");
+    }
+
+    #[test]
+    fn a_machine_snapshot_is_replaced_whole_renamed_and_dropped() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        assert_eq!(store.snapshot("box", "sessions").unwrap(), None);
+        store.put_snapshot("box", "sessions", Timestamp(1), "[1]").unwrap();
+        store.put_snapshot("box", "sessions", Timestamp(2), "[2]").unwrap();
+        store.put_snapshot("other", "sessions", Timestamp(3), "[3]").unwrap();
+        assert_eq!(store.snapshot("box", "sessions").unwrap(), Some((Timestamp(2), "[2]".to_owned())));
+        store.rename_snapshots("box", "lab").unwrap();
+        assert_eq!(store.snapshot("box", "sessions").unwrap(), None);
+        assert_eq!(store.snapshot("lab", "sessions").unwrap(), Some((Timestamp(2), "[2]".to_owned())));
+        store.drop_snapshots("lab").unwrap();
+        assert_eq!(store.snapshot("lab", "sessions").unwrap(), None);
+        assert!(store.snapshot("other", "sessions").unwrap().is_some());
+        assert_eq!(store.snapshot_machines().unwrap(), ["other"]);
     }
 
     #[test]

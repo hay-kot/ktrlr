@@ -110,9 +110,6 @@ struct Plan {
 
 /// Checks everything about one entry that does not depend on the other entries or on a name claim.
 fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
-    if let Some(machine) = spec.machine.as_deref().filter(|m| *m != sessions::LOCAL_MACHINE) {
-        return Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("only local sessions can start until remote daemons land"));
-    }
     let agent = (!spec.no_agent).then(|| spec.agent.clone().unwrap_or_else(|| DEFAULT_AGENT.into()));
     let shells = if spec.terminals.is_empty() { vec![DEFAULT_SHELL.to_owned()] } else { spec.terminals.clone() };
     if let Some(name) = agent.as_deref().map(agent_name).filter(|n| shells.contains(n)) {

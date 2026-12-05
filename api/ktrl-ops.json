@@ -2537,7 +2537,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List the sessions that hold their name by default: active, stopped, creating and failed. A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them. Each session carries its tags. With tags, only sessions that have every given tag are listed.",
+      "guidance": "List the sessions that hold their name by default: active, stopped, creating and failed. A creating or failed session has no terminals and carries run_id, the run to follow or to read the error from. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them. Each session carries its tags. With tags, only sessions that have every given tag are listed. The list merges every linked machine: each session names its machine, and the id of a session on another machine starts with its name (box/s-1a2b); give that id to the other session ops. machines says how each machine answered. A machine that is offline answers from the hub's last copy of its sessions with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
       "input_schema": {
         "$defs": {
           "StateFilter": {
@@ -2555,6 +2555,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "machine": {
+            "description": "Only this machine's sessions: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "repo": {
             "description": "Only sessions of this repository, as owner/repo.",
             "type": [
@@ -2608,6 +2615,90 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
             ],
             "type": "object"
           },
@@ -2845,8 +2936,16 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked, so a machine that is missing never looks like no rows.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
           "sessions": {
-            "description": "Oldest first.",
+            "description": "Local sessions first, oldest first, then each linked machine's. Each carries its machine; ids of another machine are qualified (`box/s-1a2b`).",
             "items": {
               "$ref": "#/$defs/SessionView"
             },

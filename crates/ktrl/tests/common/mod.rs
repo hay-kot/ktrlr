@@ -20,8 +20,10 @@ pub struct Scratch {
 /// `machines.json` is what `machine ls` prints, `after-<verb>.json` replaces it once that verb has run,
 /// `fail-<verb>.json` is printed on stderr with exit 1 instead, and `hc-calls.log` records every call.
 /// Without it a test daemon would read the real core's machines and link to them.
+/// `hc connect` runs `fake-core.py`, a core with no terminals.
 const FAKE_HC: &str = r#"#!/bin/sh
 d=$(dirname "$0")
+if [ "$1" = connect ]; then exec python3 "$d/fake-core.py"; fi
 echo "$*" >> "$d/hc-calls.log"
 case "$1 $2" in
   "machine ls") cat "$d/machines.json" ;;
@@ -33,6 +35,31 @@ case "$1 $2" in
 esac
 "#;
 
+/// A herdr-core that holds no terminals: it answers hello, then `terminal.list` with an empty list and every other call with an error.
+/// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails.
+const FAKE_CORE: &str = r#"import json, struct, sys
+out, src = sys.stdout.buffer, sys.stdin.buffer
+src.readline()
+out.write(b'{"jsonrpc":"2.0","id":0,"result":{"version":"fake"}}\n')
+out.flush()
+while True:
+    header = src.read(9)
+    if len(header) < 9:
+        break
+    channel, kind, size = struct.unpack("<IBI", header[:4] + header[4:5] + header[5:9])
+    payload = src.read(size)
+    if channel != 0 or kind != 0:
+        continue
+    request = json.loads(payload)
+    if request.get("method") == "terminal.list":
+        reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": []}}
+    else:
+        reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": "the fake core holds no terminals"}}
+    body = json.dumps(reply).encode()
+    out.write(struct.pack("<IBI", 0, 0, len(body)) + body)
+    out.flush()
+"#;
+
 impl Scratch {
     pub fn new() -> Self {
         let scratch = Scratch {
@@ -42,6 +69,7 @@ impl Scratch {
                 .unwrap(),
         };
         scratch.write_executable("hc", FAKE_HC);
+        scratch.write_file("fake-core.py", FAKE_CORE);
         scratch.write_file("machines.json", r#"{"machines":[]}"#);
         scratch
     }
@@ -152,6 +180,57 @@ pub const REMOTE: &str = "box";
 impl Machines {
     pub fn new() -> Self {
         Machines { local: Scratch::new(), remote: Scratch::new() }
+    }
+}
+
+impl Scratch {
+    /// Writes a session record before this daemon starts, as an earlier daemon would have left it.
+    /// Its launch starts no terminals, so start, stop and recycle need no core.
+    pub fn seed_session(&self, id: &str, name: &str, path: &str, state: sessions::State) {
+        std::fs::create_dir_all(self.path("data")).unwrap();
+        let mut store = sessions::SessionStore::open(&self.path("data/sessions.db")).unwrap();
+        let mut session = sessions::new_session(id.into(), name.into(), path.into(), String::new(), false, Default::default(), sessions::Timestamp::now());
+        session.state = state;
+        session.launch = sessions::Launch { agent: None, terminals: Vec::new() };
+        store.save(&session).unwrap();
+    }
+
+    /// Lists `name` in the fake core's machine list.
+    pub fn list_machine_in_core(&self, name: &str) {
+        let machine = serde_json::json!({"name": name, "target": format!("{name}.example"), "host": format!("{name}.example"), "state": "connected", "version": "0.1.23"});
+        self.write_file("machines.json", &serde_json::json!({"machines": [machine]}).to_string());
+    }
+
+    /// Makes this daemon reach machine `name` through `argv`. `link` holds `link` settings of daemon.json.
+    pub fn link_to(&self, name: &str, argv: &[String], link: serde_json::Value) {
+        self.list_machine_in_core(name);
+        self.write_daemon_json(&serde_json::json!({"machines": {name: {"argv": argv}}, "link": link}));
+    }
+
+    /// The link state of machine `name` in `machine list`.
+    pub fn link_state(&self, name: &str) -> String {
+        let listed = self.json(&["machine", "list"]);
+        listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).and_then(|m| m["link"].as_str()).unwrap_or("").to_owned()
+    }
+
+    pub fn wait_for_link(&self, name: &str, state: &str) {
+        wait_for(&format!("{name} to be {state}"), || self.link_state(name) == state);
+    }
+}
+
+pub fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !probe() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+impl Machines {
+    /// Links the local daemon to the remote as machine [`REMOTE`] and waits until it is connected.
+    pub fn link(&self, link: serde_json::Value) {
+        self.local.link_to(REMOTE, &self.remote.stdio_argv(), link);
+        self.local.wait_for_link(REMOTE, "connected");
     }
 }
 

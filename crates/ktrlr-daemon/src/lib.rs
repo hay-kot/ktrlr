@@ -203,8 +203,16 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     platform::run(paths)
 }
 
-/// Runs one op: a free handler takes the state lock itself, any other runs under it.
+/// Runs one op. A session op that names another machine goes there and a list merges every machine (`machines::route`); the rest run here.
 pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+    match machines::route(inner, caller, method, params) {
+        machines::Routed::Done(result) => result,
+        machines::Routed::Here(params) => call_here(inner, caller, method, params),
+    }
+}
+
+/// Runs one op on this daemon's own data: a free handler takes the state lock itself, any other runs under it.
+pub(crate) fn call_here(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
     if inner.router.is_free(method) {
         return inner.router.call_free(inner, caller, method, params);
     }

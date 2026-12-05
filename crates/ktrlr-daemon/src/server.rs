@@ -90,7 +90,7 @@ fn serve_connection(inner: &Arc<Inner>, stream: UnixStream) {
 
 enum Outcome {
     Reply(Result<Value, RpcError>),
-    Subscribed { reply: Value, subscription: Subscription, topics: Vec<ktrlr_proto::Topic> },
+    Subscribed { reply: Value, extra: Vec<Value>, subscription: Subscription, topics: Vec<ktrlr_proto::Topic> },
     Stop,
 }
 
@@ -141,9 +141,9 @@ fn talk(inner: &Arc<Inner>, stream: &UnixStream) -> io::Result<()> {
                 Daemon { inner: Arc::clone(inner) }.stop();
                 return Ok(());
             }
-            Outcome::Subscribed { reply: result, subscription, topics } => {
+            Outcome::Subscribed { reply: result, extra, subscription, topics } => {
                 let line = reply(id, Ok(result));
-                return subscribed(inner, stream, reader, line, subscription, topics);
+                return subscribed(inner, stream, reader, line, extra, subscription, topics);
             }
         }
     }
@@ -151,18 +151,20 @@ fn talk(inner: &Arc<Inner>, stream: &UnixStream) -> io::Result<()> {
 
 /// Hands the socket's write side to a writer thread, which sends the reply
 /// before any event, and keeps reading (and ignoring) lines until EOF.
-fn subscribed(inner: &Arc<Inner>, stream: &UnixStream, mut reader: BufReader<UnixStream>, line: Value, subscription: Subscription, topics: Vec<ktrlr_proto::Topic>) -> io::Result<()> {
+fn subscribed(inner: &Arc<Inner>, stream: &UnixStream, mut reader: BufReader<UnixStream>, line: Value, extra: Vec<Value>, subscription: Subscription, topics: Vec<ktrlr_proto::Topic>) -> io::Result<()> {
     let mut out = stream.try_clone()?;
     let writer_inner = Arc::clone(inner);
     thread::spawn(move || {
-        let resync = |sub: &Subscription| -> io::Result<(u64, ktrlr_proto::Snapshot)> {
+        let resync = |sub: &Subscription| -> io::Result<Vec<(u64, ktrlr_proto::Snapshot)>> {
             let state = writer_inner.state();
             sub.behind.store(false, Ordering::SeqCst);
             while sub.rx.try_recv().is_ok() {}
-            let snapshot = snapshot(&state, &topics).map_err(io::Error::other)?;
-            Ok((state.hub.seq(), snapshot))
+            let own = snapshot(&state, &topics).map_err(io::Error::other)?;
+            let mut all = vec![(state.hub.seq(), own)];
+            all.extend(crate::machines::remote_snapshots(&state, &topics));
+            Ok(all)
         };
-        if let Err(e) = write_events(&mut out, line, subscription, resync, writer_inner.options.heartbeat) {
+        if let Err(e) = write_events(&mut out, line, extra, subscription, resync, writer_inner.options.heartbeat) {
             tracing::debug!(error = %e, "subscriber ended");
         }
         let _ = out.flush();
@@ -209,9 +211,10 @@ fn subscribe(inner: &Arc<Inner>, params: Value) -> Outcome {
         Err(error) => return Outcome::Reply(Err(error)),
     };
     let subscription = state.hub.subscribe(params.topics.clone(), inner.options.queue_len);
+    let extra = crate::machines::remote_snapshots(&state, &params.topics).into_iter().map(|(seq, snapshot)| ktrlr_proto::notification("snapshot", serde_json::json!({ "seq": seq, "snapshot": snapshot }))).collect();
     let result = SubscribeResult { seq: subscription.seq, snapshot };
     match serde_json::to_value(result) {
-        Ok(reply) => Outcome::Subscribed { reply, subscription, topics: params.topics },
+        Ok(reply) => Outcome::Subscribed { reply, extra, subscription, topics: params.topics },
         Err(e) => Outcome::Reply(Err(RpcError::new(ErrorKind::Internal, e.to_string()))),
     }
 }

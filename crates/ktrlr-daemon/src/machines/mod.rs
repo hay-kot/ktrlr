@@ -11,13 +11,17 @@
 //! machine's daemon reaches through links of its own.
 
 mod catalog;
+mod conn;
 mod link;
+mod qualify;
 mod relay;
+mod remote;
+mod route;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -29,7 +33,10 @@ use serde_json::Value;
 
 pub use catalog::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller};
 use catalog::{CHANGE_TIMEOUT, CoreMachine, default_argv, hc_error, host_of};
+use conn::Conn;
 use link::{Progress, Wake};
+pub(crate) use remote::remote_snapshots;
+pub(crate) use route::{Routed, route};
 
 use crate::config::Config;
 use crate::run_service::{RunHandle, RunSpec, start};
@@ -62,6 +69,8 @@ pub(crate) struct LinkTable {
     pub entries: BTreeMap<String, Entry>,
     /// Why the newest read of core's list failed; None when it worked.
     pub core_error: Option<String>,
+    /// The newest seq of each remote machine's own event counter.
+    pub seqs: BTreeMap<String, u64>,
 }
 
 /// The machine ids this hub has seen, by machine name. A name that starts to answer with another id is a different machine.
@@ -142,8 +151,12 @@ pub(crate) struct Hub {
     pub(crate) machine_id: String,
     pub(crate) peers: Peers,
     workers: Mutex<BTreeMap<String, Worker>>,
+    /// The call stream of each machine whose link is up.
+    conns: Mutex<BTreeMap<String, Arc<Conn>>>,
     /// Reading core's list and starting or stopping links happen one at a time.
     sync_lock: Mutex<()>,
+    /// Core's list has been read once, so the entries are the machines and not an empty table that has not been filled yet.
+    first_sync: (Mutex<bool>, Condvar),
     manager: Arc<Wake>,
 }
 
@@ -155,9 +168,29 @@ impl Hub {
             machine_id: own_machine_id(data_home)?,
             peers: Peers::open(data_home.join("machine-peers.json")),
             workers: Mutex::default(),
+            conns: Mutex::default(),
             sync_lock: Mutex::new(()),
+            first_sync: (Mutex::new(false), Condvar::new()),
             manager: Arc::new(Wake::default()),
         })
+    }
+
+    /// Waits until core's list has been read once, at most `max`. A daemon that has just started knows no machines before that.
+    pub(crate) fn await_first_sync(&self, max: Duration) {
+        let (done, changed) = &self.first_sync;
+        let held = lock(done);
+        let _ = changed.wait_timeout_while(held, max, |done| !*done);
+    }
+
+    fn first_sync_done(&self) {
+        let (done, changed) = &self.first_sync;
+        *lock(done) = true;
+        changed.notify_all();
+    }
+
+    /// The call stream to `name`, while its link is up.
+    pub(crate) fn conn(&self, name: &str) -> Option<Arc<Conn>> {
+        lock(&self.conns).get(name).cloned()
     }
 
     fn progress(&self, name: &str) -> Option<Arc<Progress>> {
@@ -271,9 +304,18 @@ pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
                 entry.core_version = m.version.clone();
             });
         }
+        // A machine core no longer lists has no cache either, also one removed while this daemon was down.
+        for cached in state.sessions.snapshot_machines().unwrap_or_default() {
+            if !machines.iter().any(|m| m.name == cached) {
+                if let Err(e) = state.sessions.drop_snapshots(&cached) {
+                    tracing::error!(machine = %cached, error = %e, "cannot drop the cache of a removed machine");
+                }
+            }
+        }
         let gone: Vec<String> = state.links.entries.keys().filter(|name| !machines.iter().any(|m| &m.name == *name)).cloned().collect();
         for name in &gone {
             state.links.entries.remove(name);
+            state.links.seqs.remove(name);
             state.hub.publish(Topic::Machines, "machine.removed", serde_json::json!({ "name": name }));
         }
         gone
@@ -318,6 +360,7 @@ pub(crate) fn start_manager(inner: &Arc<Inner>) {
             if let Err(e) = sync(&inner) {
                 tracing::debug!(error = %e.message, "cannot read core's machine list");
             }
+            inner.machines.first_sync_done();
             drop(inner);
             if matches!(wake.wait(Some(CATALOG_INTERVAL)), link::Woken::Stopped) {
                 return;
@@ -530,6 +573,9 @@ fn rename(inner: &Arc<Inner>, input: MachineRenameIn) -> Result<MachineRenameOut
         return Err(hc_error(&output));
     }
     inner.machines.peers.rename(&input.machine, &input.name);
+    if let Err(e) = inner.state().sessions.rename_snapshots(&input.machine, &input.name) {
+        tracing::error!(machine = %input.machine, error = %e, "cannot move the cache of a renamed machine");
+    }
     sync(inner)?;
     if let Some(progress) = inner.machines.progress(&input.name) {
         settle(&progress, 0, settle_timeout(inner));

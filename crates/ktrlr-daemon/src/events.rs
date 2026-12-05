@@ -37,8 +37,17 @@ impl EventHub {
         self.seq += 1;
         let event = Event { seq: self.seq, machine: sessions::LOCAL_MACHINE.to_owned(), kind: kind.to_string(), data };
         let line = notification("event", serde_json::to_value(event).expect("an event is JSON"));
+        self.send(&[topic], &line);
+    }
+
+    /// Queues a line another machine produced for every subscriber of one of `topics`. It carries that machine's seq and name, so this hub's own count does not move.
+    pub fn relay(&mut self, topics: &[Topic], line: Value) {
+        self.send(topics, &line);
+    }
+
+    fn send(&mut self, topics: &[Topic], line: &Value) {
         self.subscribers.retain(|sub| {
-            if !sub.topics.contains(&topic) {
+            if !topics.iter().any(|topic| sub.topics.contains(topic)) {
                 return true;
             }
             match sub.tx.try_send(line.clone()) {
@@ -103,35 +112,54 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     Ok(snapshot)
 }
 
+/// The seq a line carries when it counts this daemon's own events: remote machines' lines have their own counters.
+fn own_seq(line: &Value) -> Option<u64> {
+    let params = &line["params"];
+    let machine = params["machine"].as_str().or_else(|| params["snapshot"]["machine"].as_str());
+    if machine.is_some_and(|machine| machine != sessions::LOCAL_MACHINE) {
+        return None;
+    }
+    params["seq"].as_u64()
+}
+
 /// The subscriber writer loop, generic over its output so tests can pause it.
 ///
-/// Writes `reply` first, then queued lines. When the subscriber is behind it
-/// calls `resync`, which must take the state lock, clear `behind`, drain the
-/// queue and return the current seq and snapshot, all under that one lock so
-/// no event falls between the drain and the snapshot. `resync` is told about
+/// Writes `reply` first, then `extra` (the snapshots of other machines, as
+/// they stood when the subscription began), then queued lines. When the
+/// subscriber is behind it calls `resync`, which must take the state lock,
+/// clear `behind`, drain the queue and return the current seq and snapshot of
+/// this machine and then of each other one, all under that one lock so no
+/// event falls between the drain and the snapshots. `resync` is told about
 /// the subscription, not the other way round, so the writer never holds a
 /// lock of its own. Sends a heartbeat after `heartbeat` without traffic.
 /// Returns when the hub drops the subscriber or a write fails.
 pub(crate) fn write_events(
     out: &mut impl Write,
     reply: Value,
+    extra: Vec<Value>,
     sub: Subscription,
-    resync: impl Fn(&Subscription) -> io::Result<(u64, Snapshot)>,
+    resync: impl Fn(&Subscription) -> io::Result<Vec<(u64, Snapshot)>>,
     heartbeat: Duration,
 ) -> io::Result<()> {
     write_line(out, &reply)?;
+    for line in &extra {
+        write_line(out, line)?;
+    }
     let mut last_seq = sub.seq;
     loop {
         if sub.behind.load(Ordering::SeqCst) {
-            let (seq, snapshot) = resync(&sub)?;
-            let missed = Missed { seq, snapshot };
-            write_line(out, &notification("missed", serde_json::to_value(missed).map_err(io::Error::other)?))?;
-            last_seq = seq;
+            for (seq, snapshot) in resync(&sub)? {
+                if snapshot.machine == sessions::LOCAL_MACHINE {
+                    last_seq = seq;
+                }
+                let missed = Missed { seq, snapshot };
+                write_line(out, &notification("missed", serde_json::to_value(missed).map_err(io::Error::other)?))?;
+            }
             continue;
         }
         match sub.rx.recv_timeout(heartbeat) {
             Ok(line) => {
-                if let Some(seq) = line["params"]["seq"].as_u64() {
+                if let Some(seq) = own_seq(&line) {
                     last_seq = seq;
                 }
                 write_line(out, &line)?;
@@ -174,6 +202,25 @@ mod tests {
     }
 
     #[test]
+    fn a_relayed_line_keeps_the_other_machines_seq_and_does_not_move_this_ones() {
+        let mut hub = EventHub::default();
+        let sessions_only = hub.subscribe(vec![Topic::Sessions], 4);
+        let tasks_only = hub.subscribe(vec![Topic::Tasks], 4);
+        hub.relay(&[Topic::Sessions], json!({"method": "event", "params": {"seq": 40, "machine": "box"}}));
+        assert_eq!(hub.seq(), 0);
+        assert_eq!(sessions_only.rx.try_recv().unwrap()["params"]["seq"], 40);
+        assert!(tasks_only.rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_this_machines_lines_move_the_heartbeat_seq() {
+        assert_eq!(own_seq(&json!({"params": {"seq": 3, "machine": "local"}})), Some(3));
+        assert_eq!(own_seq(&json!({"params": {"seq": 3, "snapshot": {"machine": "local"}}})), Some(3));
+        assert_eq!(own_seq(&json!({"params": {"seq": 40, "machine": "box"}})), None);
+        assert_eq!(own_seq(&json!({"params": {"seq": 40, "snapshot": {"machine": "box"}}})), None);
+    }
+
+    #[test]
     fn a_dropped_receiver_is_pruned_on_the_next_publish() {
         let mut hub = EventHub::default();
         let sub = hub.subscribe(Vec::new(), 2);
@@ -204,9 +251,9 @@ mod tests {
         let resync = |sub: &Subscription| {
             sub.behind.store(false, Ordering::SeqCst);
             while sub.rx.try_recv().is_ok() {}
-            Ok((5, Snapshot { machine: "local".into(), tasks: Some(vec![json!({"id": "t-1"})]), ..Snapshot::default() }))
+            Ok(vec![(5, Snapshot { machine: "local".into(), tasks: Some(vec![json!({"id": "t-1"})]), ..Snapshot::default() })])
         };
-        write_events(&mut out, json!({"reply": true}), sub, resync, Duration::from_secs(5)).unwrap();
+        write_events(&mut out, json!({"reply": true}), Vec::new(), sub, resync, Duration::from_secs(5)).unwrap();
         let written = lines(&out);
         assert_eq!(written.len(), 2);
         assert_eq!(written[0], json!({"reply": true}));
@@ -229,7 +276,7 @@ mod tests {
                 hub.close();
                 let _ = stop_tx.send(());
             });
-            write_events(&mut out, json!({}), sub, |_| unreachable!("not behind"), Duration::from_millis(20)).unwrap();
+            write_events(&mut out, json!({}), Vec::new(), sub, |_| unreachable!("not behind"), Duration::from_millis(20)).unwrap();
             out
         });
         stop_rx.recv_timeout(Duration::from_secs(5)).unwrap();

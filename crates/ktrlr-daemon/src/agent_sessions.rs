@@ -563,7 +563,7 @@ fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result
     Ok((view.session.id.clone(), found.name.clone(), found.address.clone()))
 }
 
-fn wants(filter: StateFilter, state: SessionState) -> bool {
+pub(crate) fn wants(filter: StateFilter, state: SessionState) -> bool {
     match filter {
         StateFilter::All => true,
         StateFilter::Active => state == SessionState::Active,
@@ -608,7 +608,7 @@ pub fn session_handlers(router: &mut Router) {
         let state = inner.state();
         let all = state.sessions.list().map_err(session_error)?;
         let sessions = all.iter().filter(|s| input.state.map_or(s.state.holds_name(), |filter| wants(filter, s.state)) && input.repo.as_ref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r)) && sessions::tags::has_all(&s.tags, &input.tags)).map(|s| view(&state, s)).collect();
-        Ok(SessionListOut { sessions })
+        Ok(SessionListOut { sessions, machines: Vec::new() })
     });
 
     router.bind_free::<SessionShow>(|inner, _, input| {
