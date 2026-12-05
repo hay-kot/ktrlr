@@ -1,6 +1,7 @@
 {
   "id": "root",
   "type": "column",
+  "resizable": false,
   "title": "Inbox",
   "titlebar": "none",
   "traffic_lights": [

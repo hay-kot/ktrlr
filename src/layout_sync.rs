@@ -214,8 +214,11 @@ impl State {
     /// Puts the clicks onto a tree (ids it doesn't have are left alone).
     pub fn apply(&self, root: &mut Node) {
         for (id, ns) in &self.nodes {
+            // A size saved before its row was locked (a page bar dragged taller)
+            // must not come back: only a resizable parent takes a saved size.
+            let sizable = root.parent_of(id).is_none_or(Node::resizable);
             let Some(n) = root.find_mut(id) else { continue };
-            if let Some(sz) = ns.size {
+            if let Some(sz) = ns.size.filter(|_| sizable) {
                 n.size = Some(sz);
             }
             if let Some(h) = ns.hidden {
@@ -470,6 +473,31 @@ mod tests {
         s.apply(&mut shown);
         assert_eq!(shown.find("side").unwrap().size, Some(Size::Px { px: 200.0 }));
         assert_eq!(shown.find("main").unwrap().size, Some(Size::Px { px: 600.0 }));
+    }
+
+    #[test]
+    fn a_saved_size_in_a_locked_column_is_ignored() {
+        let file = node(json!({ "id": "root", "type": "column", "resizable": false, "children": [
+            { "id": "topbar", "type": "block", "size": { "px": 40 }, "content": { "mod": "page-bar" } },
+            { "id": "page", "type": "row", "children": [
+                { "id": "side", "type": "block", "size": { "px": 240 }, "content": { "mod": "spaces" } },
+                { "id": "main", "type": "block", "content": { "tab": "active" } } ] } ] }));
+        let mut s = State::default();
+        s.nodes.insert("topbar".into(), NodeState { size: Some(Size::Px { px: 90.0 }), ..Default::default() });
+        s.nodes.insert("side".into(), NodeState { size: Some(Size::Px { px: 300.0 }), ..Default::default() });
+        let mut shown = file.clone();
+        s.apply(&mut shown);
+        assert_eq!(shown.find("topbar").unwrap().size, Some(Size::Px { px: 40.0 }));
+        assert_eq!(shown.find("side").unwrap().size, Some(Size::Px { px: 300.0 }));
+    }
+
+    #[test]
+    fn shipped_page_bars_cannot_be_resized() {
+        for name in ["code", "chats", "inbox", "tasks", "terminals"] {
+            let text = std::fs::read_to_string(format!("{}/defaults/layouts/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let root = node(serde_json::from_str(&text).unwrap());
+            assert!(!root.resizable(), "{name}: its top row would drag taller");
+        }
     }
 
     #[test]

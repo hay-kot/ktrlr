@@ -1,6 +1,7 @@
 {
   "id": "root",
   "type": "column",
+  "resizable": false,
   "title": "Tasks",
   "titlebar": "none",
   "traffic_lights": [
