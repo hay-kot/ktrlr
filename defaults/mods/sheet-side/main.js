@@ -5,7 +5,7 @@ import { AgentList, agents, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon, scopeLabel, scopeOf } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
-import { isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
+import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -18,8 +18,10 @@ export default class SheetSide extends View {
       this.spaces = new SpaceList(cx, persist);
       this.scroll = ScrollHandle.new();
     } else if (this.part === "agents") {
+      this.height = new SectionHeight();
       this.agents = new AgentList(cx, persist, options.filter);
     } else if (this.part === "terminals") {
+      this.height = new SectionHeight();
       this.terminals = new TerminalRows();
       this.terminals.init();
     }
@@ -150,15 +152,17 @@ export default class SheetSide extends View {
     const title = h_flex().gap(6).items_center().child("Terminals")
       .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))));
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals").mx(8).mt(6)
-        .child(this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
-      .when(!narrow && count === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
-        .child("Terminals outside any session show up here.")))
+      .child(v_flex().id("sheet-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
+        .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals").mx(8).mt(6)
+          .child(this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
+        .when(!narrow && count === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+          .child("Terminals outside any session show up here."))))
       .child(v_flex().id("sheet-terminals").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.terminals.up(cx))
-        .children(this.terminals.rows(t, narrow)));
+        .child(v_flex().id("sheet-terminals-rows").flex_none().pb(8).on_size_change(size => this.height.setRows(size))
+          .children(this.terminals.rows(t, narrow))));
   }
 
   agentList(t, narrow) {
@@ -168,12 +172,14 @@ export default class SheetSide extends View {
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     const rows = this.agents.rows(t, narrow);
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents").mx(8).mt(6).child(sort)))
-      .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
-        .tooltip("Older versions and agents inside tmux may not report it.")
-        .child("Agents show up here once they report their status.")))
+      .child(v_flex().id("sheet-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
+        .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents").mx(8).mt(6).child(sort)))
+        .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+          .tooltip("Older versions and agents inside tmux may not report it.")
+          .child("Agents show up here once they report their status."))))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
-        .overflow_y_scrollbar().mode("hover").children(rows))
+        .overflow_y_scrollbar().mode("hover")
+        .child(v_flex().id("sheet-agents-rows").flex_none().pb(narrow ? 36 : 8).on_size_change(size => this.height.setRows(size)).children(rows)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));

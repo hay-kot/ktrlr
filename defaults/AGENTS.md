@@ -315,6 +315,9 @@ Properties any node can have:
 - `id` (unique; commands use it), `size`: `{ "px": 240 }` or `{ "weight": 2 }`
   (shares of what fixed siblings leave), `min` / `max` (px), `hidden`,
   `collapsed` (folded to its 38 px header row; its size and `min` wait until it unfolds),
+  `auto` (a sidebar section only: its height follows its rows, up to 40% of the sections column,
+  then it scrolls inside; `size` waits while this is on, and a mod reports its rows with
+  `setSectionHeight`),
   `hide_when_empty` (a block only: the whole block, header and body, goes away while its mod
   calls `setSectionEmpty(true)`, and the other blocks take its room; the mod keeps rendering
   while hidden, so it can report that it has something again).
@@ -1035,7 +1038,8 @@ The main ones:
   `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
   its row or column), `layout.move {id, to}` (to index `to` among its row's or
   column's children), `layout.collapse {id, collapsed?}` (fold to the header
-  row or unfold; no `collapsed` flips it), `layout.select {stack, child}`, `layout.set {layout}`
+  row or unfold; no `collapsed` flips it), `layout.auto {id, auto?}` (a sidebar section's
+  height follows its rows, or keeps the height it has; no `auto` flips it), `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
@@ -1442,12 +1446,19 @@ when the feature is on again; only closing a tab removes it.
   layers button, or right-click a section header). Drag a header to put the
   section somewhere else, or use Move up and Move down in its header menu
   (`layout.move {"id": "terminals", "to": 0}`). Click a header to fold the
-  section to that row (`layout.collapse {"id": "terminals"}`). Each page keeps
-  its own order, folds and shown sections, as clicks.
+  section to that row (`layout.collapse {"id": "terminals"}`). Auto height in the
+  header menu (`layout.auto {"id": "terminals"}`) makes a section as tall as its rows, up
+  to 40% of the sidebar, then it scrolls. Drag the line under a section to give it a height
+  of its own (that turns auto off); double-click the line to go back to the file's sizes.
+  The last open section takes whatever is left, whatever its mode. On the Code page
+  Pinned, Agents and Terminals are auto, Sessions fills and Chats starts folded. Each page
+  keeps its own order, sizes, auto flags, folds and shown sections, as clicks.
 - To add a section, put a block with a `title` into `sidebar-lists` in a
   layout of your own: it shows in the Sections menu, moves and folds like the
   others. Its mod draws its own header in the top 36 px (that strip is what a
-  drag picks up); `layout()` tells it whether its block is `collapsed`.
+  drag picks up); `layout()` tells it whether its block is `collapsed`. A mod that
+  wants auto height measures the part above its rows and the rows (not the scroll box
+  they sit in) with `on_size_change` and calls `setSectionHeight(total)`.
 - `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
   dragging a tab does. The order is yours and stays. Session tabs drag the
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]

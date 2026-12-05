@@ -12,6 +12,7 @@ mod movable;
 mod pane_drag;
 mod pane_size;
 mod section_drag;
+mod section_size;
 mod session_tree;
 mod titlebar;
 
@@ -604,6 +605,8 @@ pub struct AppWindow {
     /// View placements and link enrollments already offered to a layout.
     seen: BTreeSet<String>,
     bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// How tall each sidebar section's rows are on their own (window px), reported by its view.
+    section_content: Rc<RefCell<HashMap<String, f32>>>,
     hidden_fit: pane_size::HiddenFit,
     drag: Option<Drag>,
     written_layout: String,
@@ -831,6 +834,7 @@ impl AppWindow {
             link_tasks: HashMap::new(),
             seen,
             bounds: Default::default(),
+            section_content: Default::default(),
             hidden_fit: Default::default(),
             drag: None,
             written_layout: String::new(),
@@ -1326,6 +1330,14 @@ impl AppWindow {
         if changed {
             self.option_projection_dirty = true;
             self.sync(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn set_section_height(&mut self, copy: u64, height: f32, cx: &mut Context<Self>) {
+        let Some(slot) = self.copies.iter().find(|(_, c)| c.id == copy).map(|(slot, _)| slot.clone()) else { return };
+        let old = self.section_content.borrow_mut().insert(slot, height);
+        if old.is_none_or(|old| (old - height).abs() > 0.5) {
             cx.notify();
         }
     }
@@ -5608,6 +5620,17 @@ impl AppWindow {
                 let Some(n) = self.chrome_mut().find_mut(id) else { return self.fail(format!("no node {id:?} in the shown layout")) };
                 n.collapsed = to.unwrap_or(!n.collapsed);
             }
+            "layout.auto" => {
+                let id = Self::arg(a, "id").unwrap_or_default();
+                let to = a.get("auto").and_then(Value::as_bool);
+                // Leaving auto keeps the height the section has now, so nothing jumps.
+                let shown = self.bounds.borrow().get(id).map(|b| f32::from(b.size.height) / settings::zoom());
+                let Some(n) = self.chrome_mut().find_mut(id) else { return self.fail(format!("no node {id:?} in the shown layout")) };
+                n.auto = to.unwrap_or(!n.auto);
+                if !n.auto && !n.collapsed && let Some(px) = shown {
+                    n.size = Some(Span::Px { px: px.round() });
+                }
+            }
             "layout.move" => {
                 let id = Self::arg(a, "id").unwrap_or_default();
                 let to = a.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -6735,6 +6758,7 @@ impl AppWindow {
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Ktrlr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SectionEmpty { copy, empty } => self.set_section_empty(copy, empty, window, cx),
+            Request::SectionHeight { copy, height } => self.set_section_height(copy, height, cx),
             Request::Refresh => self.refresh_mods(cx),
             Request::Control { cmd, reply } => {
                 let _ = reply.send(self.control(cmd, window, cx));
@@ -7370,13 +7394,21 @@ impl AppWindow {
                     .map(|c| pane_size::weight(c))
                     .sum::<f32>()
                     .max(f32::EPSILON);
+                let section_heights = (n.id == session_tree::SECTIONS && shown.iter().all(|c| c.title.is_some())).then(|| {
+                    let separators = pane_size::separator_width(n, gap) * settings::zoom() * shown.len().saturating_sub(1) as f32;
+                    self.section_heights(n, &shown, separators)
+                }).flatten();
+                let flex_total: f32 = section_heights.iter().flatten().map(|h| if let section_size::Height::Flex(w) = h { *w } else { 0.0 }).sum::<f32>().max(f32::EPSILON);
                 for (i, child) in shown.iter().enumerate() {
                     if i > 0 {
                         el = el.child(self.separator(n, axis, gap, i - 1, rendered_dividers, cx));
                     }
                     // No clipping here: a child's shadow may fall outside it (the child clips itself).
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
-                    slot = sized(slot, child, axis, total);
+                    slot = match &section_heights {
+                        Some(heights) => sized_section(slot, child, heights[i], flex_total),
+                        None => sized(slot, child, axis, total),
+                    };
                     el = el.child(slot.child(self.render_node(child, focused, frame, scope, rendered_dividers, cx)));
                 }
                 // A mod renders only while it is in the tree. One that reported its block
@@ -7757,7 +7789,13 @@ impl AppWindow {
         let mut visible = node.children().iter().filter(|child| !child.hidden);
         let a = visible.nth(index)?;
         let b = visible.next()?;
+        // A folded section has no height to drag. Otherwise the divider sizes the section above
+        // it and the sections below move: the last open one gives or takes the difference.
+        if node.id == session_tree::SECTIONS && (a.collapsed || b.collapsed) {
+            return None;
+        }
         let resize = match (a.size, b.size) {
+            _ if node.id == session_tree::SECTIONS => DividerResize::Before,
             (Some(Span::Px { .. }), _) => DividerResize::Before,
             (_, Some(Span::Px { .. })) => DividerResize::After,
             _ => DividerResize::Both,
@@ -7815,11 +7853,16 @@ impl AppWindow {
             }
         };
         let (a_id, b_id) = (a.id.clone(), b.id.clone());
+        // Dragging a section's edge is choosing its height: it stops following its rows.
+        let manual = container == session_tree::SECTIONS;
         let resize = |parent: &mut Node| {
             if let Some(children) = parent.children_mut() {
                 for (id, size) in [(&a_id, a_size), (&b_id, b_size)] {
                     if let Some(size) = size && let Some(child) = children.iter_mut().find(|child| &child.id == id) {
                         child.size = Some(size);
+                        if manual {
+                            child.auto = false;
+                        }
                     }
                 }
             }
@@ -7846,12 +7889,16 @@ impl AppWindow {
         let Some(node) = self.chrome.find(container) else { return false };
         let Some((a, b, _)) = self.resizable_divider(node, index) else { return false };
         let ids = [a.id.clone(), b.id.clone()];
-        let sizes: Vec<(String, Option<Span>)> = ids.iter().map(|id| (id.clone(), self.file_chrome.find(id).and_then(|n| n.size))).collect();
+        let sizes: Vec<(String, Option<Span>, bool)> = ids.iter().map(|id| {
+            let file = self.file_chrome.find(id);
+            (id.clone(), file.and_then(|n| n.size), file.is_some_and(|n| n.auto))
+        }).collect();
         let reset = |parent: &mut Node| {
             if let Some(children) = parent.children_mut() {
-                for (id, size) in &sizes {
+                for (id, size, auto) in &sizes {
                     if let Some(child) = children.iter_mut().find(|child| &child.id == id) {
                         child.size = *size;
+                        child.auto = *auto;
                     }
                 }
             }
@@ -8569,6 +8616,23 @@ fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
         slot = if row { slot.max_w(settings::z(max)) } else { slot.max_h(settings::z(max)) };
     }
     slot
+}
+
+fn sized_section(mut slot: Div, n: &Node, height: section_size::Height, flex_total: f32) -> Div {
+    match height {
+        section_size::Height::Fixed(v) => slot.flex_none().h(px(v)).w_full(),
+        section_size::Height::Flex(w) => {
+            let s = slot.style();
+            s.flex_grow = Some(w / flex_total);
+            s.flex_shrink = Some(1.0);
+            s.flex_basis = Some(relative(0.).into());
+            slot = slot.w_full();
+            if let Some(min) = n.min {
+                slot = slot.min_h(settings::z(min));
+            }
+            slot
+        }
+    }
 }
 
 /// What a terminal runs now (core's `foreground`), else what it started with.
@@ -11321,6 +11385,82 @@ mod tests {
         let reset = view.update(cx, |this, _| this.bounds.borrow().get("b").copied().unwrap());
         assert!((reset.top() - top.top()).abs() < gpui::px(1.0), "back to {top:?}, at {reset:?}");
         assert_eq!(state(&view, cx), (false, false));
+    }
+
+    #[test]
+    fn an_auto_section_follows_its_rows_up_to_a_cap_and_a_drag_makes_it_manual() {
+        in_own_process("section_auto_height");
+    }
+
+    /// The sections column sizes an auto section from what its view reports, the last open one
+    /// fills, and a drag on a section's edge or `layout.auto` turns auto off (hc-7vq78gni).
+    #[gpui::test]
+    fn section_auto_height(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+        use serde_json::json;
+        if !running_alone("section_auto_height") { return; }
+        let block = |id: &str, extra: serde_json::Value| {
+            let mut b = json!({ "id": id, "title": id, "type": "block", "size": { "weight": 1 }, "content": { "mod": "unused" } });
+            b.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            b
+        };
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "divider": { "width": 1, "color": "border" }, "children": [
+                block("a", json!({ "auto": true })), block("b", json!({ "auto": true })), block("c", json!({})), block("d", json!({ "collapsed": true }))
+            ] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.bounds.borrow().get(id).copied().unwrap());
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        let column = bounds(&view, cx, super::session_tree::SECTIONS).size.height;
+
+        view.update(cx, |this, _| {
+            let mut content = this.section_content.borrow_mut();
+            content.insert("a".into(), 120.0);
+            content.insert("b".into(), 100_000.0);
+        });
+        draw(cx);
+        draw(cx);
+        assert_eq!(bounds(&view, cx, "a").size.height, gpui::px(120.0), "as tall as its rows");
+        let cap = bounds(&view, cx, "b").size.height;
+        assert!((cap - (column - gpui::px(3.0)) * 0.4).abs() <= gpui::px(1.0), "capped at 40% of the column: {cap:?} of {column:?}");
+        let (c, d) = (bounds(&view, cx, "c").size.height, bounds(&view, cx, "d").size.height);
+        assert_eq!(d, gpui::px(super::COLLAPSED), "a folded section is its header row");
+        assert!((c + d + cap + gpui::px(120.0) + gpui::px(3.0) - column).abs() <= gpui::px(2.0), "the last open one takes the rest: {c:?}");
+
+        // Dragging the edge under a: it keeps that height from now on.
+        let edge = view.update(cx, |this, _| { let a = this.bounds.borrow().get("a").copied().unwrap(); gpui::point(a.center().x, a.bottom() + gpui::px(0.5)) });
+        cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
+        for step in 1..=4 {
+            cx.simulate_mouse_move(gpui::point(edge.x, edge.y + gpui::px(10.0 * step as f32)), MouseButton::Left, Default::default());
+            draw(cx);
+        }
+        cx.simulate_mouse_up(gpui::point(edge.x, edge.y + gpui::px(40.0)), MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        draw(cx);
+        view.update(cx, |this, _| {
+            let a = this.shown_chrome().find("a").unwrap();
+            assert!(!a.auto && matches!(a.size, Some(super::Span::Px { .. })), "a is manual now: {:?}", (a.auto, a.size));
+            assert!(this.shown_chrome().find("b").unwrap().auto, "its neighbour is not touched");
+        });
+        let dragged = bounds(&view, cx, "a").size.height;
+        assert!((dragged - gpui::px(160.0)).abs() <= gpui::px(3.0), "{dragged:?}");
+        view.update(cx, |this, _| { this.section_content.borrow_mut().insert("a".into(), 20.0); });
+        draw(cx);
+        assert_eq!(bounds(&view, cx, "a").size.height, dragged, "rows no longer change it");
+
+        // The command flips it: off keeps the height shown, on follows the rows again.
+        view.update_in(cx, |this, window, cx| this.run("layout.auto", json!({ "id": "b" }), window, cx));
+        draw(cx);
+        view.update(cx, |this, _| {
+            let b = this.shown_chrome().find("b").unwrap();
+            assert!(!b.auto && matches!(b.size, Some(super::Span::Px { px }) if (px - f32::from(cap)).abs() < 1.5), "{:?}", (b.auto, b.size));
+        });
+        view.update_in(cx, |this, window, cx| this.run("layout.auto", json!({ "id": "b", "auto": true }), window, cx));
+        assert!(view.update(cx, |this, _| this.shown_chrome().find("b").unwrap().auto));
     }
 
     #[test]

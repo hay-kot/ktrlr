@@ -556,6 +556,10 @@ pub struct Node {
     /// Folded to its header (a sidebar section): its size and `min` don't apply.
     #[serde(default, skip_serializing_if = "is_false")]
     pub collapsed: bool,
+    /// A sidebar section's height follows its rows, up to a share of the sections column, then
+    /// scrolls inside; `size` waits until this is off (`layout.auto`, a drag on its divider).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto: bool,
     /// A name for people: tab captions use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -659,6 +663,7 @@ impl Node {
             hidden: false,
             hide_when_empty: false,
             collapsed: false,
+            auto: false,
             title: None,
             background: None,
             border: None,

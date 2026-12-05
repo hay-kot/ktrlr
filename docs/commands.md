@@ -745,6 +745,15 @@ Move a layout node to the other end of its row or column (a sidebar to the other
 |---|---|
 | `id` | yes |
 
+## `layout.auto`
+
+Set a sidebar section's height to follow its rows (auto) up to a share of the sidebar, or keep the height it has now; without auto it flips. Dragging a section's divider turns it off. Kept per layout, like a resize.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `auto` | no |
+
 ## `layout.collapse`
 
 Fold a layout node to its header row, or unfold it (a sidebar section); without collapsed it flips. Kept per layout, like a resize.
@@ -892,6 +901,15 @@ Set what a page tab's sidebar lists (default: the shown tab), in the tasks searc
 |---|---|
 | `id` | no |
 | `filter` | no |
+
+## `page.scope`
+
+Scope a Code tab (default: the shown one) to one machine (local: this computer), or to every machine without machine: it swaps the machine: terms of the tab's filter and keeps the rest. New sessions, terminals, chats and launchers then start on that machine; with every machine, on this computer. The sidebar's machine picker runs it.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `machine` | no |
 
 ## `page.duplicate`
 

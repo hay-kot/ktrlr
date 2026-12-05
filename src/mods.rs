@@ -599,6 +599,8 @@ pub enum Request {
     /// A copy says whether its block has nothing to show; the window hides the block
     /// when its layout node has `hide_when_empty`.
     SectionEmpty { copy: u64, empty: bool },
+    /// A copy says how tall its block is with every row shown (window px), for auto height.
+    SectionHeight { copy: u64, height: f32 },
     Refresh,
     /// From `ktrlr do` / `ktrlr status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
@@ -1658,6 +1660,13 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("setSectionEmpty", move |a| {
             let empty = matches!(a.get(0), Some(HostValue::Bool(true)));
             request(Request::SectionEmpty { copy, empty });
+            Ok(HostValue::Null)
+        })
+        .function("setSectionHeight", move |a| {
+            let height = a.number(0)? as f32;
+            if height.is_finite() && height >= 0.0 {
+                request(Request::SectionHeight { copy, height });
+            }
             Ok(HostValue::Null)
         })
         .function("setWindowTitle", |a| {

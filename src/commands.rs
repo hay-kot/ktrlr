@@ -118,6 +118,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("layout.show", &[req("id")], "Show a layout node."),
     cmd("layout.hide", &[req("id")], "Hide a layout node."),
     cmd("layout.flip", &[req("id")], "Move a layout node to the other end of its row or column (a sidebar to the other side). Kept per layout, like a resize."),
+    cmd("layout.auto", &[req("id"), opt("auto")], "Set a sidebar section's height to follow its rows (auto) up to a share of the sidebar, or keep the height it has now; without auto it flips. Dragging a section's divider turns it off. Kept per layout, like a resize."),
     cmd("layout.collapse", &[req("id"), opt("collapsed")], "Fold a layout node to its header row, or unfold it (a sidebar section); without collapsed it flips. Kept per layout, like a resize."),
     cmd("layout.move", &[req("id"), req("to")], "Put a layout node at index to among its row's or column's children (sidebar sections in another order). Kept per layout, like a resize."),
     cmd("layout.resize", &[req("id"), opt("px"), opt("weight")], "Size a layout node."),

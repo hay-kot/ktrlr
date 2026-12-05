@@ -111,6 +111,12 @@ its running chats and those touched in the last 7 days; older stopped ones fold 
 "N older" row that a click opens in place. Clicking a stopped (dimmed) chat resumes it.
 A chat a schedule started has a clock on its row.
 
+The Code sidebar's sections size themselves. Pinned, Agents and Terminals are auto: as tall as
+their rows, up to 40% of the sidebar, then they scroll. `layout.auto {id, auto?}` (Auto height
+in a section's header menu) flips it. Dragging the line under a section gives it a height of its
+own and turns auto off. The last open section (Sessions) takes the rest. Order, sizes and auto
+flags are kept per layout.
+
 `workspace.open {id}` opens a workspace's editor as a tab (name, command, MCP
 servers, skill packages, context, problems; Save sends only what changed; an
 external workspace is read-only). `workspace.new {machine?, existing?}` opens the

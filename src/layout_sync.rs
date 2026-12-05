@@ -30,6 +30,8 @@ pub struct NodeState {
     pub hidden: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collapsed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<bool>,
     /// A stack's shown child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
@@ -154,7 +156,7 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.collapsed.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none() && self.order.is_none()
+        self.size.is_none() && self.hidden.is_none() && self.collapsed.is_none() && self.auto.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none() && self.order.is_none()
     }
 }
 
@@ -203,6 +205,9 @@ impl State {
             }
             if n.collapsed != f.collapsed {
                 ns.collapsed = Some(n.collapsed);
+            }
+            if n.auto != f.auto {
+                ns.auto = Some(n.auto);
             }
             if active(n) != active(f) {
                 ns.active = active(n).cloned();
@@ -262,6 +267,9 @@ impl State {
             }
             if let Some(c) = ns.collapsed {
                 n.collapsed = c;
+            }
+            if let Some(auto) = ns.auto {
+                n.auto = auto;
             }
             if let Some(background) = &ns.background {
                 n.background = Some(background.clone());
@@ -330,6 +338,9 @@ impl State {
             if o.collapsed != n.collapsed {
                 ns.collapsed = None;
             }
+            if o.auto != n.auto {
+                ns.auto = None;
+            }
             if active(o) != active(n) {
                 ns.active = None;
             }
@@ -381,6 +392,7 @@ pub fn without_clicks(file: &Node, now: &Node) -> Node {
         n.size = f.size;
         n.hidden = f.hidden;
         n.collapsed = f.collapsed;
+        n.auto = f.auto;
         n.background = f.background.clone();
         n.look.font_size = f.look.font_size;
         if let Some(pane) = PaneClick::of(f) {
@@ -516,6 +528,65 @@ mod tests {
     }
 
     #[test]
+    fn auto_height_is_a_click_that_a_file_edit_of_the_field_overrides() {
+        let file = node(json!({"id":"lists","type":"column","children":[
+            {"id":"terminals","type":"column","auto":true,"children":[]},
+            {"id":"agents","type":"column","children":[]}]}));
+        let mut now = file.clone();
+        now.find_mut("terminals").unwrap().auto = false;
+        now.find_mut("agents").unwrap().auto = true;
+        let clicks = State::between(&file, &now);
+        assert_eq!(clicks.nodes["terminals"].auto, Some(false), "turning off a shipped auto is saved too");
+        assert_eq!(clicks.nodes["agents"].auto, Some(true));
+        assert_eq!(without_clicks(&file, &now), file);
+        let mut again = file.clone();
+        clicks.apply(&mut again);
+        assert_eq!(again, now);
+
+        let mut edited = file.clone();
+        edited.find_mut("terminals").unwrap().auto = false;
+        let mut forgotten = clicks.clone();
+        forgotten.forget_edited(&file, &edited);
+        assert!(!forgotten.nodes.contains_key("terminals"), "the file now sets it on purpose");
+        assert_eq!(forgotten.nodes["agents"].auto, Some(true));
+    }
+
+    #[test]
+    fn the_sections_someone_reordered_take_the_shipped_order_once_it_changes() {
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let shipped = node(serde_json::from_str(&text).unwrap());
+        let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
+        assert_eq!(ids(&shipped), ["pinned", "agents", "terminals", "sessions", "spaces", "chats"]);
+
+        // The order the file had before: Sessions second, Agents after Spaces.
+        let mut before = shipped.clone();
+        let old_order = ["pinned", "sessions", "terminals", "spaces", "agents", "chats"].map(String::from).to_vec();
+        reorder(before.find_mut("sidebar-lists").unwrap(), &old_order);
+        let mut reordered = before.clone();
+        assert!(move_to(&mut reordered, "chats", 0));
+        let mut saved = State::between(&before, &reordered);
+        saved.file = serde_json::to_value(&before).ok();
+
+        let mut loaded = saved.clone();
+        loaded.forget_since_saved(&shipped);
+        let mut shown = shipped.clone();
+        loaded.apply(&mut shown);
+        assert_eq!(ids(&shown), ids(&shipped), "the shipped order wins over the saved one, one time");
+
+        let mut again = State::between(&shipped, &shown);
+        again.file = serde_json::to_value(&shipped).ok();
+        let mut next = shipped.clone();
+        move_to(&mut next, "chats", 0);
+        let mut moved = State::between(&shipped, &next);
+        moved.file = serde_json::to_value(&shipped).ok();
+        moved.forget_since_saved(&shipped);
+        let mut shown = shipped.clone();
+        moved.apply(&mut shown);
+        assert_eq!(ids(&shown).first().map(String::as_str), Some("chats"), "a move made on the new order is kept");
+        assert!(again.nodes.is_empty());
+    }
+
+    #[test]
     fn desktop_wallpaper_and_pixel_fit_are_clicks_not_structure_edits() {
         let file = node(json!({
             "id":"root", "type":"column", "font_size":16, "background":"#008080",
@@ -623,7 +694,7 @@ mod tests {
         let mut before = shipped.clone();
         before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "pinned");
         let mut reordered = before.clone();
-        assert!(move_to(&mut reordered, "agents", 0));
+        assert!(move_to(&mut reordered, "chats", 0));
         let mut saved = State::between(&before, &reordered);
         saved.file = serde_json::to_value(&before).ok();
         assert_eq!(saved.nodes["sidebar-lists"].order.as_deref().map(<[String]>::len), Some(before.find("sidebar-lists").unwrap().children().len()));

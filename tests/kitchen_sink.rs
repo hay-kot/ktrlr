@@ -342,6 +342,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "run",
         "setAgentOrder",
         "setSectionEmpty",
+        "setSectionHeight",
         "setWindowTitle",
         "setBadge",
         "openPath",

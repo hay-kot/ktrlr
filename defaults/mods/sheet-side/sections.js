@@ -1,4 +1,4 @@
-import { layout, nodeEnabled, openOverlay, run } from "ktrlr";
+import { layout, nodeEnabled, openOverlay, run, setSectionHeight } from "ktrlr";
 import { findNode } from "./sidebar.js";
 
 // The sidebar's sections are the titled children of this column. A layout or
@@ -27,6 +27,34 @@ export const isCollapsed = (id, root = layout()) => Boolean(findNode(root, id)?.
 // Folding is a layout click too: the section keeps only its header row.
 export const toggleCollapsed = id => run("layout.collapse", { id });
 
+// Auto height is a layout click too: the section follows its rows up to a share of the
+// sidebar, or keeps the height it has.
+export const isAuto = (id, root = layout()) => Boolean(findNode(root, id)?.auto);
+export const toggleAuto = id => run("layout.auto", { id });
+
+// Sections whose view cannot say how tall its rows are (the legacy spaces list scrolls by its direct children).
+const UNMEASURED = ["spaces"];
+export const canAuto = id => !UNMEASURED.includes(id);
+
+// How tall a section is with every row shown, so auto height can follow it. The view marks the
+// part above its rows (heading, help line) and the rows inside its scroll area, both at their
+// own size, never the box they sit in. Window px, as `on_size_change` gives them.
+export class SectionHeight {
+  constructor() {
+    this.head = 0;
+    this.rows = 0;
+    this.sent = -1;
+  }
+  setHead(size) { this.head = size.height; this.send(); }
+  setRows(size) { this.rows = size.height; this.send(); }
+  send() {
+    const total = Math.round(this.head + this.rows);
+    if (total === this.sent) return;
+    this.sent = total;
+    setSectionHeight(total);
+  }
+}
+
 // Order is a layout click too: per page, across restarts.
 export const moveSection = (id, to) => run("layout.move", { id, to });
 
@@ -37,7 +65,7 @@ export const toggleSection = id => run("layout.toggle", { id });
 export function openSectionsMenu(section) {
   const sections = sidebarSections();
   const moves = section ? [-1, 1].filter(by => moveTarget(sections, section, by) !== null).length : 0;
-  const rows = Math.max(sections.length, 1) + moves;
-  openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * rows + (moves ? 9 : 0),
+  const rows = Math.max(sections.length, 1) + moves + (section && canAuto(section) ? 1 : 0);
+  openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * rows + (section && (moves || canAuto(section)) ? 9 : 0),
     props: { menu: "sections", ...(section ? { section } : {}) } });
 }

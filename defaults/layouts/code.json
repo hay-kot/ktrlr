@@ -73,12 +73,47 @@
                   "id": "pinned",
                   "title": "Pinned",
                   "type": "block",
+                  "auto": true,
                   "size": {
                     "weight": 1
                   },
                   "min": 60,
                   "content": {
                     "view": "pinned"
+                  }
+                },
+                {
+                  "id": "agents",
+                  "title": "Agents",
+                  "type": "block",
+                  "auto": true,
+                  "hide_when_empty": true,
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "agents",
+                      "filter": "needs-you"
+                    }
+                  }
+                },
+                {
+                  "id": "terminals",
+                  "title": "Terminals",
+                  "type": "block",
+                  "auto": true,
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "terminals"
+                    }
                   }
                 },
                 {
@@ -94,21 +129,6 @@
                   }
                 },
                 {
-                  "id": "terminals",
-                  "title": "Terminals",
-                  "type": "block",
-                  "size": {
-                    "weight": 1
-                  },
-                  "min": 90,
-                  "content": {
-                    "mod": "sheet-side",
-                    "props": {
-                      "part": "terminals"
-                    }
-                  }
-                },
-                {
                   "id": "spaces",
                   "title": "Sessions",
                   "type": "block",
@@ -120,23 +140,6 @@
                     "mod": "sheet-side",
                     "props": {
                       "part": "spaces"
-                    }
-                  }
-                },
-                {
-                  "id": "agents",
-                  "title": "Agents",
-                  "type": "block",
-                  "hide_when_empty": true,
-                  "size": {
-                    "weight": 1
-                  },
-                  "min": 90,
-                  "content": {
-                    "mod": "sheet-side",
-                    "props": {
-                      "part": "agents",
-                      "filter": "needs-you"
                     }
                   }
                 },

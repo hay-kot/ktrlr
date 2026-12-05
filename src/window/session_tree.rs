@@ -265,18 +265,19 @@ impl AppWindow {
                 focus_on_click.focus(window, cx);
                 cx.notify();
             }))
-            .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx)))
-            .when(rows.is_empty() && !narrow, |d| {
-                let empty = if chats {
-                    crate::sessions::CHATS_EMPTY
-                } else if self.code_filter().is_empty() {
-                    "Sessions show up here: a checkout, its terminals and its agents."
-                } else {
-                    "No session matches this tab's filter."
-                };
-                d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(empty))
-            })
-            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(body))
+            .child(self.measured(format!("{block}#head"), div().flex().flex_col()
+                .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx)))
+                .when(rows.is_empty() && !narrow, |d| {
+                    let empty = if chats {
+                        crate::sessions::CHATS_EMPTY
+                    } else if self.code_filter().is_empty() {
+                        "Sessions show up here: a checkout, its terminals and its agents."
+                    } else {
+                        "No session matches this tab's filter."
+                    };
+                    d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(empty))
+                }), cx))
+            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
 
@@ -364,9 +365,10 @@ impl AppWindow {
                 this.pinned_focus.focus(window, cx);
                 cx.notify();
             }))
-            .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
-            .when(loaded && pins.is_empty() && !narrow, |d| d.child(div().px(z(16.0)).pb(z(8.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(PINNED_EMPTY)))
-            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(body))
+            .child(self.measured(format!("{block}#head"), div().flex().flex_col()
+                .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
+                .when(loaded && pins.is_empty() && !narrow, |d| d.child(div().px(z(16.0)).pb(z(8.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(PINNED_EMPTY))), cx))
+            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
 
@@ -619,8 +621,8 @@ impl AppWindow {
     /// `section`: the header it opened from, which the menu can also move.
     fn open_sections_menu(&mut self, section: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let sections = self.shown_chrome().find(SECTIONS).map_or(0, |n| n.children().iter().filter(|c| c.title.is_some()).count());
-        // Room for Move up and Move down; a popup is as tall as its content, so a spare row costs nothing.
-        let height = 10.0 + 31.0 * (sections.max(1) + if section.is_some() { 2 } else { 0 }) as f32 + 9.0;
+        // Room for Auto height, Move up and Move down; a popup is as tall as its content, so a spare row costs nothing.
+        let height = 10.0 + 31.0 * (sections.max(1) + if section.is_some() { 3 } else { 0 }) as f32 + 9.0;
         let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "height": height, "props": { "menu": "sections", "section": section } });
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }

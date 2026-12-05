@@ -10,14 +10,16 @@ async function load(file: string, names: string[], bindings: Record<string, unkn
 async function sections(root: unknown, off: string[] = []) {
   const actions: unknown[] = [];
   const overlays: unknown[] = [];
+  const heights: number[] = [];
   const { findNode } = await load("sidebar.js", ["findNode"], {
     layout: () => root, layoutOptions: () => ({}), run() {}, setShared() {}, shared() {}, window: () => null,
   });
-  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed"], {
+  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed", "isAuto", "toggleAuto", "canAuto", "SectionHeight"], {
     layout: () => root, nodeEnabled: (id: string) => !off.includes(id), findNode,
     run: (...args: unknown[]) => actions.push(args), openOverlay: (spec: unknown) => overlays.push(spec),
+    setSectionHeight: (px: number) => heights.push(px),
   });
-  return { ...mod, actions, overlays };
+  return { ...mod, actions, overlays, heights };
 }
 
 async function page(name: string) {
@@ -26,7 +28,7 @@ async function page(name: string) {
 
 test("the Code page's sidebar sections are its titled blocks, without the ones a feature hides", async () => {
   const s = await sections(await page("code"), ["spaces"]);
-  expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "sessions", "terminals", "agents", "chats"]);
+  expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "agents", "terminals", "sessions", "chats"]);
   expect(s.sidebarSections().every((x: { shown: boolean }) => x.shown)).toBe(true);
   expect(s.sidebarSections()[0]).toMatchObject({ id: "pinned", title: "Pinned", icon: "pin" });
 });
@@ -65,7 +67,7 @@ test("a section moves past the next shown one, and the move is a layout click", 
   s.moveSection("terminals", 0);
   expect(s.actions).toEqual([["layout.move", { id: "terminals", to: 0 }]]);
   s.openSectionsMenu("terminals");
-  expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * 6 + 9, props: { menu: "sections", section: "terminals" } }]);
+  expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * 7 + 9, props: { menu: "sections", section: "terminals" } }]);
 });
 
 test("a folded section reads as folded, and folding is a layout click", async () => {
@@ -78,4 +80,38 @@ test("a folded section reads as folded, and folding is a layout click", async ()
   expect(s.isCollapsed("agents")).toBe(false);
   s.toggleCollapsed("agents");
   expect(s.actions).toEqual([["layout.collapse", { id: "agents" }]]);
+});
+
+test("the Code page's quiet sections follow their rows and Sessions fills what is left", async () => {
+  const root = await page("code");
+  const lists = root.children[1].children[0].children[0];
+  const byId = Object.fromEntries(lists.children.map((n: { id: string }) => [n.id, n]));
+  expect(lists.children.map((n: { id: string }) => n.id)).toEqual(["pinned", "agents", "terminals", "sessions", "spaces", "chats"]);
+  expect(["pinned", "agents", "terminals"].map(id => byId[id].auto)).toEqual([true, true, true]);
+  expect([byId.sessions.auto, byId.spaces.auto, byId.chats.auto]).toEqual([undefined, undefined, undefined]);
+  expect(byId.chats.collapsed).toBe(true);
+});
+
+test("auto height is a checked item on a section's own menu and a layout click", async () => {
+  const root = { id: "sidebar-lists", type: "column", children: [
+    { id: "terminals", type: "block", title: "Terminals", auto: true },
+    { id: "agents", type: "block", title: "Agents" },
+  ] };
+  const s = await sections(root);
+  expect(s.isAuto("terminals")).toBe(true);
+  expect(s.isAuto("agents")).toBe(false);
+  s.toggleAuto("agents");
+  expect(s.actions).toEqual([["layout.auto", { id: "agents" }]]);
+  s.openSectionsMenu("agents");
+  expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * 4 + 9, props: { menu: "sections", section: "agents" } }]);
+  expect(s.canAuto("spaces")).toBe(false);
+});
+
+test("a view reports its total height once, from the part above its rows and the rows", async () => {
+  const s = await sections({ id: "sidebar-lists", type: "column", children: [] });
+  const height = new s.SectionHeight();
+  height.setHead({ height: 40 });
+  height.setRows({ height: 120.4 });
+  height.setRows({ height: 120.2 });
+  expect(s.heights).toEqual([40, 160]);
 });

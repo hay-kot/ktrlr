@@ -395,6 +395,12 @@ export function setAgentOrder(addresses: string[]): null;
  *  The mod keeps rendering while hidden, so call it on every render. */
 export function setSectionEmpty(empty: boolean): null;
 
+/** Says how tall this block is with every row shown, in window px (what `on_size_change` reports),
+ *  so a layout node with `"auto": true` can grow to fit it. Measure the part above the rows and the
+ *  rows at their own size, never the scroll box they sit in, or the height feeds back into itself.
+ *  Call it when either changes. */
+export function setSectionHeight(height: number): null;
+
 /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
  *  labels, state, ...), with `status` as a plain word, the agent's report in `report`, and
  *  `program` (see Program). Parent addresses use the same machine names as `address`;
