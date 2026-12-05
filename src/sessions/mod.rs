@@ -25,7 +25,9 @@ pub struct Session {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Repo {
-    /// What identifies it on its machine: git's common dir.
+    /// What groups sessions under it: the origin's `owner/repo` when there is
+    /// one, so separate clones of a remote (how Hive sessions work) share a
+    /// band; otherwise git's common dir.
     pub key: String,
     pub name: String,
 }
@@ -115,8 +117,11 @@ impl SessionSource for DaemonSessions<'_> {
                     .collect();
                 let path = text(&item["path"]).unwrap_or_default();
                 let common = terminals.iter().find_map(|t| m.folder_info.get(&t.address)).and_then(|f| f.repo.clone()).unwrap_or_else(|| format!("{}/.git", path.trim_end_matches('/')));
-                let repo = (text(&item["remote"]).is_some() || m.folder_info.values().any(|f| f.repo.as_deref() == Some(common.as_str())))
-                    .then(|| Repo { name: text(&item["repo"]).unwrap_or_else(|| repo_name(&common)), key: common });
+                let repo = match text(&item["repo"]) {
+                    Some(slug) => Some(Repo { key: slug.clone(), name: slug }),
+                    None => (text(&item["remote"]).is_some() || m.folder_info.values().any(|f| f.repo.as_deref() == Some(common.as_str())))
+                        .then(|| Repo { name: repo_name(&common), key: common }),
+                };
                 Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, terminals }
             })
             .collect()
@@ -194,8 +199,10 @@ impl SessionSource for ModelSessions<'_> {
                     machine: space.machine.clone(),
                     repo: first.and_then(|f| {
                         let common = f.repo.as_deref()?;
-                        let name = f.origin.as_deref().and_then(origin_slug).unwrap_or_else(|| repo_name(common));
-                        Some(Repo { key: common.to_owned(), name })
+                        Some(match f.origin.as_deref().and_then(origin_slug) {
+                            Some(slug) => Repo { key: slug.clone(), name: slug },
+                            None => Repo { key: common.to_owned(), name: repo_name(common) },
+                        })
                     }),
                     name: m.space_name(space, self.home),
                     branch: first.and_then(|f| f.branch.clone()),
@@ -277,7 +284,7 @@ mod tests {
         ]);
         let sessions = ModelSessions { model: &m, home: "/home/me", facts: &facts, focused_pane: Some("p2") }.sessions();
         let [s] = sessions.as_slice() else { panic!("{sessions:?}") };
-        assert_eq!(s.repo, Some(Repo { key: "/src/ktrlr/.git".into(), name: "hay-kot/ktrlr".into() }));
+        assert_eq!(s.repo, Some(Repo { key: "hay-kot/ktrlr".into(), name: "hay-kot/ktrlr".into() }));
         assert_eq!(s.terminals[0].icon, Some(("icons/claude.svg".into(), false)));
         assert!(s.terminals[0].agent && !s.terminals[1].agent && s.terminals[1].icon.is_none());
         assert_eq!(s.branch.as_deref(), Some("feat/x"));
@@ -314,10 +321,22 @@ mod tests {
         let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("p1") }.sessions();
         let [a, b] = sessions.as_slice() else { panic!("{sessions:?}") };
         assert_eq!((a.name.as_str(), a.branch.as_deref(), a.active), ("fix menu", Some("feat/x"), true));
-        assert_eq!(a.repo, Some(Repo { key: "/r/app/.git".into(), name: "a/app".into() }));
+        assert_eq!(a.repo, Some(Repo { key: "a/app".into(), name: "a/app".into() }), "clones of one remote share a band");
         let rows: Vec<_> = a.terminals.iter().map(|t| (t.label.as_str(), t.pane.as_str(), t.status, t.focused, t.agent)).collect();
         assert_eq!(rows, [("claude", "p1", Some("idle"), true, true), ("shell", "t2", None, false, false)], "the window saw the turn; the shell has no pane yet");
         assert_eq!(b.repo, None, "a folder with no remote and no known checkout goes under other folders");
+    }
+
+    #[test]
+    fn daemon_clones_of_one_remote_share_a_repo() {
+        let m = Model::default();
+        let item = |id: &str, path: &str| serde_json::json!({"id": id, "name": id, "state": "active", "remote": "git@github.com:acme/app.git", "repo": "acme/app", "path": path, "terminals": []});
+        let items = std::collections::BTreeMap::from([("s-1".to_owned(), item("s-1", "/w/app")), ("s-2".to_owned(), item("s-2", "/w/app-2"))]);
+        let facts = HashMap::new();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        let repos: Vec<_> = sessions.iter().map(|s| s.repo.clone()).collect();
+        let acme = Some(Repo { key: "acme/app".into(), name: "acme/app".into() });
+        assert_eq!(repos, [acme.clone(), acme]);
     }
 
     #[test]
