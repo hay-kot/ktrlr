@@ -28,11 +28,11 @@ Every drag affordance uses the theme's `drag` color: the Agents panel's blue. It
 - A row in hand is the whole row, lifted: the row itself at 90% opacity with a 1 px `drag` border, never a small chip. Rust: `ui::lifted_row` (the session tree's `TreeDrag`); mods: the held row in `defaults/mods/sheet-side/terminals.js`.
 - Drop lines in lists: `defaults/mods/sheet-side/spaces.js`. In the session tree: `row_reorder` in `src/window/session_tree.rs` (gpui's `on_drag` / `drag_over` / `on_drop`, a 2 px `drag` border on the side the row lands). Top-level Pinned rows reorder the same way (`pin_reorder`, a `PinDrag` that nothing else accepts); the rows keep the new order until the daemon's `pins` event.
 
-## Quiet selection: a left bar, not a fill
+## Quiet selection: a left bar, a quiet surface and accent text
 
-A selected row in a tree gets a 2 px accent bar on its left edge and at most a faint tint (accent at 8%). A solid fill hides structure under it, such as the tree's guide lines.
+A selected row in a tree gets a 2 px `focus` bar on its left edge, a quiet surface step (the `row_step` token, barely off the well) and the `focus` color on its text, as in Hive's sidebar (amber on the Hive theme; `.hive/screenshots/hayden/hive-sidebar-full.png`). Never a saturated fill such as `selected`. Hover is the same `row_step`, text unchanged.
 
-- `ui::quiet_selection` in `src/ui/mod.rs`.
+- `ui::quiet_selection` in `src/ui/mod.rs`; mods use `t.row_step` and `t.focus` (`terminals.js`, `agents.js`).
 - Flat Linear-style lists (the tasks list, `ui::list_row`) and tabs keep their own selected background: there is no structure under them to hide.
 
 ## Focus shows only for the keyboard
@@ -107,8 +107,8 @@ Filters show in one place: the list's query text (Hayden). The dropdown is a bui
 
 The sidebar is a stack of sections: the titled children of the `sidebar-lists` column (Sessions, Terminals, Agents, and later Chats). A new section is a block with a `title` there, from a layout or a mod; nothing else lists them.
 
-- Header: 30 px, the title in 11.5 px medium `dim`, its count beside it (`dim` at 80%), its buttons on the right, inset 16 px like the rows. JS: `heading` in `defaults/mods/sheet-side/main.js`; Rust: `tree_heading` in `src/window/session_tree.rs`.
-- A click on a header folds the section to its header row (`layout.collapse`); the chevron before the title points down when open and right when folded, and always shows.
+- Header: a full-width band (`section_header` token, `SECTION_HEADER` = 34 px in `src/window/section_size.rs`, `HEADER_HEIGHT` in sheet-side) with a 1 px `border` line below, the title in 12.5 px `foreground`, its buttons, then the count (`dim`) and the fold chevron at the far right, inset 16 px like the rows. The rows sit in a recessed well (`section_body` token, set as `background` on each section block in the layout), so the content reads as under its header and the next band closes the well, as in Hive's sidebar (`.hive/screenshots/hayden/hive-sidebar-recessed.png`). JS: `heading` in `defaults/mods/sheet-side/main.js`; Rust: `tree_heading` in `src/window/session_tree.rs`. Keep both the same.
+- A click on a header folds the section to its header row (`layout.collapse`); the chevron at the right points down when open and right when folded, and always shows.
 - Right-click on a header opens the Sections menu for that section: show or hide each section, then Move up and Move down (only the moves that exist).
 - Drag a header to move the section: the drop line is the `drag` color (`src/window/section_drag.rs`).
 - Visibility, folds and order are layout clicks (`layout.toggle`, `layout.collapse`, `layout.move`), so each page keeps its own across restarts. Never write them to config files.
@@ -139,5 +139,9 @@ A count, a chip, a section heading, a row's buttons and a code block look the sa
 - Section heading: sentence case in `label`, never uppercase letter-spaced (`ui::section_label`, mods `SectionLabel`).
 - A row's buttons: one filled `primary`, the rest `secondary`. A dialog's full-width call to action stays the warm `ui::Button` primary.
 - Code blocks: `code` behind `code_foreground` text, set once for every TextView (`apply_theme`, `src/mods.rs`).
-- The row the keys act on: a 2 px `focus` bar on its left (`ui::quiet_selection`, `ui::keyboard_focus`).
+- The row the keys act on: a `focus` bar, `row_step` and accent text for a selection, a fainter bar for the keyboard's place (`ui::quiet_selection`, `ui::keyboard_focus`).
 - UI text is the interface font; monospace only for terminals, code, diffs and ids.
+
+## Terminal names
+
+A terminal row is named by one rule (`src/terminal_name.rs`, published as `display` on every pane): a rename wins, else the program when it is not the shell, else the cwd's last folder (`~` for home). Rows that would read the same get a dim second label (the cwd's parent path, or the machine). The default tab name "shell" is no rename. Rows in Pinned and in the Terminals section use it alike; do not name a terminal in JS or in a view.

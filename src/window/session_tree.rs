@@ -6,6 +6,7 @@
 //! Rows and rules come from `crate::sessions`; this draws them and turns
 //! clicks and keys into the window's own commands.
 
+use super::section_size::SECTION_HEADER;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
 use crate::sessions::tree::{Action, Key, LooseTerminal, NodeId, Row};
@@ -295,13 +296,13 @@ impl AppWindow {
         let filter = self.code_filter();
         pins.retain(|p| filter.shows_machine(Some(p.machine.as_str())));
         let sessions = self.sessions(cx);
-        let loose = self.loose_terminals(&pins, &sessions, cx);
+        let loose = self.loose_terminals(&pins, &sessions);
         let rows = self.pinned_tree.pinned_rows(&pins, &sessions, &loose);
         Some((pins, sessions, rows))
     }
 
-    /// The pinned terminals that no daemon session holds (a plain terminal), as the window names them: its pane's name, else its tab's, else its title.
-    fn loose_terminals(&self, pins: &[PinEntry], sessions: &[Session], cx: &App) -> Vec<LooseTerminal> {
+    /// The pinned terminals that no daemon session holds (a plain terminal), as the window names them (`terminal_name`).
+    fn loose_terminals(&self, pins: &[PinEntry], sessions: &[Session]) -> Vec<LooseTerminal> {
         let m = &self.model;
         let focused = m.focused_pane();
         pins.iter()
@@ -314,11 +315,11 @@ impl AppWindow {
                 let pane = m.pane_of(&address)?;
                 let tab = m.tab_of(&pane)?;
                 let program = self.live.contains_key(&address).then(|| self.program(&address));
-                // The Terminals section's rule (`label` in sheet-side's terminals.js): the pane's name, the tab's name when it holds only this terminal, the program's title unless it is the address, the program's name.
-                let named = tab.root.find(&pane)?.title.clone().or_else(|| (tab.root.terminals().len() == 1).then(|| tab.name.clone()));
-                let title = self.terms.get(&pane).map(|t| t.view.read(cx).title.clone()).or_else(|| self.live.get(&address).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned)).filter(|t| t.trim() != address);
-                let program_name = program.as_ref().and_then(|p| p.get("name")).and_then(Value::as_str).map(str::to_owned);
-                let label = named.into_iter().chain(title).chain(program_name).map(|n| n.trim().to_owned()).find(|n| !n.is_empty()).unwrap_or_else(|| "terminal".into());
+                // `terminal_name`'s rule, the same one the Terminals section shows.
+                let renamed = tab.root.find(&pane)?.title.clone().or_else(|| (tab.root.terminals().len() == 1).then(|| tab.name.clone()));
+                let program_name = program.as_ref().filter(|p| !p.get("shell").and_then(Value::as_bool).unwrap_or(false)).and_then(|p| p.get("name")).and_then(Value::as_str);
+                let home = crate::mods::home().to_string_lossy().into_owned();
+                let label = crate::terminal_name::display_name(&crate::terminal_name::Facts { renamed: renamed.as_deref(), program: program_name, cwd: self.cwds.get(&address).map(String::as_str) }, &home);
                 let agent = program.as_ref().and_then(|p| p.get("agent")).and_then(Value::as_bool).unwrap_or(false);
                 let tint = program.as_ref().and_then(|p| p.get("tint")).and_then(Value::as_bool).unwrap_or(true);
                 let icon = program.as_ref().and_then(|p| p.get("icon")).and_then(Value::as_str).filter(|_| agent).map(|i| (i.to_owned(), tint));
@@ -517,7 +518,9 @@ impl AppWindow {
             Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
             Section::Pinned => "Pinned".to_owned(),
         };
-        let title = div().flex().min_w_0().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(div().min_w_0().truncate().child(label)).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string())));
+        let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"));
+        let count = div().when(count > 0, |d| d.text_color(c("dim")).child(count.to_string()));
+        let title = div().flex_1().min_w_0().truncate().child(label).into_any_element();
         let leading = if searching {
             div()
                 .id("sessions-search-field")
@@ -530,27 +533,26 @@ impl AppWindow {
                 .child(self.code_filter.clone())
                 .into_any_element()
         } else {
-            title.into_any_element()
+            title
         };
         div()
             .id(heading_id)
-            .h(z(30.0))
+            .h(z(SECTION_HEADER))
             .flex_none()
-            .mx(z(8.0))
-            .mt(z(6.0))
-            .px(z(8.0))
+            .px(z(16.0))
             .flex()
             .items_center()
             .justify_between()
-            .text_size(z(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(c("dim"))
+            .bg(c("section_header"))
+            .border_b_1()
+            .border_color(c("border"))
+            .text_size(z(12.5))
+            .text_color(c("foreground"))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_sections_menu(Some(&menu_section), window, cx);
             }))
             .cursor_pointer()
-            .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
             .child(leading)
             .child(div().flex_none().flex().items_center().gap(z(2.0)).when_some(page, |d, page| d.child(self.views_button(page, cx))).when(kind == Section::Sessions, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
@@ -568,6 +570,7 @@ impl AppWindow {
                     .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx)))
                     .child("+"),
             )))
+            .child(div().flex_none().flex().items_center().gap(z(8.0)).ml(z(8.0)).child(count).child(chevron))
     }
 
     /// The Chats heading's folder button: a menu that makes a workspace or registers an existing folder.
@@ -1159,7 +1162,7 @@ impl AppWindow {
             .pr(z(12.0))
             .gap(z(8.0))
             .text_color(if dim { c("muted") } else { c("foreground") })
-            .hover(|s| s.bg(c("hover")))
+            .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(0.5))))
@@ -1252,7 +1255,7 @@ impl AppWindow {
         let closes = self.has_actions(&row.id);
         terminal_row_body(el, row, self.row_label(row, true, place, cx), closes)
             .text_color(if row.active { c("foreground") } else { c("muted") })
-            .hover(|s| s.bg(c("hover")))
+            .hover(|s| s.bg(c("row_step")))
             .when(row.active, ui::quiet_selection)
     }
 

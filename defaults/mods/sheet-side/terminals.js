@@ -11,19 +11,16 @@ export function plainTerminals() {
   const all = panes().filter(p => p.terminal);
   return spaces().filter(s => !s.session && s.listed !== false).flatMap(s => s.tabs.flatMap(tab => {
     const inTab = all.filter(p => p.tab === tab.id);
-    // A tab named for its one terminal ("logs") names that terminal too, as in the sessions tree.
     const alone = inTab.length === 1;
-    return inTab.map(p => ({ ...p, machine: s.machine, space: s.id, alone, tabName: tab.named && alone ? tab.name : null }));
+    return inTab.map(p => ({ ...p, machine: s.machine, space: s.id, alone }));
   }));
 }
 
 // A new terminal outside any session, on this computer.
 export const newPlainTerminal = () => run("tab.new", { space: "terminals" });
 
-function label(p) {
-  const title = (p.title ?? "").trim();
-  return p.name || p.tabName || (title && title !== p.terminal ? title : "") || p.program?.name || "terminal";
-}
+// The host computes the name (`terminal_name` in src/terminal_name.rs), so Pinned shows the same.
+const label = p => p.display || "terminal";
 
 const ROW = 30;
 const DRAG_THRESHOLD = 5;
@@ -116,8 +113,8 @@ export class TerminalRows {
       const editing = !rail && this.rename.editing(p.pane);
       const held = this.drag?.pane === p.pane;
       const row = h_flex().id(`plain-${p.pane}`).h(ROW).rounded(7).flex_none().items_center().relative()
-        .when(p.focused, el => el.bg(t.selected))
-        .hover(s => s.bg(t.hover)).cursor_pointer()
+        .when(p.focused, el => el.bg(t.row_step).text_color(t.focus))
+        .hover(s => s.bg(t.row_step)).cursor_pointer()
         .tooltip([label(p), p.cwd, p.machine].filter(Boolean).join(" · "))
         .on_hover(this.hover(p.pane))
         .on_mouse_down("left", (e, cx) => {
@@ -141,8 +138,9 @@ export class TerminalRows {
             .when(drop.from > drop.to, line => line.top(0))));
       if (rail) return row.justify_center().child(pic);
       return row.px(8).gap(7).child(pic)
-        .child(div().flex_1().min_w(0).truncate().text_color(p.status === "idle" && !p.focused ? t.muted : t.foreground)
+        .child(div().flex_1().min_w(0).truncate().text_color(p.focused ? t.focus : p.status === "idle" ? t.muted : t.foreground)
           .child(editing ? this.rename.field(t) : label(p)))
+        .when(Boolean(p.detail), el => el.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(p.detail)))
         .when(Boolean(p.machine), el => el.child(div().text_size(10).text_color(t.dim).child(p.machine)))
         .when(Boolean(p.status), el => el.child(mark(t, p.status, true)))
         .child(this.close(t, p, p.focused || this.hovered === p.pane));

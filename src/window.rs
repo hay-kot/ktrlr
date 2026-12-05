@@ -3095,6 +3095,13 @@ impl AppWindow {
         out
     }
 
+    /// The name the Terminals section, Pinned and pane titles show (`terminal_name`).
+    fn terminal_display(&self, pane: &Node, tab: &Tab, addr: &str, program: &Value, home: &str) -> String {
+        let renamed = pane.title.clone().or_else(|| (tab.root.terminals().len() == 1).then(|| tab.name.clone()));
+        let program_name = program.get("name").and_then(Value::as_str).filter(|_| !program.get("shell").and_then(Value::as_bool).unwrap_or(false));
+        crate::terminal_name::display_name(&crate::terminal_name::Facts { renamed: renamed.as_deref(), program: program_name, cwd: self.cwds.get(addr).map(String::as_str) }, home)
+    }
+
     fn program(&self, addr: &str) -> Value {
         let rec = self.live.get(addr).and_then(Value::as_object);
         program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
@@ -3195,10 +3202,12 @@ impl AppWindow {
                     let title = self.terms.get(&p.id).map(|t| t.view.read(cx).title.clone()).or_else(|| {
                         self.live.get(addr).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned)
                     });
+                    let program = self.program(addr);
+                    let display = self.terminal_display(&p, ctx, addr, &program, &home);
                     panes.push(json!({
-                        "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title,
+                        "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title, "display": display,
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
-                        "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
+                        "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": program,
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
                         "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, addr),
                     }));
@@ -3236,6 +3245,17 @@ impl AppWindow {
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
+        let named: Vec<usize> = (0..panes.len()).filter(|&i| panes[i].get("display").is_some()).collect();
+        let rows: Vec<_> = named
+            .iter()
+            .map(|&i| {
+                let text = |key: &str| panes[i].get(key).and_then(Value::as_str).map(str::to_owned);
+                (text("display").unwrap_or_default(), text("cwd"), text("machine"))
+            })
+            .collect();
+        for (&i, detail) in named.iter().zip(crate::terminal_name::details(&rows, &home)) {
+            panes[i]["detail"] = json!(detail);
+        }
         changed |= mods::publish_panes(Value::Array(panes));
         changed |= mods::publish_focused(focused.unwrap_or(Value::Null));
         changed |= mods::publish_floats(self.float_placements());
@@ -8620,8 +8640,8 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
     *root = wrapper;
 }
 
-/// A collapsed node keeps its header row: the 30 px header and the 6 px above it.
-const COLLAPSED: f32 = 38.0;
+/// A collapsed node keeps its header row: the band and its bottom hairline.
+const COLLAPSED: f32 = section_size::SECTION_HEADER + 1.0;
 
 fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
     let mut slot = slot;
@@ -10878,7 +10898,7 @@ mod tests {
     }
 
     /// A terminal in the Terminals space is no daemon session's: Pinned finds it through the
-    /// model and names it by the Terminals section's rule, so a bare shell reads "zsh", not "t1".
+    /// model and names it by `terminal_name`'s rule, so a bare shell reads as its folder, not "t1".
     #[gpui::test]
     fn pinned_plain_terminal(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
@@ -10891,13 +10911,13 @@ mod tests {
         view.update(cx, |this, _| {
             this.model.add_space("terminals", "terminals", "/", crate::model::Tab::new("a", "", "pa", "t1"));
             this.live.insert("t1".into(), json!({ "address": "t1", "title": "t1", "argv": ["zsh"] }));
+            this.cwds.insert("t1".into(), "/work/api".into());
         });
-        let want = crate::programs::of(None, &["zsh".to_owned()])["name"].as_str().unwrap().to_owned();
-        assert_eq!(want, "zsh");
+        let want = "api".to_owned();
         let rows = view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows)).expect("pins and sessions loaded");
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].missing, "the terminal is in the model, so its pin is not missing");
-        assert_eq!(rows[0].label, want, "the Terminals row's label: the program's name, not the address");
+        assert_eq!(rows[0].label, want, "the Terminals row's label: the folder of a bare shell, not the address");
         assert_eq!(rows[0].id, NodeId::Terminal { session: String::new(), pane: "pa".into() });
     }
 

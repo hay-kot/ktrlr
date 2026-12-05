@@ -73,6 +73,7 @@
                   "id": "pinned",
                   "title": "Pinned",
                   "type": "block",
+                  "background": "section_body",
                   "auto": true,
                   "size": {
                     "weight": 1
@@ -86,6 +87,7 @@
                   "id": "agents",
                   "title": "Agents",
                   "type": "block",
+                  "background": "section_body",
                   "auto": true,
                   "hide_when_empty": true,
                   "size": {
@@ -104,6 +106,7 @@
                   "id": "terminals",
                   "title": "Terminals",
                   "type": "block",
+                  "background": "section_body",
                   "auto": true,
                   "size": {
                     "weight": 1
@@ -120,6 +123,7 @@
                   "id": "sessions",
                   "title": "Sessions",
                   "type": "block",
+                  "background": "section_body",
                   "size": {
                     "weight": 2
                   },
@@ -132,6 +136,7 @@
                   "id": "spaces",
                   "title": "Sessions",
                   "type": "block",
+                  "background": "section_body",
                   "size": {
                     "weight": 1
                   },
@@ -147,6 +152,7 @@
                   "id": "chats",
                   "title": "Chats",
                   "type": "block",
+                  "background": "section_body",
                   "collapsed": true,
                   "size": {
                     "weight": 1

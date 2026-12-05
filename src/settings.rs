@@ -89,7 +89,7 @@ const PAPER: Palette = Palette {
 /// panes, as in Hive, so the panel colors are set outright.
 /// `.hive/research/hive-theme-map.md` maps each slot to its Hive token.
 const HIVE: Palette = Palette {
-    background: 0x0f1114,
+    background: 0x111318,
     foreground: 0xc9ccd1,
     // The accent at about 35% over the background.
     selection: 0x243554,
@@ -100,15 +100,17 @@ const HIVE: Palette = Palette {
         0xc9a6ff, 0x7fd4e6, 0xf2f3f5,
     ],
     colors: &[
-        ("surface", "#0f1114"),
-        ("canvas", "#0f1114"),
-        ("chrome", "#14161a"),
-        ("popover", "#181b20"),
-        ("raised", "#1f2329"),
+        ("surface", "#111318"),
+        ("canvas", "#111318"),
+        // Hive's amber for the text of the selected row.
+        ("focus", "#deaf49"),
+        ("chrome", "#161922"),
+        ("popover", "#1a1d28"),
+        ("raised", "#212533"),
         ("hover", "#ffffff0d"),
         ("selected", "#1d2a40"),
-        ("border", "#24272c"),
-        ("input", "#1f2329"),
+        ("border", "#252935"),
+        ("input", "#212533"),
         ("foreground", "#e6e7ea"),
         ("muted", "#8b9098"),
         ("dim", "#6b7078"),
@@ -417,7 +419,9 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("surface", hex(bg)),
         ("canvas", hex(canvas)),
         ("chrome", hex(chrome)),
-        ("popover", popover),
+        ("popover", popover.clone()),
+        // Selected and hovered rows: a surface step barely off the well, whichever way the theme leans.
+        ("row_step", if light { "#00000009".into() } else { "#ffffff12".into() }),
         ("raised", raised),
         ("hover", hover),
         ("selected", selected),
@@ -467,6 +471,17 @@ fn add_component_tokens(t: &mut Theme) {
             && let Some(value) = t.get(*from).cloned()
         {
             t.insert((*token).to_owned(), value);
+        }
+    }
+    // A sidebar section's header band is the bars' own surface and its well is a step darker: the page in a dark
+    // theme, the popover surface in a light one. Taken from the final colors so a theme's own chrome and
+    // surface carry through.
+    let light = t.get("background").is_some_and(|b| u32::from_str_radix(b.trim_start_matches('#').get(..6).unwrap_or("0"), 16).is_ok_and(is_light));
+    for (token, from) in [("section_header", "chrome"), ("section_body", if light { "popover" } else { "surface" })] {
+        if !t.contains_key(token)
+            && let Some(value) = t.get(from).cloned()
+        {
+            t.insert(token.to_owned(), value);
         }
     }
     if !t.contains_key("badge_foreground")
@@ -908,8 +923,8 @@ fn hive_presets_are_the_default_pair() {
     assert!(!theme_is_light(DEFAULT_DARK));
     assert!(theme_is_light(DEFAULT_LIGHT));
     let dark = default_theme();
-    assert_eq!(dark["background"], "#0f1114");
-    assert_eq!(dark["chrome"], "#14161a");
+    assert_eq!(dark["background"], "#111318");
+    assert_eq!(dark["chrome"], "#161922");
     assert_eq!(dark["accent"], "#5b8def");
     assert_eq!(dark["cursor"], "#e5a33a");
     let (p, o) = palette(DEFAULT_LIGHT).unwrap();

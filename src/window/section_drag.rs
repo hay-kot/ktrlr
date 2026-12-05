@@ -4,7 +4,7 @@ use super::*;
 
 /// The header row at the top of a section that starts a drag (its 30 px
 /// header plus the gap some sections keep above it).
-const HEADER: f32 = 36.;
+const HEADER: f32 = super::section_size::SECTION_HEADER + 1.;
 
 pub(super) struct SectionDrag {
     id: String,

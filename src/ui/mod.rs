@@ -326,7 +326,7 @@ pub fn hidden_on_hover<E: InteractiveElement + Styled>(status: E, group: &'stati
 }
 
 pub fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
-    left_bar(row, c("focus"), c("focus").opacity(0.08))
+    left_bar(row, c("focus"), c("row_step")).text_color(c("focus"))
 }
 
 /// The keyboard's place in a tree or list, shown only when the keyboard put

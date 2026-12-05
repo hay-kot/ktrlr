@@ -55,6 +55,7 @@ mod ui;
 mod telemetry;
 mod features;
 mod terminal;
+mod terminal_name;
 mod update;
 mod update_notes;
 mod vt;

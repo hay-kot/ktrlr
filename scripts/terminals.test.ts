@@ -55,11 +55,11 @@ const world = {
     { id: "box/terminals", machine: "box", tabs: tabs("tab9") },
   ],
   panes: [
-    { pane: "p1", tab: "tab1", terminal: "t1", title: "one" },
-    { pane: "p2", tab: "tab2", terminal: "t2", title: "two" },
-    { pane: "p3", tab: "tab2", terminal: "t3", title: "three" },
-    { pane: "p4", tab: "tab3", terminal: "t4", title: "four", focused: true },
-    { pane: "p9", tab: "tab9", terminal: "t9", title: "nine" },
+    { pane: "p1", tab: "tab1", terminal: "t1", title: "one", display: "one" },
+    { pane: "p2", tab: "tab2", terminal: "t2", title: "two", display: "two" },
+    { pane: "p3", tab: "tab2", terminal: "t3", title: "three", display: "three" },
+    { pane: "p4", tab: "tab3", terminal: "t4", title: "four", display: "four", focused: true },
+    { pane: "p9", tab: "tab9", terminal: "t9", title: "nine", display: "nine" },
   ],
 };
 

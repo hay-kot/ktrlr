@@ -8,6 +8,8 @@ import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
+const HEADER_HEIGHT = 34;
+
 export default class SheetSide extends View {
   init(_props, cx) {
     const options = props();
@@ -62,26 +64,31 @@ export default class SheetSide extends View {
 
   // "Agents 12": the window has no status row to count them. Grouped by session, no
   // "Needs you" group says how many need you, so the heading does.
+  agentCount() {
+    return this.agents.filter ? this.agents.count : agents().length;
+  }
+
   agentsTitle(t) {
     const list = agents();
-    const count = this.agents.filter ? this.agents.count : list.length;
     const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
     return h_flex().gap(6).items_center().child("Agents")
-      .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))))
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 
   // Every section's header: right-click picks which sections the sidebar shows.
   // A section's header folds it on click (the chevron says which way); Spaces has no section to fold.
-  heading(t, title, id = "sheet-heading", section = null) {
+  heading(t, title, id = "sheet-heading", section = null, count = 0, ...buttons) {
     const folded = section ? isCollapsed(section) : false;
-    return h_flex().id(id).h(30).flex_none().px(8).items_center().justify_between()
-      .text_size(11.5).font_medium().text_color(t.dim)
+    // Same band as the Rust sections' `tree_heading`: keep HEADER_HEIGHT equal to `SECTION_HEADER` in src/window/section_size.rs.
+    return h_flex().id(id).h(HEADER_HEIGHT).flex_none().px(16).items_center().justify_between()
+      .bg(t.section_header).border_b(1).border_color(t.border).text_size(12.5).text_color(t.foreground)
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(section); })
-      .when(Boolean(section), el => el.cursor_pointer().hover(s => s.text_color(t.foreground)).on_click(() => toggleCollapsed(section)))
-      .child(section
-        ? h_flex().gap(4).items_center().child(icon(folded ? "chevron-right" : "chevron-down", 12).text_color(t.dim)).child(title)
-        : title);
+      .when(Boolean(section), el => el.cursor_pointer().on_click(() => toggleCollapsed(section)))
+      .child(h_flex().flex_1().min_w(0).child(title))
+      .child(h_flex().items_center().gap(2).children(buttons)
+        .child(h_flex().items_center().gap(8).ml(8)
+          .when(count > 0, el => el.child(div().text_color(t.dim).child(String(count))))
+          .when(Boolean(section), el => el.child(icon(folded ? "chevron-right" : "chevron-down", 12).text_color(t.dim)))));
   }
 
   footer(t, narrow) {
@@ -133,9 +140,9 @@ export default class SheetSide extends View {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
-      .child(this.heading(t, narrow ? "" : "Sessions", "sheet-spaces-heading", "spaces").mt(1).mx(narrow ? 0 : 8)
-        .when(narrow, el => el.justify_center().px(0))
-        .child(this.button(t, "sheet-new-space", "plus", "New terminal", () => run("space.new"))))
+      .child(this.heading(t, narrow ? "" : "Sessions", "sheet-spaces-heading", "spaces", 0,
+        this.button(t, "sheet-new-space", "plus", "New terminal", () => run("space.new")))
+        .when(narrow, el => el.justify_center().px(0)))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
@@ -149,12 +156,11 @@ export default class SheetSide extends View {
 
   terminalList(t, narrow) {
     const count = plainTerminals().length;
-    const title = h_flex().gap(6).items_center().child("Terminals")
-      .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))));
+    const title = "Terminals";
     return v_flex().size_full().min_h(0).text_size(13)
       .child(v_flex().id("sheet-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
-        .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals").mx(8).mt(6)
-          .child(this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
+        .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals", count,
+          this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
         .when(!narrow && count === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
           .child("Terminals outside any session show up here."))))
       .child(v_flex().id("sheet-terminals").flex_1().min_h(0).px(narrow ? 0 : 8)
@@ -173,7 +179,7 @@ export default class SheetSide extends View {
     const rows = this.agents.rows(t, narrow);
     return v_flex().size_full().min_h(0).text_size(13)
       .child(v_flex().id("sheet-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
-        .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents").mx(8).mt(6).child(sort)))
+        .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents", this.agentCount(), sort)))
         .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
           .tooltip("Older versions and agents inside tmux may not report it.")
           .child("Agents show up here once they report their status."))))
