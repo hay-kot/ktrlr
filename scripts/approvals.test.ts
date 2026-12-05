@@ -148,6 +148,7 @@ async function mod(slot: boolean, orc: (args: string[]) => { code: number; stdou
   const values: Record<string, unknown> = {
     View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
     InputState: FakeInput, Input: { new: element }, TextView: { markdown: element },
+    Badge: { new: element }, Chip: { new: element }, SectionLabel: { new: element },
     exec: async (cmd: string, args: string[]) => { execs.push([cmd, ...args]); return orc(args); },
     readTextFile: async () => JSON.stringify({ orc: "/ws/bin/orc" }), modDir: () => "/app/mods/approvals", home: () => "/home/me",
     notify: (n: unknown) => notified.push(n), openPath: (p: string) => ran.push(["openPath", p]),

@@ -1882,6 +1882,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let rx = commands.clone();
             Ok(async move { rx.recv().await.map(HostValue::Str).map_err(|_| HostError::new("ktrlr is shutting down")) })
         });
+    let module = shared_components(module);
     if settings_frame {
         module
             .function("unavailableLayoutOptions", reader(reads, "unavailableLayoutOptions", |s| &s.unavailable_layout_options))
@@ -1889,6 +1890,20 @@ fn module(inst: Instance, copy: u64) -> HostModule {
     } else {
         module.declarations(DECLARATIONS)
     }
+}
+
+/// The app's own small components, so a mod's badge, chip or section heading is
+/// the same element the Rust views draw, in the same theme tokens.
+fn shared_components(module: HostModule) -> HostModule {
+    use gpui::IntoElement as _;
+    let text = |args: &ktrlr_shell::ComponentArgs, key: &str| args.props().get(key).and_then(HostValue::as_str).unwrap_or_default().to_owned();
+    module
+        .component("Badge", |args, _, _| {
+            let count = args.props().get("count").and_then(HostValue::as_number).unwrap_or(0.0).max(0.0) as usize;
+            crate::ui::count_badge(count).into_any_element()
+        })
+        .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, crate::ui::Tone::Neutral).into_any_element())
+        .component("SectionLabel", move |args, _, _| crate::ui::section_label(text(&args, "text")).into_any_element())
 }
 
 /// The runtime's base layer, themed from settings.json.
@@ -1904,8 +1919,8 @@ pub fn apply_theme(cx: &mut App) {
     let palette = json!({
         "background": g("background"), "foreground": g("foreground"),
         "surface": g("surface"), "surface_foreground": g("foreground"),
-        "primary": g("accent"), "primary_foreground": g("accent_foreground"),
-        "secondary": g("raised"), "secondary_foreground": g("foreground"),
+        "primary": g("primary"), "primary_foreground": g("primary_foreground"),
+        "secondary": g("secondary"), "secondary_foreground": g("secondary_foreground"),
         "muted": g("raised"), "muted_foreground": g("muted"),
         "accent": g("hover"), "accent_foreground": g("foreground"),
         "destructive": g("blocked"), "destructive_foreground": g("background"),
@@ -1917,6 +1932,12 @@ pub fn apply_theme(cx: &mut App) {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
+            // Markdown code blocks otherwise sit on gpui-base's `accent`, which
+            // is ktrlr's faint `hover`: code read washed out on every surface.
+            use gpui::Styled as _;
+            let code = gpui::StyleRefinement::default().text_color(crate::settings::color("code_foreground")).rounded(gpui::px(6.0));
+            let style = gpui_base::TextViewStyle::from_theme(theme).with_code_background(crate::settings::color("code")).with_code_block(code);
+            cx.set_global(gpui_base::TextViewDefaults::new().with_style(style));
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }

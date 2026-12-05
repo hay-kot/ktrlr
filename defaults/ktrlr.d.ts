@@ -568,8 +568,22 @@ export function placement(): {
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
  *  paper, paper on ink), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
  *  the accent unless a theme sets it), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
+ *  The shared components' roles, each from a base color unless the theme sets it: badge and
+ *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
+ *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
+ *  buttons), code and code_foreground (Markdown code blocks), label (a section heading) and focus
+ *  (the bar on the row the keys act on). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
+
+/** The app's own components, drawn by Ktrlr in the theme's tokens, so a mod looks like the
+ *  views around it. Each is a leaf: wrap it in a div for clicks or layout.
+ *    Badge.new("pending", { count: 3 })      a filled count (badge, badge_foreground)
+ *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
+ *    SectionLabel.new("pick", { text: "Pick one" })   a sentence-case section heading (label) */
+export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
+export const Chip: { new: (id: string, props: { label: string }) => import("gpui-kit").NativeElement };
+export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
  *  whether it's light. */

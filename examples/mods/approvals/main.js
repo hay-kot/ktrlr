@@ -5,7 +5,7 @@
 // or reply with a note. orc owns every approval; this only runs its CLI.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { exec, readTextFile, modDir, home, notify, openPath, props, run, shared, setShared, theme } from "ktrlr";
+import { exec, readTextFile, modDir, home, notify, openPath, props, run, shared, setShared, theme, Badge, Chip, SectionLabel } from "ktrlr";
 import {
   POLL_MS, CACHE_KEY, SEEN_KEY, RECENT_KEY, SHARED_KEY, orcProgram, client, announce, toastFor,
   readJson, writeJson, ago, linkAction, Answer,
@@ -99,18 +99,18 @@ export default class Approvals extends View {
   pill(t) {
     const n = this.pending?.length ?? 0;
     const tone = this.error ? "error" : n > 0 ? "attention" : "idle";
-    const color = { error: t.ansi1, attention: t.blocked, idle: t.muted }[tone];
+    const color = tone === "error" ? t.ansi1 : t.muted;
     const tip = this.error
       ? `Approvals: ${this.error}`
       : this.pending == null ? "Loading approvals" : n ? `${n} approval${n > 1 ? "s" : ""} waiting` : "No approvals waiting";
     // Always the same width, never removed: with nothing waiting it fades.
     return h_flex().id("approvals-slot").size_full().items_center().justify_center()
-      .child(h_flex().id("approvals-pill").h(26).w(38).gap(3).items_center().justify_center().rounded(7)
+      .child(h_flex().id("approvals-pill").h(26).w(46).gap(5).items_center().justify_center().rounded(7)
         .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(tip)
         .opacity(tone === "idle" ? 0.5 : 1)
         .on_click(() => run("mod.open", { name: NAME }))
         .child(svg(I(this.error ? "alert" : "shield")).size(15).flex_none().text_color(color))
-        .child(div().text_size(11.5).font_medium().text_color(color).opacity(n > 0 && !this.error ? 1 : 0).child(String(n || 0))));
+        .child(div().opacity(n > 0 && !this.error ? 1 : 0).child(Badge.new("approvals-count", { count: n }))));
   }
 
   // ---- the list ------------------------------------------------------------
@@ -249,17 +249,17 @@ export default class Approvals extends View {
     const kind = answer.choice ? (a.multi ? "multi choice" : "choice") : "approval";
     const sep = () => div().text_color(t.dim).child("·");
     const meta = h_flex().gap(6).items_center().text_size(11).text_color(t.muted)
-      .child(div().px(6).py(1).rounded(4).bg(t.raised).text_color(t.foreground).child(a.lane))
+      .child(Chip.new(`ap-lane-${a.id}`, { label: a.lane }))
       .when(Boolean(a.session_name), (el) => el.child(div().child(a.session_name)))
       .child(sep()).child(div().child(kind)).child(sep()).child(div().child(`#${a.id}`));
     const button = (id, label, icon, { primary = false, enabled = true, tip } = {}, onClick) =>
       h_flex().id(`${id}-${a.id}`).h(28).px(10).gap(5).items_center().rounded(7).flex_none()
-        .border_1().border_color(primary ? t.accent : t.input).bg(primary ? t.accent : t.raised)
-        .text_color(primary ? t.accent_foreground : t.foreground).text_size(12)
+        .bg(primary ? t.primary : t.secondary)
+        .text_color(primary ? t.primary_foreground : t.secondary_foreground).text_size(12).font_medium()
         .opacity(enabled ? 1 : 0.4)
         .when(enabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => onClick(cx)))
         .when(Boolean(tip), (el) => el.tooltip(tip))
-        .child(svg(I(icon)).size(13).flex_none().text_color(primary ? t.accent_foreground : t.muted))
+        .child(svg(I(icon)).size(13).flex_none().text_color(primary ? t.primary_foreground : t.muted))
         .child(label);
     const actions = h_flex().gap(6).items_center().pt(8)
       .child(Input.new(note).flex_1().h(28).px(8).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12))
@@ -288,29 +288,29 @@ export default class Approvals extends View {
     const current = this.current === a.id || (this.current == null && this.shown()[0]?.id === a.id);
     return h_flex().id(`ap-row-${a.id}`).items_stretch().border_b_1().border_color(t.border)
       .on_mouse_down("left", (_e, cx) => { this.current = a.id; cx.notify(); })
-      .child(div().w(2).flex_none().bg(t.accent).opacity(current ? 1 : 0))
+      .child(div().w(2).flex_none().bg(t.focus).opacity(current ? 1 : 0))
       .child(body);
   }
 
   choices(a, answer, other, t) {
     const option = (key, label, detail, on, recommended) =>
       h_flex().id(`ap-opt-${a.id}-${key}`).gap(8).px(8).py(6).items_start().rounded(7).cursor_pointer()
-        .border_1().border_color(on ? t.accent : t.border).bg(on ? t.selected : t.background)
+        .border_1().border_color(on ? t.focus : t.border).bg(on ? t.selected : t.background)
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { this.current = a.id; this.pick(a, key, cx); })
         .child(div().size(14).mt(1).flex_none().rounded(a.multi ? 3 : 7).border_1().border_color(on ? t.accent : t.input)
           .bg(on ? t.accent : t.background).child(svg(I("check")).size(12).text_color(t.accent_foreground).opacity(on ? 1 : 0)))
         .child(v_flex().flex_1().gap(2)
           .child(h_flex().gap(6).child(div().text_size(12.5).child(label))
-            .when(recommended, (el) => el.child(div().px(5).rounded(4).bg(t.raised).text_size(10.5).text_color(t.muted).child("Recommended"))))
+            .when(recommended, (el) => el.child(Chip.new(`ap-rec-${a.id}-${key}`, { label: "Recommended" }))))
           .when(Boolean(detail), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(detail))))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(typeof key === "number" && key <= 9 ? String(key) : ""));
     const options = (a.options ?? []).map((o, i) => option(i + 1, o.label, o.detail, answer.picks.has(i + 1), Boolean(o.recommended)));
     if (a.allow_other) options.push(option(answer.otherKey, "Write my own answer", "", answer.otherPicked, false));
     return v_flex().gap(5).pt(4)
-      .child(div().text_size(11).text_color(t.dim).child(`${a.multi ? "Pick any" : "Pick one"}${a.allow_other ? " or write your own" : ""}`))
+      .child(SectionLabel.new(`ap-pick-${a.id}`, { text: `${a.multi ? "Pick any" : "Pick one"}${a.allow_other ? " or write your own" : ""}` }))
       .children(options)
-      .when(answer.otherPicked, (el) => el.child(Input.new(other).h(28).px(8).rounded(7).border_1().border_color(t.accent).bg(t.background).text_size(12)));
+      .when(answer.otherPicked, (el) => el.child(Input.new(other).h(28).px(8).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12)));
   }
 
   recentList(t) {

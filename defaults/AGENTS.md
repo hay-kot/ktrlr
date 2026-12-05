@@ -1638,7 +1638,13 @@ Rules:
   loop stops; other commands may not run. An `exec` already started keeps
   running; don't start new long-lived work in `close`. This is best-effort,
   not a guarantee after a crash or forced termination.
-- Use `theme()` colors so the mod follows the user's theme.
+- Use `theme()` colors so the mod follows the user's theme. Name the role,
+  not a base color: `primary`/`primary_foreground` for a row's one filled
+  action, `secondary`/`secondary_foreground` for its other buttons, `focus`
+  for the bar on the row the keys act on, `label` for a section heading.
+  `Badge.new(id, { count })`, `Chip.new(id, { label })` and
+  `SectionLabel.new(id, { text })` from `ktrlr` are the app's own count
+  badge, quiet chip and sentence-case heading; wrap one in a div for clicks.
 - **Animate natively, never with a timer.** Every redraw of a mod redraws
   the whole window, so `cx.timer.every(90, () => cx.notify())` for a
   spinner costs real battery. Use `.frames(["⠋", "⠙", …], 90)` (shows

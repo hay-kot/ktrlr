@@ -292,6 +292,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             Ok(std::future::ready(result))
         });
     }
+    let module = super::shared_components(module);
     if settings_frame {
         module.declarations(super::settings_frame_declarations())
     } else {

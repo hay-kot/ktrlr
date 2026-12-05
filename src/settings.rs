@@ -454,8 +454,48 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     {
         t.insert(DRAG.to_owned(), accent);
     }
+    add_component_tokens(&mut t);
     t
 }
+
+/// The shared components' colors, each from a final base color unless the
+/// theme sets it, so every theme (and every user theme) gets them, and a view
+/// or a mod names the role instead of picking a base color of its own.
+fn add_component_tokens(t: &mut Theme) {
+    for (token, from) in COMPONENT_TOKENS {
+        if !t.contains_key(*token)
+            && let Some(value) = t.get(*from).cloned()
+        {
+            t.insert((*token).to_owned(), value);
+        }
+    }
+    if !t.contains_key("badge_foreground")
+        && let Some(badge) = t.get("badge").and_then(|b| u32::from_str_radix(b.trim_start_matches('#').get(..6)?, 16).ok())
+    {
+        t.insert("badge_foreground".into(), hex(if is_light(badge) { 0x121212 } else { 0xffffff }));
+    }
+}
+
+/// `(token, the base color it starts from)`.
+const COMPONENT_TOKENS: &[(&str, &str)] = &[
+    // A filled count: something waits for you.
+    ("badge", "blocked"),
+    // A quiet label beside text: a lane, "Recommended".
+    ("chip", "raised"),
+    ("chip_foreground", "muted"),
+    // The one filled action of a row or form; the dialog's call to action stays `blocked`.
+    ("primary", "accent"),
+    ("primary_foreground", "accent_foreground"),
+    ("secondary", "raised"),
+    ("secondary_foreground", "foreground"),
+    // Code blocks in Markdown: a surface a step above the page, with full-strength text.
+    ("code", "raised"),
+    ("code_foreground", "foreground"),
+    // A section's sentence-case heading.
+    ("label", "dim"),
+    // The bar on the row the keys act on, and on a selected row.
+    ("focus", "accent"),
+];
 
 /// The theme token every drag affordance uses: a resizable edge under the
 /// pointer or being dragged, a pane's grip, a dragged tab, a drop target.
@@ -1185,6 +1225,22 @@ mod tests {
         let restored: Person = serde_json::from_str(&saved).unwrap();
         assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).terminal_rtl);
         assert!(serde_json::from_str::<Person>(r#"{"terminal_rtl":"yes"}"#).is_err());
+    }
+
+    #[test]
+    fn every_theme_gets_the_component_roles_and_a_theme_may_set_its_own() {
+        for name in PRESETS {
+            let t = resolve(preset(name).unwrap(), &BTreeMap::new());
+            for (token, from) in COMPONENT_TOKENS {
+                assert_eq!(t[*token], t[*from], "{name}: {token}");
+            }
+            assert!(t.contains_key("badge_foreground"), "{name}");
+        }
+        let hive = resolve(&HIVE, &BTreeMap::new());
+        assert_eq!(hive["badge_foreground"], "#121212", "dark ink on Hive's amber, as in Hive's pill");
+        let own = BTreeMap::from([("code".into(), "#123456".into()), ("badge".into(), "#202020".into())]);
+        let t = resolve(&HIVE, &own);
+        assert_eq!((t["code"].as_str(), t["badge_foreground"].as_str()), ("#123456", "#ffffff"));
     }
 
     #[test]

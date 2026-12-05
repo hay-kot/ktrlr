@@ -127,3 +127,15 @@ Every side panel resizes like a layout divider (Hayden): a 6 px grab area on its
 ## Where state goes
 
 Which pages are open is app view state in shared.json (`page.tabs`), not layout files. A view (Tasks) is pane content in a tab's split tree, saved with the tab in its machine's core document like a terminal (`.hive/design-docs/composable-panes.md`); never a second list of tabs. Views read their data through daemon ops, and their items carry the machine they belong to (`.hive/design-docs/ktrlr-architecture.md`, "every feature is multi-machine").
+
+## Shared components wear role tokens
+
+A count, a chip, a section heading, a row's buttons and a code block look the same in every view and mod, because they name a role, not a base color (`add_component_tokens` in `src/settings.rs`; a theme may set any of them). Hayden compared the Approvals mod with Hive's applet (hc-pdqf3rbo, `.hive/reference/approvals-polish/`).
+
+- Count: a filled `badge` pill with dark ink (`ui::count_badge`, mods `Badge`), beside a neutral icon, never a bare colored number.
+- Chip: `chip`/`chip_foreground`, sentence case, never bright caps (`ui::chip` with `Tone::Neutral`, mods `Chip`).
+- Section heading: sentence case in `label`, never uppercase letter-spaced (`ui::section_label`, mods `SectionLabel`).
+- A row's buttons: one filled `primary`, the rest `secondary`. A dialog's full-width call to action stays the warm `ui::Button` primary.
+- Code blocks: `code` behind `code_foreground` text, set once for every TextView (`apply_theme`, `src/mods.rs`).
+- The row the keys act on: a 2 px `focus` bar on its left (`ui::quiet_selection`, `ui::keyboard_focus`).
+- UI text is the interface font; monospace only for terminals, code, diffs and ids.

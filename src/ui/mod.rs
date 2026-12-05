@@ -64,7 +64,7 @@ impl Tone {
     fn colors(self) -> (Hsla, Option<Hsla>, Option<Hsla>) {
         let tint = |color: Hsla, alpha: f32| Hsla { a: alpha, ..color };
         match self {
-            Tone::Neutral => (c("muted"), Some(c("raised")), None),
+            Tone::Neutral => (c("chip_foreground"), Some(c("chip")), None),
             Tone::Outline => (c("muted"), None, Some(c("border"))),
             Tone::Accent => (warm(), Some(tint(warm(), 0.14)), None),
             Tone::Success => (c("working"), Some(tint(c("working"), 0.14)), None),
@@ -104,6 +104,30 @@ pub fn chip(label: impl Into<SharedString>, icon_kind: Option<Icon>, tone: Tone)
         .when_some(border, |d, b| d.border_1().border_color(b))
         .when_some(icon_kind, |d, i| d.child(icon(i, 11.0, fg)))
         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
+}
+
+/// A filled count, for what waits on you (Hive's approvals pill). Nothing
+/// below one: a caller that keeps the place fades the badge instead.
+pub fn count_badge(count: usize) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .h(z(18.0))
+        .min_w(z(18.0))
+        .px(z(5.0))
+        .rounded_full()
+        .bg(c("badge"))
+        .text_color(c("badge_foreground"))
+        .text_size(z(11.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(if count > 99 { "99+".to_owned() } else { count.to_string() })
+}
+
+/// A section's heading inside a view: sentence case and quiet, never caps.
+pub fn section_label(text: impl Into<SharedString>) -> Div {
+    div().text_size(z(11.5)).text_color(c("label")).child(text.into())
 }
 
 /// The box segments sit in.
@@ -290,14 +314,14 @@ pub fn hidden_on_hover<E: InteractiveElement + Styled>(status: E, group: &'stati
 }
 
 pub fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
-    left_bar(row, c("accent"), c("accent").opacity(0.08))
+    left_bar(row, c("focus"), c("focus").opacity(0.08))
 }
 
 /// The keyboard's place in a tree or list, shown only when the keyboard put
 /// it there (focus-visible): selection's shape, fainter, never a box that
 /// cuts through the guide lines.
 pub fn keyboard_focus(row: Stateful<Div>) -> Stateful<Div> {
-    left_bar(row, c("accent").opacity(0.55), c("hover"))
+    left_bar(row, c("focus").opacity(0.55), c("hover"))
 }
 
 fn left_bar(row: Stateful<Div>, bar: Hsla, tint: Hsla) -> Stateful<Div> {
