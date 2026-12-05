@@ -1453,7 +1453,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   in `mod.json` makes the mod a view kind: it shows in `viewKinds()`, so the
   + menu, the split chooser and the pane menu offer it, and
   `tab.new {"view": "notes"}` or `pane.split {"view": "notes"}` open the mod
-  as a pane. Its props get `machine` and, in a session, `scope` (`repo:<slug>`).
+  as a pane. Its props get `machine` and `space`, and in a coding session also
+  `scope` (`repo:<slug>`), `session` (its id, as `ktrl session list` shows it)
+  and `cwd` (its checkout on `machine`; missing while the session is created):
+  run there with `exec(cmd, args, { cwd: props().cwd, on: props().machine })`.
   `where` works as for built-in kinds (empty: every space); a kind name the
   app already has stays the app's.
 

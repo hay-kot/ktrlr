@@ -1842,6 +1842,7 @@ impl AppWindow {
             if self.view_mod(&name).is_none() {
                 return Err(format!("{} needs the mod {name:?}, which is not in mods/", kind.title));
             }
+            mod_view_context(&mut props, space);
             return Ok(Content::Mod { name, props });
         }
         Ok(Content::View { view: view.to_owned(), props })
@@ -7797,6 +7798,24 @@ fn home() -> String {
     mods::home().to_string_lossy().into_owned()
 }
 
+/// Where a mod view pane opened: its space, and in a coding session that session's
+/// id (as `ktrl session list` shows it, machine first when remote) and checkout
+/// path on the pane's `machine`. The path is missing while the session is created.
+fn mod_view_context(props: &mut Value, space: &str) {
+    if props.get("space").is_none() {
+        props["space"] = json!(space);
+    }
+    let session = crate::daemon::with_sessions(|d| d.items.get(space).map(|s| s["path"].as_str().unwrap_or_default().to_owned()));
+    if let Some(path) = session {
+        if props.get("session").is_none() {
+            props["session"] = json!(space);
+        }
+        if props.get("cwd").is_none() && !path.is_empty() {
+            props["cwd"] = json!(path);
+        }
+    }
+}
+
 fn mod_overlay(dir: &std::path::Path) -> Value {
     let meta: Value = std::fs::read_to_string(dir.join("mod.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
     meta.get("overlay").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}))
@@ -9460,7 +9479,11 @@ mod tests {
             assert_eq!((kind.title.as_str(), kind.mod_name.as_deref()), ("Notes", Some("notes")));
             let tab = this.run_as("tab.new", json!({ "space": "s-1", "view": "notes" }), false, window, cx);
             let pane = tab["pane"].as_str().unwrap_or_else(|| panic!("a pane: {tab}")).to_owned();
-            assert!(matches!(this.model.tab(tab["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()), Some(Content::Mod { name, props }) if name == "notes" && props["scope"] == "repo:a/app"));
+            let props = match this.model.tab(tab["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()) {
+                Some(Content::Mod { name, props }) if name == "notes" => props.clone(),
+                other => panic!("a notes pane: {other:?}"),
+            };
+            assert_eq!((&props["scope"], &props["space"], &props["session"], &props["cwd"]), (&json!("repo:a/app"), &json!("s-1"), &json!("s-1"), &json!("/r/app")), "it knows where it opened: {props}");
             let split = this.run_as("pane.split", json!({ "direction": "down", "pane": "pa", "view": "notes" }), false, window, cx);
             assert!(split["pane"].is_string(), "{split}");
             let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "notes" }), false, window, cx);
