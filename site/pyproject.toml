@@ -10,3 +10,6 @@ dev = ["zensical==0.1.5"]
 
 [tool.uv]
 package = false
+# The 3-day minimum release age, set here so CI resolves the same lock as a
+# machine whose uv.toml sets it.
+exclude-newer = "3 days"

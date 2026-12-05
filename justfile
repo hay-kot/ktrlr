@@ -161,9 +161,9 @@ install:
 
 # The website and docs (site/). Copies the repo's docs in, then builds or serves with Zensical.
 site-build:
-    bun site/sync.ts
+    bun site/sync.mts
     cd site && uv run zensical build --clean
 
 site-serve:
-    bun site/sync.ts
+    bun site/sync.mts
     cd site && uv run zensical serve
