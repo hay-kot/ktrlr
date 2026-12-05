@@ -17,6 +17,7 @@ mod layout_sync;
 mod links;
 mod model;
 mod new_session;
+mod confirm;
 mod session_risk;
 mod mirror;
 mod mirror_sync;

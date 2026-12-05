@@ -98,7 +98,10 @@ impl AppWindow {
         }
         let focused = m.focused_pane();
         // Only the daemon's sessions: terminals of any other space are listed under Terminals.
-        let mut sessions = crate::daemon::with_sessions(|d| DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions());
+        let mut sessions = crate::daemon::with_sessions(|d| {
+            let sessions = DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions();
+            crate::sessions::pending::apply(sessions, &self.pending, &self.failures, |id| d.items.get(id).and_then(|s| s["run_id"].as_str()).map(str::to_owned))
+        });
         // A session colored while it was a plain space keeps that color.
         let colors = crate::mods::shared(crate::sessions::SPACE_COLORS).unwrap_or_default();
         for s in &mut sessions {
@@ -554,23 +557,29 @@ impl AppWindow {
     fn session_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
         let closes = self.has_actions(&row.id);
+        let busy = row.note.as_ref().is_some_and(|n| !n.failed);
+        let dim = row.stopped || busy;
         el.h(z(30.0))
             .mt(z(4.0))
             .pl(z(14.0 + INDENT * row.depth.saturating_sub(1) as f32))
             .pr(z(12.0))
             .gap(z(8.0))
-            .text_color(if row.stopped { c("muted") } else { c("foreground") })
+            .text_color(if dim { c("muted") } else { c("foreground") })
             .hover(|s| s.bg(c("hover")))
             .when(row.active, ui::quiet_selection)
-            .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(row.stopped, |d| d.opacity(0.5))))
+            .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(0.5))))
             .child(self.row_label(row, false, cx))
             .child(glyph(TAG, 13.0, c("dim")))
             .child(div().flex_1())
+            .when_some(row.note.clone(), |d, note| {
+                let tone = if note.failed { ui::danger() } else { c("dim") };
+                d.child(div().id(SharedString::from(format!("sessions-note-{}", row.id.key()))).flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(tone).child(note.text))
+            })
             // The branch gives its place to the hover X, as the status does.
-            .when_some(row.detail.clone(), |d, branch| {
+            .when(row.note.is_none(), |d| d.when_some(row.detail.clone(), |d, branch| {
                 let branch = div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch);
                 d.child(if closes { ui::hidden_on_hover(branch, ROW) } else { branch })
-            })
+            }))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
             .when(row.stopped, |d| d.child(self.start_button(&row.id, cx)))
     }
@@ -627,7 +636,7 @@ impl AppWindow {
             .border_2()
             .border_color(ring)
             .when(s.active, |d| d.bg(c("selected")))
-            .when(s.stopped, |d| d.opacity(0.5))
+            .when(s.stopped || s.note.as_ref().is_some_and(|n| !n.failed), |d| d.opacity(0.5))
             .text_color(s.color.as_deref().map_or(c("foreground"), c))
             .font_weight(FontWeight::BOLD)
             .hover(|st| st.bg(c("hover")))
@@ -672,6 +681,11 @@ impl AppWindow {
         match id {
             // A stopped session has no terminals, so no space to show: Start brings it back.
             NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["state"] == "stopped")) => return,
+            // An active session whose last tab closed has no space: a click starts a terminal in its folder.
+            NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["state"] == "active")) => {
+                let folder = crate::daemon::with_sessions(|d| d.items.get(&id).and_then(|s| s["path"].as_str()).map(str::to_owned));
+                self.run("tab.new", json!({ "space": id, "folder": folder }), window, cx)
+            }
             NodeId::Session(id) => self.run("space.select", json!({ "id": id }), window, cx),
             // A daemon session's terminal the window has not placed yet goes by its address.
             NodeId::Terminal { pane, .. } if self.model.address_of(&pane).is_none() => self.run("pane.focus", json!({ "terminal": pane }), window, cx),

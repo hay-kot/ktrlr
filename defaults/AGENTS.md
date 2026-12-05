@@ -805,7 +805,8 @@ The main ones:
   each space's `machine`, null here. Without folder, its terminals start in
   the focused terminal's folder when that terminal is on the same machine,
   else in that machine's home),
-  `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Ktrlr's name again; a daemon session's name goes to the daemon, and it can't be empty),
+  `space.close {id?, confirmed?}` (on a daemon session's space it runs `session.recycle`; a plain space asks first unless confirmed),
+  `space.rename {id?, name}` ("": Ktrlr's name again; a daemon session's name goes to the daemon, and it can't be empty),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
   `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
   a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),
@@ -815,12 +816,16 @@ The main ones:
   `spaces()[i].notify` and `agents()[i].notify` give the state; the `notify_on`
   setting picks the events),
   `session.stop {id?}`, `session.start {id?}`, `session.recycle {id?, force?}`,
-  `session.delete {id?, force?, confirmed?}` (daemon sessions only; id defaults to the
+  `session.delete {id?, force?}` (daemon sessions only; id defaults to the
   shown one. Stop ends the terminals and keeps the checkout, name and row, dimmed in the
   tree with a Start button; `spaces()[i].sessionState` is "active", "stopped" or null for
   a plain space. Recycle and delete refuse a checkout with uncommitted or unpushed work:
   a person gets a dialog that lists it, a script gets the error, and `force: true` goes
-  on anyway. A person is asked before a delete unless `confirmed`. The tree's X and the
+  on anyway. A person's recycle or delete opens that dialog at once with a loading line
+  and fills it in; a recycle with nothing at risk goes ahead with no confirm. A
+  confirmed recycle or delete takes the session out of the tree at once, and a failed
+  call puts it back marked "recycle failed" or "delete failed" with a toast; a stop
+  dims the row as "stopping..." until the daemon says stopped. The tree's X and the
   right-click menu run recycle and delete).
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
@@ -830,7 +835,9 @@ The main ones:
   toast with its exit code and last output lines. Or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
   in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
-  closes its space and asks first unless confirmed),
+  of a plain space closes the space and asks first unless confirmed; closing a
+  daemon session's last tab keeps the session, which stays in the tree with no
+  terminals until a click on its row or `tab.new {space: <id>}` starts one),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev

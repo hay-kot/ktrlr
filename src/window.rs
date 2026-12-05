@@ -630,6 +630,16 @@ pub struct AppWindow {
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
     session_risk: Option<(Entity<crate::session_risk::SessionRisk>, Subscription)>,
+    /// A yes/no question (`ask`) with the subscription that answers it.
+    question: Option<(Entity<crate::confirm::Confirm>, Subscription)>,
+    /// Stops, recycles and deletes in flight, by session id. The tree and the
+    /// spaces list read them before the daemon's own state catches up.
+    pending: HashMap<String, crate::sessions::pending::Pending>,
+    /// Calls that failed, until the session changes state or the person retries.
+    failures: HashMap<String, crate::sessions::pending::Failure>,
+    /// Sessions a recycle or delete removed whose space the window still holds.
+    gone_sessions: HashSet<String>,
+    session_calls: std::sync::Arc<dyn crate::sessions::calls::SessionCalls>,
     /// A space to show once it exists: a created session's terminals reach
     /// the app later than session.create answers, and adoption makes its space.
     pending_space: Option<(String, std::time::Instant)>,
@@ -769,6 +779,11 @@ impl AppWindow {
             pane_views: HashMap::new(),
             new_session: None,
             session_risk: None,
+            question: None,
+            pending: HashMap::new(),
+            failures: HashMap::new(),
+            gone_sessions: HashSet::new(),
+            session_calls: std::sync::Arc::new(crate::sessions::calls::DaemonCalls),
             pending_space: None,
             _focus_lost: None,
             _place: None,
@@ -835,7 +850,10 @@ impl AppWindow {
         let daemon_changes = crate::daemon::watch();
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while daemon_changes.recv().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                if this.update(cx, |this, cx| {
+                    this.settle_sessions(cx);
+                    cx.notify();
+                }).is_err() {
                     break;
                 }
             }
@@ -1297,7 +1315,7 @@ impl AppWindow {
         }
         let title = crate::features::title(id);
         let detail = format!("An agent used {title}, which is turned off. Turn it on to see it here?");
-        self.confirm(&format!("Turn on {title}?"), &detail, "feature.set", json!({ "id": id, "enabled": true }), window, cx);
+        self.ask(&format!("Turn on {title}?"), &detail, "Turn on", "feature.set", json!({ "id": id, "enabled": true }), window, cx);
     }
 
     /// Mods that name their feature in mod.json. Returns whether that changed.
@@ -2435,6 +2453,8 @@ impl AppWindow {
 
     fn publish_model(&mut self, cx: &mut Context<Self>) {
         self.sync_terminal_padding(cx);
+        let model = &self.model;
+        self.gone_sessions.retain(|id| model.space(id).is_some());
         let m = &self.model;
         let home = home();
         let view_kinds = crate::features::views();
@@ -2444,6 +2464,7 @@ impl AppWindow {
             .spaces
             .iter()
             .enumerate()
+            .filter(|(_, p)| !self.space_hidden(&p.id))
             .map(|(i, p)| {
                 // The branch of the terminal the space shows first.
                 let first = p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane));
@@ -2472,7 +2493,7 @@ impl AppWindow {
         let focused_pane = if block.is_some() { None } else { m.focused_pane() };
         let mut agents = Vec::new();
         let mut panes = Vec::new();
-        for pr in &m.spaces {
+        for pr in m.spaces.iter().filter(|p| !self.space_hidden(&p.id)) {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
                 for p in ctx.root.panes() {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
@@ -3300,15 +3321,27 @@ impl AppWindow {
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
         let (addr, folder) = self.spawn(argv, env, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.model.place_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), &folder, focus);
+        let tab = Tab::new(&ctx, name.trim(), &pane, &addr);
+        // A session with no terminals has no space (closing its last tab dropped it): its first new terminal makes it again.
+        match self.session_item(&space).filter(|_| self.model.space(&space).is_none()) {
+            Some(session_name) => self.model.add_space(&space, &session_name, &folder, tab),
+            None => {
+                self.model.place_tab(&space, tab, &folder, focus);
+            }
+        }
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
+    }
+
+    /// A daemon session's name, None when `id` is no session.
+    fn session_item(&self, id: &str) -> Option<String> {
+        crate::daemon::with_sessions(|d| d.items.get(id).map(|s| s["name"].as_str().unwrap_or(id).to_owned()))
     }
 
     /// Where a new tab goes: the named space, else the shown one, else this
     /// machine's plain terminals space (made with the tab).
     fn tab_target(&self, space: Option<String>) -> Result<String, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).unwrap_or_else(|| model::terminals_space(None));
-        if self.model.space(&space).is_none() && space != model::terminals_space(None) {
+        if self.model.space(&space).is_none() && space != model::terminals_space(None) && self.session_item(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
         Ok(space)
@@ -3680,7 +3713,11 @@ impl AppWindow {
     }
 
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({"kind":"toast", "notification":{"title":format!("{name} failed"),"body":error,"level":"error"}});
+        self.notice_error(&format!("{name} failed"), error, window, cx);
+    }
+
+    fn notice_error(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = json!({"kind":"toast", "notification":{"title":title,"body":body,"level":"error"}});
         self.open_overlay(mods::new_overlay_id(), spec, window, cx);
     }
 
@@ -3780,34 +3817,125 @@ impl AppWindow {
         .detach();
     }
 
-    /// Sends a session lifecycle op off the UI thread. A recycle or delete the
+    /// Whether a session's space stays out of the spaces list: a recycle or
+    /// delete runs, or finished and the window still holds the leftover space.
+    fn space_hidden(&self, id: &str) -> bool {
+        self.pending.get(id).is_some_and(|p| p.verb.removes()) || self.gone_sessions.contains(id)
+    }
+
+    /// Lets the daemon's state retire what the window assumed while a call ran.
+    fn settle_sessions(&mut self, cx: &mut Context<Self>) {
+        let before = (self.pending.len(), self.failures.len());
+        let removed = crate::daemon::with_sessions(|d| {
+            crate::sessions::pending::settle(&mut self.pending, &mut self.failures, |id| d.items.get(id).and_then(|s| s["state"].as_str()).map(str::to_owned))
+        });
+        let changed = !removed.is_empty() || before != (self.pending.len(), self.failures.len());
+        self.gone_sessions.extend(removed);
+        if changed {
+            self.publish_model(cx);
+        }
+    }
+
+    /// Sends a session lifecycle op off the UI thread. `confirmed`: the person
+    /// saw the risk dialog (or nothing was at risk), so the session leaves the
+    /// tree at once; a stop always shows at once. A recycle or delete the
     /// daemon refuses for work at risk opens the risk dialog; the daemon's
-    /// `session.updated` and `session.deleted` events redraw the tree.
-    fn session_lifecycle(&mut self, name: &str, id: String, label: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `session.updated` and `session.deleted` events then settle `pending`.
+    #[allow(clippy::too_many_arguments)]
+    fn session_lifecycle(&mut self, name: &str, id: String, label: String, force: bool, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::sessions::pending::{Failure, Pending, Verb};
         let name = name.to_owned();
+        let verb = Verb::from_command(&name);
+        let since = std::time::Instant::now();
+        let optimistic = verb.filter(|v| *v == Verb::Stop || confirmed || force);
+        if let Some(verb) = optimistic {
+            self.failures.remove(&id);
+            self.pending.insert(id.clone(), Pending { verb, since });
+            self.publish_model(cx);
+            cx.notify();
+        }
         let mut params = json!({ "session": id });
         if force {
             params["force"] = json!(true);
         }
+        let calls = self.session_calls.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let Err(e) = cx.background_executor().spawn({ let name = name.clone(); async move { crate::daemon::call(&name, params) } }).await else { return };
-            let _ = this.update_in(cx, |this, window, cx| match crate::session_risk::risk_of(&e).zip(crate::session_risk::Lifecycle::from_command(&name)) {
-                Some((risk, lifecycle)) if !force => this.open_session_risk(lifecycle, id, label, risk, window, cx),
-                _ => {
-                    let hint = if e.data.hint.is_empty() { String::new() } else { format!(" ({})", e.data.hint) };
-                    this.command_error(&name, &format!("{}{hint}", e.message), window, cx);
+            let result = cx.background_executor().spawn({ let name = name.clone(); async move { calls.lifecycle(&name, params) } }).await;
+            let Err(e) = result else {
+                // The daemon's event normally retires the entry first; this keeps a lost event from hiding the row for good.
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.pending.get(&id).is_some_and(|p| p.since == since) {
+                        this.pending.remove(&id);
+                        this.publish_model(cx);
+                        cx.notify();
+                    }
+                });
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.pending.remove(&id);
+                if let Some((risk, lifecycle)) = crate::session_risk::risk_of(&e).zip(crate::session_risk::Lifecycle::from_command(&name)).filter(|_| !force) {
+                    this.publish_model(cx);
+                    return this.open_session_risk(lifecycle, id, label, risk, window, cx);
+                }
+                let hint = if e.data.hint.is_empty() { String::new() } else { format!(" ({})", e.data.hint) };
+                let message = format!("{}{hint}", e.message);
+                let Some(verb) = verb else { return this.command_error(&name, &message, window, cx) };
+                let (state, run_id) = crate::daemon::with_sessions(|d| {
+                    let item = d.items.get(&id);
+                    (item.and_then(|s| s["state"].as_str()).unwrap_or_default().to_owned(), item.and_then(|s| s["run_id"].as_str()).map(str::to_owned))
+                });
+                this.failures.insert(id, Failure { verb, state, run_id });
+                this.publish_model(cx);
+                this.notice_error(&format!("{} of \"{label}\" failed", verb.word()), &message, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A person's Recycle or Delete: the risk dialog opens at once, loading,
+    /// and fills in when the daemon answers. A recycle with nothing at risk
+    /// closes it and goes ahead.
+    fn ask_session_risk(&mut self, lifecycle: crate::session_risk::Lifecycle, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| crate::session_risk::SessionRisk::loading(lifecycle, label.clone(), cx));
+        self.show_session_risk(dialog.clone(), lifecycle, id.clone(), label.clone(), window, cx);
+        let calls = self.session_calls.clone();
+        let session = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { calls.risk(&session) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Cancelled, or replaced by another dialog, while the daemon looked.
+                if this.session_risk.as_ref().map(|(d, _)| d.entity_id()) != Some(dialog.entity_id()) {
+                    return;
+                }
+                match result {
+                    Ok(risk) if risk.is_empty() && lifecycle == crate::session_risk::Lifecycle::Recycle => {
+                        this.close_session_risk(window, cx);
+                        this.session_lifecycle(lifecycle.command(), id, label, false, true, window, cx);
+                    }
+                    Ok(risk) => dialog.update(cx, |d, cx| d.set_risk(risk, cx)),
+                    Err(message) => dialog.update(cx, |d, cx| d.set_failed(message, cx)),
                 }
             });
         })
         .detach();
     }
 
+    /// The daemon refused for work at risk: show what it found.
     fn open_session_risk(&mut self, lifecycle: crate::session_risk::Lifecycle, id: String, label: String, risk: crate::session_risk::Risk, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = cx.new(|cx| crate::session_risk::SessionRisk::new(lifecycle, label, risk, cx));
-        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::session_risk::SessionRiskEvent, window, cx| {
+        let dialog = cx.new(|cx| crate::session_risk::SessionRisk::new(lifecycle, label.clone(), risk, cx));
+        self.show_session_risk(dialog, lifecycle, id, label, window, cx);
+    }
+
+    /// Shows the dialog; Confirm runs the command, forced when work was at risk.
+    fn show_session_risk(&mut self, dialog: Entity<crate::session_risk::SessionRisk>, lifecycle: crate::session_risk::Lifecycle, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &crate::session_risk::SessionRiskEvent, window, cx| {
+            let force = dialog.read(cx).needs_force();
             this.close_session_risk(window, cx);
             if let crate::session_risk::SessionRiskEvent::Confirm = event {
-                this.run(lifecycle.command(), json!({ "id": id, "force": true }), window, cx);
+                this.session_lifecycle(lifecycle.command(), id.clone(), label.clone(), force, true, window, cx);
             }
         });
         self.session_risk = Some((dialog, subscription));
@@ -3890,14 +4018,18 @@ impl AppWindow {
             }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
+                // A session's space is its lifecycle's to end: Recycle asks about work at risk.
+                if crate::daemon::with_sessions(|d| d.items.contains_key(&id)) {
+                    return self.dispatch("session.recycle", &json!({ "id": id }), person, window, cx);
+                }
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
                 if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
                     if !person {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
                     }
                     let panes: usize = p.tabs.iter().map(|c| c.root.panes().len()).sum();
-                    let detail = format!("{} \u{2014} {} tabs, {} terminals", self.model.space_name(p, &home()), p.tabs.len(), panes);
-                    self.confirm("Close space?", &detail, "space.close", json!({ "id": id, "confirmed": true }), window, cx);
+                    let (title, detail) = crate::confirm::close_space_question(&self.model.space_name(p, &home()), p.tabs.len(), panes);
+                    self.ask(&title, &detail, "Close", "space.close", json!({ "id": id, "confirmed": true }), window, cx);
                     return;
                 }
                 let addrs = self.model.remove_space(&id);
@@ -3959,14 +4091,11 @@ impl AppWindow {
                 let Some(label) = crate::daemon::with_sessions(|d| d.items.get(&id).map(|s| s["name"].as_str().unwrap_or(&id).to_owned())) else {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can {verb}"));
                 };
-                let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
-                if name == "session.delete" && person && !flag("force") && !flag("confirmed") {
-                    let owned = crate::daemon::with_sessions(|d| d.items.get(&id).is_none_or(|s| s["owned"] != false));
-                    let detail = if owned { format!("{label}: its checkout is removed.") } else { format!("{label}: its folder is kept.") };
-                    return self.confirm("Delete session?", &detail, name, json!({ "id": id, "confirmed": true }), window, cx);
+                let force = a.get("force").and_then(Value::as_bool).unwrap_or(false);
+                if person && !force && let Some(lifecycle) = crate::session_risk::Lifecycle::from_command(name) {
+                    return self.ask_session_risk(lifecycle, id, label, window, cx);
                 }
-                let force = flag("force");
-                self.session_lifecycle(name, id, label, force, window, cx);
+                self.session_lifecycle(name, id, label, force, false, window, cx);
             }
             "agent.notify" => {
                 let Some(terminal) = Self::owned(a, "terminal") else { return self.fail("agent.notify needs terminal") };
@@ -4011,8 +4140,10 @@ impl AppWindow {
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
                 let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
-                if p.tabs.len() == 1 {
+                // The last tab of a plain space takes it along: ask like closing the space.
+                // A session outlives its last tab: it stays in the tree with no terminals.
+                let is_session = crate::daemon::with_sessions(|d| d.items.contains_key(&p.id));
+                if p.tabs.len() == 1 && !is_session {
                     let mut args = json!({ "id": p.id });
                     args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
                     return self.dispatch("space.close", &args, person, window, cx);
@@ -4882,10 +5013,26 @@ impl AppWindow {
 
     // ---- overlays ----------------------------------------------------------
 
-    fn confirm(&mut self, title: &str, detail: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({ "mod": "confirm", "kind": "dialog", "width": 380,
-            "props": { "title": title, "detail": detail, "command": { "name": command, "args": args } } });
-        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+    /// Asks a yes/no question on the shared dialog and runs `command` when the person confirms.
+    #[allow(clippy::too_many_arguments)]
+    fn ask(&mut self, title: &str, detail: &str, primary: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title.to_owned(), detail.to_owned(), primary.to_owned(), cx));
+        let command = command.to_owned();
+        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
+            this.close_question(window, cx);
+            if let crate::confirm::ConfirmEvent::Confirm = event {
+                this.run(&command, args.clone(), window, cx);
+            }
+        });
+        self.question = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.question.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5297,7 +5444,16 @@ impl AppWindow {
     fn control(&mut self, cmd: Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
         if let Some(name) = cmd.get("do").and_then(Value::as_str) {
             let args = cmd.get("args").cloned().unwrap_or(Value::Null);
-            return self.run_as(name, args, false, window, cx);
+            // Lets a recording drive the dialogs a click opens; off unless the app starts with the variable.
+            let person = cmd.get("person").and_then(Value::as_bool).unwrap_or(false) && std::env::var_os("KTRLR_CONTROL_AS_PERSON").is_some();
+            return self.run_as(name, args, person, window, cx);
+        }
+        // Answers the open risk dialog for a recording, where no key can be sent; off unless the app starts with the variable.
+        if let Some(answer) = cmd.get("dialog").and_then(Value::as_str).filter(|_| std::env::var_os("KTRLR_CONTROL_AS_PERSON").is_some()) {
+            let Some(dialog) = self.session_risk.as_ref().map(|(d, _)| d.clone()) else { return json!({ "error": "no risk dialog is open" }) };
+            let event = if answer == "confirm" { crate::session_risk::SessionRiskEvent::Confirm } else { crate::session_risk::SessionRiskEvent::Cancel };
+            dialog.update(cx, |_, cx| cx.emit(event));
+            return json!({ "ok": true });
         }
         if cmd.get("commands").is_some() {
             return crate::commands::listing();
@@ -7191,6 +7347,7 @@ impl Render for AppWindow {
             .children(overlays)
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
@@ -8166,8 +8323,222 @@ mod tests {
 
             let before = this.overlays.len();
             this.run("session.delete", json!({ "id": "s-2" }), window, cx);
-            assert_eq!(this.overlays.len(), before + 1, "a person is asked before a delete");
+            assert!(this.session_risk.is_some() && this.overlays.len() == before, "a person sees the risk dialog before a delete");
         });
+    }
+
+    /// Answers the daemon calls a lifecycle makes, and remembers them.
+    struct FakeCalls {
+        risk: std::sync::Mutex<Result<crate::session_risk::Risk, String>>,
+        fail: std::sync::Mutex<Option<ktrlr_proto::RpcError>>,
+        calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl FakeCalls {
+        fn new() -> std::sync::Arc<FakeCalls> {
+            std::sync::Arc::new(FakeCalls { risk: std::sync::Mutex::new(Ok(Default::default())), fail: std::sync::Mutex::new(None), calls: Default::default() })
+        }
+    }
+
+    impl crate::sessions::calls::SessionCalls for FakeCalls {
+        fn risk(&self, _: &str) -> Result<crate::session_risk::Risk, String> {
+            self.risk.lock().unwrap().clone()
+        }
+
+        fn lifecycle(&self, command: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+            self.calls.lock().unwrap().push((command.to_owned(), params));
+            match self.fail.lock().unwrap().clone() {
+                Some(e) => Err(e),
+                None => Ok(serde_json::json!({})),
+            }
+        }
+    }
+
+    #[test]
+    fn recycle_and_delete_feel_instant() {
+        in_own_process("session_lifecycle_is_optimistic");
+    }
+
+    /// hc-dn5aeo4z: the risk dialog opens loading and fills in; a confirmed
+    /// recycle or delete takes the session and its terminals out of the tree
+    /// at once; a failed call puts the row back marked; a stop dims at once.
+    #[gpui::test]
+    fn session_lifecycle_is_optimistic(cx: &mut gpui::TestAppContext) {
+        use crate::session_risk::{Risk, RiskState};
+        use crate::sessions::tree::NodeId;
+        use ktrlr_proto::{ErrorKind, RpcError};
+        use serde_json::json;
+        if !running_alone("session_lifecycle_is_optimistic") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let both = || vec![
+            json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "owned": true,
+                "terminals": [{"name": "claude", "role": "agent", "address": "t1"}]}),
+            json!({"id": "s-2", "name": "other", "state": "active", "path": "/r/o", "repo": "a/app", "owned": false, "terminals": []}),
+        ];
+        crate::daemon::set_sessions_for_test(both());
+        let fake = FakeCalls::new();
+        let ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)).into_iter().map(|r| r.id).collect::<Vec<_>>())
+        };
+        let session = NodeId::Session("s-1".into());
+        let terminal = NodeId::Terminal { session: "s-1".into(), pane: "t1".into() };
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let before = ids(&view, cx);
+        assert!(before.contains(&session) && before.contains(&terminal));
+
+        // The dialog is there at once, loading, with the primary off.
+        view.update_in(cx, |this, window, cx| this.run("session.recycle", json!({ "id": "s-1" }), window, cx));
+        let dialog = view.update(cx, |this, _| this.session_risk.as_ref().map(|(d, _)| d.clone())).expect("the dialog opens before the daemon answers");
+        dialog.update(cx, |d, _| assert_eq!(d.state(), &RiskState::Loading));
+        assert!(fake.calls.lock().unwrap().is_empty());
+
+        // Nothing at risk: a recycle closes the dialog and goes ahead.
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.session_risk.is_none()));
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.recycle".to_owned(), json!({ "session": "s-1" }))], "no force when nothing was at risk");
+
+        // Work at risk: the lists fill in, and confirming sends force.
+        *fake.risk.lock().unwrap() = Ok(Risk { dirty: vec!["?? a".into()], ..Default::default() });
+        fake.calls.lock().unwrap().clear();
+        view.update_in(cx, |this, window, cx| {
+            this.pending.clear();
+            this.run("session.recycle", json!({ "id": "s-1" }), window, cx);
+        });
+        cx.run_until_parked();
+        let dialog = view.update(cx, |this, _| this.session_risk.as_ref().map(|(d, _)| d.clone())).expect("work at risk keeps the dialog open");
+        dialog.update(cx, |d, _| assert!(matches!(d.state(), RiskState::Ready(r) if !r.is_empty()) && d.needs_force()));
+        dialog.update(cx, |_, cx| cx.emit(crate::session_risk::SessionRiskEvent::Confirm));
+        view.update(cx, |this, _| {
+            assert!(this.session_risk.is_none() && this.pending.contains_key("s-1"));
+        });
+        assert!(!ids(&view, cx).iter().any(|id| matches!(id, NodeId::Session(s) if s == "s-1") || matches!(id, NodeId::Terminal { session, .. } if session == "s-1")), "the session and its terminals leave together");
+        assert!(ids(&view, cx).contains(&NodeId::Session("s-2".into())));
+
+        // A failed call gives the row back with a marker, and a toast.
+        *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Internal, "git broke"));
+        let toasts = view.update(cx, |this, _| this.overlays.len());
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap()[0], ("session.recycle".to_owned(), json!({ "session": "s-1", "force": true })));
+        view.update(cx, |this, cx| {
+            assert!(this.pending.is_empty());
+            let rows = this.session_tree.rows(&this.sessions(cx));
+            let row = rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).expect("the row comes back");
+            let note = row.note.clone().expect("marked failed");
+            assert_eq!((note.text.as_str(), note.failed), ("recycle failed", true));
+            assert!(rows.iter().any(|r| r.id == NodeId::Terminal { session: "s-1".into(), pane: "t1".into() }));
+            assert_eq!(this.overlays.len(), toasts + 1, "a toast names the failure");
+        });
+
+        // The failure stays until the session changes state or the person tries again.
+        view.update(cx, |this, cx| {
+            this.settle_sessions(cx);
+            assert!(this.failures.contains_key("s-1"));
+        });
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "stopped", "path": "/r/app", "terminals": []})]);
+        view.update(cx, |this, cx| {
+            this.settle_sessions(cx);
+            assert!(this.failures.is_empty());
+        });
+        crate::daemon::set_sessions_for_test(both());
+
+        // A daemon event that removes the session retires its pending entry.
+        *fake.fail.lock().unwrap() = None;
+        view.update_in(cx, |this, window, cx| this.run("session.delete", json!({ "id": "s-2", "force": true }), window, cx));
+        assert!(!ids(&view, cx).contains(&NodeId::Session("s-2".into())));
+        cx.run_until_parked();
+        assert!(view.update(cx, |this, _| this.pending.contains_key("s-2")), "success waits for the daemon's event");
+        crate::daemon::set_sessions_for_test(vec![both().remove(0)]);
+        view.update(cx, |this, cx| {
+            this.settle_sessions(cx);
+            assert!(this.pending.is_empty());
+        });
+
+        // A stop dims at once, with its terminals out of the tree, and a failure restores the row.
+        crate::daemon::set_sessions_for_test(both());
+        *fake.fail.lock().unwrap() = Some(RpcError::new(ErrorKind::Internal, "no"));
+        view.update_in(cx, |this, window, cx| this.run("session.stop", json!({ "id": "s-1" }), window, cx));
+        view.update(cx, |this, cx| {
+            let rows = this.session_tree.rows(&this.sessions(cx));
+            let row = rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap();
+            assert_eq!(row.note.as_ref().map(|n| (n.text.as_str(), n.failed)), Some(("stopping\u{2026}", false)));
+            assert!(!row.stopped && !rows.iter().any(|r| matches!(&r.id, NodeId::Terminal { session, .. } if session == "s-1")));
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, cx| {
+            let rows = this.session_tree.rows(&this.sessions(cx));
+            let row = rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap();
+            assert_eq!(row.note.as_ref().map(|n| n.text.as_str()), Some("stop failed"));
+            assert_eq!(row.count, 1);
+        });
+
+        // A failed risk check leaves Cancel and no primary.
+        *fake.risk.lock().unwrap() = Err("daemon down".into());
+        view.update_in(cx, |this, window, cx| this.run("session.delete", json!({ "id": "s-2" }), window, cx));
+        cx.run_until_parked();
+        let dialog = view.update(cx, |this, _| this.session_risk.as_ref().map(|(d, _)| d.clone())).expect("the dialog stays for Cancel");
+        dialog.update(cx, |d, _| assert_eq!((d.state().clone(), d.can_confirm()), (RiskState::Failed("daemon down".into()), false)));
+
+        // An agent's call has no loading dialog: straight to the op.
+        view.update_in(cx, |this, window, cx| {
+            this.close_session_risk(window, cx);
+            this.session_calls = FakeCalls::new();
+            let reply = this.run_as("session.recycle", json!({ "id": "s-1" }), false, window, cx);
+            assert_eq!(reply, json!({ "ok": true }));
+            assert!(this.session_risk.is_none() && this.pending.is_empty(), "an agent's call is not optimistic until the daemon accepts it");
+        });
+    }
+
+    #[test]
+    fn closing_a_space_follows_what_it_holds() {
+        in_own_process("close_space_flows");
+    }
+
+    /// hc-atd43o7v: closing a session's space is a Recycle; the last tab of
+    /// a session leaves the session in the tree; a plain space asks on the
+    /// shared dialog with plurals and its display name.
+    #[gpui::test]
+    fn close_space_flows(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("close_space_flows") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let fake = FakeCalls::new();
+        view.update_in(cx, |this, window, cx| {
+            this.session_calls = fake.clone();
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s-1", "app", "/r/app", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.model.add_space("p1", "scratch", "/tmp", crate::model::Tab::new("b", "b", "pb", "t2"));
+            this.model.space_mut("p1").unwrap().tabs.push(crate::model::Tab::new("c", "c", "pc", "t3"));
+            let overlays = this.overlays.len();
+            this.run("space.close", json!({ "id": "s-1" }), window, cx);
+            assert!(this.session_risk.is_some() && this.question.is_none() && this.overlays.len() == overlays, "a session's close is its Recycle, never the close-space confirm");
+            this.close_session_risk(window, cx);
+
+            // The last tab of a session closes the tab and keeps the session.
+            this.run("tab.close", json!({ "id": "a" }), window, cx);
+            assert!(this.model.space("s-1").is_none() && this.question.is_none());
+            assert_eq!(this.tab_target(Some("s-1".into())), Ok("s-1".into()), "a new terminal can bring the session's space back");
+            assert!(this.session_tree.rows(&this.sessions(cx)).iter().any(|r| r.id == NodeId::Session("s-1".into())), "the session stays in the tree");
+
+            // A plain space asks, with plurals and its name.
+            this.run("space.close", json!({ "id": "p1" }), window, cx);
+            let (_, _) = this.question.as_ref().map(|(d, s)| (d.clone(), s)).expect("a plain space asks");
+            let dialog = this.question.as_ref().unwrap().0.clone();
+            assert_eq!((dialog.read(cx).title(), dialog.read(cx).detail()), ("Close 2 terminals?", "scratch - 2 tabs"));
+            dialog.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Cancel));
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.question.is_none() && this.model.space("p1").is_some(), "Cancel keeps the space");
+            this.run("space.close", json!({ "id": "p1" }), window, cx);
+            let dialog = this.question.as_ref().unwrap().0.clone();
+            dialog.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, _| assert!(this.model.space("p1").is_none(), "Confirm closes it"));
     }
 
     #[test]
@@ -8272,10 +8643,10 @@ export default class Probe extends View {
 
         view.update_in(cx, |this, window, cx| {
             this.run_as("feature.used", json!({"id":"tasks"}), false, window, cx);
-            let offers = |this: &super::AppWindow| this.overlays.iter().filter(|o| this.copies.get(&o.slot).is_some_and(|c| c.inst.name == "confirm")).count();
-            assert_eq!(offers(this), 1, "the offer to turn it on");
+            assert_eq!(this.question.as_ref().map(|(d, _)| d.read(cx).title().to_owned()).as_deref(), Some("Turn on Tasks?"), "the offer to turn it on");
+            let offer = this.question.as_ref().map(|(d, _)| d.entity_id());
             this.run_as("feature.used", json!({"id":"tasks"}), false, window, cx);
-            assert_eq!(offers(this), 1, "offered once");
+            assert_eq!(this.question.as_ref().map(|(d, _)| d.entity_id()), offer, "offered once");
             std::fs::write(crate::features::path(), r#"{ "tasks": false }"#).unwrap();
             let reply = this.run_as("feature.set", json!({"id":"tasks","enabled":true}), false, window, cx);
             assert_eq!(reply, json!({"ok": true}));

@@ -77,8 +77,18 @@ ktrlr do session.delete --id s-k3j9x0ab    # removes the checkout and the record
 
 `id` defaults to the shown session, and a plain space fails. Recycle and delete
 refuse a checkout with uncommitted or unpushed work: the error says what, and
-`--force true` goes on anyway. A person at the window sees a dialog listing it
-and a confirm before a delete. A script is never asked.
+`--force true` goes on anyway. A person at the window gets the risk dialog at
+once (it says "Checking for unsaved work..." until the daemon answers) before
+a recycle or delete; a recycle with nothing at risk goes ahead without a
+confirm. A script is never asked.
+
+A recycle or delete a person confirms takes the session out of the tree at once,
+terminals included. A stop dims the row ("stopping..."). If the daemon fails the
+call, the row comes back marked "recycle failed", "delete failed" or "stop
+failed", and a toast says why. `space.close` on a session's space is a recycle.
+Closing a session's last tab or pane closes only the tab: the session stays in
+the tree with no terminals, and a click on its row starts a terminal in its
+folder. A plain space asks "Close N terminals?" before it closes.
 
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.

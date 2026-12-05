@@ -64,6 +64,8 @@ Never stop, signal or restart someone else's app or core, including a herdr-app 
 
 Both talk to the app on `KTRLR_APP_HOME`. Without it they use this checkout's scratch home under `/var/tmp/ktrlr-<id>`, start this build there when nothing answers, and stop it again when they end. To drive it between captures, start it with `scripts/capture up` (it prints its `KTRLR_APP_HOME`), run `KTRLR_APP_HOME=<that home> target/debug/ktrlr do ...`, and stop it with `scripts/capture down`. Embedded web views (WKWebView) come out blank: they are not part of GPUI's frame.
 
+A `do` call is an agent's call, so it skips the dialogs a person's click opens. To record those, start the app with `KTRLR_CONTROL_AS_PERSON=1`: then `{"do": ..., "person": true}` takes the person path and `{"dialog": "confirm" | "cancel"}` answers an open risk dialog.
+
 Upload with `pra put <file>`, and put the URLs in your hc `CHECKPOINT:` or `DONE:` comment. pra uploads to github.com/hay-kot/ktrlr: they are public and expire after 30 days, so never capture private data (your real window, tokens, other repos).
 
 ## herdr-core

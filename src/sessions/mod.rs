@@ -2,7 +2,9 @@
 //! terminal. Only the ktrl daemon's sessions (`DaemonSessions`): the terminals
 //! of every other space are listed under Terminals (`spaces()[i].session`).
 
+pub mod calls;
 pub mod notify;
+pub mod pending;
 pub mod tree;
 
 use crate::model::{Model, priority};
@@ -24,7 +26,18 @@ pub struct Session {
     pub color: Option<String>,
     /// The daemon ended its terminals (`session.stop`); the checkout and the row stay.
     pub stopped: bool,
+    /// What the window says about it in the branch's place: a call running or failed.
+    pub note: Option<Note>,
     pub terminals: Vec<SessionTerminal>,
+}
+
+/// A line in a session row's detail slot while a call runs or after it failed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub text: String,
+    pub failed: bool,
+    /// The failed run, for the row to open once runs have a view.
+    pub run_id: Option<String>,
 }
 
 /// Where a daemon session keeps its color: a client prop, namespaced per
@@ -159,7 +172,7 @@ impl SessionSource for DaemonSessions<'_> {
                     Some(m) => Some(m),
                     None => Some("unknown machine".to_owned()),
                 };
-                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, stopped: item["state"] == "stopped", terminals }
+                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, stopped: item["state"] == "stopped", note: None, terminals }
             })
             .collect()
     }

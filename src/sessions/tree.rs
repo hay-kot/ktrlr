@@ -2,7 +2,7 @@
 //! repo > session > terminal. Pure, so the expand, status and keyboard rules
 //! are testable without a window.
 
-use super::{Session, rollup};
+use super::{Note, Session, rollup};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -50,6 +50,8 @@ pub struct Row {
     pub color: Option<String>,
     /// A stopped session: dimmed, with a Start button.
     pub stopped: bool,
+    /// A call running or failed: shown where the branch is.
+    pub note: Option<Note>,
 }
 
 /// Expand overrides and the keyboard cursor. Everything starts open.
@@ -114,6 +116,7 @@ impl TreeState {
                     icon: None,
                     color: None,
                     stopped: false,
+                    note: None,
                     depth,
                     id,
                 });
@@ -139,6 +142,7 @@ impl TreeState {
                     icon: None,
                     color: None,
                     stopped: false,
+                    note: None,
                     depth,
                     id,
                 });
@@ -167,6 +171,7 @@ impl TreeState {
             icon: None,
             color: s.color.clone(),
             stopped: s.stopped,
+            note: s.note.clone(),
             depth,
             id,
         });
@@ -188,6 +193,7 @@ impl TreeState {
                 icon: t.icon.clone(),
                 color: None,
                 stopped: false,
+                    note: None,
             });
         }
     }
@@ -278,6 +284,7 @@ mod tests {
             active: false,
             color: None,
             stopped: false,
+                    note: None,
             terminals,
         }
     }

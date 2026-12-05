@@ -1,17 +1,22 @@
 //! The risk dialog: what a recycle or delete of a session's checkout would
-//! lose. The window opens it when the daemon refuses the command with a
-//! `conflict` whose `detail` is the risk, and runs the command again with
-//! `force` when the person confirms.
+//! lose. A person's Recycle or Delete opens it at once, loading; the window
+//! asks the daemon (`session.risk`) and fills it in. It also opens when the
+//! daemon refuses a command with a `conflict` whose `detail` is the risk. The
+//! person's confirm after seeing work at risk runs the command with `force`.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use std::time::Duration;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::Value;
 
 use crate::settings::{self, color as c, z};
-use crate::ui::{Button, ButtonKind, Dialog, Icon};
+use crate::ui::{Button, ButtonKind, Dialog, Icon, form::error_band};
 
 const LIST_MAX_HEIGHT: f32 = 132.0;
+/// The loading row is as tall as a short list, so the dialog moves little when the lists arrive.
+const LOADING_HEIGHT: f32 = 56.0;
+const SPINNER: &[u8] = include_bytes!("../assets/sessions/spinner.svg");
 
 #[derive(Debug, PartialEq)]
 pub enum SessionRiskEvent {
@@ -50,10 +55,12 @@ impl Lifecycle {
         }
     }
 
-    fn confirm_label(self) -> &'static str {
-        match self {
-            Lifecycle::Recycle => "Recycle anyway",
-            Lifecycle::Delete => "Delete anyway",
+    fn confirm_label(self, at_risk: bool) -> &'static str {
+        match (self, at_risk) {
+            (Lifecycle::Recycle, false) => "Recycle",
+            (Lifecycle::Recycle, true) => "Recycle anyway",
+            (Lifecycle::Delete, false) => "Delete",
+            (Lifecycle::Delete, true) => "Delete anyway",
         }
     }
 }
@@ -61,6 +68,8 @@ impl Lifecycle {
 /// What the daemon says is at risk, from `error.data.detail`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Risk {
+    /// Whether the checkout belongs to the session (a delete removes it); None when the daemon did not say.
+    pub owned: Option<bool>,
     pub branch: Option<String>,
     /// `git status --porcelain` lines.
     pub dirty: Vec<String>,
@@ -79,10 +88,16 @@ impl Risk {
     pub fn from_detail(detail: &Value) -> Risk {
         let lines = |key: &str| detail[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
         Risk {
+            owned: detail["owned"].as_bool(),
             branch: detail["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned),
             dirty: lines("dirty"),
             unpushed: lines("unpushed"),
         }
+    }
+
+    /// Nothing to lose: no changed files and no unpushed commits.
+    pub fn is_empty(&self) -> bool {
+        self.dirty.is_empty() && self.unpushed.is_empty()
     }
 
     /// The lists to show: only those with something in them.
@@ -103,10 +118,21 @@ pub fn risk_of(error: &RpcError) -> Option<Risk> {
     error.data.detail.as_ref().map(Risk::from_detail)
 }
 
+/// What the dialog knows so far.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RiskState {
+    /// The daemon is still checking the checkout.
+    Loading,
+    Ready(Risk),
+    /// The check failed. The person can cancel; confirming stays off.
+    Failed(String),
+}
+
 pub struct SessionRisk {
     lifecycle: Lifecycle,
     session: String,
-    risk: Risk,
+    owned: bool,
+    state: RiskState,
     focus: FocusHandle,
     _keys: Subscription,
 }
@@ -115,16 +141,92 @@ impl EventEmitter<SessionRiskEvent> for SessionRisk {}
 
 impl SessionRisk {
     pub fn new(lifecycle: Lifecycle, session: String, risk: Risk, cx: &mut Context<Self>) -> Self {
+        Self::with_state(lifecycle, session, RiskState::Ready(risk), cx)
+    }
+
+    /// Open before the risk is known; `set_risk` or `set_failed` finishes it.
+    pub fn loading(lifecycle: Lifecycle, session: String, cx: &mut Context<Self>) -> Self {
+        Self::with_state(lifecycle, session, RiskState::Loading, cx)
+    }
+
+    fn with_state(lifecycle: Lifecycle, session: String, state: RiskState, cx: &mut Context<Self>) -> Self {
         let weak = cx.entity().downgrade();
         // The window's other key handlers must not see Esc or Enter while this is open.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
             let k = &event.keystroke;
             if let Some(answer) = key_answer(&k.key, k.modifiers.modified()) {
-                weak.update(cx, |_, cx| cx.emit(answer)).ok();
+                weak.update(cx, |this, cx| this.answer(answer, cx)).ok();
                 cx.stop_propagation();
             }
         });
-        SessionRisk { lifecycle, session, risk, focus: cx.focus_handle(), _keys: keys }
+        SessionRisk { lifecycle, session, owned: true, state, focus: cx.focus_handle(), _keys: keys }
+    }
+
+    pub fn set_risk(&mut self, risk: Risk, cx: &mut Context<Self>) {
+        self.owned = risk.owned.unwrap_or(true);
+        self.state = RiskState::Ready(risk);
+        cx.notify();
+    }
+
+    pub fn set_failed(&mut self, message: String, cx: &mut Context<Self>) {
+        self.state = RiskState::Failed(message);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn state(&self) -> &RiskState {
+        &self.state
+    }
+
+    /// Whether the person saw work at risk, so the command must run with `force`.
+    pub fn needs_force(&self) -> bool {
+        matches!(&self.state, RiskState::Ready(risk) if !risk.is_empty())
+    }
+
+    pub fn can_confirm(&self) -> bool {
+        matches!(self.state, RiskState::Ready(_))
+    }
+
+    /// Enter is the primary action, which stays off until the risk is known.
+    fn answer(&mut self, event: SessionRiskEvent, cx: &mut Context<Self>) {
+        if event == SessionRiskEvent::Confirm && !self.can_confirm() {
+            return;
+        }
+        cx.emit(event);
+    }
+
+    fn checking(&self) -> Stateful<Div> {
+        div()
+            .id("session-risk-loading")
+            .h(z(LOADING_HEIGHT))
+            .px(z(10.0))
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .rounded(z(8.0))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("background"))
+            .text_size(z(12.0))
+            .text_color(c("dim"))
+            .child(
+                svg()
+                    .data(SPINNER)
+                    .size(z(14.0))
+                    .flex_none()
+                    .text_color(c("dim"))
+                    .with_timed_transformation(TimedTransformation::rotation(Duration::from_millis(900), Transformation::default()).with_max_fps(30.0)),
+            )
+            .child("Checking for unsaved work\u{2026}")
+    }
+
+    fn all_clear(&self) -> Div {
+        let line = match (self.lifecycle, self.owned) {
+            (Lifecycle::Delete, false) => "No uncommitted or unpushed work. Its folder is kept, only the session is forgotten.",
+            (Lifecycle::Delete, true) => "No uncommitted or unpushed work. Its checkout is removed.",
+            (Lifecycle::Recycle, _) => "No uncommitted or unpushed work.",
+        };
+        div().text_size(z(12.0)).text_color(c("muted")).child(line)
     }
 
     fn list(section: &Section, id: usize) -> Div {
@@ -160,24 +262,46 @@ impl Render for SessionRisk {
         }
         let weak = cx.entity().downgrade();
         let lifecycle = self.lifecycle;
+        let branch = match &self.state {
+            RiskState::Ready(risk) => risk.branch.clone(),
+            _ => None,
+        };
         let mut dialog = Dialog::new("session-risk-panel", lifecycle.title(), Icon::Ban).child(
             div()
                 .flex()
                 .flex_col()
                 .gap(z(6.0))
                 .child(div().text_size(z(13.0)).font_weight(FontWeight::MEDIUM).text_color(c("foreground")).child(self.session.clone()))
-                .when_some(self.risk.branch.clone(), |d, branch| {
+                .when_some(branch, |d, branch| {
                     d.child(div().flex().items_center().gap(z(6.0)).text_size(z(12.0)).text_color(c("muted")).child("Branch").child(div().font_family(settings::get().font_family.clone()).text_color(c("foreground")).child(branch)))
                 }),
         );
-        for (i, section) in self.risk.sections().iter().enumerate() {
-            dialog = dialog.child(Self::list(section, i));
+        let mut at_risk = false;
+        let mut error = None;
+        match &self.state {
+            RiskState::Loading => dialog = dialog.child(self.checking()),
+            RiskState::Failed(message) => error = Some(message.clone()),
+            RiskState::Ready(risk) => {
+                at_risk = !risk.is_empty();
+                if at_risk {
+                    for (i, section) in risk.sections().iter().enumerate() {
+                        dialog = dialog.child(Self::list(section, i));
+                    }
+                } else {
+                    dialog = dialog.child(self.all_clear());
+                }
+            }
         }
         div().id("session-risk").absolute().inset_0().track_focus(&self.focus).child(
             dialog
+                .error(error.map(|message| error_band(message, Some("The check failed. Cancel and try again.".into()))))
                 .actions(
                     Button::new("session-risk-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Cancel))),
-                    Button::new("session-risk-confirm", lifecycle.confirm_label(), ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Confirm))),
+                    Button::new("session-risk-confirm", lifecycle.confirm_label(at_risk), ButtonKind::Primary)
+                        .kbd("\u{21b5}")
+                        .grow()
+                        .disabled(!self.can_confirm())
+                        .on_click(cx.listener(|this, _, _, cx| this.answer(SessionRiskEvent::Confirm, cx))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(SessionRiskEvent::Cancel)).ok();
