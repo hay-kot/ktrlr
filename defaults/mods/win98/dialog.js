@@ -769,11 +769,11 @@ export default class Dialog {
   renderNetwork(u) {
     const items = [
       { label: "Entire Network", icon: "network", act: null },
-      { label: "This computer", icon: "computer", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", command: { name: "space.new", args: { machine: "" } } } } },
+      { label: "This computer", icon: "computer", act: { dialog: { kind: "prompt", title: "New Session", text: "Type a name for the new session:", icon: "folder", command: { name: "space.new", args: { machine: "" } } } } },
       ...this.machines.map((m) => ({
         label: m.name,
         icon: "computer",
-        act: { dialog: { kind: "prompt", title: `New Space on ${m.name}`, text: `Type a name for the new space on ${m.name}:`, icon: "netdrive", command: { name: "space.new", args: { machine: m.name } } } },
+        act: { dialog: { kind: "prompt", title: `New Session on ${m.name}`, text: `Type a name for the new session on ${m.name}:`, icon: "netdrive", command: { name: "space.new", args: { machine: m.name } } } },
       })),
     ];
     return this.explorer(u, items, `${items.length} object(s)`);
@@ -782,7 +782,7 @@ export default class Dialog {
   renderWelcome(u) {
     const items = [
       { icon: "programs", title: "Begin an Agent", text: "Ktrlr runs your coding agents in windows,\nlike it's 1998 and the future at once.\n\nStart one from Start > Programs > Agents,\nor open the Run box and type its name.", go: "&Run...", act: { dialog: { kind: "run", value: "claude" } } },
-      { icon: "help", title: "Discover Ktrlr 98", text: "The taskbar is your tabs. The folders on\nthe desktop are your spaces. Each window\nis a pane: double-click its title bar to\nmaximize it, or use _ to minimize the tab.\n\nCtrl+Esc opens the Start menu.", go: "&Help", act: { run: ["app.help", {}] } },
+      { icon: "help", title: "Discover Ktrlr 98", text: "The taskbar is your tabs. The folders on\nthe desktop are your sessions. Each window\nis a pane: double-click its title bar to\nmaximize it, or use _ to minimize the tab.\n\nCtrl+Esc opens the Start menu.", go: "&Help", act: { run: ["app.help", {}] } },
       { icon: "mines", title: "Play Mines", text: "Your agent is thinking.\nYou've earned a break.\n\nSolitaire is on the desktop too.", go: "&Play", act: { app: "mines" } },
       { icon: "taskman", title: "Maintain Your Computer", text: "See every program Ktrlr runs, and end\nthe ones you don't need anymore.\n\nCtrl+Shift+Esc opens it anytime.", go: "&Open", act: { dialog: { kind: "taskman" } } },
       { icon: "logoff", title: "Leave Ktrlr 98", text: "Miss the future? Log Off takes you\nback to Ktrlr's normal layout.\nYour terminals keep running.", go: "&Log Off", act: { dialog: { kind: "logoff" } } },

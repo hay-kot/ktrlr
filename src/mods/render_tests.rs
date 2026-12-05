@@ -623,7 +623,7 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     for (props, expected) in [
-        (json!({"part":"spaces"}), "Spaces"),
+        (json!({"part":"spaces"}), "Sessions"),
         (json!({"part":"agents"}), "Agents"),
         (json!({"part":"top"}), "Search"),
         (json!({"part":"foot"}), "This computer"),

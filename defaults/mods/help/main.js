@@ -6,7 +6,7 @@ import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { keys, props, closeOverlay, theme, window } from "ktrlr";
 
 const GROUPS = [
-  ["spaces", /^space\./],
+  ["sessions", /^space\./],
   ["tabs", /^tab\./],
   ["panes", /^pane\./],
   ["agents", /^agent\./],

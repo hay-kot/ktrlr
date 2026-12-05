@@ -996,7 +996,7 @@ export default class Settings extends View {
       this.row(
           t,
           "Share anonymous usage data",
-          why ?? "Once a day: which agents and features you use, how many spaces and tabs, your system and Ktrlr's version. Never what's in your terminals, never names of files, folders or projects.",
+          why ?? "Once a day: which agents and features you use, how many sessions and tabs, your system and Ktrlr's version. Never what's in your terminals, never names of files, folders or projects.",
           this.toggle(t, "st-telemetry", on, (_e, cx) =>
             this.change((p) => {
               if (on) p.telemetry = false;

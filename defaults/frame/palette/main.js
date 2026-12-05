@@ -22,7 +22,7 @@ const SHOWN = 9;
 const ROW_H = 40;
 const HEAD_H = 30;
 const LIST_H = SHOWN * ROW_H;
-const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App"];
+const GROUPS = ["Recent", "Tab", "Pane", "Session", "Layout", "Terminal", "Agent", "Window", "Mod", "App"];
 
 // Each row's icon tile: the command's own, else its group's.
 const GROUP_ICON = {
@@ -58,7 +58,7 @@ const NAMED = [
   ["pane.zoom", {}, "Pane", "Zoom pane", "maximize fullscreen"],
   ...["left", "right", "up", "down"].map((d) => ["pane.go", { direction: d }, "Pane", `Focus pane ${d}`, "move go"]),
   ...["left", "right", "up", "down"].map((d) => ["pane.swap", { direction: d }, "Pane", `Swap pane ${d}`, "move"]),
-  ["session.new", {}, "Space", "New session…", "coding repo repository checkout agent prompt"],
+  ["session.new", {}, "Session", "New session…", "coding repo repository checkout agent prompt"],
   ["session.open", { terminal: "agent" }, "Session", "Start agent in session", "coding terminal launch resume"],
   ["session.open", { terminal: "shell" }, "Session", "New terminal in session", "coding shell launch"],
   ["session.tasks", {}, "Session", "Session tasks", "coding issues repository"],
@@ -66,11 +66,10 @@ const NAMED = [
   ["session.start", {}, "Session", "Start session", "coding resume stopped"],
   ["session.recycle", {}, "Session", "Recycle session", "coding checkout end finish free"],
   ["session.delete", {}, "Session", "Delete session", "coding checkout remove kill"],
-  ["space.new", {}, "Space", "New space", "workspace"],
-  ["space.rename", {}, "Space", "Rename space", "workspace"],
-  ["space.close", {}, "Space", "Close space", "workspace kill"],
-  ["space.next", {}, "Space", "Next space", "workspace"],
-  ["space.prev", {}, "Space", "Previous space", "workspace"],
+  ["space.rename", {}, "Session", "Rename session", "workspace"],
+  ["space.close", {}, "Session", "Close session terminals", "workspace kill"],
+  ["space.next", {}, "Session", "Next session", "workspace"],
+  ["space.prev", {}, "Session", "Previous session", "workspace"],
   ["layout.switch", {}, "Page", "Next page", "page switch"],
   ["layout.reset", {}, "Layout", "Reset layout", "new version default restore ktrlr's"],
   ["layout.clone", {}, "Layout", "Duplicate layout", "clone copy customize"],
@@ -96,7 +95,7 @@ const NAMED = [
 
 // Commands that act on something you point at (ids, terminals): not for a list.
 const HIDDEN = new Set([
-  "space.move", "tab.move", "space.select", "tab.select", "pane.focus", "terminal.keep",
+  "space.new", "space.move", "tab.move", "space.select", "tab.select", "pane.focus", "terminal.keep",
   "terminal.park", "terminal.kill", "terminal.show", "agent.focus", "layout.set", "layout.toggle",
   "layout.show", "layout.hide", "layout.resize", "layout.select", "mod.open", "overlay.close",
   "tab.settle", "tab.unsettle",
@@ -104,7 +103,8 @@ const HIDDEN = new Set([
 ]);
 
 function titleOf(name) {
-  const [noun, verb] = name.split(".");
+  const [kind, verb] = name.split(".");
+  const noun = kind === "space" ? "session" : kind;
   return { group: noun.charAt(0).toUpperCase() + noun.slice(1), title: `${verb.replace(/_/g, " ")} ${noun}`.replace(/^./, (c) => c.toUpperCase()) };
 }
 

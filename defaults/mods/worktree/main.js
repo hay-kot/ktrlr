@@ -263,7 +263,7 @@ export default class Worktree extends View {
     // Closing the space queues the kills. Wait for its programs to stop writing.
     const deadline = Date.now() + 10_000;
     while (this.closingTerminals?.size && terminals().some((t) => t.state === "live" && this.closingTerminals.has(t.address))) {
-      if (Date.now() >= deadline) return "The space's terminals haven't stopped yet. Press Enter to check again.";
+      if (Date.now() >= deadline) return "The session's terminals haven't stopped yet. Press Enter to check again.";
       await cx.sleep(50);
     }
     const force = this.dirty || mods.length > 0;
@@ -367,8 +367,8 @@ export default class Worktree extends View {
           : remove
             ? !r.linked
               ? "This is the repository's main checkout, not a worktree."
-              : `Closes the space and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
-            : `A new space on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
+              : `Closes the session and deletes ${tilde(r.top, this.userHome)}. The branch stays.`
+            : `A new session on a checkout in ${tilde(this.root, this.userHome)}/${r.name}/. A branch that exists is checked out; a new one starts from here.`;
     const blocked = !r || (remove && !r.linked);
     return v_flex()
       .id("worktree")

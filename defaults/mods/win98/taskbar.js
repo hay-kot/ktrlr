@@ -132,12 +132,12 @@ export default class Taskbar {
       case "new_tab":
         return openDialog("prompt", { title: "New Tab", text: "Type a name for the new tab:", icon: "dos", command: { name: "tab.new", args: {} } });
       case "new_space":
-        return openDialog("prompt", { title: "New Space", text: "Type a name for the new space:", icon: "folder", machines: true, command: { name: "space.new", args: {} } });
+        return openDialog("prompt", { title: "New Session", text: "Type a name for the new session:", icon: "folder", machines: true, command: { name: "space.new", args: {} } });
       case "rename_tab":
         if (tab) openDialog("prompt", { title: "Rename", text: "Type a new name for this tab:", icon: "rename", value: tab.name, command: { name: "tab.rename", args: { id: tab.id } } });
         return;
       case "rename_space":
-        if (s) openDialog("prompt", { title: "Rename", text: "Type a new name for this space:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } });
+        if (s) openDialog("prompt", { title: "Rename", text: "Type a new name for this session:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } });
         return;
       case "close_tab":
         if (tab) openDialog("confirm", closeTabAsk(s, tab));
@@ -233,10 +233,10 @@ export default class Taskbar {
           },
           { label: "Agents", icon: "programs", sub: agentItems.length ? agentItems : [{ label: "(Empty)", disabled: true }] },
           { label: "DOS Prompt", icon: "dos", act: { run: ["tab.new", { name: "DOS Prompt" }] } },
-          { label: "New Space...", icon: "folder", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", machines: true, command: { name: "space.new", args: {} } } } },
+          { label: "New Session...", icon: "folder", act: { dialog: { kind: "prompt", title: "New Session", text: "Type a name for the new session:", icon: "folder", machines: true, command: { name: "space.new", args: {} } } } },
         ],
       },
-      { label: "&Spaces", icon: "documents", sub: spaceItems.length ? spaceItems : [{ label: "(Empty)", disabled: true }] },
+      { label: "&Sessions", icon: "documents", sub: spaceItems.length ? spaceItems : [{ label: "(Empty)", disabled: true }] },
       {
         label: "S&ettings",
         icon: "settings",
@@ -532,7 +532,7 @@ export function closeSpaceAsk(s) {
   return {
     title: "Confirm Folder Delete",
     icon: "warning",
-    text: `Are you sure you want to close the space '${s.name}' and all its tabs?\nEvery program in it will be ended.`,
+    text: `Are you sure you want to close the session '${s.name}' and all its tabs?\nEvery program in it will be ended.`,
     buttons: [
       { label: "&Yes", default: true, act: { run: ["space.close", { id: s.id, confirmed: true }] } },
       { label: "&No" },

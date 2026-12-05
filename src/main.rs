@@ -63,7 +63,7 @@ ktrlr: the Ktrlr desktop app. With no arguments it opens the window.
 
 Usage:
   ktrlr                        open the window
-  ktrlr ls                     spaces, their tabs and terminals, in the open window
+  ktrlr ls                     sessions, their tabs and terminals, in the open window
   ktrlr do <command> [args]    run a command: --name api --argv '[\"pi\"]', or one JSON object
   ktrlr commands               every command, its arguments, what it does
   ktrlr status                 what the window shows, and any errors
@@ -76,7 +76,7 @@ Usage:
 
 The terminals run in herdr-core (`hc`), which keeps them alive when the
 window closes. `hc --help`: start, read, wait on and talk to terminals and
-agents. The app shows them and arranges them in spaces and tabs.
+agents. The app shows them and arranges them in sessions and tabs.
 
 Home: ~/.config/ktrlr (KTRLR_APP_HOME picks another).
 ";

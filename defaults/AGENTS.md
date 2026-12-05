@@ -14,13 +14,13 @@ change settings for look, or clone before editing structure/code (see Layouts).
 When someone asks for something ("a sidebar
 of my PRs", "give ctrl+1 back to the shell", "make it warmer", "move the
 agents list to the right"), you do it by editing these files or writing a
-mod. Nothing in the default interface is special: the spaces sidebar, the
+mod. Nothing in the default interface is special: the sessions sidebar, the
 agents list, the tab bar, menus, dialogs and notifications are built
 from the same parts you have.
 
 ## Two programs
 
-- **`ktrlr`**, the window: spaces, tabs, layouts, panels.
+- **`ktrlr`**, the window: sessions, tabs, layouts, panels.
 - **herdr-core (`hc`)**, which runs every terminal and agent. They keep
   running when the window closes or updates. You can use `hc` yourself:
   start a terminal, read its screen, send it text, wait for an agent
@@ -110,7 +110,7 @@ is no `spaces.json`. On simultaneous edits the newest accepted document wins
 (no merging); structural commands fail while that machine's layout is unavailable.
 Mod pane props are stored as given, never machine-qualified. Space order is local
 machine first, then machines by name; `space.move` stays inside its machine's block.
-In the expanded Spaces sidebar, drag a space to reorder it within its machine;
+In the expanded Sessions sidebar, drag a session to reorder it within its machine;
 the highlighted line shows where it will land.
 
 - A **space** is a place to work, on one machine: this one, or another
@@ -205,12 +205,12 @@ the terminal surface, with Files and Changes beside the panes when open.
 Changes panel per space. The welcome sets which panels are available in
 shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
-you when agents are grouped by space), and pane headers
+you when agents are grouped by session), and pane headers
 show their folder's git branch.
 
 Under Settings > Look, Pane gaps sets the space between split panes
 (off, 4, 8 or 12), and Sidebar button chooses whether the button folds
-the sidebar to a rail or hides it. Space marks shows each space as a
+the sidebar to a rail or hides it. Session marks shows each session as a
 color dot or as a colored square with its first letter or leading emoji,
 also on the rail. Helpers sets whether an agent's helpers start shown or
 folded; a person's own fold per agent is kept across restarts, and a
@@ -1005,7 +1005,7 @@ The main ones:
   after the administrator enables lingering. Older cores show no warning.
   Login guidance includes Copy. A machine that needs a login shows
   `hc machine login <name>` with Copy in Settings > Machines, its sidebar group,
-  the welcome screen and the failed New space toast. If a remote machine was rebuilt
+  the welcome screen and the failed New terminal toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
@@ -1188,9 +1188,9 @@ What's about the user, never a look:
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
   sent (on when absent; Settings → Privacy shows each report word for
   word, and `telemetry()` in mods). Once a day the app sends counts:
-  version, OS, which known agents ran, how many spaces, tabs and
+  version, OS, which known agents ran, how many sessions, tabs and
   terminals, which layouts, shipped mods and commands were used. Never
-  terminal content, names of files, folders, spaces or the person's own
+  terminal content, names of files, folders, sessions or the person's own
   mods; nothing from herdr-core. `DO_NOT_TRACK=1` or `KTRLR_TELEMETRY=0`
   turns it off for one run. A build from source never sends.
 

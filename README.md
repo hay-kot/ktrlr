@@ -4,7 +4,7 @@
 
 <h1 align="center">Ktrlr</h1>
 
-Ktrlr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
+Ktrlr is a desktop app for terminals and coding agents. Keep work in sessions, see which agents need you, and leave terminals running when you close the window.
 
 ## Install
 
@@ -18,12 +18,12 @@ It downloads the latest [release](https://github.com/hay-kot/ktrlr/releases), ch
 
 ## Find your work
 
-A **space** holds work on one machine, usually in one repo. Each space has **tabs**. Split a tab into **panes** to put terminals or mod panels beside each other.
+A **session** holds work on one machine, usually in one repo. Each session has **tabs**. Split a tab into **panes** to put terminals or mod panels beside each other.
 
-An unnamed space follows its first terminal's folder. Name a space or tab when you want a label that stays.
+An unnamed session follows its first terminal's folder. Name a session or tab when you want a label that stays.
 New tabs start in the focused terminal's folder.
 
-The agents sidebar brings agents from your spaces into one list, including workers started by another agent.
+The agents sidebar brings agents from your sessions into one list, including workers started by another agent.
 Agents that report status show as:
 
 - **Working:** still busy.
@@ -44,9 +44,9 @@ A program that tells the terminal how to resume it ([OSC 7577](https://www.super
 
 Add an SSH machine from Settings → Machines or the sidebar's Add machine action.
 Pick a host from your SSH config or type how SSH reaches it.
-Spaces on that machine run their terminals there, not on your computer.
+Sessions on that machine run their terminals there, not on your computer.
 
-Each machine keeps its spaces, tabs and splits in its core. Connected screens share that structure and the live terminals, but keep their own focus and zoom.
+Each machine keeps its sessions, tabs and splits in its core. Connected screens share that structure and the live terminals, but keep their own focus and zoom.
 Remote work keeps running when your local window closes or your laptop sleeps, as long as the remote machine and core stay up.
 
 ## Make it yours

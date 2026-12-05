@@ -128,7 +128,7 @@ impl AppWindow {
                 .text_center()
                 .whitespace_normal()
                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                .child(div().text_size(z(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("No space open"))
+                .child(div().text_size(z(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child("No terminals open"))
                 .child(div().w_full().text_size(z(13.0)).text_color(c("muted")).child(hint))
                 .child(div().mt(z(8.0)).debug_selector(|| "empty-new-terminal".into()).child(new_terminal)),
         )

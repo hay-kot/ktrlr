@@ -428,7 +428,7 @@ impl Model {
         }
         let space = self.space_of(id).map(|s| s.id.clone());
         if space != self.space_of(target).map(|s| s.id.clone()) {
-            return Err("tab.join moves a tab within its space".into());
+            return Err("tab.join moves a tab within its session".into());
         }
         let (into, focus) = (into.id.clone(), source.focused_pane());
         let mut tree = source.root.clone();

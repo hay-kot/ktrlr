@@ -320,7 +320,7 @@ export default class Welcome extends View {
           .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Coming from ktrlr?")),
       )
       .child(this.para(t, "This is a new app on a new core. Your ktrlr workspaces stay where they are; nothing moves over."))
-      .child(this.para(t, "Same idea as before: spaces, tabs and terminals."))
+      .child(this.para(t, "Same idea as before: sessions, tabs and terminals."))
       .child(this.para(t, "Want your keybinds and settings carried over? Give your agent this line:"))
       .child(this.copyLine(t, MIGRATE, "w-migrate-copy"));
   }
@@ -357,7 +357,7 @@ export default class Welcome extends View {
   pageTwo(t) {
     return v_flex()
       .gap(18)
-      .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Ktrlr connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own spaces."))
+      .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Ktrlr connects, installs herdr-core there if it's missing, and lists that machine in the sidebar with its own sessions."))
       .child(
         v_flex()
           .rounded(12)
@@ -600,7 +600,7 @@ export default class Welcome extends View {
           .child(
             this.page < PAGES
               ? this.button(t, "w-next", this.page === 2 && !this.machines.length ? "Not now" : "Next", true, (_e, cx) => go(this.page + 1, cx), "arrow-right")
-              : this.button(t, "w-start", spaces().length ? "Done" : "Open a space", true, () => this.start(), "arrow-right"),
+              : this.button(t, "w-start", spaces().length ? "Done" : "Open a terminal", true, () => this.start(), "arrow-right"),
           ),
       );
   }

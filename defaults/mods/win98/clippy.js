@@ -12,7 +12,7 @@ const TIPS = [
   "It looks like you're herding agents.\n\nDid you know? Ctrl+Esc opens the Start menu.",
   "Click a tab's taskbar button while it's\nshown to minimize it (Ktrlr settles it).\nClick again to bring it back.",
   "Ctrl+Shift+Esc opens Close Program:\nevery terminal Ktrlr runs, and End Task.",
-  "Right-click a folder on the desktop to\nrename or close that space.",
+  "Right-click a folder on the desktop to\nrename or close that session.",
   "Waiting on an agent? Mines is on\nthe desktop. I won't tell anyone.",
   "Double-click a window's title bar to\nmaximize it. Double-click again to restore.",
   "Start > Run... opens any command line\nin a new window, like it's 1998.",

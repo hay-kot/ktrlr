@@ -3559,7 +3559,7 @@ impl AppWindow {
     fn tab_target(&self, space: Option<String>) -> Result<String, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).unwrap_or_else(|| model::terminals_space(None));
         if self.model.space(&space).is_none() && space != model::terminals_space(None) && self.session_item(&space).is_none() {
-            return Err(format!("no space {space:?}"));
+            return Err(format!("no session {space:?}"));
         }
         Ok(space)
     }
@@ -3722,7 +3722,7 @@ impl AppWindow {
         }
         if !self.live.contains_key(addr) { return Err(format!("no running terminal {addr:?}")); }
         if self.changing_terminals.contains(addr) { return Err("This terminal already has a pane change in progress.".into()); }
-        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no space to keep it in")?;
+        let space = self.model.active_space().map(|p| p.id.clone()).ok_or("no session to keep it in")?;
         let machine = self.machine_of(&space);
         if addr.split_once('/').map(|(m, _)| m) != machine.as_deref() {
             return Err("A terminal's pane must stay on its own machine.".into());
@@ -4213,7 +4213,7 @@ impl AppWindow {
                 let daemon = id.as_deref().and_then(|i| crate::daemon::with_sessions(|d| d.items.get(i)?["name"].as_str().map(str::to_owned)));
                 let current = daemon.or_else(|| id.as_deref().and_then(|i| self.model.space(i)).map(|p| p.name.clone()));
                 args["id"] = json!(id);
-                ("rename space", "empty: named after its folder", current)
+                ("rename session", "empty: named after its folder", current)
             }
             "pane.rename" => {
                 let id = Self::owned(&args, "pane").or_else(|| self.model.focused_pane());
@@ -4269,12 +4269,12 @@ impl AppWindow {
                 cx.notify();
             }
             "space.close" => {
-                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to close") };
                 // A session's space is its lifecycle's to end: Recycle asks about work at risk.
                 if crate::daemon::with_sessions(|d| d.items.contains_key(&id)) {
                     return self.dispatch("session.recycle", &json!({ "id": id }), person, window, cx);
                 }
-                let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
+                let Some(p) = self.model.space(&id) else { return self.fail(format!("no session {id:?}")) };
                 if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
                     if !person {
                         return self.fail("space.close ends its terminals: pass confirmed: true");
@@ -4288,7 +4288,7 @@ impl AppWindow {
                 self.close_terminals(addrs, cx);
             }
             "space.rename" => {
-                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to rename") };
                 let Some(name) = Self::arg(a, "name") else { return self.fail("space.rename needs name (empty: automatic)") };
                 let name = name.trim().to_owned();
                 // A daemon session's name is the daemon's: the tree, the tabs
@@ -4299,7 +4299,7 @@ impl AppWindow {
                     }
                     return self.update_session(id, json!({ "name": name }), window, cx);
                 }
-                let Some(p) = self.model.space_mut(&id) else { return self.fail(format!("no space {id:?}")) };
+                let Some(p) = self.model.space_mut(&id) else { return self.fail(format!("no session {id:?}")) };
                 p.name = name;
             }
             "session.color" => {
@@ -4421,7 +4421,7 @@ impl AppWindow {
             }
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };
-                if !self.model.move_space(id, i as usize) { return self.fail(format!("no space {id:?}")); }
+                if !self.model.move_space(id, i as usize) { return self.fail(format!("no session {id:?}")); }
             }
             "space.select" => {
                 let id = Self::owned(a, "id").or_else(|| {
@@ -4430,7 +4430,7 @@ impl AppWindow {
                 });
                 match id.filter(|id| self.model.space(id).is_some()) {
                     Some(id) => self.model.active = Some(id),
-                    None => return self.fail("no such space"),
+                    None => return self.fail("no such session"),
                 }
             }
             "space.next" | "space.prev" => {
@@ -6594,8 +6594,8 @@ impl AppWindow {
                     (None, None) => {
                         let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
                             .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                || "A session keeps a folder, its terminals, and its agents together.".into(),
+                                |(_, key, _)| format!("Press {} to open a terminal.", crate::keys::shortcut_label(&key)),
                             );
                         self.render_no_space(hint, radius, cx)
                     }
@@ -11282,7 +11282,7 @@ export default class TestSettings extends Settings {
         assert_eq!(active.as_deref(), Some(crate::model::TERMINALS_SPACE));
         assert_eq!(sessions, 0, "plain terminals are not a session");
         let refused = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("tab.new", json!({ "space": "nope", "mod": "board" }), false, window, cx)));
-        assert!(refused["error"].as_str().is_some_and(|e| e.contains("no space")), "{refused}");
+        assert!(refused["error"].as_str().is_some_and(|e| e.contains("no session")), "{refused}");
     }
 
     #[test]

@@ -80,7 +80,7 @@
                 },
                 {
                   "id": "spaces",
-                  "title": "Spaces",
+                  "title": "Sessions",
                   "type": "block",
                   "size": {
                     "weight": 1
@@ -179,8 +179,8 @@
   "options": {
     "space_marks": {
       "kind": "choice",
-      "label": "Space marks",
-      "description": "How spaces are marked in the sidebar.",
+      "label": "Session marks",
+      "description": "How sessions are marked in the sidebar.",
       "default": "color",
       "choices": [
         {

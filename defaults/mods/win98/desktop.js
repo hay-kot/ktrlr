@@ -86,7 +86,7 @@ export default class Desktop {
             { label: "&Open", bold: true, act: { run: ["space.select", { id: s.id }] } },
             { label: "New &Tab...", act: { dialog: { kind: "prompt", title: "New Tab", text: `Type a name for the new tab in '${s.name}':`, icon: "dos", command: { name: "tab.new", args: { space: s.id } } } } },
             { sep: true },
-            { label: "Re&name", act: { dialog: { kind: "prompt", title: "Rename", text: "Type a new name for this space:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } } } },
+            { label: "Re&name", act: { dialog: { kind: "prompt", title: "Rename", text: "Type a new name for this session:", icon: "folder", value: s.name, command: { name: "space.rename", args: { id: s.id } } } } },
             { label: "&Delete", act: { dialog: { kind: "confirm", ...closeSpaceAsk(s) } } },
             { sep: true },
             {
@@ -96,7 +96,7 @@ export default class Desktop {
                   kind: "message",
                   title: `${s.name} Properties`,
                   icon: "folder",
-                  text: `Type:  Space\nLocation:  ${s.machine ?? "This computer"}\nFolder:  ${s.folder || "~"}\nBranch:  ${s.branch ?? "(none)"}\nContains:  ${s.tabs.length} tab(s)\nStatus:  ${s.status ?? "idle"}`,
+                  text: `Type:  Session\nLocation:  ${s.machine ?? "This computer"}\nFolder:  ${s.folder || "~"}\nBranch:  ${s.branch ?? "(none)"}\nContains:  ${s.tabs.length} tab(s)\nStatus:  ${s.status ?? "idle"}`,
                 },
               },
             },
@@ -133,7 +133,7 @@ export default class Desktop {
             {
               label: "Ne&w",
               sub: [
-                { label: "&Space...", icon: "folder", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", machines: true, command: { name: "space.new", args: {} } } } },
+                { label: "&Session...", icon: "folder", act: { dialog: { kind: "prompt", title: "New Session", text: "Type a name for the new session:", icon: "folder", machines: true, command: { name: "space.new", args: {} } } } },
                 { label: "&Tab...", icon: "dos", act: { dialog: { kind: "prompt", title: "New Tab", text: "Type a name for the new tab:", icon: "dos", command: { name: "tab.new", args: {} } } } },
               ],
             },

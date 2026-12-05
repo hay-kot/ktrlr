@@ -1,6 +1,6 @@
 # ktrlr: drive the person's window
 
-Ktrlr shows spaces, tabs and panes. herdr-core (`hc`) runs their terminals
+Ktrlr shows sessions, tabs and panes. herdr-core (`hc`) runs their terminals
 and keeps them alive when the window closes. Use `ktrlr` only to change
 what the person sees. For starting, reading, messaging, waiting on or cleaning
 up agents and programs, read `hc --skill` and use hc.
@@ -233,10 +233,10 @@ those files or the generated guide. The app rewrites them on start.
   that same color to round each pane. The focus line and program fill follow
   the curve. A lone pane still rounds when its frame is hidden.
   An enclosing container cover takes precedence.
-- Ktrlr (`main`) offers Pane gaps, Sidebar button, Space marks and Helpers
+- Ktrlr (`main`) offers Pane gaps, Sidebar button, Session marks and Helpers
   in Settings > Look.
   Pane gaps can be off or 4, 8 or 12 pixels. The sidebar button can fold
-  the sidebar to a narrow rail or hide it. Space marks use colors or letters.
+  the sidebar to a narrow rail or hide it. Session marks use colors or letters.
   Helpers start shown or folded in the agents list, and Ktrlr remembers your
   own folds.
 - A layout can declare switches and short choices with root `options`.
