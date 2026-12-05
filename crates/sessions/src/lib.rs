@@ -5,12 +5,17 @@
 //!
 //! Naming, recycling and remote matching follow Hive's session service.
 
+pub mod discover;
 pub mod git;
 mod model;
 pub mod name;
 pub mod remote;
 mod store;
 pub mod view;
+
+/// The machine name a daemon gives its own records. Another machine's records
+/// carry that machine's name once the local daemon reaches remote daemons.
+pub const LOCAL_MACHINE: &str = "local";
 
 pub use model::{Session, SessionError, State, Timestamp};
 pub use store::{SessionStore, new_id, new_session, random_chars};

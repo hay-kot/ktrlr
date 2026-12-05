@@ -15,10 +15,10 @@ pub mod terminals;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
-use ktrlr_proto::Paths;
+use ktrlr_proto::{Paths, Topic};
 use ktrlr_tasks::{TaskStore, Timestamp};
 use sessions::SessionStore;
 
@@ -65,11 +65,13 @@ pub struct State {
     pub hub: EventHub,
     pub sessions: SessionStore,
     pub(crate) live: agent_sessions::LiveSessions,
+    /// Why the newest edit of `daemon.json` was refused; None when it applied.
+    pub(crate) config_error: Option<String>,
 }
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, live: Default::default() }
+        State { tasks, hub: EventHub::default(), sessions, live: Default::default(), config_error: None }
     }
 }
 
@@ -82,6 +84,8 @@ struct Inner {
     state: Mutex<State>,
     router: Router,
     options: DaemonOptions,
+    /// The last good `daemon.json`, replaced by the watcher.
+    config: Arc<Mutex<Config>>,
     terminals: Arc<dyn Terminals>,
     /// Where the daemon clones session checkouts.
     repos_dir: PathBuf,
@@ -113,24 +117,38 @@ impl Daemon {
         std::fs::create_dir_all(&options.paths.data_home)?;
         let tasks = TaskStore::open(&options.paths.database())?;
         let sessions = SessionStore::open(&options.paths.data_home.join("sessions.db"))?;
-        let initial = config::load(&options.paths.config_home, &Config::default());
+        let (initial, initial_error) = config::load_with_error(&options.paths.config_home, &Config::default());
         let on_config = options.on_config.clone();
         if let Some(on_config) = &on_config {
             on_config(&initial);
         }
-        let config_watcher = config::watch(&options.paths.config_home, initial, move |config| {
+        let live_config = Arc::new(Mutex::new(initial.clone()));
+        let shared = Arc::clone(&live_config);
+        // The watcher starts before the daemon exists; it publishes once the daemon is set here.
+        let daemon: Arc<OnceLock<Weak<Inner>>> = Arc::default();
+        let reach = Arc::clone(&daemon);
+        let config_watcher = config::watch(&options.paths.config_home, initial, move |config, error| {
             if let Some(on_config) = &on_config {
                 on_config(&config);
+            }
+            *lock(&shared) = config;
+            if let Some(inner) = reach.get().and_then(Weak::upgrade) {
+                let kind = if error.is_some() { "config.invalid" } else { "config.changed" };
+                let mut state = inner.state();
+                state.config_error = error.clone();
+                state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
             }
         })?;
         let mut router = Router::default();
         all_handlers(&mut router);
         let terminals = options.terminals.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned()));
-        let state = State::new(tasks, sessions);
+        let mut state = State::new(tasks, sessions);
+        state.config_error = initial_error;
         let resume = agent_sessions::has_active(&state);
         let inner = Inner {
             state: Mutex::new(state),
             router,
+            config: live_config,
             terminals,
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
@@ -143,6 +161,7 @@ impl Daemon {
             _config_watcher: config_watcher,
         };
         let inner = Arc::new(inner);
+        let _ = daemon.set(Arc::downgrade(&inner));
         // Sessions from before a restart keep their status current without waiting for a call.
         if resume {
             agent_sessions::ensure_watching(&inner);

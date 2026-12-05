@@ -188,10 +188,12 @@ pub struct HelloResult {
 pub enum Topic {
     Tasks,
     Sessions,
+    /// The daemon's own config file: an edit applied, or refused with the reason.
+    Config,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -217,6 +219,9 @@ pub struct Snapshot {
     /// Active sessions with their terminals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sessions: Option<Vec<Value>>,
+    /// `{ "file": "daemon.json", "error": <the reason the last edit was refused, or null> }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

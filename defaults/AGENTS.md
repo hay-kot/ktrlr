@@ -1632,12 +1632,23 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   keys, `ktrl session recycle <session>` (ends the terminals; resets a
   clone the daemon made to the default branch, dropping local work).
   `ktrl terminal list|read|send|keys` do the same for any core terminal.
-- `ktrl events [--topic sessions]` prints the event stream as JSON lines.
+- `ktrl repo list` lists the repositories a session can start in, newest
+  used first: the `repos` entries and the folders under `workspaces` in
+  `daemon.json`, plus past session checkouts. Each names its `machine`
+  (`local` today), `remote` (empty when it has no origin), `path`,
+  `source` (`workspace`, `config` or `session`) and `last_used`. Pass
+  `remote`, or `path` when the remote is empty, to `ktrl session create`.
+- `ktrl events [--topic sessions]` prints the event stream as JSON lines
+  (topics `tasks`, `sessions`, `config`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
-- `ktrl daemon status`, `ktrl daemon stop`. Its log level is `log` in
-  `daemon.json` in this folder (a tracing filter, default `info`); a bad
-  edit keeps the last good one and writes `daemon.error`.
+- `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are
+  `daemon.json` in this folder: `log` (a tracing filter, default `info`),
+  `workspaces` (folders whose direct children are repos, `~` expands) and
+  `repos` (`[{ "remote": "git@github.com:acme/app.git", "path": "~/src/app" }]`,
+  `path` optional). Edits apply live; a bad edit keeps the last good
+  config, writes the reason to `daemon.error` and sends a `config.invalid`
+  event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the
   ktrlr repo.
 

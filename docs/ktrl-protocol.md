@@ -147,6 +147,7 @@ Agent ops. A session is a folder on this machine plus the core terminals labeled
 | `session.show` | One session |
 | `session.recycle` | End its terminals and mark it `recycled`. A clone the daemon made is first reset to the remote's default branch (`fetch`, `checkout -f`, `reset --hard`, `clean -fd`), and the next session of that repository reuses it. A `path` folder is never reset |
 | `session.read` | `terminal.read` on the session's agent, or on `terminal` by name |
+| `repo.list` | Repositories a session can start in: the `repos` entries of `daemon.json`, the direct children of its `workspaces` folders that hold a `.git`, and the checkouts of stored sessions, one per remote (`remote`, `name` as owner/repo, `path`, `source` of `workspace`, `config` or `session`, `last_used`). A repository with no origin has an empty `remote`. Newest `last_used` first, then the rest by name. The folders are scanned on every call |
 | `session.send` | `text` (with the `terminal.send` options) or `key: [...]` to the session's agent, or to `terminal` |
 
 Sessions take an id (`s-` and eight characters) or an active session's name or slug. A session:
@@ -171,11 +172,12 @@ Sessions take an id (`s-` and eight characters) or an active session's name or s
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic: tasks, sessions
+// params: empty or missing topics means every topic: tasks, sessions, config
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "tasks": [ /* every item, all statuses, oldest first */ ] } }
 // with "sessions": "snapshot": { "sessions": [ /* every active session, as session.show has it */ ] }
+// with "config": "snapshot": { "config": { "file": "daemon.json", "error": null /* or why the last edit was refused */ } }
 ```
 
 After the reply, the connection carries only notifications. Lines you send are read and ignored. Close the connection to unsubscribe.
@@ -186,11 +188,14 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"task.comment.created","data":{ /* comment */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"session.created","data":{ /* session */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":46,"type":"session.updated","data":{ /* session */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":47,"type":"config.changed","data":{"file":"daemon.json","error":null}}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":48,"type":"config.invalid","data":{"file":"daemon.json","error":"<why>"}}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":44}}
 {"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"tasks":[ /* ... */ ]}}}
 ```
 
 - **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or it is recycled (then its `state` is no longer `active`). One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
+- **Config.** `config.changed` follows an edit of `daemon.json` that the daemon applied. `config.invalid` follows one it refused; it keeps running on the last good config. Read the new values through the ops that use them (`repo.list` for `workspaces` and `repos`).
 - **seq.** It rises by one for each event across all topics. It starts again when the daemon restarts, so take a fresh snapshot after you reconnect.
 - **heartbeat.** It comes every 15 s while nothing else is sent.
 - **missed.** It replaces events a slow subscriber lost. Each subscriber has a queue of 1024 lines. When it fills, the daemon drops the queue and sends `missed` with a fresh snapshot. Replace your state with it, and drop any event whose `seq` is not above the snapshot's.
@@ -205,7 +210,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 
 ## Config
 
-`<config>/daemon.json` is optional. Today it has one key: `log`, a [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) that defaults to `info`. The daemon applies edits live. A bad edit keeps the last good config and writes the reason to `<config>/daemon.error`, and the next good edit removes that file.
+`<config>/daemon.json` is optional. Keys: `log`, a [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) that defaults to `info`; `workspaces`, a list of folders whose direct children are repositories (`~` expands; default none); and `repos`, a list of `{ "remote": "...", "path": "..." }` entries where `remote` is required and `path` is an optional local checkout of it. The daemon applies edits live, with no restart, and sends a `config` event (every key the daemon reads must reload live). A bad edit keeps the last good config and writes the reason to `<config>/daemon.error`, and the next good edit removes that file.
 
 ## MCP
 

@@ -14,15 +14,16 @@ use std::time::Duration;
 
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
+use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
 use ktrlr_ops::agent::sessions::{SessionCreate, SessionCreateIn, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionSend, SessionShow, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
-use sessions::{Session, SessionError, State as SessionState, git, remote};
+use sessions::{Session, SessionError, State as SessionState, discover, git, remote};
 
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
-use crate::{Inner, Router, State};
+use crate::{Inner, Router, State, lock};
 
 const DEFAULT_AGENT: &str = "claude";
 const DEFAULT_SHELL: &str = "shell";
@@ -252,6 +253,9 @@ fn mark(inner: &Arc<Inner>, session: &Session, to: SessionState) -> SessionView 
 }
 
 fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, RpcError> {
+    if let Some(machine) = input.machine.as_deref().filter(|m| *m != sessions::LOCAL_MACHINE) {
+        return Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("only local sessions can start until remote daemons land"));
+    }
     let agent = (!input.no_agent).then(|| input.agent.clone().unwrap_or_else(|| DEFAULT_AGENT.into()));
     let shells = if input.terminals.is_empty() { vec![DEFAULT_SHELL.to_owned()] } else { input.terminals.clone() };
     let agent_terminal = agent.as_deref().map(agent_name);
@@ -366,7 +370,32 @@ fn wants(filter: StateFilter, state: SessionState) -> bool {
     }
 }
 
+fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => std::env::home_dir().unwrap_or_else(|| "/".into()),
+        Some(rest) if rest.starts_with('/') => std::env::home_dir().unwrap_or_else(|| "/".into()).join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The config and the session list are read under their locks; the folder scan runs after both are released.
+fn list_repos(inner: &Inner, machine: Option<&str>) -> Result<RepoListOut, RpcError> {
+    let config = lock(&inner.config).clone();
+    let stored = inner.state().sessions.list().map_err(session_error)?;
+    let roots: Vec<PathBuf> = config.workspaces.iter().map(|r| expand_home(r)).collect();
+    let scan = discover::scan_roots(&roots);
+    for (root, error) in &scan.unreadable {
+        tracing::warn!(root = %root.display(), %error, "workspace skipped");
+    }
+    let configured = config.repos.iter().map(|r| discover::config_repo(&r.remote, r.path.as_deref().map(|p| expand_home(p).to_string_lossy().into_owned()))).collect();
+    let mut repos = discover::merge(configured, scan.repos, &stored);
+    repos.retain(|r| machine.is_none_or(|m| r.machine == m));
+    Ok(RepoListOut { repos })
+}
+
 pub fn session_handlers(router: &mut Router) {
+    router.bind_free::<RepoList>(|inner, _, input| list_repos(inner, input.machine.as_deref()));
+
     router.bind_free::<SessionCreate>(|inner, _, input| create(inner, input));
 
     router.bind_free::<SessionList>(|inner, _, input| {

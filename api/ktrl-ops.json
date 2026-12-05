@@ -2,6 +2,114 @@
   "generation": 1,
   "ops": [
     {
+      "effect": "read",
+      "guidance": "Answer with the repositories from the daemon.json repos entries, the folders under its workspaces (daemon.json), and the checkouts of stored sessions, one per remote. Pass a repo's remote (or its path when the remote is empty) to session.create. last_used is the time of its newest session, and source says where the entry came from. Every repository names its machine; a path is a folder on that machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only the repositories on this machine. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "RepoListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo.list",
+      "output_schema": {
+        "$defs": {
+          "Repo": {
+            "properties": {
+              "last_used": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The newest session of this repository, any state."
+              },
+              "machine": {
+                "description": "The machine the repository is on, and where `path` is.",
+                "type": "string"
+              },
+              "name": {
+                "description": "owner/repo from the remote, or the folder name when there is no remote.",
+                "type": "string"
+              },
+              "path": {
+                "description": "A checkout on this machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "remote": {
+                "description": "The origin URL; empty for a repository with no origin.",
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/$defs/Source"
+              }
+            },
+            "required": [
+              "machine",
+              "name",
+              "remote",
+              "source"
+            ],
+            "type": "object"
+          },
+          "Source": {
+            "oneOf": [
+              {
+                "const": "workspace",
+                "description": "A folder directly under one of the configured `workspaces`.",
+                "type": "string"
+              },
+              {
+                "const": "config",
+                "description": "An entry of `repos` in `daemon.json`.",
+                "type": "string"
+              },
+              {
+                "const": "session",
+                "description": "The checkout of a stored session.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "repos": {
+            "description": "Most recently used first, then the rest by name.",
+            "items": {
+              "$ref": "#/$defs/Repo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "repos"
+        ],
+        "title": "RepoListOut",
+        "type": "object"
+      },
+      "summary": "List the repositories a coding session can start in",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Clone remote (or reuse a recycled clone of it), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. It can take minutes for a large clone. Answer with the session and its terminals.",
       "input_schema": {
@@ -9,6 +117,13 @@
         "properties": {
           "agent": {
             "description": "The agent command, run by the login shell in the checkout. Default: claude.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine to start it on. Default: local, the daemon's own machine.",
             "type": [
               "string",
               "null"
@@ -191,6 +306,10 @@
           "id": {
             "type": "string"
           },
+          "machine": {
+            "description": "The machine the session runs on.",
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -252,6 +371,7 @@
           "props",
           "created_at",
           "updated_at",
+          "machine",
           "terminals"
         ],
         "title": "SessionView",
@@ -401,6 +521,10 @@
               "id": {
                 "type": "string"
               },
+              "machine": {
+                "description": "The machine the session runs on.",
+                "type": "string"
+              },
               "name": {
                 "type": "string"
               },
@@ -462,6 +586,7 @@
               "props",
               "created_at",
               "updated_at",
+              "machine",
               "terminals"
             ],
             "type": "object"
@@ -719,6 +844,10 @@
           "id": {
             "type": "string"
           },
+          "machine": {
+            "description": "The machine the session runs on.",
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -780,6 +909,7 @@
           "props",
           "created_at",
           "updated_at",
+          "machine",
           "terminals"
         ],
         "title": "SessionView",
@@ -1025,6 +1155,10 @@
           "id": {
             "type": "string"
           },
+          "machine": {
+            "description": "The machine the session runs on.",
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -1086,6 +1220,7 @@
           "props",
           "created_at",
           "updated_at",
+          "machine",
           "terminals"
         ],
         "title": "SessionView",

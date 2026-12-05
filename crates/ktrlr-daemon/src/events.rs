@@ -91,6 +91,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Sessions) {
         snapshot.sessions = Some(crate::agent_sessions::snapshot(state)?);
     }
+    if topics.is_empty() || topics.contains(&Topic::Config) {
+        snapshot.config = Some(serde_json::json!({ "file": crate::config::FILE, "error": state.config_error }));
+    }
     Ok(snapshot)
 }
 

@@ -35,6 +35,8 @@ impl Role {
 pub struct SessionView {
     #[serde(flatten)]
     pub session: Session,
+    /// The machine the session runs on.
+    pub machine: String,
     /// The checkout's branch; None for a detached HEAD or a folder outside git.
     pub branch: Option<String>,
     /// What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.
@@ -97,7 +99,7 @@ impl SessionView {
     pub fn new(session: Session, branch: Option<String>, mut terminals: Vec<SessionTerminal>) -> Self {
         terminals.sort_by(|a, b| (a.role != Role::Agent, &a.name, &a.address).cmp(&(b.role != Role::Agent, &b.name, &b.address)));
         let status = rollup(terminals.iter().map(|t| t.status.as_deref()));
-        SessionView { session, branch, status, terminals }
+        SessionView { session, machine: crate::LOCAL_MACHINE.into(), branch, status, terminals }
     }
 
     /// The named terminal, else the first agent, else the first terminal.

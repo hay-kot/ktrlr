@@ -133,6 +133,7 @@ impl Catalog {
                 info::<agent::sessions::SessionRecycle>(),
                 info::<agent::sessions::SessionRead>(),
                 info::<agent::sessions::SessionSend>(),
+                info::<agent::repos::RepoList>(),
             ],
         }
     }

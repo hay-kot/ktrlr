@@ -9,7 +9,7 @@ use crate::core::tasks::{is_false, parse_props};
 use crate::core::terminals::{SendText, SentOut};
 use crate::{Effect, Layer, Op, Spec, Validate};
 
-const TOOLSET: &str = "sessions";
+pub(super) const TOOLSET: &str = "sessions";
 
 fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
@@ -25,6 +25,10 @@ pub struct SessionCreateIn {
     /// The session's name. Unique among active sessions by its slug.
     #[arg(index = 1)]
     pub name: String,
+    /// The machine to start it on. Default: local, the daemon's own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
     /// A git remote to clone. A recycled clone of the same repository is reused when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]

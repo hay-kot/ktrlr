@@ -2,4 +2,5 @@
 //! checkouts with their agent and shell terminals. Agent code may use core;
 //! core never uses agent code.
 
+pub mod repos;
 pub mod sessions;

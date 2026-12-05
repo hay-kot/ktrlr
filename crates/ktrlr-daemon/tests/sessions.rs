@@ -343,3 +343,81 @@ fn bad_input_is_refused_before_any_work() {
     assert_eq!(kind(&conn.call("session.show", json!({"session": "nope"})).unwrap_err()), "not_found");
     assert!(h.fake.terminals().is_empty());
 }
+
+fn fake_repo(parent: &Path, name: &str, origin: &str) {
+    let dir = parent.join(name).join(".git");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config"), format!("[remote \"origin\"]\n\turl = {origin}\n")).unwrap();
+}
+
+#[test]
+fn repo_list_merges_config_roots_and_session_checkouts_and_follows_config_edits() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let roots = h.dir.path().join("roots");
+    fake_repo(&roots, "app", "git@github.com:acme/app.git");
+    fake_repo(&roots, "lib", "https://github.com/acme/lib");
+    let config = json!({"workspaces": [roots.to_str().unwrap(), "/nonexistent/root"], "repos": [{"remote": "https://github.com/acme/app", "path": "/src/app"}, {"remote": "git@example.com:team/tool.git"}]});
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), config.to_string()).unwrap();
+
+    let deadline = Instant::now() + TIMEOUT;
+    let repos = loop {
+        let repos = conn.call("repo.list", json!({})).unwrap()["repos"].clone();
+        if repos.as_array().unwrap().len() == 3 || Instant::now() > deadline {
+            break repos;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let summary: Vec<_> = repos.as_array().unwrap().iter().map(|r| (r["name"].as_str().unwrap(), r["source"].as_str().unwrap(), r["path"].as_str())).collect();
+    assert_eq!(summary, [("acme/app", "config", Some("/src/app")), ("acme/lib", "workspace", Some(roots.join("lib").to_str().unwrap())), ("team/tool", "config", None)]);
+
+    let folder = h.folder("work");
+    conn.call("session.create", json!({"name": "s", "path": folder})).unwrap();
+    let repos = conn.call("repo.list", json!({})).unwrap()["repos"].clone();
+    assert_eq!(repos[0]["name"], "work", "a session folder with no remote is listed and used last: {repos}");
+    assert!(repos[0]["last_used"].is_string());
+    assert_eq!(repos[0]["source"], "session");
+}
+
+#[test]
+fn repos_and_sessions_name_their_machine_and_other_machines_are_unavailable() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("work");
+    let view = conn.call("session.create", json!({"name": "s", "path": folder, "machine": "local"})).unwrap();
+    assert_eq!(view["machine"], "local");
+    let repos = conn.call("repo.list", json!({})).unwrap()["repos"].clone();
+    assert!(repos.as_array().unwrap().iter().all(|r| r["machine"] == "local"), "{repos}");
+    assert_eq!(conn.call("repo.list", json!({"machine": "box"})).unwrap()["repos"], json!([]));
+    assert_eq!(kind(&conn.call("session.create", json!({"name": "t", "path": folder, "machine": "box"})).unwrap_err()), "unavailable");
+}
+
+#[test]
+fn daemon_json_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let reply = sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    assert_eq!(reply["snapshot"]["config"], json!({"file": "daemon.json", "error": null}));
+
+    let roots = h.dir.path().join("roots");
+    fake_repo(&roots, "app", "git@github.com:acme/app.git");
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, json!({"workspaces": [roots.to_str().unwrap()]}).to_string()).unwrap();
+    let changed = sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(changed["error"], Value::Null);
+    assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"][0]["name"], "acme/app", "applied without a restart");
+
+    std::fs::write(&file, r#"{"workspaces": "not a list"}"#).unwrap();
+    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("daemon.json"), "{invalid}");
+    assert!(std::fs::read_to_string(h.paths.config_home.join("daemon.error")).unwrap().contains("daemon.json"));
+    assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"][0]["name"], "acme/app", "the last good config stays");
+
+    std::fs::write(&file, "{}").unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert!(!h.paths.config_home.join("daemon.error").exists());
+    assert_eq!(conn.call("repo.list", json!({})).unwrap()["repos"], json!([]));
+}
