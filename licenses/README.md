@@ -18,3 +18,5 @@ The copies here come from the sources pinned in `inventory.json`. simdutf's embe
 Cargo-about covers the vendored GPUI crates as part of the Cargo graph. The separate native inventory covers Ghostty's VT build, not the unrelated libraries used only by Ghostty's full desktop app.
 
 ktrlr-shell highlights code with the syntax definitions two-face bundles from bat. Their licenses are all permissive (MIT, BSD, Apache 2.0, Sublime's, Unlicense, WTFPL). `two-face-syntaxes.txt` holds the ones that need acknowledgement, generated from `two_face::acknowledgement::listing()`. A test in `crates/ktrlr-shell/src/syntax.rs` fails when it drifts from the locked two-face version: rerun that test with `KTRLR_BLESS_SYNTAX_LICENSES=1`, then `just notices`.
+
+The Drive tree's file and folder icons in `assets/material-icons` are a subset of Material Icon Theme 5.40.0 (MIT), the set Hive Drive uses. `src/drive_view/icons.rs` lists the shipped ones.

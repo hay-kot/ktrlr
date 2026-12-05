@@ -6,7 +6,9 @@
 
 pub mod data;
 pub mod fences;
+pub mod icons;
 pub mod reader;
+mod resize;
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -25,10 +27,11 @@ use data::{Document, Entry, Kind, Projects};
 
 pub const VIEW: &str = "drive";
 
-const TREE_WIDTH: f32 = 260.0;
 const ROW_HEIGHT: f32 = 26.0;
 /// The reader's top bar; the tree's picker row is the same height, so the two lines up.
 const TOP_BAR_HEIGHT: f32 = 44.0;
+/// How many files the tree's Recent section lists.
+const RECENT: usize = 8;
 
 /// What the view tells the window: the document it shows, so a pane keeps it across a restart.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +64,10 @@ pub struct DriveView {
     seen: (u64, u64),
     /// The reader pane's width on the last frame, which centers the text column.
     pane_width: Rc<Cell<Pixels>>,
+    tree: resize::TreeWidth,
+    /// The tree's Recent and Files sections, folded to their headers.
+    recent_folded: bool,
+    files_folded: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     _watch: Task<()>,
@@ -119,6 +126,9 @@ impl DriveView {
             picker,
             seen: (0, 0),
             pane_width: Rc::new(Cell::new(px(0.0))),
+            tree: resize::TreeWidth::load(),
+            recent_folded: false,
+            files_folded: false,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
             _watch: watch,
@@ -314,41 +324,74 @@ impl DriveView {
         if entries.is_empty() {
             return note("No documents in this project").into_any_element();
         }
-        let rows = data::tree_rows(entries, &self.folded);
+        let recent = data::recent(entries, RECENT);
+        let rows = if self.files_folded { Vec::new() } else { data::tree_rows(entries, &self.folded) };
         div()
             .id("drive-tree")
             .flex()
             .flex_col()
-            .py(z(4.0))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .children(rows.into_iter().map(|entry| self.render_row(entry, cx)))
+            .child(section_heading("drive-recent", "Recent", self.recent_folded, cx.listener(|this, _, _, cx| {
+                this.recent_folded = !this.recent_folded;
+                cx.notify();
+            })))
+            .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).bg(c("section_body")).children(recent.into_iter().map(|entry| self.render_recent(entry, cx)))))
+            .child(section_heading("drive-files", "Files", self.files_folded, cx.listener(|this, _, _, cx| {
+                this.files_folded = !this.files_folded;
+                cx.notify();
+            })))
+            .when(!self.files_folded, |d| d.child(div().py(z(4.0)).children(rows.into_iter().map(|entry| self.render_row(entry, cx)))))
             .into_any_element()
+    }
+
+    /// A Recent row: the file's icon, its label and how long ago it changed.
+    fn render_recent(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
+        let path = entry.path.clone();
+        let selected = self.path.as_deref() == Some(entry.path.as_str());
+        let mono = crate::settings::get().font_family.clone();
+        let row = div()
+            .id(SharedString::from(format!("drive-recent-{path}")))
+            .flex()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(ROW_HEIGHT))
+            .pl(z(16.0))
+            .pr(z(12.0))
+            .text_size(z(12.5))
+            .text_color(c("foreground"))
+            .cursor_pointer()
+            .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
+            .child(icons::image(icons::for_file(entry.name()), z(14.0)))
+            .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
+            .child(div().flex_none().font_family(mono).text_size(z(11.0)).text_color(c("dim")).child(crate::ui::time::ago(&entry.modified)))
+            .on_click(cx.listener(move |this, _, window, cx| this.read(path.clone(), window, cx)));
+        if selected { ui::quiet_selection(row) } else { row }.into_any_element()
     }
 
     fn render_row(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let path = entry.path.clone();
         let selected = self.path.as_deref() == Some(entry.path.as_str());
         let dir = entry.kind == Kind::Dir;
-        let leading = if dir {
-            ui::icon(if self.folded.contains(&entry.path) { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))
-        } else {
-            ui::icon(Icon::Document, 13.0, c("dim"))
-        };
+        let open = !self.folded.contains(&entry.path);
+        // Files keep the chevron's place, so a file's icon lines up with its folder's.
+        let chevron = div().flex_none().w(z(12.0)).when(dir, |d| d.child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim"))));
+        let icon = if dir { icons::for_folder(entry.name(), open) } else { icons::for_file(entry.name()) };
         let row = div()
             .id(SharedString::from(format!("drive-row-{path}")))
             .flex()
             .items_center()
             .gap(z(6.0))
             .h(z(ROW_HEIGHT))
-            .pl(z(12.0 + 14.0 * entry.depth() as f32))
+            .pl(z(10.0 + 16.0 * entry.depth() as f32))
             .pr(z(10.0))
             .text_size(z(12.5))
             .text_color(c("foreground"))
             .cursor_pointer()
-            .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
-            .child(div().flex_none().child(leading))
-            .child(div().flex_1().min_w_0().truncate().when(dir, |d| d.font_weight(FontWeight::MEDIUM)).child(entry.label().to_owned()))
+            .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
+            .child(chevron)
+            .child(icons::image(icon, z(14.0)))
+            .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if dir {
                     this.toggle(&path, cx);
@@ -359,14 +402,20 @@ impl DriveView {
         if selected { ui::quiet_selection(row) } else { row }.into_any_element()
     }
 
-    fn render_reader(&self) -> AnyElement {
-        let Some(document) = &self.document else {
-            return note("Pick a document").into_any_element();
-        };
-        let doc = match document {
-            Load::Loading => return note("Loading…").into_any_element(),
-            Load::Failed(e) => return note(e.clone()).into_any_element(),
-            Load::Ready(doc) => doc,
+    fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
+        let toggle = ui::icon_button("drive-tree-toggle", Icon::Sidebar, false)
+            .tooltip(|_, cx| cx.new(|_| ui::Tip("Show or hide files".into())).into())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx)));
+        let doc = match &self.document {
+            Some(Load::Ready(doc)) => doc,
+            other => {
+                let text = match other {
+                    Some(Load::Loading) => "Loading…".to_owned(),
+                    Some(Load::Failed(e)) => e.clone(),
+                    _ => "Pick a document".to_owned(),
+                };
+                return div().flex().flex_col().size_full().child(top_bar(toggle, None)).child(note(text)).into_any_element();
+            }
         };
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => note("HTML documents show here once ktrlr has a web view.").into_any_element(),
@@ -377,15 +426,17 @@ impl DriveView {
             (Kind::Markdown, Some(state)) => reader::column(state, self.pane_width.clone()).into_any_element(),
             _ => div().into_any_element(),
         };
-        div().flex().flex_col().size_full().child(top_bar(doc)).child(div().flex_1().min_h_0().child(body)).into_any_element()
+        div().flex().flex_col().size_full().child(top_bar(toggle, Some(doc))).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
 }
 
 /// The document's name, its folder and how long ago it changed, in a row that stays put.
-fn top_bar(doc: &Document) -> Div {
-    let (folder, name) = doc.path.rsplit_once('/').unwrap_or(("", doc.path.as_str()));
+/// The toggle for the tree, then the document's name, folder and age, in a row that stays put.
+fn top_bar(toggle: Stateful<Div>, doc: Option<&Document>) -> Div {
+    let path = doc.map_or("", |d| d.path.as_str());
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mono = crate::settings::get().font_family.clone();
-    let age = crate::ui::time::ago(&doc.modified);
+    let age = doc.map(|d| crate::ui::time::ago(&d.modified)).unwrap_or_default();
     let quiet = |text: String| div().flex_none().font_family(mono.clone()).text_size(z(11.5)).text_color(c("dim")).child(text);
     div()
         .flex()
@@ -393,9 +444,11 @@ fn top_bar(doc: &Document) -> Div {
         .items_center()
         .gap(z(8.0))
         .h(z(TOP_BAR_HEIGHT))
-        .px(z(20.0))
+        .pl(z(10.0))
+        .pr(z(20.0))
         .border_b_1()
         .border_color(c("border"))
+        .child(toggle)
         .child(div().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
         .when(!folder.is_empty(), |d| d.child(quiet(folder.to_owned())))
         .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
@@ -414,6 +467,27 @@ fn header(doc: &Document) -> reader::Header {
         updated: Some(crate::ui::time::local_date_time(&doc.modified)).filter(|t| !t.is_empty()),
         rows: reader::front_matter_rows(doc.front_matter.as_ref()),
     }
+}
+
+/// A tree section's header band, as the sidebar's: the title, then the fold chevron at the right.
+fn section_heading(id: &'static str, title: &'static str, folded: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .h(z(34.0))
+        .px(z(16.0))
+        .bg(c("section_header"))
+        .border_b_1()
+        .border_color(c("border"))
+        .text_size(z(12.5))
+        .text_color(c("foreground"))
+        .cursor_pointer()
+        .on_click(on_click)
+        .child(title)
+        .child(ui::icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim")))
 }
 
 /// Whether the body opens with `title` as its first heading, which then names the document on its own.
@@ -441,19 +515,24 @@ impl Render for DriveView {
             Load::Failed(e) => vec![e.clone()],
             Load::Loading => Vec::new(),
         };
-        let side = div()
+        let side = self
+            .tree_panel(cx)
             .flex()
             .flex_col()
-            .flex_none()
-            .w(z(TREE_WIDTH))
-            .h_full()
-            .border_r_1()
-            .border_color(c("border"))
             .bg(c("chrome"))
             .child(div().flex().flex_none().items_center().h(z(TOP_BAR_HEIGHT)).px(z(8.0)).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(self.picker.clone())))
             .children(unreachable.into_iter().map(|line| div().px(z(12.0)).pb(z(6.0)).text_size(z(11.0)).text_color(c("dim")).truncate().child(line)))
             .child(div().flex_1().min_h_0().child(self.render_tree(cx)));
-        div().id("drive-view").flex().size_full().bg(c("background")).text_color(c("foreground")).child(side).child(div().flex_1().min_w_0().h_full().child(self.render_reader()))
+        div()
+            .id("drive-view")
+            .relative()
+            .flex()
+            .size_full()
+            .bg(c("background"))
+            .text_color(c("foreground"))
+            .when(!self.tree.hidden, |d| d.child(side))
+            .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
+            .when(self.tree.resizing.is_some(), |d| d.child(self.resize_listener(cx)))
     }
 }
 
@@ -547,7 +626,7 @@ mod tests {
     }
 
     fn entry(path: &str, kind: Kind) -> Entry {
-        Entry { path: path.into(), kind, title: None }
+        Entry { path: path.into(), kind, title: None, modified: String::new() }
     }
 
     #[gpui::test]

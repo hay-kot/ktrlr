@@ -85,6 +85,13 @@
       ]
     },
     {
+      "name": "Material Icon Theme 5.40.0 (Drive tree icons, assets/material-icons)",
+      "source": "https://github.com/material-extensions/vscode-material-icon-theme/tree/v5.40.0/icons",
+      "files": [
+        "assets/material-icons/LICENSE"
+      ]
+    },
+    {
       "name": "Taffy",
       "source": "https://github.com/DioxusLabs/taffy/tree/v0.15.1",
       "files": [

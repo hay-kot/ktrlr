@@ -51,11 +51,18 @@ pub struct Entry {
     pub path: String,
     pub kind: Kind,
     pub title: Option<String>,
+    /// RFC 3339, UTC, as the daemon gives it.
+    pub modified: String,
 }
 
 impl Entry {
     fn from_json(v: &Value) -> Option<Entry> {
-        Some(Entry { path: v["path"].as_str().filter(|s| !s.is_empty())?.to_owned(), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned) })
+        Some(Entry {
+            path: v["path"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+            kind: Kind::parse(v["kind"].as_str().unwrap_or_default()),
+            title: v["title"].as_str().map(str::to_owned),
+            modified: v["modified"].as_str().unwrap_or_default().to_owned(),
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -153,6 +160,15 @@ impl Backend for NoDaemon {
     }
 }
 
+/// The project's files that changed last, newest first: what the tree's Recent section lists.
+pub fn recent(entries: &[Entry], n: usize) -> Vec<&Entry> {
+    let mut files: Vec<&Entry> = entries.iter().filter(|e| e.kind != Kind::Dir).collect();
+    // RFC 3339 in UTC sorts as text; the path breaks ties so the order holds still.
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    files.truncate(n);
+    files
+}
+
 /// The rows the tree shows: folders first at each level, then files, by name; nothing under a
 /// folder that is folded. The daemon lists folders first by path, which puts `a/b/c.md` after
 /// `z/`, so the order is rebuilt here.
@@ -185,8 +201,16 @@ pub fn by_machine(projects: &[Project]) -> Vec<&Project> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recent_lists_files_newest_first() {
+        let at = |path: &str, kind: Kind, modified: &str| Entry { modified: modified.into(), ..entry(path, kind) };
+        let entries = vec![at("plans", Kind::Dir, "2026-12-05T10:00:00Z"), at("plans/a.md", Kind::Markdown, "2026-12-01T00:00:00Z"), at("b.rs", Kind::Other, "2026-12-04T00:00:00Z"), at("c.md", Kind::Markdown, "2026-12-04T00:00:00Z")];
+        let paths: Vec<&str> = recent(&entries, 2).into_iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["b.rs", "c.md"]);
+    }
+
     fn entry(path: &str, kind: Kind) -> Entry {
-        Entry { path: path.into(), kind, title: None }
+        Entry { path: path.into(), kind, title: None, modified: String::new() }
     }
 
     #[test]
