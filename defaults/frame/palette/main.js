@@ -196,7 +196,7 @@ function entries(mods = []) {
   for (const p of pages())
     list.push({ name: "page.select", args: { id: p.id }, group: "Page", title: `Go to ${p.title}`, words: `page ${p.layout}` });
   for (const k of pageKinds().filter((k) => !k.pinned))
-    list.push({ name: "page.open", args: { kind: k.layout }, group: "Page", title: `Open a ${k.title} page`, words: `page new ${k.layout}` });
+    list.push({ name: "page.open", args: { kind: k.layout, new: true }, group: "Page", title: `Open a ${k.title} page`, words: `page new ${k.layout}` });
   // `app.theme` sets the half of its theme's lightness, so only the themes
   // that can show now are offered: dark ones in a dark window, light ones in a
   // light one. A theme named like a layout is that layout's own (as in Settings).

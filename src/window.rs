@@ -5917,8 +5917,9 @@ impl AppWindow {
                     "page.open" => {
                         let asked = Self::arg(a, "kind").unwrap_or_default();
                         let kind = crate::pages::successor(asked).unwrap_or(asked);
-                        // A retired kind has no tab of its own to open: show the successor's, so asking for it never adds a second Code tab.
-                        let opened = if kind == asked { tabs.open(kind, &kinds) } else { tabs.show_kind(kind, &kinds) };
+                        // A retired kind has no tab of its own: its successor's is shown even with `new`, so asking for it never adds a second Code tab.
+                        let new_tab = a.get("new").and_then(Value::as_bool) == Some(true) && kind == asked;
+                        let opened = if new_tab { tabs.open(kind, &kinds) } else { tabs.show_kind(kind, &kinds) };
                         match opened {
                             Some(_) => tabs.active_tab().map(|t| t.kind.clone()),
                             None => return self.fail(format!("no page kind {kind:?} (see pageKinds())")),
@@ -9970,6 +9971,20 @@ mod tests {
         let tabs = crate::pages::load(&crate::pages::kinds());
         assert_eq!(tabs.active_tab().map(|t| t.kind.as_str()), Some("code"));
         assert_eq!(tabs.open.iter().filter(|t| t.kind == "code").count(), 1, "no second Code tab");
+        let code_tab = page_tab("code");
+
+        // hc-s58dmpcr: page.open of a kind with a tab open shows that tab; only `new` adds one.
+        view.update_in(cx, |this, window, cx| this.switch_layout(Some("notes"), window, cx));
+        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "code" }), window, cx));
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        assert_eq!(tabs.active_tab().map(|t| t.kind.as_str()), Some("code"));
+        assert_eq!(tabs.open.iter().filter(|t| t.kind == "code").count(), 1, "page.open shows the Code tab that is open");
+        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "code", "new": true }), window, cx));
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        assert_eq!(tabs.open.iter().filter(|t| t.kind == "code").count(), 2, "new: true opens a second Code tab");
+        assert_ne!(tabs.active.as_deref(), Some(code_tab.as_str()), "and shows it");
+        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "chats", "new": true }), window, cx));
+        assert_eq!(crate::pages::load(&crate::pages::kinds()).open.iter().filter(|t| t.kind == "code").count(), 2, "a retired kind never adds a tab");
     }
 
     #[test]

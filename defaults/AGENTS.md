@@ -1414,8 +1414,9 @@ icon, `single`), so a page whose feature is off has no tab and its layout is
 refused. Its open tabs are kept, off the bar, and come back in their place
 when the feature is on again; only closing a tab removes it.
 
-- `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
-  kind is single) and shows it.
+- `page.open {"kind": "tasks"}` shows a page of a kind: the active tab when
+  it is that kind, else its first tab, else a new one. Add `"new": true` for
+  another tab of a kind that opens several (what the + menu does).
 - `view.open {"kind": "tasks", "id": "orch"}` opens a saved view (settings.json
   `views`, `view.list`) as a new tab; the + menu lists them under their page.
   `pages()[].view` is `{id, name, edited}` for a tab that came from one:

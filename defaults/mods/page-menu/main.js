@@ -47,7 +47,7 @@ export default class PageMenu extends View {
     return v_flex().w_full().h(10 + rows * 31 + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(12.8)
       .id("page-menu").track_focus(this.handle)
       .children(kinds.flatMap(k => [
-        this.row(`page-menu-${k.layout}`, icon(k.icon), k.title, () => run("page.open", { kind: k.layout })),
+        this.row(`page-menu-${k.layout}`, icon(k.icon), k.title, () => run("page.open", { kind: k.layout, new: true })),
         ...viewsOf(k).map(v => this.viewRow(k.layout, v)),
       ]))
       .when(kinds.length > 0, el => el.child(div().h(1).mx(4).my(4).bg(t.border)))

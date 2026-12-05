@@ -868,11 +868,12 @@ Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json
 
 ## `page.open`
 
-Open a page of a kind (pageKinds(): code, tasks, ...) and show it. A single kind (Inbox, Runs) shows its tab when it is open; any other opens a new tab each time.
+Show a page of a kind (pageKinds(): code, tasks, ...): the active tab when it is that kind, else its first tab, else a new one. new: true opens another tab of a kind that allows several (the + menu).
 
 | Argument | Required |
 |---|---|
 | `kind` | yes |
+| `new` | no |
 
 ## `page.select`
 
