@@ -5,6 +5,9 @@
 use super::{Note, Offline, Session, Workspace, rollup};
 use std::collections::{BTreeMap, HashMap};
 
+/// The Code tree's group of chats shown in Code (`NodeId::Group`).
+pub const CHATS_GROUP: &str = "chats";
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeId {
     Machine(Option<String>),
@@ -213,8 +216,16 @@ impl TreeState {
         }
     }
 
-    /// The visible rows of `sessions` in the chosen order.
+    /// The visible rows of `sessions` in the chosen order. Chats shown in Code head their own
+    /// Chats group whatever the order, as in Hive: a chat has no repo, so it never fits a repo group.
     pub fn rows(&self, sessions: &[Session]) -> Vec<Row> {
+        let (chats, sessions): (Vec<Session>, Vec<Session>) = sessions.iter().cloned().partition(|s| s.chat);
+        let mut rows = if chats.is_empty() { Vec::new() } else { self.grouped(vec![(NodeId::Group(CHATS_GROUP.into()), super::CHATS_LABEL.into(), chats.iter().collect())]) };
+        rows.extend(self.ordered_rows(&sessions));
+        rows
+    }
+
+    fn ordered_rows(&self, sessions: &[Session]) -> Vec<Row> {
         match self.order {
             Order::Repo => self.repo_rows(sessions),
             Order::Priority => {
@@ -596,6 +607,22 @@ mod tests {
         let rows = state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)]);
         assert_eq!(state.click(&rows[0]), None);
         assert_eq!(outline(&state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)])), ["> w [idle]"]);
+    }
+
+    #[test]
+    fn chats_shown_in_code_head_their_own_chats_group_in_every_order_and_it_goes_when_the_last_one_does() {
+        let shown = chat("orc-port", None, "local/workspace/w", true);
+        let code = session("coding", None, Some("app"), vec![]);
+        for order in Order::ALL {
+            let mut state = TreeState::new(order);
+            let rows = state.rows(&[code.clone(), shown.clone()]);
+            assert_eq!((&rows[0].label[..], rows[0].count, rows[0].depth), ("Chats", 1, 0), "{order:?}");
+            assert_eq!((&rows[1].label[..], rows[1].depth), ("orc-port", 1), "{order:?}");
+            assert_eq!(rows.iter().filter(|r| r.label == "orc-port").count(), 1, "{order:?}: the chat is in no other group");
+            state.toggle(&rows[0]);
+            assert!(!state.rows(&[code.clone(), shown.clone()]).iter().any(|r| r.label == "orc-port"), "{order:?}: the group folds");
+            assert!(!state.rows(std::slice::from_ref(&code)).iter().any(|r| r.label == "Chats"), "{order:?}");
+        }
     }
 
     fn outline(rows: &[Row]) -> Vec<String> {
