@@ -82,7 +82,7 @@ fn tools_round_trip_through_the_daemon() {
 
     let listed = mcp.request(2, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     assert!(tools.iter().all(|t| t["inputSchema"].is_object()));
     assert!(
         !s.dir.path().join("s.sock").exists(),
