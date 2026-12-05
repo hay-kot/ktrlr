@@ -10,7 +10,7 @@ Your terminal address is `$HC_TERMINAL_ID`; it is not a pane ID.
 
 ```sh
 ktrlr ls          # spaces > tabs > terminals, including pane IDs
-ktrlr status      # current layout, focus, overlays, zoom and file/mod errors
+ktrlr status      # current layout, focus, overlays, the window's dialogs, zoom and file/mod errors
 ktrlr commands    # available commands, arguments and descriptions
 ```
 

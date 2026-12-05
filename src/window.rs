@@ -709,7 +709,7 @@ pub struct AppWindow {
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
     session_risk: Option<(Entity<crate::session_risk::SessionRisk>, Subscription)>,
-    /// The risk check a person's Recycle or Delete is waiting on, by its dialog's id. A new ask or a close drops it.
+    /// The risk check a person's Delete is waiting on, by its dialog's id. A new ask or a close drops it.
     risk_waiting: Option<gpui::EntityId>,
     /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
     session_tags: Option<(Entity<crate::session_tags::SessionTags>, Subscription)>,
@@ -4534,11 +4534,8 @@ impl AppWindow {
         .detach();
     }
 
-    /// A person's Recycle or Delete. The daemon checks for work at risk first,
-    /// with no dialog: a recycle with nothing at risk goes ahead without one,
-    /// and a dialog that opened and closed again in a blink read as a flash
-    /// (hc-az9er13m). The dialog opens with the answer, or loading once the
-    /// check has taken `RISK_LOADING_DELAY`.
+    /// A person's Delete: the dialog opens with what is at risk, or loading once
+    /// the daemon's check has taken `RISK_LOADING_DELAY`.
     fn ask_session_risk(&mut self, lifecycle: crate::session_risk::Lifecycle, id: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = cx.new(|cx| crate::session_risk::SessionRisk::loading(lifecycle, label.clone(), cx));
         let token = dialog.entity_id();
@@ -4567,10 +4564,6 @@ impl AppWindow {
                 // Cancelled, or replaced by another ask, while the daemon looked.
                 if !waiting(this) {
                     return;
-                }
-                if matches!(&result, Ok(risk) if risk.is_empty()) && lifecycle == crate::session_risk::Lifecycle::Recycle {
-                    this.close_session_risk(window, cx);
-                    return this.session_lifecycle(lifecycle.command(), id, label, false, true, window, cx);
                 }
                 match result {
                     Ok(risk) => dialog.update(cx, |d, cx| d.set_risk(risk, cx)),
@@ -4716,7 +4709,7 @@ impl AppWindow {
             }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to close") };
-                // A session's space is its lifecycle's to end: Recycle asks about work at risk.
+                // A session's space is its lifecycle's to end: Recycle asks only about work at risk.
                 if crate::daemon::with_sessions(|d| d.items.contains_key(&id)) {
                     return self.dispatch("session.recycle", &json!({ "id": id }), person, window, cx);
                 }
@@ -4831,10 +4824,13 @@ impl AppWindow {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can {verb}"));
                 };
                 let force = a.get("force").and_then(Value::as_bool).unwrap_or(false);
-                if person && !force && let Some(lifecycle) = crate::session_risk::Lifecycle::from_command(name) {
-                    return self.ask_session_risk(lifecycle, id, label, window, cx);
+                // Delete always asks. Recycle asks only when the daemon refuses it for work at
+                // risk: a check up front showed a loading dialog that closed itself whenever the
+                // check was slow and found nothing (hc-az9er13m).
+                if person && !force && crate::session_risk::Lifecycle::from_command(name) == Some(crate::session_risk::Lifecycle::Delete) {
+                    return self.ask_session_risk(crate::session_risk::Lifecycle::Delete, id, label, window, cx);
                 }
-                self.session_lifecycle(name, id, label, force, false, window, cx);
+                self.session_lifecycle(name, id, label, force, person, window, cx);
             }
             "tasks.delete" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("tasks.delete needs id") };
@@ -6452,11 +6448,30 @@ impl AppWindow {
                     Some(_) => Some("layout".to_owned()),
                     None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
                 }).collect::<Vec<_>>(),
+                "dialogs": self.open_dialogs(cx),
                 "errors": errors,
                 "daemon": crate::daemon::report(),
             });
         }
         json!({ "error": "expected { do }, { ls }, { commands } or { status }" })
+    }
+
+    /// The window's own dialogs that are open, by name: they are not mod overlays, so `overlays` does not list them.
+    fn open_dialogs(&self, cx: &App) -> Vec<&'static str> {
+        let mut open = Vec::new();
+        if self.new_session.is_some() {
+            open.push("new_session");
+        }
+        if let Some((risk, _)) = &self.session_risk {
+            open.push(if risk.read(cx).is_loading() { "session_risk:loading" } else { "session_risk" });
+        }
+        if self.session_tags.is_some() {
+            open.push("session_tags");
+        }
+        if self.question.is_some() {
+            open.push("question");
+        }
+        open
     }
 
     /// Spaces, their tabs and terminals, for `ktrlr ls`. Sub-agents are listed
@@ -10168,12 +10183,14 @@ mod tests {
 
         view.update_in(cx, |this, window, cx| this.run("session.stop", json!({ "id": "box/s-1a2b" }), window, cx));
         view.update_in(cx, |this, window, cx| this.run("session.recycle", json!({ "id": "box/s-1a2b" }), window, cx));
+        view.update_in(cx, |this, window, cx| this.run("session.delete", json!({ "id": "box/s-1a2b" }), window, cx));
         cx.run_until_parked();
         assert_eq!(fake.risked.lock().unwrap().as_slice(), ["box/s-1a2b"], "the risk dialog asks about the qualified id");
         assert_eq!(
             fake.calls.lock().unwrap().as_slice(),
             [("session.stop".to_owned(), json!({ "session": "box/s-1a2b" })), ("session.recycle".to_owned(), json!({ "session": "box/s-1a2b" }))]
         );
+        view.update_in(cx, |this, window, cx| this.close_session_risk(window, cx));
 
         view.update(cx, |this, _| this.pending.clear());
         crate::daemon::apply_listed_for_test(&json!({
@@ -10298,7 +10315,8 @@ mod tests {
         in_own_process("session_lifecycle_is_optimistic");
     }
 
-    /// hc-dn5aeo4z, hc-az9er13m: the risk dialog opens only with an answer that needs it; a confirmed
+    /// hc-dn5aeo4z, hc-az9er13m: a person's recycle goes straight to the daemon, and the risk
+    /// dialog opens only when the daemon refuses it for work at risk; a confirmed
     /// recycle or delete takes the session and its terminals out of the tree
     /// at once; a failed call puts the row back marked; a stop dims at once.
     #[gpui::test]
@@ -10326,28 +10344,27 @@ mod tests {
         let before = ids(&view, cx);
         assert!(before.contains(&session) && before.contains(&terminal));
 
-        // No dialog while the daemon looks: a quick answer must not flash one (hc-az9er13m).
+        // No check up front and no dialog: a slow check showed a loading dialog that closed itself (hc-az9er13m).
         view.update_in(cx, |this, window, cx| this.run("session.recycle", json!({ "id": "s-1" }), window, cx));
-        assert!(view.update(cx, |this, _| this.session_risk.is_none()), "no dialog before the daemon answers");
-        assert!(fake.calls.lock().unwrap().is_empty());
-
-        // Nothing at risk: a recycle goes ahead and never opens the dialog, also after the loading delay.
+        assert!(view.update(cx, |this, _| this.session_risk.is_none() && this.pending.contains_key("s-1")), "the row leaves at once, with no dialog");
         cx.run_until_parked();
         cx.executor().advance_clock(super::RISK_LOADING_DELAY * 2);
         cx.run_until_parked();
         assert!(view.update(cx, |this, _| this.session_risk.is_none()));
+        assert!(fake.risked.lock().unwrap().is_empty(), "the daemon's recycle checks for work at risk itself");
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.recycle".to_owned(), json!({ "session": "s-1" }))], "no force when nothing was at risk");
 
-        // Work at risk: the lists fill in, and confirming sends force.
-        *fake.risk.lock().unwrap() = Ok(Risk { dirty: vec!["?? a".into()], ..Default::default() });
-        fake.calls.lock().unwrap().clear();
+        // The daemon refuses for work at risk: the dialog opens with what it found, and confirming sends force.
+        let refusal = RpcError::new(ErrorKind::Conflict, "session s-1 has 1 changed file").detail(json!({ "session": "s-1", "owned": true, "dirty": ["?? a"], "unpushed": [] }));
+        *fake.fail.lock().unwrap() = Some(refusal);
         view.update_in(cx, |this, window, cx| {
             this.pending.clear();
             this.run("session.recycle", json!({ "id": "s-1" }), window, cx);
         });
         cx.run_until_parked();
-        let dialog = view.update(cx, |this, _| this.session_risk.as_ref().map(|(d, _)| d.clone())).expect("work at risk keeps the dialog open");
+        let dialog = view.update(cx, |this, _| this.session_risk.as_ref().map(|(d, _)| d.clone())).expect("work at risk opens the dialog");
         dialog.update(cx, |d, _| assert!(matches!(d.state(), RiskState::Ready(r) if !r.is_empty()) && d.needs_force()));
+        fake.calls.lock().unwrap().clear();
         dialog.update(cx, |_, cx| cx.emit(crate::session_risk::SessionRiskEvent::Confirm));
         view.update(cx, |this, _| {
             assert!(this.session_risk.is_none() && this.pending.contains_key("s-1"));
@@ -10681,8 +10698,8 @@ mod tests {
             this.model.space_mut("p1").unwrap().tabs.push(crate::model::Tab::new("c", "c", "pc", "t3"));
             let overlays = this.overlays.len();
             this.run("space.close", json!({ "id": "s-1" }), window, cx);
-            assert!(this.risk_waiting.is_some() && this.question.is_none() && this.overlays.len() == overlays, "a session's close is its Recycle, never the close-space confirm");
-            this.close_session_risk(window, cx);
+            assert!(this.pending.contains_key("s-1") && this.question.is_none() && this.overlays.len() == overlays, "a session's close is its Recycle, never the close-space confirm");
+            this.pending.clear();
 
             // The last tab of a session closes the tab and keeps the session.
             this.run("tab.close", json!({ "id": "a" }), window, cx);

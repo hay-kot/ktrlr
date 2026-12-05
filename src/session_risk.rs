@@ -162,6 +162,10 @@ impl SessionRisk {
         SessionRisk { lifecycle, session, owned: true, state, focus: cx.focus_handle(), _keys: keys }
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.state == RiskState::Loading
+    }
+
     pub fn set_risk(&mut self, risk: Risk, cx: &mut Context<Self>) {
         self.owned = risk.owned.unwrap_or(true);
         self.state = RiskState::Ready(risk);
