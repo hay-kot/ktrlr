@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, modEnabled, window as win } from "ktrlr";
+import { appHome, commands, pages, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, modEnabled, window as win } from "ktrlr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -40,7 +40,7 @@ const NAMED = [
   ["space.close", {}, "Space", "Close space", "workspace kill"],
   ["space.next", {}, "Space", "Next space", "workspace"],
   ["space.prev", {}, "Space", "Previous space", "workspace"],
-  ["layout.switch", {}, "Layout", "Next layout", "look switch"],
+  ["layout.switch", {}, "Page", "Next page", "page switch"],
   ["layout.reset", {}, "Layout", "Reset layout", "new version default restore ktrlr's"],
   ["layout.clone", {}, "Layout", "Duplicate layout", "clone copy customize"],
   ["mod.clone", {}, "Layout", "Duplicate mod", "clone copy customize"],
@@ -153,17 +153,14 @@ function entries(mods = []) {
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
-  const shown = layouts();
-  for (const l of shown) {
-    const t = { main: "Ktrlr", terminals: "Terminals", win98: "Ktrlr 98" }[l] ?? l.charAt(0).toUpperCase() + l.slice(1);
-    list.push({ name: "layout.switch", args: { name: l }, group: "Layout", title: `Layout: ${t}`, words: `look ${l}` });
-  }
+  for (const p of pages())
+    list.push({ name: "layout.switch", args: { name: p.layout }, group: "Page", title: `Go to ${p.title}`, words: `page ${p.layout}` });
   // `app.theme` sets the half of its theme's lightness, so only the themes
   // that can show now are offered: dark ones in a dark window, light ones in a
   // light one. A theme named like a layout is that layout's own (as in Settings).
   const dark = Boolean(settings().dark);
   for (const { name, light } of themes()) {
-    if (Boolean(light) === dark || (name !== shared("layout") && shown.includes(name))) continue;
+    if (Boolean(light) === dark || (name !== shared("layout") && layouts().includes(name))) continue;
     list.push({ name: "app.theme", args: { name }, group: "App", title: `Theme: ${name.replace(/-/g, " ")}`, words: "colors look" });
   }
   // Anything new in the app shows up too, until it gets a better name here.

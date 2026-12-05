@@ -385,7 +385,7 @@ export default class MyMenu extends View {
 ### Layout options
 
 Add an `options` object at the root of the layout. While the layout is active,
-its options appear in file order in the layout's card at the top of Settings > Look.
+its options appear in file order in a group at the top of Settings > Look.
 
 ```json
 {
@@ -1108,6 +1108,13 @@ own becomes a page when its root says `"page": { "title": "Board", "icon":
 plain one). Start from a copy, `layout.clone {"name": "code", "as":
 "my-page"}`, then add `page` and change its sidebar and content. Pages of
 your own come after Ktrlr's, by name.
+
+The window opens on the first page, or on the layout you used last when that
+is not `main`. A layout that is not a page stays reachable with
+`layout.switch {"name": ...}`, but nothing in the window lists it. With no layout name, `layout.switch` goes to
+the next page. The theme you pick on a page goes to `settings.json`
+(`theme`) and applies to every page. A layout that is not a page keeps its own
+theme on its root.
 
 ```json
 { "sessions": true, "tasks": false }

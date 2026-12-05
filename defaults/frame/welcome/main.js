@@ -501,8 +501,8 @@ export default class Welcome extends View {
           .p(12)
           .rounded(10)
           .bg(t.raised)
-          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("More examples in Settings"))
-          .child(this.para(t, "Settings \u203a Look has more layouts to try or start from, Ktrlr 98 among them. Your agent can copy any of them and change anything.")),
+          .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Pages across the top"))
+          .child(this.para(t, "Each tab up top is a page with its own sidebar. Settings \u203a Features turns more on. A page is a layout file: your agent can copy one and change anything.")),
       )
       .child(this.para(t, "Something off or missing? Settings \u203a Send feedback. We read every one."));
   }

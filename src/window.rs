@@ -224,6 +224,24 @@ pub(crate) fn layout_names() -> Vec<String> {
     names
 }
 
+/// The layouts shown as pages now, in tab order (features.rs `pages`).
+pub(crate) fn page_layouts() -> Vec<String> {
+    let read = |name: &str| std::fs::read_to_string(layout_path(name)).ok();
+    crate::features::pages(&layout_names(), read).iter().filter_map(|p| p["layout"].as_str().map(str::to_owned)).collect()
+}
+
+/// Where the window opens: the saved layout, except `main` (the default
+/// before pages) and nothing saved, which open the first page. People move
+/// between pages; another saved layout is one they switched to on purpose.
+/// With no page (every page's feature off) it is main.
+fn start_layout(saved: Option<&str>) -> String {
+    pick_start(saved, &page_layouts())
+}
+
+fn pick_start(saved: Option<&str>, pages: &[String]) -> String {
+    saved.filter(|s| *s != "main").or(pages.first().map(String::as_str)).unwrap_or("main").to_owned()
+}
+
 fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{name}.json"))
 }
@@ -1256,7 +1274,7 @@ impl AppWindow {
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (settings_changed, programs_changed) = self.read_config(cx);
         if !crate::features::layout_enabled(&self.layout_name) {
-            self.switch_layout(Some("main"), window, cx);
+            self.switch_layout(Some(&start_layout(None)), window, cx);
         }
         if settings_changed {
             let changed = self.refresh_option_projection();
@@ -1276,16 +1294,17 @@ impl AppWindow {
     }
 
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
-        let name = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        let saved = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
+        let name = start_layout(saved.as_deref());
         // A layout whose mods are gone starts on Ktrlr's instead of a wall of errors.
-        let gone = name.as_deref().map(missing_mods).unwrap_or_default();
-        self.load_layout(if gone.is_empty() { name.as_deref().unwrap_or("main") } else { "main" });
+        let gone = missing_mods(&name);
+        self.load_layout(if gone.is_empty() { &name } else { "main" });
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
         self.sync_feature_owners();
         self.read_config(cx);
         self.apply_look(window, cx);
-        name.filter(|_| !gone.is_empty()).map(|name| (name, gone))
+        (!gone.is_empty()).then_some((name, gone))
     }
 
     fn reset_divider_interaction(&mut self) {
@@ -1376,6 +1395,9 @@ impl AppWindow {
                 return;
             }
             None => {
+                // The key cycles what the tab bar shows; with no pages, every layout.
+                let pages = page_layouts();
+                let names = if pages.is_empty() { names } else { pages };
                 let i = names.iter().position(|n| *n == self.layout_name).map_or(0, |i| i + 1);
                 match names.get(i % names.len().max(1)) {
                     Some(n) => n.clone(),
@@ -4181,10 +4203,19 @@ impl AppWindow {
                     light: settings::get().theme_light.clone(),
                     dark: settings::get().theme_dark.clone(),
                 };
-                self.chrome_mut().look.theme = Some(with_theme(Some(current), name));
-                self.picked_theme = self.chrome.look.theme.clone();
-                self.save();
-                self.apply_look(window, cx);
+                if page_layouts().contains(&self.layout_name) {
+                    // Pages share one look, so the pick goes to settings.json for all of them.
+                    let choice = with_theme(self.person.theme.clone().or(Some(current)), name);
+                    self.chrome_mut().look.theme = None;
+                    self.picked_theme = None;
+                    self.save();
+                    self.write_person(|p| p.theme = Some(choice), window, cx);
+                } else {
+                    self.chrome_mut().look.theme = Some(with_theme(Some(current), name));
+                    self.picked_theme = self.chrome.look.theme.clone();
+                    self.save();
+                    self.apply_look(window, cx);
+                }
             }
             "app.zoom_in" | "app.zoom_out" | "app.zoom_reset" => {
                 let zoom = settings::next_zoom(match name {
@@ -6523,6 +6554,16 @@ fn reconcile_core_update_error(dismissed: &mut Option<String>, core: &crate::upd
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_window_opens_on_a_page() {
+        let pages = ["code".to_owned(), "tasks".to_owned()];
+        assert_eq!(super::pick_start(Some("tasks"), &pages), "tasks", "the page used last");
+        assert_eq!(super::pick_start(Some("main"), &pages), "code", "the default before pages");
+        assert_eq!(super::pick_start(None, &pages), "code", "first start");
+        assert_eq!(super::pick_start(Some("win98"), &pages), "win98", "a layout switched to on purpose");
+        assert_eq!(super::pick_start(Some("main"), &[]), "main", "no pages");
+    }
+
+    #[test]
     fn wsl_reconnect_wait_shows_status_after_three_failures_and_caps_backoff() {
         use std::time::Duration;
         assert_eq!(super::reconnect_wait(Some("Ubuntu"), 0), (Duration::from_secs(1), None));
@@ -7301,28 +7342,28 @@ export default class Probe extends View {
                 "set":{"on":{"root":{"padding":6}}}}}
         });
         let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({"id":"test","type":"row","children":[]}));
-        std::fs::write(super::layout_path("main"), authored.to_string()).unwrap();
-        let path = super::state_path("main");
+        std::fs::write(super::layout_path("mine"), authored.to_string()).unwrap();
+        let path = super::state_path("mine");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(crate::settings::path(), r#"{"layouts":{"main":{"compact":true}}}"#).unwrap();
+        std::fs::write(crate::settings::path(), r#"{"layouts":{"mine":{"compact":true}}}"#).unwrap();
         let mut old = authored.clone();
         old.as_object_mut().unwrap().remove("options");
         for saved in [old, authored.clone()] {
             std::fs::write(&path, json!({"file":saved,"nodes":{"sidebar":{"size":{"px":44}}}}).to_string()).unwrap();
             view.update_in(cx, |this, window, cx| {
                 let fallback: super::Node = serde_json::from_value(authored.clone()).unwrap();
-                this.layout_name = "main".into();
+                this.layout_name = "mine".into();
                 this.file_chrome = fallback.clone();
                 this.chrome = fallback;
                 this.option_projection = None;
                 this.feature_tree = None;
                 this.written_state.clear();
                 this.watched.settings = None;
-                crate::mods::set_shared("layout".into(), json!("main"));
+                crate::mods::set_shared("layout".into(), json!("mine"));
                 assert!(this.load_initial_layout(window, cx).is_none());
                 assert_eq!(this.shown_chrome().find("sidebar").unwrap().size, Some(super::Span::Px { px: 44.0 }));
                 assert!(this.shown_chrome().padding.is_some());
-                assert!(super::read_state("main").nodes.contains_key("sidebar"));
+                assert!(super::read_state("mine").nodes.contains_key("sidebar"));
             });
         }
     }
