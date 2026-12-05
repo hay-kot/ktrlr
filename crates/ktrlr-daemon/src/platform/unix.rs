@@ -23,7 +23,10 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     if UnixStream::connect(&paths.socket).is_ok() {
         return Err(RpcError::new(ErrorKind::Unavailable, format!("a daemon already answers on {}", paths.socket.display())).into());
     }
-    let daemon = Daemon::open(DaemonOptions::new(paths.clone()))?;
+    let log = crate::init_logging(&crate::Config::default());
+    let mut options = DaemonOptions::new(paths.clone());
+    options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));
+    let daemon = Daemon::open(options)?;
     // The lock proves no daemon of ours is running, so a file that does not
     // answer is left over from a crash.
     match fs::remove_file(&paths.socket) {

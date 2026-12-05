@@ -12,8 +12,10 @@ ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-tasks = { path = "../tasks" }
 serde = { version = "1", features = ["derive"] }
+notify = "7"
 serde_json = "1"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "registry"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
