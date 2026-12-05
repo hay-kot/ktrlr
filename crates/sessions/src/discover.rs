@@ -295,7 +295,6 @@ mod tests {
             kind: Default::default(),
             workspace: None,
             agent_session_id: None,
-            in_code: false,
             token_hash: None,
         }
     }

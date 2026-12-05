@@ -460,16 +460,12 @@ pub struct SessionUpdateIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "remove-tag", value_name = "TAG")]
     pub remove_tags: Vec<String>,
-    /// Show a chat in the Code tree as well as the Chats tree. Only chats have it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub in_code: Option<bool>,
 }
 
 impl Validate for SessionUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.name.is_none() && self.props.is_none() && self.add_tags.is_empty() && self.remove_tags.is_empty() && self.in_code.is_none() {
-            return Err(invalid("give name, props, add_tags, remove_tags or in_code to change"));
+        if self.name.is_none() && self.props.is_none() && self.add_tags.is_empty() && self.remove_tags.is_empty() {
+            return Err(invalid("give name, props, add_tags or remove_tags to change"));
         }
         sessions::tags::check(&self.add_tags).map_err(|e| invalid(e.to_string()))?;
         if let Some(name) = &self.name {
@@ -487,10 +483,9 @@ impl Op for SessionUpdate {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Rename a coding session or chat, or change its props, tags or Code-tree pin",
+        summary: "Rename a coding session or chat, or change its props or tags",
         guidance: "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. \
                    Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
-                   in_code shows a chat in the Code tree too; a code session is always there, so in_code on one is invalid. \
                    Answer with the session as session.show shows it.",
     };
     type In = SessionUpdateIn;

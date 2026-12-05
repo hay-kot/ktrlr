@@ -126,7 +126,6 @@ pub const KIND_ONLY: &[(&str, Kind)] = &[
     ("session.risk", Kind::Code),
     ("session.tasks", Kind::Code),
     ("session.open:agent", Kind::Code),
-    ("session.in_code", Kind::Chat),
 ];
 
 /// What a session is for.
@@ -221,9 +220,6 @@ pub struct Session {
     /// The id the agent keeps its conversation under (`--session-id`, `--resume`). Only chats have one.
     #[serde(default)]
     pub agent_session_id: Option<String>,
-    /// A chat shown in the Code tree as well as the Chats tree.
-    #[serde(default)]
-    pub in_code: bool,
     /// SHA-256 of the session's `KTRLR_TOKEN`. It never leaves the daemon.
     #[serde(skip)]
     pub token_hash: Option<String>,
@@ -252,9 +248,8 @@ mod kind_tests {
     #[test]
     fn each_kind_refuses_the_other_kinds_commands_and_allows_the_rest() {
         assert!(!Kind::Chat.allows("session.recycle") && Kind::Code.allows("session.recycle"));
-        assert!(Kind::Chat.allows("session.in_code") && !Kind::Code.allows("session.in_code"));
         assert!(Kind::Chat.allows("session.stop") && Kind::Code.allows("session.delete"), "commands both kinds have are not listed");
-        assert_eq!(Kind::Code.refuses(), ["session.in_code"]);
+        assert!(Kind::Code.refuses().is_empty());
         assert!(Kind::Chat.refuses().iter().all(|c| !Kind::Chat.allows(c)));
     }
 }

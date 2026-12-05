@@ -1821,7 +1821,7 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     let folder = chat_folder(&h);
     let view = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home", "prompt": "it's \"hot\""})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
-    assert_eq!((view["kind"].as_str(), view["state"].as_str(), view["owned"].as_bool(), view["path"].as_str(), view["remote"].as_str(), view["in_code"].as_bool()), (Some("chat"), Some("active"), Some(false), Some(folder.as_str()), Some(""), Some(false)), "{view}");
+    assert_eq!((view["kind"].as_str(), view["state"].as_str(), view["owned"].as_bool(), view["path"].as_str(), view["remote"].as_str()), (Some("chat"), Some("active"), Some(false), Some(folder.as_str()), Some("")), "{view}");
     assert_eq!(view["workspace"], "local/workspace/home", "clients see the workspace id");
     assert_eq!(names(&view), [("claude".into(), "agent".into())]);
     assert!(view.get("token_hash").is_none());
@@ -1962,29 +1962,6 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
         assert_eq!(kind(&refused), "invalid", "{op} does not apply to a chat: {refused:?}");
     }
     assert_eq!(conn.call("session.show", json!({"session": chat["id"]})).unwrap()["state"], "active", "a refused op leaves the chat as it was");
-}
-
-#[test]
-fn showing_a_chat_in_code_is_saved_and_published() {
-    let h = chat_harness();
-    let mut conn = h.conn();
-    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
-
-    let updated = conn.call("session.update", json!({"id": &id, "in_code": true})).unwrap();
-    assert_eq!(updated["in_code"], true);
-    let event = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["in_code"] == true);
-    assert_eq!(event["kind"], "chat");
-    assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["in_code"], true);
-
-    let renamed = conn.call("session.update", json!({"id": &id, "name": "Renamed", "in_code": false})).unwrap();
-    assert_eq!((renamed["name"].as_str(), renamed["in_code"].as_bool()), (Some("Renamed"), Some(false)));
-
-    let folder = h.folder("code");
-    let code = create(&mut conn, json!({"name": "code one", "path": folder, "no_agent": true})).unwrap();
-    let refused = conn.call("session.update", json!({"id": code["id"], "in_code": true})).unwrap_err();
-    assert_eq!(kind(&refused), "invalid");
 }
 
 #[test]

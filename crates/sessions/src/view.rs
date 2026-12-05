@@ -127,7 +127,7 @@ mod tests {
     }
 
     fn session() -> Session {
-        Session { id: "s-1".into(), machine: crate::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: "/w".into(), owned: false, state: State::Active, launch: Default::default(), props: Default::default(), tags: Vec::new(), created_at: Timestamp(1), updated_at: Timestamp(1), kind: Default::default(), workspace: None, agent_session_id: None, in_code: false, token_hash: None }
+        Session { id: "s-1".into(), machine: crate::LOCAL_MACHINE.into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: "/w".into(), owned: false, state: State::Active, launch: Default::default(), props: Default::default(), tags: Vec::new(), created_at: Timestamp(1), updated_at: Timestamp(1), kind: Default::default(), workspace: None, agent_session_id: None, token_hash: None }
     }
 
     #[test]

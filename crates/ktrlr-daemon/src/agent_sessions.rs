@@ -776,14 +776,7 @@ pub fn session_handlers(router: &mut Router) {
 
     router.bind_free::<SessionUpdate>(|inner, _, input| {
         let mut state = inner.state();
-        if input.in_code.is_some() {
-            refuse_for_kind(&state.sessions.get(&input.id).map_err(session_error)?, "session.in_code")?;
-        }
-        let mut updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
-        if let Some(in_code) = input.in_code {
-            updated.in_code = in_code;
-            state.sessions.save(&updated).map_err(session_error)?;
-        }
+        let updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
         Ok(publish(&mut state, &updated, "session.updated"))
     });
 

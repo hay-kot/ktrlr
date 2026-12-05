@@ -101,7 +101,7 @@ DROP TABLE pins;
 ALTER TABLE pins_next RENAME TO pins;
 "];
 
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags, kind, workspace, agent_session_id, in_code, token_hash";
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags, kind, workspace, agent_session_id, token_hash";
 
 /// The session records of one machine.
 pub struct SessionStore {
@@ -175,8 +175,8 @@ impl SessionStore {
     /// Inserts or replaces the record with this id.
     pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, encode_tags(&s.tags), s.kind.as_str(), s.workspace, s.agent_session_id, s.in_code, s.token_hash],
+            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, encode_tags(&s.tags), s.kind.as_str(), s.workspace, s.agent_session_id, s.token_hash],
         )?;
         Ok(())
     }
@@ -187,8 +187,8 @@ impl SessionStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         tx.execute(
-            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine, encode_tags(&next.tags), next.kind.as_str(), next.workspace, next.agent_session_id, next.in_code, next.token_hash],
+            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine, encode_tags(&next.tags), next.kind.as_str(), next.workspace, next.agent_session_id, next.token_hash],
         )?;
         tx.commit()?;
         Ok(())
@@ -417,7 +417,6 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
         kind: Kind::Code,
         workspace: None,
         agent_session_id: None,
-        in_code: false,
         token_hash: None,
     }
 }
@@ -524,8 +523,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         kind: Kind::parse(&kind).ok_or_else(|| bad(14, format!("unknown kind {kind:?}")))?,
         workspace: row.get(15)?,
         agent_session_id: row.get(16)?,
-        in_code: row.get(17)?,
-        token_hash: row.get(18)?,
+        token_hash: row.get(17)?,
     })
 }
 
@@ -812,12 +810,11 @@ mod tests {
         }
         let mut store = SessionStore::open(&path).unwrap();
         let old = store.get("s-old").unwrap();
-        assert_eq!((old.kind, old.workspace.clone(), old.agent_session_id.clone(), old.in_code, old.token_hash.clone()), (Kind::Code, None, None, false, None));
+        assert_eq!((old.kind, old.workspace.clone(), old.agent_session_id.clone(), old.token_hash.clone()), (Kind::Code, None, None, None));
         let mut chat = session("s-chat", "Chat", State::Active, 2);
         chat.kind = Kind::Chat;
         chat.workspace = Some("homelab".into());
         chat.agent_session_id = Some(new_agent_session_id());
-        chat.in_code = true;
         chat.token_hash = Some("abc".into());
         store.save(&chat).unwrap();
         assert_eq!(store.get("s-chat").unwrap(), chat);
@@ -893,8 +890,6 @@ mod tests {
                 key("local", PinKind::Session, "s-late"),
             ]
         );
-        let in_code: i64 = store.conn.query_row("SELECT COUNT(*) FROM sessions WHERE in_code = 1", [], |r| r.get(0)).unwrap();
-        assert_eq!(in_code, 4, "in_code stays as it was");
         let version: u32 = store.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
     }

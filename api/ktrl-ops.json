@@ -4348,11 +4348,6 @@
               "id": {
                 "type": "string"
               },
-              "in_code": {
-                "default": false,
-                "description": "A chat shown in the Code tree as well as the Chats tree.",
-                "type": "boolean"
-              },
               "kind": {
                 "$ref": "#/$defs/Kind",
                 "default": "code"
@@ -4912,11 +4907,6 @@
               "id": {
                 "type": "string"
               },
-              "in_code": {
-                "default": false,
-                "description": "A chat shown in the Code tree as well as the Chats tree.",
-                "type": "boolean"
-              },
               "kind": {
                 "$ref": "#/$defs/Kind",
                 "default": "code"
@@ -5342,11 +5332,6 @@
               },
               "id": {
                 "type": "string"
-              },
-              "in_code": {
-                "default": false,
-                "description": "A chat shown in the Code tree as well as the Chats tree.",
-                "type": "boolean"
               },
               "kind": {
                 "$ref": "#/$defs/Kind",
@@ -5804,11 +5789,6 @@
           },
           "id": {
             "type": "string"
-          },
-          "in_code": {
-            "default": false,
-            "description": "A chat shown in the Code tree as well as the Chats tree.",
-            "type": "boolean"
           },
           "kind": {
             "$ref": "#/$defs/Kind",
@@ -6298,11 +6278,6 @@
           "id": {
             "type": "string"
           },
-          "in_code": {
-            "default": false,
-            "description": "A chat shown in the Code tree as well as the Chats tree.",
-            "type": "boolean"
-          },
           "kind": {
             "$ref": "#/$defs/Kind",
             "default": "code"
@@ -6632,11 +6607,6 @@
           },
           "id": {
             "type": "string"
-          },
-          "in_code": {
-            "default": false,
-            "description": "A chat shown in the Code tree as well as the Chats tree.",
-            "type": "boolean"
           },
           "kind": {
             "$ref": "#/$defs/Kind",
@@ -6968,11 +6938,6 @@
           "id": {
             "type": "string"
           },
-          "in_code": {
-            "default": false,
-            "description": "A chat shown in the Code tree as well as the Chats tree.",
-            "type": "boolean"
-          },
           "kind": {
             "$ref": "#/$defs/Kind",
             "default": "code"
@@ -7089,7 +7054,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. in_code shows a chat in the Code tree too; a code session is always there, so in_code on one is invalid. Answer with the session as session.show shows it.",
+      "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Answer with the session as session.show shows it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -7103,13 +7068,6 @@
           "id": {
             "description": "The session's id.",
             "type": "string"
-          },
-          "in_code": {
-            "description": "Show a chat in the Code tree as well as the Chats tree. Only chats have it.",
-            "type": [
-              "boolean",
-              "null"
-            ]
           },
           "name": {
             "description": "The new name. Unique among active and stopped sessions by its slug.",
@@ -7339,11 +7297,6 @@
           "id": {
             "type": "string"
           },
-          "in_code": {
-            "default": false,
-            "description": "A chat shown in the Code tree as well as the Chats tree.",
-            "type": "boolean"
-          },
           "kind": {
             "$ref": "#/$defs/Kind",
             "default": "code"
@@ -7455,7 +7408,7 @@
         "title": "SessionView",
         "type": "object"
       },
-      "summary": "Rename a coding session or chat, or change its props, tags or Code-tree pin",
+      "summary": "Rename a coding session or chat, or change its props or tags",
       "toolset": "sessions"
     },
     {

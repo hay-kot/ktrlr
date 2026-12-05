@@ -2020,9 +2020,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   exits the chat is `stopped`, and `ktrl session start` runs it again with
   `--resume` when the agent has the conversation, else as a new one (the
   session's `ktrlr.note` prop says so). `ktrl session delete` ends a chat and
-  never touches the workspace folder. `ktrl session update <id> --in-code true`
-  shows a chat in the Code tree too. Session rows carry `kind`, `workspace`
-  and `in_code`, and `workspace list` counts a workspace's `chats`.
+  never touches the workspace folder. Session rows carry `kind` and
+  `workspace`, and `workspace list` counts a workspace's `chats`.
 - `ktrl pin add <terminal|session> <target> [--machine box] [--before kind:target]`
   pins a terminal (`t7`) or a session or chat (`s-1a2b`) on any machine; `pin
   remove`, `pin move` (same arguments) and `pin list [--machine box]` follow. The
