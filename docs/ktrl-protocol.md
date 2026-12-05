@@ -221,29 +221,31 @@ Core ops. A run is one piece of background work the daemon does: a command, a se
 // params: empty or missing topics means every topic: tasks, sessions, config, runs
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
-{ "seq": 41, "snapshot": { "tasks": [ /* every item, all statuses, oldest first */ ] } }
+{ "seq": 41, "snapshot": { "machine": "local", "tasks": [ /* every item, all statuses, oldest first */ ] } }
 // with "sessions": "snapshot": { "sessions": [ /* every session that holds a name, as session.show has it */ ] }
 // with "config": "snapshot": { "config": { "file": "daemon.json", "error": null /* or why the last edit was refused */ } }
 // with "runs": "snapshot": { "runs": [ /* every run that has not ended, as run.show has it */ ] }
 ```
 
+Every snapshot and event names its `machine`: `local` is the daemon's own machine, and a daemon that relays another machine's events names that machine. `seq` counts one machine's events, so a client that merges machines keeps a seq per machine.
+
 After the reply, the connection carries only notifications. Lines you send are read and ignored. Close the connection to unsubscribe.
 
 ```jsonc
-{"jsonrpc":"2.0","method":"event","params":{"seq":42,"type":"task.created","data":{ /* item */ }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"task.updated","data":{ /* item */ }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"task.deleted","data":{ "id": "t-k3j9x0ab" }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"task.comment.created","data":{ /* comment */ }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"session.created","data":{ /* session */ }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":46,"type":"session.updated","data":{ /* session */ }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":47,"type":"session.deleted","data":{ "id": "s-k3j9x0ab" }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":47,"type":"config.changed","data":{"file":"daemon.json","error":null}}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":48,"type":"config.invalid","data":{"file":"daemon.json","error":"<why>"}}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":49,"type":"run.created","data":{ "run": { /* run */ }, "steps": [] }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":50,"type":"run.updated","data":{ "run": { /* run */ }, "steps": [ /* step */ ] }}}
-{"jsonrpc":"2.0","method":"event","params":{"seq":51,"type":"run.log","data":{ "run_id": "r-k3j9x0ab", "lines": [ /* log lines, each with its id */ ] }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":42,"machine":"local","type":"task.created","data":{ /* item */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":43,"machine":"local","type":"task.updated","data":{ /* item */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":44,"machine":"local","type":"task.deleted","data":{ "id": "t-k3j9x0ab" }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":44,"machine":"local","type":"task.comment.created","data":{ /* comment */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":45,"machine":"local","type":"session.created","data":{ /* session */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":46,"machine":"local","type":"session.updated","data":{ /* session */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":47,"machine":"local","type":"session.deleted","data":{ "id": "s-k3j9x0ab" }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":47,"machine":"local","type":"config.changed","data":{"file":"daemon.json","error":null}}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":48,"machine":"local","type":"config.invalid","data":{"file":"daemon.json","error":"<why>"}}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":49,"machine":"local","type":"run.created","data":{ "run": { /* run */ }, "steps": [] }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":50,"machine":"local","type":"run.updated","data":{ "run": { /* run */ }, "steps": [ /* step */ ] }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":51,"machine":"local","type":"run.log","data":{ "run_id": "r-k3j9x0ab", "lines": [ /* log lines, each with its id */ ] }}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":44}}
-{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"tasks":[ /* ... */ ]}}}
+{"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"machine":"local","tasks":[ /* ... */ ]}}}
 ```
 
 - **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or its state changes (stopped, recycled). A deleted task sends `task.deleted` with `{ "id": ... }` only, plus `task.updated` for each item whose `blocked` moved. A deleted session sends `session.deleted` with `{ "id": ... }` only: drop it. One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.

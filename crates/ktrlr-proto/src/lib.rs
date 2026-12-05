@@ -224,6 +224,9 @@ pub struct SubscribeResult {
 /// does not depend on the domain crates.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// The machine whose state this is, as the sending daemon names it: `local`
+    /// for its own. A daemon that relays another machine puts that machine's name here.
+    pub machine: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<Value>>,
     /// Active sessions with their terminals.
@@ -239,7 +242,10 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
+    /// Counts the events of `machine` only: seqs of two machines do not compare.
     pub seq: u64,
+    /// The machine whose data changed, named as in [`Snapshot::machine`].
+    pub machine: String,
     #[serde(rename = "type")]
     pub kind: String,
     pub data: Value,

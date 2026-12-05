@@ -35,7 +35,7 @@ impl EventHub {
     /// that holds the state lock. A dropped receiver removes the subscriber.
     pub fn publish(&mut self, topic: Topic, kind: &str, data: Value) {
         self.seq += 1;
-        let event = Event { seq: self.seq, kind: kind.to_string(), data };
+        let event = Event { seq: self.seq, machine: sessions::LOCAL_MACHINE.to_owned(), kind: kind.to_string(), data };
         let line = notification("event", serde_json::to_value(event).expect("an event is JSON"));
         self.subscribers.retain(|sub| {
             if !sub.topics.contains(&topic) {
@@ -78,7 +78,7 @@ impl EventHub {
 
 /// The current state of each topic. Empty `topics` means every topic.
 pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
-    let mut snapshot = Snapshot::default();
+    let mut snapshot = Snapshot { machine: sessions::LOCAL_MACHINE.to_owned(), ..Snapshot::default() };
     if topics.is_empty() || topics.contains(&Topic::Tasks) {
         let items = state.tasks.all().map_err(task_error)?;
         let items = items
@@ -162,6 +162,15 @@ mod tests {
     }
 
     #[test]
+    fn every_event_names_its_machine() {
+        let mut hub = EventHub::default();
+        let sub = hub.subscribe(Vec::new(), 4);
+        hub.publish(Topic::Sessions, "session.deleted", json!({"id": "s-1"}));
+        let line = sub.rx.try_recv().unwrap();
+        assert_eq!(line["params"]["machine"], "local");
+    }
+
+    #[test]
     fn a_dropped_receiver_is_pruned_on_the_next_publish() {
         let mut hub = EventHub::default();
         let sub = hub.subscribe(Vec::new(), 2);
@@ -192,14 +201,14 @@ mod tests {
         let resync = |sub: &Subscription| {
             sub.behind.store(false, Ordering::SeqCst);
             while sub.rx.try_recv().is_ok() {}
-            Ok((5, Snapshot { tasks: Some(vec![json!({"id": "t-1"})]), ..Snapshot::default() }))
+            Ok((5, Snapshot { machine: "local".into(), tasks: Some(vec![json!({"id": "t-1"})]), ..Snapshot::default() }))
         };
         write_events(&mut out, json!({"reply": true}), sub, resync, Duration::from_secs(5)).unwrap();
         let written = lines(&out);
         assert_eq!(written.len(), 2);
         assert_eq!(written[0], json!({"reply": true}));
         assert_eq!(written[1]["method"], "missed");
-        assert_eq!(written[1]["params"], json!({"seq": 5, "snapshot": {"tasks": [{"id": "t-1"}]}}));
+        assert_eq!(written[1]["params"], json!({"seq": 5, "snapshot": {"machine": "local", "tasks": [{"id": "t-1"}]}}));
     }
 
     #[test]
