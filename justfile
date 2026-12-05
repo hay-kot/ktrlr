@@ -69,6 +69,11 @@ shot out="ktrlr-shot.png":
 record secs out="ktrlr-record.mp4" fps="10":
     "{{justfile_directory()}}/scripts/capture" record "{{secs}}" "{{out}}" "{{fps}}"
 
+# Cut a release on GitHub from this Mac: bump, build, tag, upload (scripts/release).
+[macos]
+release version:
+    bash scripts/release {{version}}
+
 # Vendored gpui-base unit tests (Linux only; CI runs this on Linux alongside ktrlr-shell).
 [linux]
 test-base *args:

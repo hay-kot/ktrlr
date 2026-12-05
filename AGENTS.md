@@ -17,6 +17,8 @@ The full `just build` and `just test` run on `main` after the push, in a dedicat
 
 Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. Do not enable Actions. Commits are signed.
 
+Releases: `just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). It pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
+
 Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Add a body that says why when the change is not mechanical.
 
 ## Building and testing

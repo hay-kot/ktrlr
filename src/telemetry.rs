@@ -11,8 +11,8 @@
 //!
 //! On unless settings.json says `"telemetry": false` (that also deletes the
 //! id and anything not sent yet). `DO_NOT_TRACK`, `KTRLR_TELEMETRY=0` and CI
-//! turn it off for one run. Only release builds (`KTRLR_APP_RELEASE`) send,
-//! or a build pointed at a test server with `KTRLR_TELEMETRY_URL`: a build
+//! turn it off for one run. A build sends only when `KTRLR_TELEMETRY_URL`
+//! names a server: ktrlr has no telemetry server yet, so releases, builds
 //! from source and the sandbox collect and show, but never send.
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: u32 = 1;
-const ENDPOINT: &str = "https://telemetry.herdr.dev/v1/report";
 /// Frozen reports older than this are dropped unsent.
 const KEEP_DAYS: i64 = 7;
 const TICK: Duration = Duration::from_secs(30);
@@ -99,10 +98,7 @@ fn read_env_off() -> Option<&'static str> {
 
 /// Where reports go, if this build sends at all.
 fn endpoint() -> Option<String> {
-    match std::env::var("KTRLR_TELEMETRY_URL").ok().filter(|u| !u.is_empty()) {
-        Some(url) => Some(url),
-        None => option_env!("KTRLR_APP_RELEASE").map(|_| ENDPOINT.to_owned()),
-    }
+    std::env::var("KTRLR_TELEMETRY_URL").ok().filter(|u| !u.is_empty())
 }
 
 pub fn collecting() -> bool {
@@ -621,7 +617,7 @@ impl Worker {
             "setting": SETTING.load(Ordering::Relaxed),
             "off_because": env_off(),
             "sends": endpoint().is_some(),
-            "endpoint": endpoint().unwrap_or_else(|| ENDPOINT.to_owned()),
+            "endpoint": endpoint().unwrap_or_default(),
             "draft": self.install.as_ref().filter(|_| on).map(|i| self.day.report(i)),
             "queued": queued,
             "last_sent": last,

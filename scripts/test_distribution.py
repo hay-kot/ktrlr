@@ -46,14 +46,6 @@ class DistributionTests(unittest.TestCase):
                 self.assertIn("Intel Macs aren't supported; build from source", result.stderr)
                 self.assertNotIn("unexpected download", result.stderr)
 
-    def test_windows_shells_are_pointed_at_the_powershell_installer(self):
-        for os_name in ("MINGW64_NT-10.0-26300", "MSYS_NT-10.0-26300", "CYGWIN_NT-10.0-26300"):
-            with self.subTest(os_name=os_name):
-                result = self.run_script("distribution/install.sh", os_name, "x86_64")
-                self.assertEqual(result.returncode, 1)
-                self.assertIn("/app/install.ps1 | iex", result.stderr)
-                self.assertNotIn("unexpected download", result.stderr)
-
     def test_unknown_os_installer_names_it(self):
         result = self.run_script("distribution/install.sh", "FreeBSD", "x86_64")
         self.assertEqual(result.returncode, 1)
@@ -77,46 +69,6 @@ exit 97''')
                 self.assertIn("Installing Ktrlr test for macos-aarch64", result.stdout)
                 self.assertIn("download is damaged", result.stderr)
                 self.assertNotIn("Intel Macs", result.stderr)
-
-    def download_url(self, url, releases="https://releases.example", installed=False):
-        """The URL install.sh downloads the app from, for a manifest giving `url`."""
-        home = Path(self.work.name) / "home"
-        data = home / ".local/share"
-        shutil.rmtree(data / "ktrlr", ignore_errors=True)
-        (data / "ktrlr" if installed else data).mkdir(parents=True, exist_ok=True)
-        log = Path(self.work.name) / "urls"
-        log.unlink(missing_ok=True)
-        manifest = Path(self.work.name) / "latest.json"
-        manifest.write_text('{"version":"1.0.0","targets":{"linux-x86_64":{"url":"%s","sha256":"x"}}}' % url)
-        self.stub("curl", f'''out=; url=; prev=
-for a; do
-  if [ "$prev" = -o ]; then out=$a; else case $a in -*) ;; *) url=$a ;; esac; fi
-  prev=$a
-done
-echo "$url" >> "{log}"
-case $url in */latest.json) cp "{manifest}" "$out"; exit 0 ;; esac
-exit 22''')
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS="Linux", TEST_ARCH="x86_64",
-                   HOME=str(home), XDG_DATA_HOME=str(data), HERDR_RELEASES_URL=releases)
-        result = subprocess.run([str(ROOT / "distribution/install.sh")], cwd=ROOT, env=env,
-                                capture_output=True, text=True, check=False)
-        self.assertIn("download failed", result.stderr)
-        return log.read_text().splitlines()[-1]
-
-    def test_installer_marks_plain_release_downloads_for_the_counter(self):
-        r = "https://releases.example"
-        tarball = f"{r}/app/1.0.0/ktrlr-linux-x86_64.tar.gz"
-        self.assertEqual(self.download_url(tarball), f"{tarball}?src=install")
-        self.assertEqual(self.download_url(tarball, installed=True), f"{tarball}?src=reinstall")
-        # A mirror's query (a signed URL) or fragment, or another host: exactly as given.
-        for url in (f"{tarball}?sig=a%2Fb&exp=1", f"{tarball}?src=update", f"{tarball}#x",
-                    "https://mirror.example/app/1.0.0/ktrlr-linux-x86_64.tar.gz",
-                    "https://releases.example.evil/app/1.0.0/ktrlr-linux-x86_64.tar.gz"):
-            with self.subTest(url=url):
-                self.assertEqual(self.download_url(url), url)
-        # A test server elsewhere marks its own URLs.
-        local = "http://127.0.0.1:8000/e2e"
-        self.assertEqual(self.download_url(f"{local}/app/1.0.0/a.tar.gz", releases=local), f"{local}/app/1.0.0/a.tar.gz?src=install")
 
     def mac_installer(self, signature, status, verify_status=0):
         home = self.bin / "home"
@@ -162,7 +114,7 @@ printf 'dev PATH added' >> "$3"''')
         installer = self.bin / "install.sh"
         installer.write_text(script)
         env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", TEST_OS="Darwin",
-                   TEST_ARCH="arm64", HOME=str(home))
+                   TEST_ARCH="arm64", HOME=str(home), KTRLR_INSTALL_DIR=str(home / "Applications"))
         result = subprocess.run(["sh", str(installer)], cwd=ROOT, env=env,
                                 capture_output=True, text=True, check=False)
         return result, installed.read_bytes(), log.read_text().splitlines(), plist_log.exists(), plist

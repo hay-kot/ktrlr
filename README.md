@@ -8,7 +8,13 @@ Ktrlr is a desktop app for terminals and coding agents. Keep work in spaces, see
 
 ## Install
 
-ktrlr is a fork of [herdr-app](https://github.com/herdrdev/herdr-app) and has no releases yet. Build it from source (see below).
+On an Apple Silicon Mac:
+
+```sh
+curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh | sh
+```
+
+It downloads the latest [release](https://github.com/hay-kot/ktrlr/releases), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. The app installs its pinned herdr-core on first start and then updates itself. Other platforms: build from source (see below).
 
 ## Find your work
 
@@ -68,7 +74,7 @@ Installed releases check for updates in the background and download a new app be
 Settings → Updates shows what is available. What's New opens after an update; you can open it again from the command palette.
 Builds from source do not update themselves.
 
-Usage telemetry is on by default in releases. Turn it off in Settings → Privacy.
+No build sends usage telemetry: ktrlr has no telemetry server yet. Settings → Privacy shows what a report would hold.
 Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
 
 ## For agents
@@ -108,6 +114,12 @@ Install [just](https://github.com/casey/just) to use these recipes.
 The platform installer builds a release and adds the app to your desktop.
 On Linux it links to this checkout, so keep the checkout in place.
 Quit and reopen Ktrlr to use the new build.
+
+## Release
+
+`just release <version>` cuts a release from an Apple Silicon Mac with `gh` logged in. It needs a clean `main`, sets the version, pushes the version commit, builds the app with update checks on, tags `v<version>` and uploads the tarball, `latest.json`, `changelog.md` and `install.sh` to a GitHub release. It never prompts, so another session can run it. Rerun it with the same version after a failed upload.
+
+Installed apps read `releases/latest/download/latest.json` and download the tarball it names. Set `KTRLR_RELEASES_URL` to a folder with the same layout (`latest/download/latest.json`, `download/v<version>/<file>`) to test against another server.
 
 Documentation checks also need [Bun](https://bun.sh): `just docs-check` checks generated pages and CLI examples; `just docs-generate` refreshes the reference pages.
 

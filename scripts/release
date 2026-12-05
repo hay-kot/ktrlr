@@ -1,0 +1,121 @@
+#!/bin/bash
+# Cuts a ktrlr release on GitHub from this Mac, without prompts:
+#
+#   scripts/release 0.1.1      (or: just release 0.1.1)
+#
+# 1. Needs a clean main. Pulls origin/main with rebase.
+# 2. Sets the version in Cargo.toml and Cargo.lock, commits
+#    "chore: release v<version>" and pushes it to main (rebases and retries
+#    when another session pushed first).
+# 3. Builds the release app with scripts/package (KTRLR_APP_RELEASE set,
+#    ad hoc signed), then tags v<version> and pushes the tag.
+# 4. Writes dist/release/v<version>/: the tarball, latest.json (the updater's
+#    manifest), changelog.md (commits since the last tag) and install.sh.
+# 5. Creates the GitHub release with those files, or uploads them again with
+#    --clobber when the release exists but is incomplete.
+#
+# Run it again after a failure: a version already on main is not bumped twice,
+# and a tag that exists is reused when dist/release/v<version>/ holds its
+# build. It stops on a dirty tree, a version not newer than the last tag, a
+# tag without its build here, and a release that is already complete.
+#
+# Only macOS (Apple Silicon) is built: the app updates from latest.json, so a
+# release cut elsewhere would leave Macs without a target.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+repo=${KTRLR_RELEASE_REPO:-hay-kot/ktrlr}
+base="https://github.com/$repo/releases"
+target=macos-aarch64
+tarball="ktrlr-$target.tar.gz"
+assets=("$tarball" latest.json changelog.md install.sh)
+
+say() { printf 'release: %s\n' "$*"; }
+fail() { printf 'release: %s\n' "$*" >&2; exit 1; }
+
+version=${1:-}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "usage: scripts/release <major.minor.patch>"
+tag="v$version"
+out="dist/release/$tag"
+
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "cut releases on an Apple Silicon Mac"
+command -v gh >/dev/null || fail "needs gh"
+gh auth status >/dev/null 2>&1 || fail "gh is not logged in: run gh auth login"
+[[ $(git rev-parse --abbrev-ref HEAD) == main ]] || fail "check out main first"
+[[ -z $(git status --porcelain) ]] || fail "the working tree is dirty: commit or stash first"$'\n'"$(git status --short)"
+
+git pull --rebase --quiet origin main
+git fetch --quiet --tags origin
+
+cargo_version() { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1; }
+newer() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; }
+sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+release_complete() {
+  local have
+  have=$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' 2>/dev/null) || return 1
+  for asset in "${assets[@]}"; do grep -qx "$asset" <<<"$have" || return 1; done
+}
+
+if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+  release_complete && fail "$tag is already released: $base/tag/$tag"
+  for asset in "${assets[@]}"; do
+    [[ -s $out/$asset ]] || fail "$tag exists but $out/$asset is missing: delete the tag (git push origin :refs/tags/$tag; git tag -d $tag) and rerun"
+  done
+  say "$tag exists with its build in $out; finishing the upload"
+else
+  last=$(git tag -l 'v*' --sort=-v:refname | head -1)
+  if [[ -n $last ]] && ! newer "$version" "${last#v}"; then
+    fail "$version is not newer than the last release $last"
+  fi
+
+  if [[ $(cargo_version) != "$version" ]]; then
+    say "setting the version to $version"
+    sed -i '' "1,/^version = \".*\"/s/^version = \".*\"/version = \"$version\"/" Cargo.toml
+    # Only the ktrlr package changes, so this never touches a dependency.
+    cargo update --offline --quiet -p ktrlr
+    git add Cargo.toml Cargo.lock
+    git commit --quiet -m "chore: release $tag"
+  fi
+  for attempt in 1 2 3 4 5; do
+    [[ -z $(git rev-list "origin/main..HEAD") ]] && break
+    git push --quiet origin HEAD:main && break
+    [[ $attempt == 5 ]] && fail "cannot push the version commit to main"
+    say "main moved; rebasing and pushing again"
+    git pull --rebase --quiet origin main
+  done
+
+  # Changelog before the tag exists, so `last..HEAD` is the new release.
+  rm -rf "$out"
+  mkdir -p "$out"
+  {
+    printf '## [%s] - %s\n\n' "$version" "$(date -u +%F)"
+    if [[ -n $last ]]; then
+      git log --no-merges --format='- %s' "$last..HEAD" | grep -v '^- chore: release v' || true
+    else
+      echo "- The first ktrlr release."
+    fi
+  } > "$out/changelog.md"
+
+  scripts/package
+  cp "dist/$tarball" "$out/$tarball"
+  cp distribution/install.sh "$out/install.sh"
+  cat > "$out/latest.json" <<JSON
+{"version":"$version","targets":{"$target":{"url":"$base/download/$tag/$tarball","sha256":"$(sha256 "$out/$tarball")"}}}
+JSON
+  # The tag goes on only after a good build, so a failed build leaves no tag.
+  git tag "$tag" HEAD
+fi
+
+git push --quiet origin "refs/tags/$tag"
+files=()
+for asset in "${assets[@]}"; do files+=("$out/$asset"); done
+prerelease=()
+[[ $version == *-* ]] && prerelease=(--prerelease)
+if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+  gh release upload "$tag" -R "$repo" --clobber "${files[@]}"
+else
+  gh release create "$tag" -R "$repo" --verify-tag --title "ktrlr $version" --notes-file "$out/changelog.md" ${prerelease[@]+"${prerelease[@]}"} "${files[@]}"
+fi
+release_complete || fail "the upload did not finish; rerun scripts/release $version"
+say "released $base/tag/$tag"

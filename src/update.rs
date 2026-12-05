@@ -1,6 +1,6 @@
 //! The app's own updates. An installed app (Linux: `~/.local/share/ktrlr`,
-//! macOS: `Ktrlr.app`) checks `releases.herdr.dev/app/latest.json` a little
-//! after it opens and every hour, downloads a newer build for this
+//! macOS: `Ktrlr.app`) checks the latest GitHub release's `latest.json` a
+//! little after it opens and every hour, downloads a newer build for this
 //! machine, checks its sha256 and unpacks it next to itself (`<install>.new`).
 //! The frame then shows "Restart"; the swap happens on restart or the next
 //! quit, or before opening the next window after a crash. The first start
@@ -10,9 +10,9 @@
 //! builds) sets `KTRLR_APP_RELEASE`. `scripts/install-macos` makes a
 //! Ktrlr.app too, so the install's shape alone can't tell.
 //!
-//! The core is checked on the same clock (`core/latest.json`): a newer core
-//! of the same generation is offered (also applied after an app update), unless
-//! a package manager owns it. Within a generation a newer core only adds.
+//! The core follows the app: each app release pins one herdr-core
+//! (`distribution/core-pin`), and the first start after an app update brings
+//! the core to that pin. Herdr's own core feed is never read.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -69,8 +69,18 @@ fn target() -> String {
     format!("{os}-{}", std::env::consts::ARCH)
 }
 
+/// Laid out like GitHub Releases: `<base>/latest/download/<file>` for the
+/// newest release, `<base>/download/v<version>/<file>` for one release.
 fn releases() -> String {
-    std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| "https://releases.herdr.dev".into())
+    std::env::var("KTRLR_RELEASES_URL").unwrap_or_else(|_| "https://github.com/hay-kot/ktrlr/releases".into())
+}
+
+fn latest_url(releases: &str) -> String {
+    format!("{releases}/latest/download/latest.json")
+}
+
+fn asset_url(releases: &str, version: &str, file: &str) -> String {
+    format!("{releases}/download/v{version}/{file}")
 }
 
 /// The version downloaded and waiting for a restart.
@@ -119,13 +129,9 @@ pub fn set_core(version: Option<String>, managed: Option<String>) {
     }
 }
 
+/// A release build checks; a source build only when pointed at a test release server.
 fn checks_app() -> Option<PathBuf> {
-    root().filter(|_| option_env!("KTRLR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some())
-}
-
-/// A release build checks the core; a source build only when pointed at a test release server.
-fn checks_core() -> bool {
-    option_env!("KTRLR_APP_RELEASE").is_some() || std::env::var_os("HERDR_RELEASES_URL").is_some()
+    root().filter(|_| option_env!("KTRLR_APP_RELEASE").is_some() || std::env::var_os("KTRLR_RELEASES_URL").is_some())
 }
 
 /// For the settings screen: both programs, what's waiting, when we last looked.
@@ -154,14 +160,12 @@ fn sleep(d: Duration) {
     *woken = false;
 }
 
-/// Starts checking in the background: the app if it's an installed release, the core too.
+/// Starts checking in the background if this is an installed release.
 pub fn start() {
-    let app = checks_app();
-    let core = checks_core();
-    if app.is_none() && !core {
+    let Some(root) = checks_app() else {
         tracing::info!("a build from source: no updates");
         return;
-    }
+    };
     RUNNING.store(true, Ordering::Relaxed);
     CHECKING.store(true, Ordering::Relaxed);
     std::thread::spawn(move || {
@@ -170,25 +174,18 @@ pub fn start() {
             CHECKING.store(true, Ordering::Relaxed);
             let mut wait = EVERY;
             let mut succeeded = true;
-            if let Some(root) = &app {
-                match check(root) {
-                    Ok(found) => {
-                        if found.is_some() {
-                            *READY.lock().unwrap() = found;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!("update check: {e}");
-                        crate::telemetry::count("app_update_failed");
-                        wait = RETRY;
-                        succeeded = false;
+            match check(&root) {
+                Ok(found) => {
+                    if found.is_some() {
+                        *READY.lock().unwrap() = found;
                     }
                 }
-            }
-            if core && let Err(e) = check_core() {
-                tracing::warn!("core update check: {e}");
-                wait = RETRY;
-                succeeded = false;
+                Err(e) => {
+                    tracing::warn!("update check: {e}");
+                    crate::telemetry::count("app_update_failed");
+                    wait = RETRY;
+                    succeeded = false;
+                }
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             *CHECKED.lock().unwrap() = checked_at(succeeded, now);
@@ -200,27 +197,6 @@ pub fn start() {
 
 fn checked_at(succeeded: bool, now: u64) -> Option<u64> {
     succeeded.then_some(now)
-}
-
-/// Looks for a newer core of this app's generation.
-fn check_core() -> Result<(), String> {
-    let have = CORE.lock().unwrap().version.clone();
-    let Some(have) = have else { return Ok(()) };
-    let latest = latest_core()?;
-    let same = latest.generation == Some(crate::hc::GENERATION);
-    CORE.lock().unwrap().ready = (same && newer(&latest.version, &have)).then_some(latest.version);
-    Ok(())
-}
-
-#[derive(serde::Deserialize)]
-struct CoreRelease {
-    version: String,
-    generation: Option<u64>,
-}
-
-fn latest_core() -> Result<CoreRelease, String> {
-    let text = curl_text(&format!("{}/core/latest.json", releases()))?;
-    serde_json::from_str(&text).map_err(|e| format!("core/latest.json: {e}"))
 }
 
 /// `hc update` (terminals keep running; the app reconnects when the core restarts).
@@ -257,8 +233,8 @@ fn check(root: &Path) -> Result<Option<String>, String> {
 }
 
 fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
-    let path = "app/latest.json";
-    let text = curl_text(&format!("{releases}/{path}"))?;
+    let path = "latest.json";
+    let text = curl_text(&latest_url(releases))?;
     let manifest: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let version = manifest["version"].as_str().ok_or(format!("{path}: no version"))?;
     if !newer(version, env!("CARGO_PKG_VERSION")) {
@@ -266,7 +242,7 @@ fn check_from(root: &Path, releases: &str) -> Result<Option<String>, String> {
     }
     // Notes are optional: a missing feed must never hold up the update.
     if !crate::update_notes::has(version)
-        && let Ok(text) = curl_text(&format!("{releases}/app/{version}/changelog.md"))
+        && let Ok(text) = curl_text(&asset_url(releases, version, "changelog.md"))
     {
         crate::update_notes::cache(&text);
     }
@@ -639,17 +615,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn managed_cores_report_new_releases_without_running_updates() {
+        // use_core changes PATH: run in a child process.
         const CHILD: &str = "KTRLR_TEST_MANAGED_CORE_UPDATE";
         if std::env::var_os(CHILD).is_none() {
-            let root = std::env::temp_dir().join(format!("ktrlr-managed-release-{}", std::process::id()));
-            std::fs::create_dir_all(root.join("core")).unwrap();
-            std::fs::write(root.join("core/latest.json"), r#"{"version":"0.1.20","generation":1}"#).unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "update::tests::managed_cores_report_new_releases_without_running_updates", "--nocapture"])
                 .env(CHILD, "1")
-                .env("HERDR_RELEASES_URL", format!("file://{}", root.display()))
                 .output().unwrap();
-            std::fs::remove_dir_all(root).unwrap();
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
             return;
         }
@@ -657,8 +629,7 @@ mod tests {
         for manager in ["nix", "homebrew", "mise", "system package manager"] {
             CORE.lock().unwrap().error = Some("an earlier update failed".into());
             set_core(Some("0.1.18".into()), Some(manager.into()));
-            check_core().unwrap();
-            assert_eq!(core().ready.as_deref(), Some("0.1.20"));
+            CORE.lock().unwrap().ready = Some("0.1.20".into());
             update_core();
             let state = core();
             assert_eq!(state.managed.as_deref(), Some(manager));
@@ -690,7 +661,7 @@ mod tests {
                     stream.read_exact(&mut byte).unwrap();
                     request.push(byte[0]);
                 }
-                assert!(request.starts_with(b"GET /app/latest.json HTTP/1.1\r\n"));
+                assert!(request.starts_with(b"GET /latest/download/latest.json HTTP/1.1\r\n"));
                 if recover {
                     let body = format!(r#"{{"version":"{}"}}"#, env!("CARGO_PKG_VERSION"));
                     write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
@@ -824,7 +795,7 @@ mod tests {
     #[ignore = "downloads the current release; runs real codesign on isolated bundles"]
     fn macos_unpack_preserves_release_signature_and_prepares_dev_builds() {
         let version = env!("CARGO_PKG_VERSION");
-        let manifest: serde_json::Value = serde_json::from_str(&curl_text(&format!("{}/app/{version}/manifest.json", releases())).unwrap()).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&curl_text(&asset_url(&releases(), version, "latest.json")).unwrap()).unwrap();
         let work = std::env::temp_dir().join(format!("ktrlr-signature-test-{}", std::process::id()));
         let signed = work.join("signed");
         let reference = work.join("reference");

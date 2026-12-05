@@ -40,7 +40,7 @@ These names belong to herdr-core, herdr infrastructure or upstream history, so t
 - `CHANGELOG.md`: it is upstream's release history.
 - `scripts/bench_compare.py`: it measures the separate herdr 1.x TUI.
 
-The self-updater (`src/update.rs`) and telemetry (`src/telemetry.rs`) still point at herdr.dev. They only act when the build sets `KTRLR_APP_RELEASE` at compile time (or `HERDR_RELEASES_URL` / `KTRLR_TELEMETRY_URL` at run time). No ktrlr build sets it, so a ktrlr build never downloads herdr-app releases or sends telemetry.
+The self-updater (`src/update.rs`) reads ktrlr's GitHub releases (`KTRLR_RELEASES_URL` overrides) and never herdr's app or core feeds: the core follows the app's pin. Telemetry and feedback send only when `KTRLR_TELEMETRY_URL` / `KTRLR_FEEDBACK_URL` name a server, so no build reports to herdr.dev.
 
 ## herdr-core
 
