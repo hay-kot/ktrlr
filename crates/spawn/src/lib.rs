@@ -1,0 +1,111 @@
+//! Child processes for a program that starts many of them from many threads.
+//!
+//! On macOS, std makes a pipe with `pipe()` and sets close-on-exec in a second step (it has no `pipe2`).
+//! A process started on another thread between those steps inherits the write end of the pipe. Reading
+//! that pipe to the end of the stream then waits for the other process, which can live as long as the
+//! program does (`hc connect` for the core link).
+//!
+//! Two parts handle it. `spawn` starts every child under one lock, so no process starts while another
+//! thread has a pipe that is not yet close-on-exec. `Drain` and `output` read a pipe only until a short
+//! time after the process ended, which also covers a grandchild that keeps the pipe on purpose and
+//! children started by code that does not use `spawn`.
+
+use std::io::{self, Read};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+/// How long to wait for a pipe to close after its process ended.
+pub const PIPE_GRACE: Duration = Duration::from_millis(500);
+
+/// Starts `command`. Only one thread at a time creates pipes and starts a process, and the call returns
+/// after the child has executed, so every pipe end of the parent is close-on-exec again when the lock opens.
+pub fn spawn(command: &mut Command) -> io::Result<Child> {
+    let _held = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    command.spawn()
+}
+
+/// Like `Command::output`, with `spawn` and a bounded read: a pipe that stays open after the process
+/// ended costs at most `PIPE_GRACE`, and what the process wrote is kept. The caller sets stdin.
+pub fn output(command: &mut Command) -> io::Result<Output> {
+    Ok(run_output(command)?.0)
+}
+
+fn run_output(command: &mut Command) -> io::Result<(Output, bool)> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(command)?;
+    let out = Drain::start(child.stdout.take());
+    let err = Drain::start(child.stderr.take());
+    let status = child.wait()?;
+    let (stdout, out_closed) = out.finish();
+    let (stderr, err_closed) = err.finish();
+    Ok((Output { status, stdout, stderr }, out_closed && err_closed))
+}
+
+/// Copies a child's pipe into memory on its own thread.
+pub struct Drain {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    closed: mpsc::Receiver<()>,
+}
+
+impl Drain {
+    pub fn start<R: Read + Send + 'static>(pipe: Option<R>) -> Drain {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (done, closed) = mpsc::channel();
+        let held = Arc::clone(&bytes);
+        std::thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    held.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+                }
+            }
+            let _ = done.send(());
+        });
+        Drain { bytes, closed }
+    }
+
+    /// What the process wrote, and whether the pipe reached its end. Call it after the process ended: what
+    /// it wrote is then already in the pipe, so waiting `PIPE_GRACE` for the end of the stream loses nothing.
+    /// The reader thread of a pipe that stays open stays blocked until the other holder closes it.
+    pub fn finish(self) -> (Vec<u8>, bool) {
+        let closed = self.closed.recv_timeout(PIPE_GRACE).is_ok();
+        let bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        (bytes, closed)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn a_pipe_held_by_a_grandchild_does_not_hold_back_the_output() {
+        // `sleep` inherits both pipes and outlives the shell, as `hc connect` does when it wins the race.
+        let started = Instant::now();
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo out; echo err >&2; sleep 4 &"]).stdin(Stdio::null());
+        let (output, closed) = run_output(&mut command).unwrap();
+        assert!(!closed, "the grandchild still holds the pipes");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "out\n");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "err\n");
+        assert!(output.status.success());
+        assert!(started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn output_written_just_before_exit_is_kept() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 300000 /dev/zero | tr '\\0' x"]).stdin(Stdio::null());
+        let (output, closed) = run_output(&mut command).unwrap();
+        assert!(closed);
+        assert_eq!(output.stdout.len(), 300000);
+    }
+}

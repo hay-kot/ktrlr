@@ -192,6 +192,21 @@ fn a_failing_command_keeps_both_streams_in_order_and_sends_log_events_while_it_r
 }
 
 #[test]
+fn a_command_ends_when_another_process_keeps_its_pipes_open() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    // The background `sleep` inherits both pipes and outlives the shell, as a process that started in the same
+    // instant as the pipe can on macOS.
+    let started = Instant::now();
+    let run = conn.exec(&["sh", "-c", "echo before; echo oops >&2; sleep 4 &"]);
+    let shown = conn.wait_for_end(run["id"].as_str().unwrap());
+    assert!(started.elapsed() < Duration::from_secs(3), "the run waited for the pipes: {:?}", started.elapsed());
+    assert_eq!(shown["run"]["status"], "succeeded");
+    let texts = conn.texts(run["id"].as_str().unwrap());
+    assert!(texts.contains(&("stdout".to_owned(), "before".to_owned())) && texts.contains(&("stderr".to_owned(), "oops".to_owned())), "{texts:?}");
+}
+
+#[test]
 fn cancel_ends_a_run_quickly_and_kills_the_whole_process_group() {
     let h = Harness::start();
     let mut conn = h.conn();

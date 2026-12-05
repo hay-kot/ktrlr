@@ -44,7 +44,9 @@ impl Relay {
     /// Starts `argv`. Its stdout lines arrive on `sink` as `Input`, then one `Eof`.
     pub(super) fn spawn(argv: &[String], stream: Stream, sink: Sender<Input>) -> io::Result<Relay> {
         let (program, args) = argv.split_first().ok_or_else(|| io::Error::other("the transport argv is empty"))?;
-        let mut child = Command::new(program).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| io::Error::new(e.kind(), format!("cannot start {program}: {e}")))?;
+        let mut command = Command::new(program);
+        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = spawn::spawn(&mut command).map_err(|e| io::Error::new(e.kind(), format!("cannot start {program}: {e}")))?;
         let mut stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
         let mut stderr_pipe = child.stderr.take().expect("stderr was piped");

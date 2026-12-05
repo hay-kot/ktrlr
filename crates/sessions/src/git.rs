@@ -58,11 +58,9 @@ pub const SYSTEM: SystemGit = SystemGit;
 impl GitRunner for SystemGit {
     fn run(&self, dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
         let argv = git_argv(dir, args);
-        let out = Command::new(&argv[0])
-            .args(&argv[1..])
-            .envs(GIT_ENV)
-            .stdin(Stdio::null())
-            .output()
+        let out = spawn::output(
+            Command::new(&argv[0]).args(&argv[1..]).envs(GIT_ENV).stdin(Stdio::null()),
+        )
             .map_err(|e| SessionError::Git(format!("cannot run git: {e}")))?;
         if !out.status.success() {
             return Err(git_failure(args, &String::from_utf8_lossy(&out.stderr)));

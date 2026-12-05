@@ -4359,6 +4359,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "ktrlr-spawn",
  "serde",
  "serde_json",
 ]
@@ -4373,6 +4374,7 @@ dependencies = [
  "ktrlr-proto",
  "ktrlr-runs",
  "ktrlr-sessions",
+ "ktrlr-spawn",
  "ktrlr-tasks",
  "ktrlr-workspaces",
  "libc",
@@ -4426,6 +4428,7 @@ name = "ktrlr-sessions"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
+ "ktrlr-spawn",
  "ktrlr-tasks",
  "rusqlite",
  "schemars",
@@ -4468,6 +4471,10 @@ dependencies = [
  "wait-timeout",
  "windows 0.58.0",
 ]
+
+[[package]]
+name = "ktrlr-spawn"
+version = "0.1.0"
 
 [[package]]
 name = "ktrlr-tasks"

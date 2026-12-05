@@ -13,6 +13,7 @@ ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-runs = { path = "../runs" }
 ktrlr-sessions = { path = "../sessions" }
+ktrlr-spawn = { path = "../spawn" }
 ktrlr-tasks = { path = "../tasks" }
 ktrlr-workspaces = { path = "../workspaces" }
 serde = { version = "1", features = ["derive"] }

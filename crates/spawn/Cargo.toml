@@ -1,0 +1,10 @@
+[package]
+name = "ktrlr-spawn"
+version = "0.1.0"
+description = "Starts child processes so that no other child inherits their pipes, and reads their output without waiting on a pipe that stays open."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[lib]
+name = "spawn"

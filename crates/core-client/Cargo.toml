@@ -12,6 +12,7 @@ name = "core_client"
 test-support = []
 
 [dependencies]
+ktrlr-spawn = { path = "../spawn" }
 anyhow = "1"
 async-channel = "2"
 serde = { version = "1", features = ["derive"] }

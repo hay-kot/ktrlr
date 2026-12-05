@@ -128,12 +128,12 @@ impl Core {
     /// and WSL stay out of this crate), says hello in framed mode and starts
     /// the reader and writer threads.
     pub fn connect(mut command: Command, options: ConnectOptions) -> Result<Arc<Core>> {
-        let mut child = command
+        command
             .arg("connect")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let mut child = spawn::spawn(&mut command)
             .context("cannot run `hc connect`: is herdr-core installed?")?;
         let mut stderr = child.stderr.take().unwrap();
         let (error_tx, errors) = mpsc::channel();

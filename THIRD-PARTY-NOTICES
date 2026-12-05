@@ -3,7 +3,7 @@ Ktrlr third-party notices
 Regenerate with just notices. See licenses/README.md.
 
 Input-SHA256: e98b4d2498ff99fa3b7a34359b69f4a870d13b16a6ba3e5fdaa423ee291baab9 Cargo.lock
-Input-SHA256: a915d648ca7a4a57b882268f3a195e189b1db318cfe09ebba49c0da347501725 Cargo.toml
+Input-SHA256: ade33c11bfcb0cb60e1dd4754d2c64d058fefd31902ccab2c5b39b6db4b1fddf Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -12,7 +12,7 @@ Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd a
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: fbc6bf4ca768aadc8a6fed045721777034e8d4e2679af7cac7facac54dbce432 crates/ghostty-sys/build.rs
 Input-SHA256: 73a0fce8f7783685e51644092b42b233fb24d961afbc13d0980c3a4325666fba crates/ktrl/Cargo.toml
-Input-SHA256: 6496f2e685815ef2e78685e378689d5d806a43cb54f1611cd01cd9fa7a7c361f crates/ktrlr-daemon/Cargo.toml
+Input-SHA256: 3052b9e0725ecd79ed6ed28f499258632576d545d9fa91f0d6d647f6246f91c6 crates/ktrlr-daemon/Cargo.toml
 Input-SHA256: eec4f8f5c3fd8214320222a1703b37e08750e4390731311655305f12725c4d0a crates/ktrlr-ops/Cargo.toml
 Input-SHA256: 342ba942757707176fafaf65b90f2c6275444415700386a780b67a5a463ef54d crates/ktrlr-proto/Cargo.toml
 Input-SHA256: c71670b1aeeb8002aff405055474bf988b0686e3cedd0b91353afc0f5ceaaf60 crates/ktrlr-shell/Cargo.toml
@@ -11786,6 +11786,7 @@ Apache License 2.0 (Apache-2.0)
   ghostty-sys 0.0.0
   ktrlr-client 0.1.26
   ktrlr-proto 0.1.0
+  ktrlr-spawn 0.1.0
   gpui-fps 0.11.0 — https://github.com/longbridge/gpui-kit/tree/main/crates/fps
   accesskit 0.24.1 — https://github.com/AccessKit/accesskit
   accesskit_atspi_common 0.19.1 — https://github.com/AccessKit/accesskit

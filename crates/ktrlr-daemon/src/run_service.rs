@@ -349,7 +349,7 @@ impl StepHandle {
             command.current_dir(cwd);
         }
         own_process_group(&mut command);
-        let mut child = match command.spawn() {
+        let mut child = match spawn::spawn(&mut command) {
             Ok(child) => child,
             Err(e) => {
                 let message = format!("cannot start {program}: {e}");
