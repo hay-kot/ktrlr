@@ -651,7 +651,7 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         (json!({"part":"spaces"}), "Sessions"),
         (json!({"part":"agents"}), "Agents"),
         (json!({"part":"top"}), "Search"),
-        (json!({"part":"foot"}), "This computer"),
+        (json!({"part":"foot"}), "All machines"),
         (json!({"menu":"machines"}), "Manage machines"),
         (json!({"menu":"space","space":"s1"}), "Color"),
     ] {
@@ -659,6 +659,29 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         values.insert("checking".into(), json!(true));
         let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
         assert!(tree.contains(expected), "{tree}");
+    }
+}
+
+/// hc-igoad824: the sidebar's machine picker reads and writes the shown Code tab's machine: term.
+#[gpui::test]
+fn the_machine_picker_shows_the_tabs_machine_scope(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (machines, label, checked) in [(json!([]), "All machines", "All machines"), (json!(["remote"]), "remote", "remote"), (json!(["local"]), "This computer", "This computer"), (json!(["remote", "local"]), "2 machines", "")] {
+        let page = json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "active": true, "query": "", "machines": machines, "view": null }]);
+        let mut values = fixture(true, json!({"part":"foot"}), updates("current", "current"));
+        values.insert("pages".into(), page.clone());
+        let foot = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        assert!(foot.contains(&format!("text \"{label}\"")), "{label}: {foot}");
+
+        let mut values = fixture(true, json!({"menu":"machines"}), updates("current", "current"));
+        values.insert("pages".into(), page);
+        let menu = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        for item in ["All machines", "This computer", "Add machine", "Manage machines"] {
+            assert!(menu.contains(&format!("\"{item}\"")), "{item} missing: {menu}");
+        }
+        let marks = menu.matches("check.svg").count();
+        assert_eq!(marks, usize::from(!checked.is_empty()), "one scope is checked, none for several machines: {menu}");
     }
 }
 

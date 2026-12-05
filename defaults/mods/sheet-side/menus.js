@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, keys, machines, props, run, spaces, window } from "ktrlr";
+import { agents, closeOverlay, keys, machines, pages, props, run, spaces, window } from "ktrlr";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { moveSection, moveTarget, sidebarSections, toggleSection } from "./sections.js";
 
@@ -83,23 +83,20 @@ export class SidebarMenu {
     });
   }
 
+  // The shown Code tab's machine scope: one state, the tab's machine: term.
   machines() {
     const close = () => closeOverlay(props().overlay);
-    const active = spaces().find(s => s.active)?.machine ?? null;
-    const next = machinesFromSpaces();
-    const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(Boolean));
-    for (const remote of [...names].sort()) {
-      if (!next.has(remote)) next.set(remote, null);
-    }
+    const scope = scopeOf();
+    const names = new Set([...machines(), ...(this.coreMachines ?? [])].map(m => m.name).filter(n => n && n !== "local"));
+    for (const space of spaces()) if (space.machine) names.add(space.machine);
+    const pick = (label, icon, machine) => ({
+      label, icon, checked: machine === null ? scope.length === 0 : scope.length === 1 && scope[0] === machine,
+      action: () => { close(); run("page.scope", machine === null ? {} : { machine }); },
+    });
     return [
-      ...[...next].map(([name, space]) => ({
-        label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
-        action: () => {
-          close();
-          if (space) run("space.select", { id: space.id });
-          else run("space.new", { machine: name ?? "" });
-        },
-      })),
+      pick("All machines", "server", null),
+      pick("This computer", "monitor", "local"),
+      ...[...names].sort().map(name => pick(name, "server", name)),
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
     ];
@@ -252,11 +249,14 @@ export class SidebarMenu {
   }
 }
 
-function machinesFromSpaces() {
-  const result = new Map([[null, null]]);
-  for (const space of spaces()) {
-    const name = space.machine ?? null;
-    if (!result.get(name) || space.active) result.set(name, space);
-  }
-  return result;
+/** The machines the shown tab's filter names; empty: every machine. */
+export function scopeOf() {
+  return pages().find(p => p.active)?.machines ?? [];
+}
+
+/** The picker's label for a scope. */
+export function scopeLabel(scope) {
+  if (scope.length === 0) return "All machines";
+  if (scope.length > 1) return `${scope.length} machines`;
+  return scope[0] === "local" ? "This computer" : scope[0];
 }

@@ -1,6 +1,15 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions } from "ktrlr";
+import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions } from "ktrlr";
+import { scopeOf } from "./menus.js";
+
+/** The agents on the machines the shown Code tab is scoped to: every agent with no scope. */
+export function agents() {
+  const scope = scopeOf();
+  const list = allAgents();
+  if (scope.length === 0) return list;
+  return list.filter(a => scope.includes(a.address.includes("/") ? a.address.split("/")[0] : "local"));
+}
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;

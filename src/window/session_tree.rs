@@ -285,6 +285,9 @@ impl AppWindow {
         if !crate::daemon::with_sessions(|d| d.loaded) {
             return None;
         }
+        // The tab's machine scope narrows Pinned; its other terms are for the Sessions tree.
+        let filter = self.code_filter();
+        pins.retain(|p| filter.shows_machine(Some(p.machine.as_str())));
         let sessions = self.sessions(cx);
         let loose = self.loose_terminals(&pins, &sessions, cx);
         let rows = self.pinned_tree.pinned_rows(&pins, &sessions, &loose);

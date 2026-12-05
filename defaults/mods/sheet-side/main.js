@@ -1,8 +1,8 @@
 import { View, div, image } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "ktrlr";
-import { AgentList, groupedBySpace } from "./agents.js";
-import { SidebarMenu, formatShortcut, icon } from "./menus.js";
+import { checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "ktrlr";
+import { AgentList, agents, groupedBySpace } from "./agents.js";
+import { SidebarMenu, formatShortcut, icon, scopeLabel, scopeOf } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
@@ -83,21 +83,22 @@ export default class SheetSide extends View {
   }
 
   footer(t, narrow) {
-    const machine = spaces().find(s => s.active)?.machine ?? null;
-    const label = machine ?? "This computer";
+    const scope = scopeOf();
+    const label = scopeLabel(scope);
+    const scopeIcon = scope.length === 1 && scope[0] === "local" ? "monitor" : "server";
     const openMachines = () => openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320,
       props: { menu: "machines" } });
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(updates().app.ready), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
     if (narrow) return h_flex().size_full().items_center().justify_center()
-      .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
+      .child(this.button(t, "sheet-machines", scopeIcon, label, openMachines).w(22))
       .child(settings.w(22));
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
       .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
-        .child(icon(machine ? "server" : "monitor", 15))
+        .child(icon(scopeIcon, 15))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
       .child(h_flex().gap(2).items_center()
         .child(this.button(t, "sheet-sections", "layers", "Sidebar sections", () => openSectionsMenu()))

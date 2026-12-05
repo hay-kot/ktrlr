@@ -2006,6 +2006,14 @@ impl AppWindow {
         self.publish(cx);
     }
 
+    /// The one machine the shown Code tab's filter names, where new things
+    /// start: None for every machine or several, which start on this computer.
+    pub(super) fn scoped_machine(&self) -> Option<String> {
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        let query = tabs.active_tab().filter(|t| t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.clone()).unwrap_or_default();
+        crate::sessions::filter::scoped_machine(&query)
+    }
+
     /// The shown page tab's sidebar filter.
     pub(super) fn code_filter(&self) -> crate::sessions::filter::Filter {
         let tabs = crate::pages::load(&crate::pages::kinds());
@@ -4708,7 +4716,12 @@ impl AppWindow {
             "space.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
-                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), focus, window);
+                // No machine given: the machine the shown Code tab is scoped to. "" is this computer.
+                let machine = match a.get("machine") {
+                    Some(_) => Self::owned(a, "machine"),
+                    None => self.scoped_machine(),
+                };
+                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), machine.filter(|m| !m.is_empty() && m != "local"), focus, window);
                 self.answer(r);
             }
             "session.new" => {
@@ -5632,6 +5645,19 @@ impl AppWindow {
                 cx.notify();
                 return;
             }
+            "page.scope" => {
+                let tabs = crate::pages::load(&crate::pages::kinds());
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
+                    return self.fail("no page to scope".to_owned());
+                };
+                let query = tabs.get(&id).and_then(|t| t.query.clone()).unwrap_or_default();
+                let filter = crate::sessions::filter::with_machine(&query, Self::arg(a, "machine").filter(|m| !m.is_empty()));
+                let reply = self.run_as("page.filter", json!({ "id": id, "filter": filter }), person, window, cx);
+                if let Some(e) = reply.get("error").and_then(Value::as_str) {
+                    return self.fail(e.to_owned());
+                }
+                return;
+            }
             "page.duplicate" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
@@ -6418,13 +6444,16 @@ impl AppWindow {
     }
 
     /// The terminal a launcher works from (the focused one that is not a
-    /// launcher's) and the machine of the work: that terminal's, else the shown
-    /// space's. None is this computer.
+    /// launcher's) and the machine of the work: that terminal's, else the one
+    /// the Code tab is scoped to, else the shown space's. None is this computer.
     fn launcher_work(&self, window: &Window, cx: &App) -> (Option<String>, Option<String>) {
         let focused = self.focused_terminal(window, cx).map(|t| t.address.clone()).filter(|a| !self.launcher_popups.values().any(|p| &p.address == a));
         let machine = match focused.as_deref() {
             Some(a) => a.split_once('/').map(|(m, _)| m.to_owned()),
-            None => self.model.active_space().and_then(|s| s.machine.clone()),
+            None => match self.scoped_machine() {
+                Some(scoped) => Some(scoped).filter(|m| m != "local"),
+                None => self.model.active_space().and_then(|s| s.machine.clone()),
+            },
         };
         (focused, machine)
     }
@@ -10076,6 +10105,19 @@ mod tests {
             this.run_as("page.select", json!({ "id": first }), false, window, cx);
             assert_eq!(names(this, cx), ["api"], "the local tab lists the local session");
             assert_eq!(this.code_filter.read(cx).text(cx), "machine:local");
+
+            // hc-igoad824: the sidebar's machine picker swaps only the machine: term, and new things start there.
+            assert_eq!(this.scoped_machine().as_deref(), Some("local"));
+            this.run_as("page.scope", json!({ "id": copy, "machine": "box" }), false, window, cx);
+            this.run_as("page.select", json!({ "id": copy }), false, window, cx);
+            assert_eq!(this.code_filter.read(cx).text(cx), "machine:box kind:session", "the other terms stay");
+            assert_eq!(this.scoped_machine().as_deref(), Some("box"), "new sessions, terminals and launchers start on the box");
+            this.run_as("page.scope", json!({}), false, window, cx);
+            assert_eq!(this.code_filter.read(cx).text(cx), "kind:session", "All machines drops the term");
+            assert_eq!(names(this, cx), ["api", "web"], "every machine's sessions");
+            assert_eq!(this.scoped_machine(), None, "All machines: new things start on this computer");
+            assert_eq!(crate::pages::load(&crate::pages::kinds()).get(&first).and_then(|t| t.query.clone()).as_deref(), Some("machine:local"), "each tab keeps its own scope");
+            this.run_as("page.select", json!({ "id": first }), false, window, cx);
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let listed = |cx: &mut gpui::VisualTestContext| view.update(cx, |_, _| {

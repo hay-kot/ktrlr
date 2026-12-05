@@ -1392,6 +1392,14 @@ when the feature is on again; only closing a tab removes it.
   its right-click menu offers Filter… and Duplicate. Plain terminals answer
   only to `machine:` and `kind:`; `spaces()[].listed` says whether the
   Terminals section lists a space under the shown tab's filter.
+  The machine picker at the foot of the sidebar is the same filter: All
+  machines (the default) or one machine, written as the tab's `machine:` term
+  by `page.scope {"id"?: ..., "machine"?: "box"}` (no machine: every machine;
+  the rest of the filter stays). It scopes Sessions, Terminals, Pinned and
+  Agents, and its label reads the term (`pages()[].machines`). New sessions,
+  terminals, chats and launchers with no machine of their own start on the one
+  machine the tab names, else on this computer. An offline machine stays in the
+  picker; its sessions show faded with the reason.
   Each Code tab also keeps its own clicks on the layout (sections shown,
   hidden, folded or moved, and widths), in `layouts/.state/code@<tab id>.json`,
   and the session or terminals it last showed. A new tab starts from the

@@ -309,7 +309,8 @@ those files or the generated guide. The app rewrites them on start.
   `page.select {id}`, `page.move {id, index}`, `page.close {id}`,
   `page.rename {id?, name}` (empty: the page's own name),
   `page.filter {id?, filter}` (what a Code tab's sidebar lists: machine:,
-  repo:, tag:, status:, kind:), `page.duplicate {id?}`. Code opens several tabs.
+  repo:, tag:, status:, kind:), `page.scope {id?, machine?}` (swaps only the
+  machine: terms; none: every machine), `page.duplicate {id?}`. Code opens several tabs.
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for
   Ctrl/Cmd-clicked terminal links. They are trusted JavaScript with command

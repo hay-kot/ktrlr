@@ -80,16 +80,17 @@ impl Filter {
     /// Whether a terminal on `machine` (None: this computer) passes: only
     /// `machine:` and the kind speak to plain terminals.
     pub fn shows_terminal_on(&self, machine: Option<&str>) -> bool {
-        self.shows(Kind::Terminal) && self.machine_ok(machine)
+        self.shows(Kind::Terminal) && self.shows_machine(machine)
     }
 
-    fn machine_ok(&self, machine: Option<&str>) -> bool {
+    /// Whether something on `machine` (None: this computer) passes the `machine:` terms.
+    pub fn shows_machine(&self, machine: Option<&str>) -> bool {
         let here = machine.unwrap_or("local").to_lowercase();
         self.rules.iter().filter(|(_, k, _)| *k == Key::Machine).all(|(neg, _, v)| v.contains(&here) != *neg)
     }
 
     pub fn matches(&self, s: &Session) -> bool {
-        if !self.shows(Kind::Session) || !self.machine_ok(s.machine.as_deref()) {
+        if !self.shows(Kind::Session) || !self.shows_machine(s.machine.as_deref()) {
             return false;
         }
         let status = status(s);
@@ -188,10 +189,32 @@ pub fn fields(sessions: &[Session], terminals: usize, text: &str) -> Vec<FilterF
     ]
 }
 
-/// What a new session from a tab with this filter starts on: the first
-/// machine and repository it names, as typed.
+/// What a new session from a tab with this filter starts on: the machine it
+/// is scoped to when it names one (several or none: this computer), and the
+/// first repository it names, as typed.
 pub fn new_session_defaults(text: &str) -> (Option<String>, Option<String>) {
-    (typed_values(text, "machine").into_iter().next(), typed_values(text, "repo").into_iter().next())
+    (scoped_machine(text), typed_values(text, "repo").into_iter().next())
+}
+
+/// The one machine a filter names: where new things start. None for every machine or several.
+pub fn scoped_machine(text: &str) -> Option<String> {
+    match scoped_machines(text).as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// The machines a filter's `machine:` terms name, as typed (`local` is this
+/// computer). Empty: every machine, the sidebar picker's "All machines".
+pub fn scoped_machines(text: &str) -> Vec<String> {
+    typed_values(text, "machine")
+}
+
+/// `text` with every `machine:` term, negated ones too, replaced by one for
+/// `machine`; None drops them, so the filter takes every machine again.
+pub fn with_machine(text: &str, machine: Option<&str>) -> String {
+    let rest = text.split_whitespace().filter(|t| shape(t).is_none_or(|(_, k, _)| k != "machine"));
+    machine.map(|m| format!("machine:{m}")).into_iter().chain(rest.map(str::to_owned)).collect::<Vec<_>>().join(" ")
 }
 
 /// The values of every un-negated `key:` token in `text`.
@@ -242,6 +265,16 @@ mod tests {
     }
 
     #[test]
+    fn the_machine_picker_swaps_only_the_machine_terms() {
+        assert_eq!(with_machine("repo:a/b -machine:local api", Some("box")), "machine:box repo:a/b api");
+        assert_eq!(with_machine("machine:box,local tag:x", None), "tag:x");
+        assert_eq!(with_machine("", Some("local")), "machine:local");
+        assert_eq!(scoped_machines("machine:box tag:x"), ["box"]);
+        assert!(scoped_machines("-machine:box tag:x").is_empty(), "a negated machine scopes to no one machine");
+        assert!(Filter::parse("machine:box").shows_machine(Some("box")) && !Filter::parse("machine:box").shows_machine(None));
+    }
+
+    #[test]
     fn plain_terminals_answer_only_to_machine_and_kind() {
         assert!(Filter::parse("repo:hive tag:x").shows_terminal_on(None));
         assert!(!Filter::parse("kind:session").shows_terminal_on(None));
@@ -276,5 +309,7 @@ mod tests {
         assert_eq!(GRAMMAR.parts("machine:box nope:x").len(), 3);
         assert_eq!((GRAMMAR.count)("machine:box api"), 1);
         assert_eq!(new_session_defaults("-machine:local repo:Hay-Kot/Hive,x api"), (None, Some("Hay-Kot/Hive".into())));
+        assert_eq!(new_session_defaults("machine:box"), (Some("box".into()), None));
+        assert_eq!(new_session_defaults("machine:box,local"), (None, None), "several machines: this computer");
     }
 }
