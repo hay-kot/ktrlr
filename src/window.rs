@@ -5674,6 +5674,7 @@ impl AppWindow {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
                 self.remember_space(&mut tabs);
+                let mut opened = None;
                 let shown = match name {
                     "view.open" => {
                         let (Some(kind), Some(id)) = (Self::arg(a, "kind"), Self::arg(a, "id")) else {
@@ -5683,7 +5684,7 @@ impl AppWindow {
                             return self.fail(format!("no {kind} view {id:?} (see views())"));
                         };
                         match tabs.open_view(kind, &view, &kinds) {
-                            Ok(page) => self.answer(Ok(json!({ "id": page }))),
+                            Ok(page) => opened = Some((page, view.sections)),
                             Err(e) => return self.fail(e),
                         }
                         Some(kind.to_owned())
@@ -5723,6 +5724,12 @@ impl AppWindow {
                     Some(kind) => self.switch_layout(Some(&kind), window, cx),
                     None => self.show_page_tab(&self.layout_name.clone(), window, cx),
                 }
+                if let Some((page, sections)) = opened {
+                    if let Some(sections) = sections {
+                        self.show_sections(&sections, window, cx);
+                    }
+                    self.answer(Ok(json!({ "id": page })));
+                }
                 return;
             }
             "view.list" => {
@@ -5759,7 +5766,11 @@ impl AppWindow {
                 if let Err(e) = tabs.apply_view(&page, view.as_ref()) {
                     return self.fail(e);
                 }
+                let shown = tabs.active.as_deref() == Some(page.as_str());
                 self.put_views(self.person.views.clone(), tabs, window, cx);
+                if shown && let Some(sections) = view.and_then(|v| v.sections) {
+                    self.show_sections(&sections, window, cx);
+                }
                 return;
             }
             "view.save" => {
@@ -5777,7 +5788,10 @@ impl AppWindow {
                     return;
                 }
                 let mut views = self.person.views.clone();
-                let saved = views.save(&tab.kind, tab.view.as_deref().filter(|_| !new), name, tab.query.as_deref().unwrap_or_default(), tab.mode.as_deref());
+                // A Code tab's shown sections are in the layout shown now, so only the shown tab has them.
+                let sections = (tab.kind == "code" && tabs.active.as_deref() == Some(page.as_str()))
+                    .then(|| self.sidebar_sections().into_iter().filter(|(_, shown)| *shown).map(|(id, _)| id).collect());
+                let saved = views.save(&tab.kind, tab.view.as_deref().filter(|_| !new), name, tab.query.as_deref().unwrap_or_default(), tab.mode.as_deref(), sections);
                 let (id, before) = match saved {
                     Ok(saved) => saved,
                     Err(e) if new && name.is_none() => return self.fail(format!("{e}: pass name for a new view")),
@@ -7239,6 +7253,23 @@ impl AppWindow {
         })
         .detach();
         view
+    }
+
+    /// The shown page's sidebar sections (the titled blocks in `sidebar-lists`) and whether each shows.
+    fn sidebar_sections(&self) -> Vec<(String, bool)> {
+        let Some(lists) = self.shown_chrome().find(session_tree::SECTIONS) else { return Vec::new() };
+        lists.children().iter().filter(|c| c.title.is_some()).map(|c| (c.id.clone(), !c.hidden)).collect()
+    }
+
+    /// Shows the sidebar sections a Code view names and hides the rest, as clicks on the shown tab.
+    /// A section the view names that this layout lacks is skipped.
+    fn show_sections(&mut self, wanted: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        for (id, shown) in self.sidebar_sections() {
+            let want = wanted.contains(&id);
+            if want != shown {
+                self.run_as(if want { "layout.show" } else { "layout.hide" }, json!({ "id": id }), false, window, cx);
+            }
+        }
     }
 
     /// Takes saved views at once, before the settings watcher sees the file, and shows the tabs
@@ -11235,6 +11266,45 @@ mod tests {
             assert_eq!(this.overlays.len(), menus + 1, "view.menu opens the menu");
         });
         assert_eq!((shown(&two)["view"].clone(), shown(&two)["query"].clone()), (json!(null), json!(null)));
+    }
+
+    #[test]
+    fn a_code_view_shows_its_sidebar_sections_and_saves_them() {
+        in_own_process("code_view_sections");
+    }
+
+    /// Hayden on #182: a Code view carries its filter and which sidebar sections show, not the panes.
+    #[gpui::test]
+    fn code_view_sections(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("code_view_sections") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "watched", "name": "Watched", "query": "tag:watched", "sections": ["sessions", "nope"] }] } }"#).unwrap();
+        let block = |id: &str, title: &str| json!({ "id": id, "title": title, "type": "block", "size": { "weight": 1 }, "content": { "mod": "unused" } });
+        let code = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions"), block("terminals", "Terminals"), block("agents", "Agents")] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
+        let shown = |this: &super::AppWindow| this.sidebar_sections().into_iter().filter(|(_, s)| *s).map(|(id, _)| id).collect::<Vec<_>>();
+        view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            assert_eq!(shown(this), ["sessions", "terminals", "agents"]);
+            let reply = this.run_as("view.open", json!({ "kind": "code", "id": "watched" }), false, window, cx);
+            let page = reply["id"].as_str().unwrap_or_else(|| panic!("a tab: {reply}")).to_owned();
+            assert_eq!(shown(this), ["sessions"], "the view's sections show and the others hide; one the layout lacks is skipped");
+            this.run_as("layout.show", json!({ "id": "agents" }), false, window, cx);
+            assert_eq!(this.run_as("view.save", json!({ "id": page }), false, window, cx), json!({ "id": "watched" }));
+            let first = crate::pages::load(&crate::pages::kinds()).open.iter().find(|t| t.kind == "code" && t.id != page).map(|t| t.id.clone()).expect("the first Code tab");
+            this.run_as("page.select", json!({ "id": first }), false, window, cx);
+            assert_eq!(shown(this), ["sessions", "terminals", "agents"], "another Code tab keeps its own sections");
+            this.run_as("view.apply", json!({ "id": first, "view": "watched" }), false, window, cx);
+            assert_eq!(shown(this), ["sessions", "agents"], "Save kept the sections the tab showed");
+        });
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap();
+        assert_eq!(saved["views"]["code"][0]["sections"], json!(["sessions", "agents"]));
     }
 
     #[test]

@@ -1132,7 +1132,7 @@ What's about the user, never a look:
   (`view.open`), titled after the view:
   ```json
   "views": {
-    "code": [{ "id": "watched", "name": "Watched Sessions", "query": "tag:watched" }],
+    "code": [{ "id": "watched", "name": "Watched Sessions", "query": "tag:watched", "sections": ["pinned", "sessions"] }],
     "tasks": [
       { "id": "orch", "name": "Orchestrator Backlog", "query": "tag:orchestrator", "mode": "board" },
       { "id": "assigned", "name": "Assigned a Session", "query": "is:assigned" }
@@ -1140,7 +1140,11 @@ What's about the user, never a look:
   }
   ```
   `query` is the page's own filter text (the sessions filter on Code, the
-  tasks search on Tasks) and `mode` (tasks only) is `"board"`. A tab keeps its
+  tasks search on Tasks) and `mode` (tasks only) is `"board"`. `sections`
+  (code only, optional) names the sidebar sections the view shows; opening
+  or switching to it hides the others, as clicks on that tab. It never
+  changes the panes. Saving the shown Code tab records the sections it shows,
+  and `edited` looks only at the query. A tab keeps its
   own copy of the query: editing it leaves the view alone until `view.save`,
   which updates the view and every other tab on it that still showed the old
   query. A tab with no view saves a new one (`view.save {name}`), as does

@@ -23,6 +23,10 @@ pub struct View {
     /// Tasks: "board"; None: the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Code: the sidebar sections it shows (ids of the titled blocks in `sidebar-lists`); the
+    /// others hide. None leaves the tab's sections as they are. Pane layout is not part of a view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sections: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,15 +77,20 @@ impl Views {
                 if v.mode.as_deref().is_some_and(|m| kind != crate::tasks_view::PAGE || m != "board") {
                     return Some(format!("views.{kind}[{i}].mode: only a tasks view has one, and it is \"board\""));
                 }
+                if v.sections.is_some() && kind != "code" {
+                    return Some(format!("views.{kind}[{i}].sections: only a code view has sidebar sections"));
+                }
             }
         }
         None
     }
 
     /// Writes a view: `id` updates that one, else a new one named `name` (its id made from the
-    /// name). Returns its id and the query it had before, for the tabs that showed it.
-    pub fn save(&mut self, kind: &str, id: Option<&str>, name: Option<&str>, query: &str, mode: Option<&str>) -> Result<(String, Option<View>), String> {
+    /// name). `sections` (Code) replaces the view's, and None keeps them. Returns its id and the
+    /// view as it was, for the tabs that showed it.
+    pub fn save(&mut self, kind: &str, id: Option<&str>, name: Option<&str>, query: &str, mode: Option<&str>, sections: Option<Vec<String>>) -> Result<(String, Option<View>), String> {
         let mode = mode.filter(|m| *m == "board" && kind == crate::tasks_view::PAGE).map(str::to_owned);
+        let sections = sections.filter(|_| kind == "code");
         let query = query.trim().to_owned();
         let views = self.of_mut(kind)?;
         if let Some(id) = id {
@@ -91,11 +100,14 @@ impl Views {
                 view.name = name.to_owned();
             }
             (view.query, view.mode) = (query, mode);
+            if sections.is_some() {
+                view.sections = sections;
+            }
             return Ok((before.id.clone(), Some(before)));
         }
         let name = name.map(str::trim).filter(|n| !n.is_empty()).ok_or("a new view needs a name")?;
         let id = new_id(name, views);
-        views.push(View { id: id.clone(), name: name.to_owned(), query, mode });
+        views.push(View { id: id.clone(), name: name.to_owned(), query, mode, sections });
         Ok((id, None))
     }
 
@@ -151,27 +163,33 @@ mod tests {
     use super::*;
 
     fn view(id: &str, query: &str) -> View {
-        View { id: id.into(), name: id.into(), query: query.into(), mode: None }
+        View { id: id.into(), name: id.into(), query: query.into(), ..View::default() }
     }
 
     #[test]
     fn a_new_view_takes_an_id_from_its_name_and_a_saved_one_keeps_it() {
         let mut v = Views::default();
-        assert_eq!(v.save("tasks", None, Some("Orchestrator Backlog"), " tag:orchestrator ", Some("board")).unwrap().0, "orchestrator-backlog");
-        assert_eq!(v.save("tasks", None, Some("Orchestrator backlog!"), "", None).unwrap().0, "orchestrator-backlog-2");
-        let (id, before) = v.save("tasks", Some("orchestrator-backlog"), Some("Backlog"), "tag:orch", None).unwrap();
+        assert_eq!(v.save("tasks", None, Some("Orchestrator Backlog"), " tag:orchestrator ", Some("board"), None).unwrap().0, "orchestrator-backlog");
+        assert_eq!(v.save("tasks", None, Some("Orchestrator backlog!"), "", None, None).unwrap().0, "orchestrator-backlog-2");
+        let (id, before) = v.save("tasks", Some("orchestrator-backlog"), Some("Backlog"), "tag:orch", None, None).unwrap();
         assert_eq!((id.as_str(), before.map(|b| b.query)), ("orchestrator-backlog", Some("tag:orchestrator".into())));
-        assert_eq!(v.get("tasks", "orchestrator-backlog"), Some(&View { id: "orchestrator-backlog".into(), name: "Backlog".into(), query: "tag:orch".into(), mode: None }));
-        assert!(v.save("tasks", None, Some("  "), "", None).is_err(), "a new view needs a name");
-        assert!(v.save("tasks", Some("nope"), None, "", None).is_err());
-        assert!(v.save("inbox", None, Some("x"), "", None).unwrap_err().contains("no views"));
+        assert_eq!(v.get("tasks", "orchestrator-backlog"), Some(&View { id: "orchestrator-backlog".into(), name: "Backlog".into(), query: "tag:orch".into(), ..View::default() }));
+        assert!(v.save("tasks", None, Some("  "), "", None, None).is_err(), "a new view needs a name");
+        assert!(v.save("tasks", Some("nope"), None, "", None, None).is_err());
+        assert!(v.save("inbox", None, Some("x"), "", None, None).unwrap_err().contains("no views"));
     }
 
     #[test]
     fn only_a_tasks_view_has_a_board_and_ids_are_unique() {
         let mut v = Views::default();
-        v.save("code", None, Some("Watched"), "tag:watched", Some("board")).unwrap();
+        v.save("code", None, Some("Watched"), "tag:watched", Some("board"), Some(vec!["sessions".into()])).unwrap();
         assert_eq!(v.code[0].mode, None, "Code has no board");
+        assert_eq!(v.code[0].sections.as_deref(), Some(&["sessions".to_owned()][..]));
+        v.save("code", Some("watched"), None, "tag:watched", None, None).unwrap();
+        assert!(v.code[0].sections.is_some(), "a save that knows no sections keeps them");
+        v.save("tasks", None, Some("T"), "", None, Some(vec!["x".into()])).unwrap();
+        assert_eq!(v.tasks[0].sections, None, "Tasks has no sidebar sections");
+        v.tasks.clear();
         assert_eq!(v.problems(), None);
         v.code.push(view("watched", ""));
         assert!(v.problems().unwrap().contains("two views"));

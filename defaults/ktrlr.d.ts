@@ -506,6 +506,8 @@ export interface SavedView {
   query: string;
   /** Tasks only. */
   mode?: "board";
+  /** Code only: the sidebar sections it shows (ids of the titled blocks in `sidebar-lists`). */
+  sections?: string[];
 }
 
 /** The saved views by page kind; `view.open {kind, id}` opens one as a tab. */
