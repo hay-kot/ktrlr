@@ -423,6 +423,15 @@ impl TasksView {
         cx.notify();
     }
 
+    /// A right-click on a row or card: the task's menu at the pointer, and not the pane's.
+    fn task_context_menu(&self, id: String, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.menu = Some(OpenMenu { kind: MenuFor::Actions(id.clone()), at: ui::MenuAt::Pointer(event.position) });
+            cx.notify();
+        })
+    }
+
     /// A text field, or the open filter's search box, has the keyboard.
     fn typing(&self, window: &Window, cx: &App) -> bool {
         self.filter.read(cx).is_open() || self.search.read(cx).focus_handle(cx).is_focused(window) || self.new_title.read(cx).focus_handle(cx).is_focused(window) || self.new_comment.read(cx).focus_handle(cx).is_focused(window)

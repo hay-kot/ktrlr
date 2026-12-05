@@ -93,13 +93,12 @@ End a daemon session (default: the shown one) and free its checkout for the next
 
 ## `session.delete`
 
-Delete a daemon session (default: the shown one): end its terminals, remove the checkout the daemon made (a folder given by path is only forgotten) and drop the record. A person is asked first unless confirmed; work at risk is refused as in session.recycle unless force true.
+Delete a daemon session (default: the shown one): end its terminals, remove the checkout the daemon made (a folder given by path is only forgotten) and drop the record. A person sees the risk dialog first; work at risk is refused as in session.recycle unless force true.
 
 | Argument | Required |
 |---|---|
 | `id` | no |
 | `force` | no |
-| `confirmed` | no |
 
 ## `agent.notify`
 

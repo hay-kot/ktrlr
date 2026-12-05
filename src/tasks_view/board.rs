@@ -97,6 +97,7 @@ impl TasksView {
         }
         div()
             .id(SharedString::from(format!("tasks-card-{id}")))
+            .on_mouse_down(MouseButton::Right, self.task_context_menu(id.to_string(), cx))
             .flex()
             .flex_col()
             .flex_none()

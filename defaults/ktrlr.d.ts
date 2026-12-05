@@ -255,10 +255,15 @@ export interface PaneScroll {
 
 export interface PaneInfo {
   pane: string;
-  /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+  /** null for a mod pane (`pane.split {mod}`) or a view pane: then `mod` or
+   *  `view` names it, and only those, pane, tab, title, name, focused, zoomed
+   *  and movable are set (and `icon` for a view). */
   terminal: string | null;
   mod?: string;
+  /** A view pane's kind (`viewKinds()`), such as `tasks`; its title is the kind's. */
+  view?: string;
+  /** A view pane's icon name, as `viewKinds()` gives it. */
+  icon?: string | null;
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;

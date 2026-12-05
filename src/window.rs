@@ -2503,6 +2503,15 @@ impl AppWindow {
                         panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
                     }
+                    // A view pane: its kind's title and icon, so a pane header names it as a tab does.
+                    if let Some(Content::View { view, .. }) = p.content() {
+                        let kind = view_kinds.iter().find(|k| &k.kind == view);
+                        panes.push(json!({
+                            "pane": p.id, "terminal": null, "view": view, "icon": kind.map(|k| k.icon.clone()), "tab": ctx.id,
+                            "title": kind.map_or(view.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        }));
+                        continue;
+                    }
                     let Some(addr) = p.terminal() else { continue };
                     let a = m.agents.get(addr);
                     let title = self.terms.get(&p.id).map(|t| t.view.read(cx).title.clone()).or_else(|| {
@@ -5950,6 +5959,9 @@ impl AppWindow {
         }
         let Some(h) = &f.header else { return finish(el.child(body)) };
         let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
+        if matches!(n.content(), Some(Content::View { .. })) {
+            head = head.on_mouse_down(MouseButton::Right, self.pane_context_menu(&n.id, cx));
+        }
         if h.program_background && f.radius.unwrap_or(0.) == 0. && n.radius.unwrap_or(0.) == 0.
             && let Some(term) = self.pane_term(&n.id)
         {
@@ -6085,6 +6097,19 @@ impl AppWindow {
         }
     }
 
+    /// A right-click on a view pane, or on its header: the pane menu terminals get.
+    fn pane_context_menu(&self, pane: &str, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        let pane = pane.to_owned();
+        // A view that a layout block shows has no pane to split, zoom or close.
+        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+            if this.model.tab_of(&pane).is_none() {
+                return;
+            }
+            cx.stop_propagation();
+            this.open_menu("pane", json!({ "pane": pane }), Some(event.position), window, cx);
+        })
+    }
+
     fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
@@ -6126,6 +6151,7 @@ impl AppWindow {
                             cx.notify();
                         }
                     }))
+                    .on_mouse_down(MouseButton::Right, self.pane_context_menu(&n.id, cx))
                     .child(self.render_view(&n.id, view, cx))
                     .into_any_element()
             }
@@ -8539,6 +8565,53 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |this, _| assert!(this.model.space("p1").is_none(), "Confirm closes it"));
+    }
+
+    #[test]
+    fn a_right_click_on_a_tasks_pane_opens_the_pane_menu() {
+        in_own_process("view_pane_menu");
+    }
+
+    /// Hayden: right-click did nothing on a Tasks pane. A view pane in a tab
+    /// opens the pane menu terminals get; the same view in a layout block has
+    /// no pane to act on and opens nothing.
+    #[gpui::test]
+    fn view_pane_menu(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+        use serde_json::json;
+        if !running_alone("view_pane_menu") { return; }
+        let layout = json!({ "id":"root", "type":"column", "children":[
+            {"id":"main","type":"block","content":{"tab":"active"}},
+            {"id":"page","type":"block","size":{"px":120},"content":{"view":"tasks"}}
+        ] });
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let pane = view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let split = this.run_as("pane.split", json!({ "direction": "down", "pane": "pa", "view": "tasks" }), false, window, cx);
+            split["pane"].as_str().expect("a pane").to_owned()
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let size = cx.update(|window, _| window.viewport_size());
+        let menus = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.len());
+        let before = menus(&view, cx);
+        let page = gpui::point(size.width / 2.0, size.height - gpui::px(20.0));
+        cx.simulate_mouse_down(page, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        assert_eq!(menus(&view, cx), before, "a layout block's view has no pane menu");
+        // The split's lower half, above the page block.
+        let split = gpui::point(size.width / 2.0, (size.height - gpui::px(120.0)) * 0.8);
+        cx.simulate_mouse_down(split, MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        let target = view.update(cx, |this, _| this.overlays.last().and_then(|o| this.copies.get(&o.slot)).map(|c| c.inst.props.clone()));
+        let target = target.expect("a menu opened");
+        assert_eq!((&target["tab"], &target["target"]), (&json!("pane"), &json!({ "pane": pane })), "the pane menu, for the tasks pane");
     }
 
     #[test]

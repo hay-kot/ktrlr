@@ -67,8 +67,11 @@ export default class Pane extends View {
     const t = background ? programInk(base, background) : base;
     // A program that sets no title leaves the terminal's address ("t16"): that isn't a name.
     const title = p.title && p.title !== p.terminal && !/^t\d+$/.test(p.title) ? p.title : null;
-    const name = p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
-    const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);
+    const name = p.view ? p.name || p.title : p.name || ((p.program?.agent || p.program?.shell) && p.program.name) || title || p.program?.name || "terminal";
+    // A view pane draws its kind's icon, as the session tab bar does.
+    const pic = p.view
+      ? (p.icon ? svg(`mods/page-bar/${p.icon}.svg`).size(14).flex_none().text_color(p.focused ? t.foreground : t.dim) : null)
+      : icon(p.program, 14, p.focused ? t.foreground : t.dim);
     const st = p.status;
     return h_flex()
       .id(`pane-head-${pane}`)

@@ -104,6 +104,7 @@ impl TasksView {
                     this.clicked(id.clone(), cx);
                 }
             }))
+            .on_mouse_down(MouseButton::Right, self.task_context_menu(id.clone(), cx))
             .child(fold)
             .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(id.clone()))
             .child(status_button)
