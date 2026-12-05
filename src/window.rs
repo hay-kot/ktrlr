@@ -6352,6 +6352,9 @@ impl AppWindow {
                     if let Some(space) = this.model.space_of(&container)
                         && this.require_document(space.machine.as_deref()).is_err() { return; }
                     this.drag = Some(Drag { container: container.clone(), index, axis });
+                    // The grab area reaches into the section header below, where the capture
+                    // phase already started a section drag: the divider takes the press (hc-k2zm3wvp).
+                    this.section_drag = None;
                     cx.stop_propagation();
                     cx.notify();
                 }));
@@ -8654,6 +8657,63 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |this, _| assert!(this.model.space("p1").is_none(), "Confirm closes it"));
+    }
+
+    #[test]
+    fn a_press_on_a_divider_over_a_section_header_resizes_and_lets_go() {
+        in_own_process("section_divider_press");
+    }
+
+    /// Hayden (hc-k2zm3wvp): dragging a section header sometimes moved a few
+    /// pixels and stuck. The divider's grab area reaches into the header
+    /// below it, so a press there started the divider and the section drag
+    /// together; once the section drag occluded the window, the divider
+    /// never saw its moves or its release.
+    #[gpui::test]
+    fn section_divider_press(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+        use serde_json::json;
+        if !running_alone("section_divider_press") { return; }
+        let block = |id: &str, title: &str| json!({ "id": id, "title": title, "type": "block", "size": { "weight": 1 }, "content": { "mod": "unused" } });
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "divider": { "width": 1, "color": "border" }, "children": [block("a", "A"), block("b", "B")] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let top = view.update(cx, |this, _| this.bounds.borrow().get("b").copied().expect("section b drawn"));
+        let press = gpui::point(top.center().x, top.top() + gpui::px(1.0));
+        let state = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| (this.drag.is_some(), this.section_drag.is_some()));
+        cx.simulate_mouse_down(press, MouseButton::Left, Default::default());
+        for step in 1..=6 {
+            cx.simulate_mouse_move(gpui::point(press.x, press.y + gpui::px(5.0 * step as f32)), MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        assert_eq!(state(&view, cx), (true, false), "the divider has the press, not the section drag");
+        cx.simulate_mouse_up(gpui::point(press.x, press.y + gpui::px(30.0)), MouseButton::Left, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(state(&view, cx), (false, false), "the release ends it: nothing stays latched");
+        let after = view.update(cx, |this, _| this.bounds.borrow().get("b").copied().unwrap());
+        assert!((after.top() - top.top() - gpui::px(30.0)).abs() <= gpui::px(3.0), "the divider followed the pointer: {top:?} -> {after:?}");
+        // Every press across both headers (the divider strip included), dragged
+        // up and down by small and large steps: each gesture lets go on release.
+        for section in ["a", "b"] {
+            for offset in (0..40).step_by(3) {
+                for dy in [-60.0f32, -6.0, 3.0, 6.0, 60.0] {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    let b = view.update(cx, |this, _| this.bounds.borrow().get(section).copied().unwrap());
+                    let at = gpui::point(b.center().x, b.top() + gpui::px(offset as f32));
+                    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+                    for k in 1..=4 {
+                        cx.simulate_mouse_move(gpui::point(at.x, at.y + gpui::px(dy * k as f32 / 4.0)), MouseButton::Left, Default::default());
+                        cx.update(|window, cx| window.draw(cx).clear(cx));
+                    }
+                    cx.simulate_mouse_up(gpui::point(at.x, at.y + gpui::px(dy)), MouseButton::Left, Default::default());
+                    cx.run_until_parked();
+                    assert_eq!(state(&view, cx), (false, false), "latched after {section} +{offset}px by {dy}");
+                }
+            }
+        }
     }
 
     #[test]
