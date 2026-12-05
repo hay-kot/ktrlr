@@ -1136,6 +1136,8 @@ impl Workspaces {
             let dir = scratch.path("config/workspaces/same");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: {name}\ncommand: {command}\ncontext: from {name}\nmcps: [only-box]\n")).unwrap();
+            // Seeded already, so the built-in Ktrlr workspace stays out of the rows this test compares.
+            std::fs::write(scratch.path("config/workspaces/.ktrlr-seeded"), "workspace ktrlr\n").unwrap();
         }
         std::fs::write(machines.remote.path("config/workspaces/mcps.yaml"), "version: 1\nservers:\n  only-box:\n    command: echo\n").unwrap();
         machines.link(json!({}));

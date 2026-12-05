@@ -10,13 +10,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ::workspaces::external::{self, EXTERNAL_FILE};
 use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace, load_workspace};
 use ::workspaces::seed;
-use ::workspaces::skills::RenderedSkill;
+use ::workspaces::skills::{RenderedSkill, SkillPackage};
 use ::workspaces::store::{MANIFEST_FILE, Store, WorkspaceStatus, is_watched_file};
 use ::workspaces::template;
 use ::workspaces::write::{create_workspace, write_workspace};
@@ -86,17 +87,51 @@ pub(crate) struct Workspaces {
     shipped: Vec<RenderedSkill>,
     /// This machine's `ktrl`, for the `ktrl` MCP server a workspace can enable. Unset: the server is not offered.
     ktrl: Option<PathBuf>,
+    /// Set at start (a new daemon is often a new version) and when the Ktrlr workspace was just seeded: the next read
+    /// regenerates every workspace that enables a shipped package, so their installed skills match this build.
+    refresh_shipped: AtomicBool,
+}
+
+/// The built-in config workspace's folder name. See `seed_builtins` for when it is created.
+const KTRLR_WORKSPACE: &str = "ktrlr";
+const KTRLR_AGENTS_MD: &str = include_str!("ktrlr_workspace.md");
+
+/// The skill packages ktrlr seeds into `skills.yml`: every `ktrlr-*` skill, and the MCP skill alone.
+fn shipped_packages() -> Vec<(&'static str, SkillPackage)> {
+    let package = |title: &str, description: &str, include: &str| SkillPackage { title: title.into(), description: description.into(), include: vec![include.into()], exclude: Vec::new() };
+    vec![
+        ("ktrlr", package("Ktrlr", "Configure ktrlr itself: settings, layouts, keys, themes, mods, machines, the daemon and its MCP server.", "ktrlr-*")),
+        ("ktrlr-mcp-only", package("Ktrlr MCP", "Drive ktrlr through its ktrl MCP server, without the config skills.", "ktrlr-mcp")),
+    ]
+}
+
+fn ktrlr_workspace() -> Workspace {
+    let ask = template::presets().iter().find(|p| p.id == "claude-ask").expect("the claude-ask preset ships");
+    Workspace { version: WORKSPACE_VERSION, name: "Ktrlr".into(), command: ask.command.into(), mcps: vec!["ktrl".into()], skills: vec!["ktrlr".into()], ..Workspace::default() }
+}
+
+/// Seeds the Ktrlr workspace and the shipped packages into `root`, each once per root (`.ktrlr-seeded` records it), so a
+/// person who deletes or renames one keeps that choice. Reports whether the workspace folder was created.
+fn seed_builtins(root: &Path) -> bool {
+    if let Err(e) = seed::seed_skill_packages(root, &shipped_packages()) {
+        tracing::warn!(root = %root.display(), error = %e, "cannot seed the ktrlr skill packages");
+    }
+    seed::seed_workspace_once(root, KTRLR_WORKSPACE, &ktrlr_workspace(), KTRLR_AGENTS_MD).unwrap_or_else(|e| {
+        tracing::warn!(root = %root.display(), error = %e, "cannot seed the Ktrlr workspace");
+        false
+    })
 }
 
 impl Workspaces {
-    pub(crate) fn new() -> Workspaces {
+    pub(crate) fn new(config_home: &Path) -> Workspaces {
         Workspaces {
             write_guard: Mutex::new(()),
             reload_guard: Mutex::new(()),
             watch_guard: Mutex::new(()),
             service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watched_root: None, watcher: None }),
-            shipped: crate::skills::shipped_skills(&Catalog::all()),
+            shipped: crate::skills::shipped_skills(&Catalog::all(), config_home),
             ktrl: std::env::current_exe().ok(),
+            refresh_shipped: AtomicBool::new(true),
         }
     }
 }
@@ -146,9 +181,15 @@ fn changed_ids(before: &[WorkspaceRow], after: &[WorkspaceRow]) -> Vec<String> {
 }
 
 /// The registered external folders. A root whose parent is missing (an unmounted volume) is reported and read as empty, never replaced.
-fn prepare_root(settings: &Settings) -> Vec<PathBuf> {
-    if let Err(e) = seed::ensure_root(&settings.root) {
-        tracing::warn!(root = %settings.root.display(), error = %e, "agent workspace root is not usable");
+fn prepare_root(inner: &Inner, settings: &Settings) -> Vec<PathBuf> {
+    match seed::ensure_root(&settings.root) {
+        Ok(_) if !inner.options.seed_builtins => {}
+        Ok(_) => {
+            if seed_builtins(&settings.root) {
+                inner.workspaces.refresh_shipped.store(true, Ordering::SeqCst);
+            }
+        }
+        Err(e) => tracing::warn!(root = %settings.root.display(), error = %e, "agent workspace root is not usable"),
     }
     external::load_external(&settings.root).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "cannot read {EXTERNAL_FILE}");
@@ -199,7 +240,7 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
 
 fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Vec<PathBuf>, Vec<PathBuf>) {
     let settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home);
-    let external = prepare_root(&settings);
+    let external = prepare_root(inner, &settings);
     let wanted = watch_set(&settings, &external);
     (settings, external, wanted)
 }
@@ -266,6 +307,11 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, external: &[PathBuf], publ
                 service.store = None;
             }
         }
+        if let Some(store) = &service.store
+            && ws.refresh_shipped.swap(false, Ordering::SeqCst)
+        {
+            refresh_shipped(store, &ws.shipped);
+        }
         let all = service.store.as_ref().map(|store| rows(store, settings)).unwrap_or_default();
         let changed = changed_ids(&service.rows, &all);
         service.settings = Some(settings.clone());
@@ -283,6 +329,18 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, external: &[PathBuf], publ
     }
     // A schedule edit, a root change and a `schedules` switch all pass through here, so the scheduler reads them at once.
     crate::scheduler::wake(inner);
+}
+
+/// Regenerates each workspace that enables a shipped package, so its installed `ktrlr-*` skills are this build's.
+/// Generation rewrites only what changed and only what it installed (`.claude/skills/.ktrlr-installed`).
+fn refresh_shipped(store: &Store, shipped: &[RenderedSkill]) {
+    let packages: Vec<&str> = shipped_packages().iter().map(|(name, _)| *name).collect();
+    let keys: Vec<String> = store.statuses().filter(|s| s.workspace.as_ref().is_some_and(|w| w.skills.iter().any(|p| packages.contains(&p.as_str())))).map(|s| s.dir.clone()).collect();
+    for key in keys {
+        if let Err(e) = store.open(&key, shipped) {
+            tracing::warn!(workspace = %key, error = %e, "cannot refresh the shipped skills");
+        }
+    }
 }
 
 /// Called when `daemon.json` changed: a new root or external override takes effect at once.

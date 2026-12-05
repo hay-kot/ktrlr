@@ -26,7 +26,7 @@ pub fn is_watched_file(path: &Path) -> bool {
     let name = path.file_name().and_then(|name| name.to_str());
     matches!(
         name,
-        Some(LIBRARY_FILE | crate::skills::SKILLS_LIBRARY_FILE | MANIFEST_FILE)
+        Some(LIBRARY_FILE | crate::skills::SKILLS_LIBRARY_FILE | MANIFEST_FILE | crate::seed::SEED_MARKER)
     )
 }
 

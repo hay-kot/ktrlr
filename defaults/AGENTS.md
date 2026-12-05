@@ -2093,6 +2093,20 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   machine's overrides for external workspaces, are `agent_workspaces` in
   `daemon.json` (see below). Every machine's daemon reads its own root and ships
   one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
+- Each daemon seeds its root with the **Ktrlr** workspace (folder `ktrlr`): a
+  chat there is for setting up ktrlr itself. It runs claude in ask mode with the
+  `ktrl` MCP server and the `ktrlr` skill package. The daemon also adds two
+  packages to the root's `skills.yml`: `ktrlr` (every `ktrlr-*` skill: setup,
+  layouts, keys, mods, daemon, mcp; the first five are this guide's sections)
+  and `ktrlr-mcp-only` (only `ktrlr-mcp`, the map of the MCP tools). The
+  packages go in as text, so the file keeps its comments, and a package you
+  already have under either name is never changed. Each is seeded once per
+  root and noted in the root's `.ktrlr-seeded` (`workspace ktrlr`,
+  `package ktrlr`, `package ktrlr-mcp-only`): deleting or renaming one sticks.
+  Delete its line there to get it back at once. On every daemon
+  start, workspaces that enable either package get this version's skills;
+  generation replaces only the skills it installed, listed in
+  `.claude/skills/.ktrlr-installed`.
 - Schedules are the `schedules:` of a workspace manifest (`id`, `name`, `cron`,
   `prompt`, `disabled`, `on_missed: run|skip`). Each machine's daemon fires the
   schedules of the workspaces it serves: when one comes due it starts a chat in

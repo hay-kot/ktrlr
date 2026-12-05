@@ -183,6 +183,7 @@ struct Harness {
     changes: Sender<Vec<Change>>,
     /// The time the daemon's scheduler reads. It rests at `at("2026-12-05T08:59:30")`; tests that tick pass their own times.
     clock: Arc<Mutex<ZonedDateTime>>,
+    seed_builtins: bool,
 }
 
 impl Harness {
@@ -197,6 +198,15 @@ impl Harness {
 
     /// Starts a daemon whose core already runs `terminals`.
     fn start_with(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>) -> Self {
+        Self::start_full(prepare, terminals, false)
+    }
+
+    /// Starts a daemon that seeds the Ktrlr workspace, as a real one does.
+    fn start_seeding_builtins() -> Self {
+        Self::start_full(|_, _| {}, Vec::new(), true)
+    }
+
+    fn start_full(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>, seed_builtins: bool) -> Self {
         let dir = tempfile::Builder::new().prefix("ks").tempdir_in("/tmp").unwrap();
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
@@ -207,12 +217,13 @@ impl Harness {
         let (fake, changes) = Fake::new();
         fake.core.lock().unwrap().terminals.extend(terminals.into_iter().map(|t| (t.address.clone(), t)));
         let clock = Arc::new(Mutex::new(at("2026-12-05T08:59:30")));
-        let daemon = Self::serve(&paths, &fake, &clock);
-        Harness { dir, paths, daemon, fake, changes, clock }
+        let daemon = Self::serve(&paths, &fake, &clock, seed_builtins);
+        Harness { dir, paths, daemon, fake, changes, clock, seed_builtins }
     }
 
-    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>) -> Daemon {
+    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>, seed_builtins: bool) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
+        options.seed_builtins = seed_builtins;
         let clock = Arc::clone(clock);
         options.clock = Arc::new(move || clock.lock().unwrap().clone());
         options.terminals = Some(fake.clone());
@@ -233,7 +244,7 @@ impl Harness {
     fn restart(&mut self) {
         self.daemon.stop();
         std::fs::remove_file(&self.paths.socket).ok();
-        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock);
+        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, self.seed_builtins);
     }
 
     /// What a session's terminals get as `KTRLR_SESSION`: `<machine_id>/<session id>`.
@@ -1588,6 +1599,41 @@ fn workspace_ops_read_the_root_and_refuse_a_bare_or_unlinked_id() {
     let library = conn.call("workspace.library", json!({"machine": "local"})).unwrap();
     assert!(library["mcps"].as_array().unwrap().iter().any(|m| m["id"] == "playwright" && m["shipped"] == true && m["transport"] == "stdio"), "{library}");
     assert!(library["presets"].as_array().unwrap().iter().any(|p| p["id"] == "claude-auto"));
+}
+
+#[test]
+fn a_fresh_config_home_gets_the_ktrlr_workspace_with_the_ktrl_mcp_and_its_skills() {
+    let mut h = Harness::start_seeding_builtins();
+    let mut conn = h.conn();
+    let root = h.paths.config_home.join("workspaces");
+    let folder = root.join("ktrlr");
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/ktrlr"})).unwrap();
+    assert_eq!((shown["name"].as_str(), shown["mcps"].clone(), shown["skills"].clone()), (Some("Ktrlr"), json!(["ktrl"]), json!(["ktrlr"])), "{shown}");
+    assert_eq!((shown["missing_mcps"].clone(), shown["missing_packages"].clone(), shown["problems"].clone()), (json!([]), json!([]), json!([])), "{shown}");
+    assert!(!shown["command"].as_str().unwrap().contains("dangerously"), "autonomy is ask: {shown}");
+    assert!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap().contains("Autonomy is \"ask\""));
+
+    let mcp = std::fs::read_to_string(folder.join(".mcp.json")).unwrap();
+    assert!(mcp.contains("\"ktrl\"") && mcp.contains("\"mcp\""), "the agent files exist before the first chat: {mcp}");
+    let skills = folder.join(".claude/skills");
+    for slug in ["ktrlr-setup", "ktrlr-layouts", "ktrlr-keys", "ktrlr-mods", "ktrlr-daemon", "ktrlr-mcp"] {
+        assert!(skills.join(slug).join("SKILL.md").is_file(), "{slug} is installed");
+    }
+    assert!(!skills.join("ktrl-tasks").exists(), "the ktrlr package selects ktrlr-* only");
+    let packages = std::fs::read_to_string(root.join("skills.yml")).unwrap();
+    assert!(packages.contains("ktrlr-mcp-only:"), "{packages}");
+
+    // A person who deletes it keeps that choice across restarts; deleting its line in .ktrlr-seeded brings it back.
+    std::fs::remove_dir_all(&folder).unwrap();
+    h.restart();
+    assert!(!folder.exists());
+    let marks = std::fs::read_to_string(root.join(".ktrlr-seeded")).unwrap();
+    std::fs::write(root.join(".ktrlr-seeded"), marks.replace("workspace ktrlr\n", "")).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while !folder.join(".claude/skills/ktrlr-mcp/SKILL.md").is_file() {
+        assert!(Instant::now() < deadline, "removing the mark brings the workspace back without a restart");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 const CHAT_COMMAND: &str = "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";

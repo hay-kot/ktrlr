@@ -93,11 +93,14 @@ pub struct DaemonOptions {
     pub trash: TrashFn,
     /// The time schedules are read by. Production: now, in the machine's time zone. Tests fix it and call `Daemon::tick_schedules` with the time they want.
     pub clock: Clock,
+    /// Whether the daemon seeds the Ktrlr workspace and its skill packages into the workspace root. Tests that count a
+    /// root's workspaces turn it off.
+    pub seed_builtins: bool,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock() }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock(), seed_builtins: true }
     }
 }
 
@@ -191,7 +194,7 @@ impl Daemon {
             terminals,
             machines: hub,
             op_ids: op_ids::OpIds::open(&options.paths.data_home.join("op_ids.db"))?,
-            workspaces: agent_workspaces::Workspaces::new(),
+            workspaces: agent_workspaces::Workspaces::new(&options.paths.config_home),
             scheduler: scheduler::Scheduler::new(&options.paths.data_home),
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
