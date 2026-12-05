@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.26] - 2026-12-05
+
+- feat: dim an offline machine's runs on the Runs page
+- feat: pick the machine for a new session in the new-session dialog
+- feat: start agent chats in workspaces as sessions of kind chat
+
 ## [0.1.25] - 2026-12-05
 
 - feat: route run and repo ops to every machine
