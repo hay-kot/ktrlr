@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.17] - 2026-12-05
+
+- fix: count task.delete in the MCP round-trip test
+- fix: count task.delete in the MCP tools test
+- test: list task.delete as pending a two-machine test
+- feat: name the machine on every daemon event and snapshot
+- fix: keep the first letter of a label in view while renaming it
+- feat: assign, unassign and delete tasks from the task menu
+- test: add a second test daemon for multi-machine tests in CI
+
 ## [0.1.16] - 2026-12-05
 
 - fix: give debug builds a larger JS budget so mod tests pass under load
