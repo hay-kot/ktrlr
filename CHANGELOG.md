@@ -1,5 +1,17 @@
 # ktrlr changelog
 
+## [0.1.36] - 2026-12-05
+
+### Features
+- Pin any terminal or session, including ones on other machines, in the order you choose with `ktrl pin`. A pin goes away when its terminal or session is deleted, but stays while a machine is offline or a session is stopped.
+- Edit session (Edit chat for chats) is one dialog for the name and tags, with tag chips and suggestions.
+
+### Fixes
+- Sessions on a machine you added can open from ktrlr. Adding a machine now puts it in ktrlr's core session, and `ktrl machine update` repairs machines added before.
+- Installing ktrl on a machine also links hc and herdr-core beside it, so sessions there can start terminals.
+- Chats no longer offer Recycle or other actions they do not support. Closing a chat's space stops it, and Start brings it back.
+- Long option text in the Approvals popover wraps inside its row.
+
 ## [0.1.35] - 2026-12-05
 
 ### Fixes
