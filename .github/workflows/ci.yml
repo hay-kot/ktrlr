@@ -171,6 +171,16 @@ jobs:
       - name: Check release packaging
         if: matrix.platform == 'linux-x86_64'
         run: python3 -m unittest discover -s scripts -p test_distribution.py
+      # ktrl is the one binary copied to remote machines, so it must run
+      # without the GPU, display or glibc libraries the app needs.
+      - name: Static ktrl
+        if: matrix.platform == 'linux-x86_64'
+        timeout-minutes: 15
+        run: |
+          scripts/ci-apt musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked -p ktrl --release --target x86_64-unknown-linux-musl
+          file target/x86_64-unknown-linux-musl/release/ktrl | tee /dev/stderr | grep -q 'statically linked'
       - name: Install Bun
         if: matrix.platform == 'linux-x86_64'
         run: |

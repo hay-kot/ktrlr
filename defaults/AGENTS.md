@@ -1539,6 +1539,35 @@ including a small herdr-core skill you can install with the user's permission.
   terminal there (`vps/t7`), `hc exec --on <machine> git status` runs one
   command there and prints exactly its output.
 
+## The ktrl daemon (`ktrl`)
+
+`ktrl` is the command line of the ktrl daemon, which keeps tasks (and,
+later, more) for any client: this app, agents, scripts, other tools. The
+app doesn't install `ktrl` yet; it is on PATH only where someone built it
+from the ktrlr repo (`cargo install --path crates/ktrl`). Every
+`ktrl` op starts the daemon when it isn't running. All ops answer with one
+JSON line; errors go to stderr as JSON with an exit code (2 bad input,
+3 not found, 4 conflict, 5 unavailable).
+
+- Tasks form a tree: an epic holds tasks, a task can hold tasks.
+  `ktrl task create "Ship it" --type epic`,
+  `ktrl task create "Write tests" --parent-id <epic>`,
+  `ktrl task list [<epic>] [--status all]`, `ktrl task show <id>`,
+  `ktrl task update <id> --status done`, `ktrl task comment <id> "note"`,
+  `ktrl task next <epic> --assign`. `ktrl task <verb> --help` for the rest.
+- `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`.
+  Without it, assign fails. `update --assign-session <id>` assigns
+  someone else.
+- `--props '{"acme.key": 1}'` keeps your own data on an item or comment.
+  Namespace keys. On update, keys merge and `null` removes one.
+- `ktrl mcp --tools tasks` serves the same ops as MCP tools on stdio.
+  `ktrl ops` prints every op with its schemas.
+- `ktrl daemon status`, `ktrl daemon stop`. Its log level is `log` in
+  `daemon.json` in this folder (a tracing filter, default `info`); a bad
+  edit keeps the last good one and writes `daemon.error`.
+- The wire protocol for your own client: `docs/ktrl-protocol.md` in the
+  ktrlr repo.
+
 ## Keep in mind
 
 - A task's `cx` belongs to the copy that started it: `cx.notify()` redraws
