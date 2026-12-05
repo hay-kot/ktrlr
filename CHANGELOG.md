@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.22] - 2026-12-05
+
+- feat: route session ops to the machine that owns them
+- fix: do not select a terminal cell on a click with a small drift
+- feat: start a new session on the code tab's machine and repo
+- feat: keep sidebar clicks and the shown session per code tab
+- feat: run Settings > Machines and machine-add on the daemon's machine ops
+
 ## [0.1.21] - 2026-12-05
 
 - feat: give the code tab filter the tasks query field and filter menu
