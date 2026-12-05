@@ -40,9 +40,11 @@ esac
 
 /// A herdr-core that holds no terminals: it answers hello, then `terminal.list` with an empty list and every other call with an error.
 /// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails,
-/// unless the scratch folder holds a file named `allow-run`: then `terminal.run` answers the address t1 and starts nothing.
+/// unless the scratch folder holds a file named `allow-run`: then `terminal.run` answers the address t1, starts nothing,
+/// and appends its params as one JSON line to `runs.log`.
 const FAKE_CORE: &str = r#"import json, os, struct, sys
-marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "allow-run")
+here = os.path.dirname(os.path.abspath(__file__))
+marker = os.path.join(here, "allow-run")
 out, src = sys.stdout.buffer, sys.stdin.buffer
 src.readline()
 out.write(b'{"jsonrpc":"2.0","id":0,"result":{"version":"fake"}}\n')
@@ -59,6 +61,8 @@ while True:
     if request.get("method") == "terminal.list":
         reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": []}}
     elif request.get("method") == "terminal.run" and os.path.exists(marker):
+        with open(os.path.join(here, "runs.log"), "a") as log:
+            log.write(json.dumps(request.get("params")) + "\n")
         reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"address": "t1"}}
     else:
         reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": "the fake core holds no terminals"}}

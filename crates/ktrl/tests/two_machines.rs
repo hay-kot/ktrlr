@@ -1592,6 +1592,28 @@ fn two_machines_session_create_with_a_workspace_starts_the_chat_on_that_machine_
     assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "a refused create leaves nothing");
 }
 
+#[test]
+fn an_agent_on_a_remote_machine_starts_with_that_machines_shell() {
+    let machines = Machines::new();
+    for scratch in [&machines.local, &machines.remote] {
+        let dir = scratch.path("config/workspaces/same");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 6\nname: Same\ncommand: claude\n").unwrap();
+        scratch.write_file("allow-run", "");
+    }
+    // The remote daemon's own environment, as sshd gives it the login shell there.
+    let mut argv = machines.remote.stdio_argv();
+    let first_var = argv.iter().position(|arg| arg.contains('=')).unwrap();
+    argv.insert(first_var, "SHELL=/opt/box-only/zsh".into());
+    machines.local.link_to(REMOTE, &argv, json!({}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    machines.local.json(&["session", "create", "Planning", "--workspace", "box/workspace/same"]);
+    let runs = std::fs::read_to_string(machines.remote.path("runs.log")).unwrap();
+    assert!(runs.contains("/opt/box-only/zsh"), "the agent's argv uses box's SHELL: {runs}");
+    assert!(!machines.local.path("runs.log").exists(), "nothing started on the local machine");
+}
+
 // ---- schedule ops through the hub ---------------------------------------------
 //
 // Both machines hold a workspace with the same key and a schedule with the same id,
