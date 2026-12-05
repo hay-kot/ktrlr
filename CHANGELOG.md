@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.9] - 2026-12-05
+
+- fix: list only daemon sessions in Sessions, other spaces' terminals in Terminals
+- fix: make the enabled primary button full accent and disabled neutral
+- fix: give each launcher one popup that its key hides and shows
+
 ## [0.1.8] - 2026-12-05
 
 - feat: start sessions as git worktrees off one shared clone per repo
