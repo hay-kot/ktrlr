@@ -969,7 +969,7 @@ The main ones:
 - Sessions: `sessions.focus` gives the sessions tree the keyboard (arrows move,
   right and left open and close, Enter shows a session or focuses a terminal,
   Escape goes back to the pane).
-- New session: `session.new {repo?}` opens the new-session dialog (again: closes it).
+- New session: `session.new {repo?, machine?}` opens the new-session dialog (again: closes it). From a filtered Code tab it starts on the filter's first `machine:` and `repo:`.
   It makes a coding session through the ktrl daemon: pick a repository (`repo`: a
   name from `ktrl repo list`, or a remote, preselects it), a name, an installed
   agent and an optional prompt. See "The ktrl daemon". Keys: `cmd-n` on macOS,

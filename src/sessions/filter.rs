@@ -188,6 +188,12 @@ pub fn fields(sessions: &[Session], terminals: usize, text: &str) -> Vec<FilterF
     ]
 }
 
+/// What a new session from a tab with this filter starts on: the first
+/// machine and repository it names, as typed.
+pub fn new_session_defaults(text: &str) -> (Option<String>, Option<String>) {
+    (typed_values(text, "machine").into_iter().next(), typed_values(text, "repo").into_iter().next())
+}
+
 /// The values of every un-negated `key:` token in `text`.
 fn typed_values(text: &str, key: &str) -> Vec<String> {
     text.split_whitespace()
@@ -269,5 +275,6 @@ mod tests {
         assert!(by("tag").values.iter().any(|v| v.value == "watched" && v.checked));
         assert_eq!(GRAMMAR.parts("machine:box nope:x").len(), 3);
         assert_eq!((GRAMMAR.count)("machine:box api"), 1);
+        assert_eq!(new_session_defaults("-machine:local repo:Hay-Kot/Hive,x api"), (None, Some("Hay-Kot/Hive".into())));
     }
 }

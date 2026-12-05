@@ -4301,8 +4301,13 @@ impl AppWindow {
                 if self.new_session.is_some() {
                     return self.close_new_session(window, cx);
                 }
-                let want = Self::owned(a, "repo");
-                let dialog = cx.new(|cx| crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, window, cx));
+                // A filtered Code tab's machine and repository are the defaults.
+                let tabs = crate::pages::load(&crate::pages::kinds());
+                let filter = tabs.active_tab().filter(|t| t.kind == self.layout_name).and_then(|t| t.filter.clone()).unwrap_or_default();
+                let (machine, repo) = crate::sessions::filter::new_session_defaults(&filter);
+                let want = Self::owned(a, "repo").or(repo);
+                let machine = Self::owned(a, "machine").or(machine);
+                let dialog = cx.new(|cx| crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, machine, window, cx));
                 let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::new_session::NewSessionEvent, window, cx| {
                     this.close_new_session(window, cx);
                     if let crate::new_session::NewSessionEvent::Created(Some(id)) = event {

@@ -228,12 +228,14 @@ pub enum Preselect {
     Nothing,
 }
 
-/// The repository to start with: the one `want` names (by name, remote or
-/// path), a pasted remote when it names none, else the first listed.
-pub fn preselect(repos: &[Repo], want: Option<&str>) -> Preselect {
+/// The repository to start with: the one `want` names (by name, remote,
+/// path or owner/repo), the copy on `machine` first, a pasted remote when it
+/// names none, else the first listed.
+pub fn preselect(repos: &[Repo], want: Option<&str>, machine: &str) -> Preselect {
     if let Some(want) = want.filter(|w| !w.is_empty()) {
         let bare = want.strip_suffix("/.git").unwrap_or(want);
-        let found = repos.iter().position(|r| [Some(r.name.as_str()), Some(r.remote.as_str()), r.path.as_deref()].into_iter().flatten().any(|v| !v.is_empty() && (v == want || v == bare)));
+        let names = |r: &Repo| [Some(r.name.as_str()), Some(r.remote.as_str()), r.path.as_deref()].into_iter().flatten().any(|v| !v.is_empty() && (v == want || v == bare)) || r.label().eq_ignore_ascii_case(want);
+        let found = repos.iter().position(|r| names(r) && r.machine == machine).or_else(|| repos.iter().position(names));
         if let Some(i) = found {
             return Preselect::Listed(i);
         }
@@ -330,8 +332,9 @@ impl EventEmitter<NewSessionEvent> for NewSession {}
 
 impl NewSession {
     /// Starts loading from `backend` and puts the keyboard on the repository
-    /// select. `want` preselects a repository (the `repo` arg of `session.new`).
-    pub fn new(backend: Arc<dyn Backend>, want: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// select. `want` preselects a repository and `machine` the machine (the
+    /// `repo` and `machine` args of `session.new`).
+    pub fn new(backend: Arc<dyn Backend>, want: Option<String>, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let repo = cx.new(|cx| {
             let mut select = Select::new("ns-repo", window, cx);
             select.set_leading_icon(Some(Icon::GitBranch));
@@ -382,7 +385,7 @@ impl NewSession {
             repos_load: Load::Loading,
             sessions: None,
             agents_load: Load::Loading,
-            machine: LOCAL.into(),
+            machine: machine.filter(|m| !m.is_empty()).unwrap_or_else(|| LOCAL.into()),
             chosen: None,
             repo,
             machines,
@@ -422,7 +425,7 @@ impl NewSession {
             Ok(repos) => {
                 self.repos = repos;
                 self.repos_load = Load::Ready;
-                self.chosen = match preselect(&self.repos, self.want.as_deref()) {
+                self.chosen = match preselect(&self.repos, self.want.as_deref(), &self.machine) {
                     Preselect::Listed(i) => Some(self.repos[i].clone()),
                     Preselect::Pasted(text) => Some(Repo::pasted(&text)),
                     Preselect::Nothing => None,
@@ -472,9 +475,10 @@ impl NewSession {
 
     fn machine_names(&self) -> Vec<String> {
         let mut names = vec![LOCAL.to_owned()];
-        for repo in &self.repos {
-            if !names.contains(&repo.machine) {
-                names.push(repo.machine.clone());
+        // The machine asked for is offered even before it lists a repository.
+        for machine in self.repos.iter().map(|r| &r.machine).chain([&self.machine]) {
+            if !names.contains(machine) {
+                names.push(machine.clone());
             }
         }
         names
@@ -789,13 +793,16 @@ mod tests {
     #[test]
     fn the_repo_arg_preselects_by_name_remote_or_path() {
         let repos = vec![repo("app", "", Some("/code/app"), "local"), repo("docs", "git@h:o/docs.git", Some("/code/docs"), "local")];
-        assert_eq!(preselect(&repos, None), Preselect::Listed(0));
-        assert_eq!(preselect(&repos, Some("docs")), Preselect::Listed(1));
-        assert_eq!(preselect(&repos, Some("git@h:o/docs.git")), Preselect::Listed(1));
-        assert_eq!(preselect(&repos, Some("/code/app/.git")), Preselect::Listed(0));
-        assert_eq!(preselect(&repos, Some("git@h:o/new.git")), Preselect::Pasted("git@h:o/new.git".into()));
-        assert_eq!(preselect(&repos, Some("nope")), Preselect::Listed(0));
-        assert_eq!(preselect(&[], Some("nope")), Preselect::Nothing);
+        assert_eq!(preselect(&repos, None, "local"), Preselect::Listed(0));
+        assert_eq!(preselect(&repos, Some("docs"), "local"), Preselect::Listed(1));
+        assert_eq!(preselect(&repos, Some("git@h:o/docs.git"), "local"), Preselect::Listed(1));
+        assert_eq!(preselect(&repos, Some("/code/app/.git"), "local"), Preselect::Listed(0));
+        assert_eq!(preselect(&repos, Some("git@h:o/new.git"), "local"), Preselect::Pasted("git@h:o/new.git".into()));
+        assert_eq!(preselect(&repos, Some("nope"), "local"), Preselect::Listed(0));
+        assert_eq!(preselect(&[], Some("nope"), "local"), Preselect::Nothing);
+        let twice = vec![repo("hive", "git@github.com:hay-kot/hive.git", Some("/a/hive"), "local"), repo("hive", "git@github.com:hay-kot/hive.git", Some("/b/hive"), "box")];
+        assert_eq!(preselect(&twice, Some("Hay-Kot/Hive"), "box"), Preselect::Listed(1), "owner/repo, on the machine asked for");
+        assert_eq!(preselect(&twice, Some("hive"), "local"), Preselect::Listed(0));
     }
 
     struct Fake {
@@ -832,7 +839,7 @@ mod tests {
         cx.update(ktrlr_shell::init);
         let created = Arc::new(Mutex::new(Vec::new()));
         let backend = Arc::new(Fake { created: created.clone() });
-        let (_host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, window, cx))));
+        let (_host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, None, window, cx))));
         cx.run_until_parked();
         let secondary = if cfg!(target_os = "macos") { "cmd-enter" } else { "ctrl-enter" };
 
@@ -857,7 +864,7 @@ mod tests {
         }
         cx.update(ktrlr_shell::init);
         let backend = Arc::new(Fake { created: Arc::new(Mutex::new(Vec::new())) });
-        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, window, cx))));
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, None, window, cx))));
         cx.run_until_parked();
         let dialog = cx.read(|cx| host.read(cx).0.clone());
         let agent = |cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.value.to_string()));
@@ -878,7 +885,7 @@ mod tests {
         }
         cx.update(ktrlr_shell::init);
         let backend = Arc::new(Fake { created: Arc::new(Mutex::new(Vec::new())) });
-        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, window, cx))));
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, None, window, cx))));
         cx.run_until_parked();
         let dialog = cx.read(|cx| host.read(cx).0.clone());
         let repo = cx.read(|cx| dialog.read(cx).repo.clone());
