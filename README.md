@@ -4,7 +4,8 @@
 
 <h1 align="center">Ktrlr</h1>
 
-Ktrlr is a desktop app for terminals and coding agents. Keep work in sessions, see which agents need you, and leave terminals running when you close the window.
+Ktrlr is a desktop control plane for coding agents: sessions, tasks and terminals on every machine, driven from one window or from the `ktrl` CLI.
+Keep work in sessions, see which agents need you, and leave terminals running when you close the window.
 
 ## Install
 
@@ -15,6 +16,12 @@ curl -fsSL https://github.com/hay-kot/ktrlr/releases/latest/download/install.sh 
 ```
 
 It downloads the latest [release](https://github.com/hay-kot/ktrlr/releases), checks its sha256, puts Ktrlr.app in /Applications and links `ktrlr` in `~/.local/bin`. Set `KTRLR_INSTALL_DIR=$HOME/Applications` if /Applications is not writable. Releases are signed ad hoc, not notarized. The app installs its pinned herdr-core on first start and then updates itself. Other platforms: build from source (see below).
+
+## Bring any agent
+
+Ktrlr ships presets for 22 agent CLIs, among them Claude, Codex, Pi, OpenCode, Cursor, Copilot, Amp and Gemini.
+Anything else that runs in a terminal runs here too: herdr-core runs it, so there is no list of supported tools to wait on.
+Agents that report their status (Claude Code and Codex do) also show whether they are working, blocked or done.
 
 ## Find your work
 
@@ -49,6 +56,29 @@ Sessions on that machine run their terminals there, not on your computer.
 Each machine keeps its sessions, tabs and splits in its core. Connected screens share that structure and the live terminals, but keep their own focus and zoom.
 Remote work keeps running when your local window closes or your laptop sleeps, as long as the remote machine and core stay up.
 
+Each machine also runs a `ktrl` daemon. The app talks to the one on your computer, and that daemon links the daemons on your other machines over SSH.
+Each daemon keeps its own machine's coding sessions, chats, schedules and tasks, and the app shows them all in one tree.
+
+## Agents that work together
+
+A **coding session** is a checkout plus its terminals: an agent and named shells.
+It can start as a git worktree off one shared clone, so several agents work on one repo without sharing a working tree.
+Recycle and delete check for uncommitted or unpushed work first.
+
+**Tasks** live in the daemon as epics and the tasks under them.
+An orchestrator agent can split the work into an epic, and each worker takes the next task with `ktrl task next <epic> --assign` and comments its result back.
+Through the `ktrl` MCP tools (`ktrl mcp`), one agent can also start sessions, read another agent's screen and send it a message.
+The [ktrl daemon protocol](docs/ktrl-protocol.md) describes every op; the CLI, MCP and the socket all serve the same catalog.
+
+## Agent workspaces and chats
+
+A coding session is for work in a repo. A **chat** runs an agent in an **agent workspace** instead: a folder that gives it its own command, MCP servers, skills, context and schedules.
+Use one to build an agent scoped to one job, such as a GTM assistant with your positioning docs and a browser instead of your build tools.
+Schedules start a workspace's chat on a cron, on the machine that holds it.
+
+The Chats page lists workspaces and their chats on every machine.
+Each daemon ships a **Ktrlr** workspace: its chat has the `ktrl` tools and knows how ktrlr is configured, so it can help you set things up and create new workspaces.
+
 ## Make it yours
 
 Open the command palette to find an action by name, or open Settings to change fonts, colors, sounds and other preferences.
@@ -76,6 +106,13 @@ Builds from source do not update themselves.
 
 No build sends usage telemetry: ktrlr has no telemetry server yet. Settings → Privacy shows what a report would hold.
 Mods are trusted code, not sandboxed extensions. Read [security and privacy](docs/security.md) before installing someone else's mod.
+
+## Built on herdr
+
+[herdr-core](https://github.com/herdrdev/herdr-core) runs every terminal and agent in Ktrlr and keeps them alive.
+Ktrlr is a fork of [herdr-app](https://github.com/herdrdev/herdr-app), the desktop app herdr built: the window, the terminal engine, layouts and mods are theirs.
+Ktrlr adds the layer above: sessions as checkouts, the `ktrl` daemon, tasks, machines and agent workspaces.
+[UPSTREAM.md](UPSTREAM.md) records the fork point and how we track upstream.
 
 ## For agents
 

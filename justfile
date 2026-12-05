@@ -158,3 +158,12 @@ install:
 [windows]
 install:
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-windows.ps1
+
+# The website and docs (site/). Copies the repo's docs in, then builds or serves with Zensical.
+site-build:
+    bun site/sync.ts
+    cd site && uv run zensical build --clean
+
+site-serve:
+    bun site/sync.ts
+    cd site && uv run zensical serve

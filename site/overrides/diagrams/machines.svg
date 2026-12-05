@@ -1,0 +1,75 @@
+<svg class="iso" viewBox="-200 -64 911 479" role="img" aria-label="The ktrlr app talks to the ktrl daemon on your machine, which links the daemons on box and vps over SSH. Each daemon runs its own sessions and chats.">
+<polygon class="slab-l" points="-129.9,75.0 43.3,175.0 43.3,165.0 -129.9,65.0"/>
+<polygon class="slab-r" points="173.2,100.0 43.3,175.0 43.3,165.0 173.2,90.0"/>
+<polygon class="slab-t" points="0.0,-10.0 173.2,90.0 43.3,165.0 -129.9,65.0"/>
+<line class="stripe" x1="-93.5" y1="64.0" x2="-41.6" y2="94.0"/>
+<line class="stripe" x1="-99.6" y1="67.5" x2="-47.6" y2="97.5"/>
+<polygon class="app-l" points="-69.3,38.0 26.0,93.0 26.0,91.0 -69.3,36.0"/>
+<polygon class="app-r" points="95.3,53.0 26.0,93.0 26.0,91.0 95.3,51.0"/>
+<polygon class="app-t" points="0.0,-4.0 95.3,51.0 26.0,91.0 -69.3,36.0"/>
+<line class="ink" x1="0.0" y1="4.0" x2="79.7" y2="50.0"/>
+<line class="ink" x1="-6.9" y1="8.0" x2="62.4" y2="48.0"/>
+<line class="ink" x1="-13.9" y1="12.0" x2="45.0" y2="46.0"/>
+<text class="lbl" x="-6.0" y="-14.0">ktrlr app</text>
+<polygon class="key-l" points="25.1,125.5 47.6,138.5 47.6,126.5 25.1,113.5"/>
+<polygon class="key-r" points="70.1,125.5 47.6,138.5 47.6,126.5 70.1,113.5"/>
+<polygon class="key-t" points="47.6,100.5 70.1,113.5 47.6,126.5 25.1,113.5"/>
+<text class="lbl" x="-106.7" y="201.0">local · app + ktrl daemon</text>
+<path class="flow short" d="M13.0,43.5 L47.6,113.5"/>
+<polygon class="srv-l" points="389.7,105.0 493.6,165.0 493.6,154.0 389.7,94.0"/>
+<polygon class="srv-r" points="571.6,120.0 493.6,165.0 493.6,154.0 571.6,109.0"/>
+<polygon class="srv-t" points="467.7,49.0 571.6,109.0 493.6,154.0 389.7,94.0"/>
+<polygon class="srv-l" points="389.7,91.0 493.6,151.0 493.6,140.0 389.7,80.0"/>
+<polygon class="srv-r" points="571.6,106.0 493.6,151.0 493.6,140.0 571.6,95.0"/>
+<polygon class="srv-t" points="467.7,35.0 571.6,95.0 493.6,140.0 389.7,80.0"/>
+<polygon class="srv-l" points="389.7,77.0 493.6,137.0 493.6,126.0 389.7,66.0"/>
+<polygon class="srv-r" points="571.6,92.0 493.6,137.0 493.6,126.0 571.6,81.0"/>
+<polygon class="srv-t" points="467.7,21.0 571.6,81.0 493.6,126.0 389.7,66.0"/>
+<line class="stripe" x1="417.4" y1="59.0" x2="452.1" y2="79.0"/>
+<line class="stripe" x1="411.4" y1="62.5" x2="446.0" y2="82.5"/>
+<polygon class="key-l" points="497.1,81.0 519.6,94.0 519.6,82.0 497.1,69.0"/>
+<polygon class="key-r" points="542.1,81.0 519.6,94.0 519.6,82.0 542.1,69.0"/>
+<polygon class="key-t" points="519.6,56.0 542.1,69.0 519.6,82.0 497.1,69.0"/>
+<path class="flow" d="M47.6,113.5 L519.6,69.0"/>
+<text class="lbl ssh" x="283.6" y="85.2">ssh</text>
+<polygon class="card-l" points="424.4,23.0 485.0,58.0 485.0,56.0 424.4,21.0"/>
+<polygon class="card-r" points="528.3,33.0 485.0,58.0 485.0,56.0 528.3,31.0"/>
+<polygon class="card-t" points="467.7,-4.0 528.3,31.0 485.0,56.0 424.4,21.0"/>
+<line class="ink" x1="467.7" y1="4.0" x2="512.7" y2="30.0"/>
+<line class="ink" x1="460.7" y1="8.0" x2="495.4" y2="28.0"/>
+<polygon class="card-l" points="424.4,3.0 485.0,38.0 485.0,36.0 424.4,1.0"/>
+<polygon class="card-r" points="528.3,13.0 485.0,38.0 485.0,36.0 528.3,11.0"/>
+<polygon class="card-t" points="467.7,-24.0 528.3,11.0 485.0,36.0 424.4,1.0"/>
+<line class="ink" x1="467.7" y1="-16.0" x2="512.7" y2="10.0"/>
+<line class="ink" x1="460.7" y1="-12.0" x2="495.4" y2="8.0"/>
+<text class="lbl" x="538.3" y="5.0">sessions + chats</text>
+<text class="lbl" x="583.6" y="110.0">box · ktrl daemon</text>
+<polygon class="srv-l" points="233.8,295.0 337.7,355.0 337.7,344.0 233.8,284.0"/>
+<polygon class="srv-r" points="415.7,310.0 337.7,355.0 337.7,344.0 415.7,299.0"/>
+<polygon class="srv-t" points="311.8,239.0 415.7,299.0 337.7,344.0 233.8,284.0"/>
+<polygon class="srv-l" points="233.8,281.0 337.7,341.0 337.7,330.0 233.8,270.0"/>
+<polygon class="srv-r" points="415.7,296.0 337.7,341.0 337.7,330.0 415.7,285.0"/>
+<polygon class="srv-t" points="311.8,225.0 415.7,285.0 337.7,330.0 233.8,270.0"/>
+<polygon class="srv-l" points="233.8,267.0 337.7,327.0 337.7,316.0 233.8,256.0"/>
+<polygon class="srv-r" points="415.7,282.0 337.7,327.0 337.7,316.0 415.7,271.0"/>
+<polygon class="srv-t" points="311.8,211.0 415.7,271.0 337.7,316.0 233.8,256.0"/>
+<line class="stripe" x1="261.5" y1="249.0" x2="296.2" y2="269.0"/>
+<line class="stripe" x1="255.5" y1="252.5" x2="290.1" y2="272.5"/>
+<polygon class="key-l" points="341.2,271.0 363.7,284.0 363.7,272.0 341.2,259.0"/>
+<polygon class="key-r" points="386.2,271.0 363.7,284.0 363.7,272.0 386.2,259.0"/>
+<polygon class="key-t" points="363.7,246.0 386.2,259.0 363.7,272.0 341.2,259.0"/>
+<path class="flow" d="M47.6,113.5 L363.7,259.0"/>
+<text class="lbl ssh" x="205.7" y="180.2">ssh</text>
+<polygon class="card-l" points="268.5,213.0 329.1,248.0 329.1,246.0 268.5,211.0"/>
+<polygon class="card-r" points="372.4,223.0 329.1,248.0 329.1,246.0 372.4,221.0"/>
+<polygon class="card-t" points="311.8,186.0 372.4,221.0 329.1,246.0 268.5,211.0"/>
+<line class="ink" x1="311.8" y1="194.0" x2="356.8" y2="220.0"/>
+<line class="ink" x1="304.8" y1="198.0" x2="339.5" y2="218.0"/>
+<polygon class="card-l" points="268.5,193.0 329.1,228.0 329.1,226.0 268.5,191.0"/>
+<polygon class="card-r" points="372.4,203.0 329.1,228.0 329.1,226.0 372.4,201.0"/>
+<polygon class="card-t" points="311.8,166.0 372.4,201.0 329.1,226.0 268.5,191.0"/>
+<line class="ink" x1="311.8" y1="174.0" x2="356.8" y2="200.0"/>
+<line class="ink" x1="304.8" y1="178.0" x2="339.5" y2="198.0"/>
+<text class="lbl" x="382.4" y="195.0">sessions + chats</text>
+<text class="lbl" x="427.7" y="300.0">vps · ktrl daemon</text>
+</svg>

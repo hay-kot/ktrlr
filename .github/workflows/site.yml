@@ -1,0 +1,73 @@
+# Builds the website (site/) with Zensical and deploys it to GitHub Pages at
+# ktrlr.app. Hayden's rule for Actions is release builds only, so this runs on
+# a published release, like release-ktrl-linux.yml, and by hand with
+# workflow_dispatch to redeploy without a release.
+#
+# The site copies the repo's docs at build time (site/sync.ts), so a deploy
+# shows the docs as they are on the release's commit.
+#
+# The custom domain is set in the repository's Pages settings, not with a
+# CNAME file: a Pages deploy from Actions ignores CNAME in the artifact.
+name: site
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: 0.13.10
+          # Set here, not in a .python-version file: mise reads that file
+          # and would add Python to the repo's mise.lock.
+          python-version: "3.12"
+
+      - id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      # --locked builds exactly the Zensical in site/uv.lock: a new release
+      # never reaches the site until someone updates the lock on purpose.
+      - name: Build
+        working-directory: site
+        run: |
+          bun sync.ts
+          uv sync --locked
+          uv run --locked zensical build --clean
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/build
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

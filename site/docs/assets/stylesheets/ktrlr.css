@@ -1,0 +1,76 @@
+/* The docs pages: Zensical's slate scheme in the app's Hive dark colors,
+   with the landing page's square corners and amber accent. */
+
+@font-face {
+  font-family: "Geist";
+  src: url("../fonts/Geist-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../fonts/GeistMono-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --md-text-font: "Geist";
+  --md-code-font: "Geist Mono";
+}
+
+[data-md-color-scheme="slate"] {
+  --md-hue: 220;
+  --md-default-bg-color: #101318;
+  --md-default-fg-color: #e9edf4;
+  --md-default-fg-color--light: #a6b0c0;
+  --md-default-fg-color--lighter: #7a8698;
+  --md-default-fg-color--lightest: #232936;
+  --md-primary-fg-color: #151922;
+  --md-primary-bg-color: #e9edf4;
+  --md-accent-fg-color: #f5b23f;
+  --md-accent-fg-color--transparent: #f5b23f1a;
+  --md-typeset-a-color: #f5b23f;
+  --md-code-bg-color: #151922;
+  --md-code-fg-color: #e9edf4;
+  --md-footer-bg-color: #0c0e12;
+  --md-footer-bg-color--dark: #0c0e12;
+}
+
+.md-header { border-bottom: 1px solid #232936; box-shadow: none; }
+
+.md-typeset h1, .md-typeset h2 { font-weight: 600; letter-spacing: -0.02em; color: #e9edf4; }
+
+.md-typeset pre > code,
+.md-typeset .admonition,
+.md-typeset details,
+.md-search__form,
+.md-typeset table:not([class]) {
+  border-radius: 0;
+}
+
+.md-typeset pre > code { border: 1px solid #232936; }
+.md-typeset table:not([class]) { border: 1px solid #232936; box-shadow: none; }
+
+.md-typeset a { color: #f5b23f; }
+.md-typeset a:hover { color: #ffd27a; }
+
+.md-typeset code, .md-typeset pre { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+
+/* Sidebar: the app's selected row (raised, light text, amber edge) instead of
+   the theme's tinted pill, which reads blue in the slate scheme. */
+.md-nav__link { border-radius: 0; }
+.md-nav--primary .md-nav__item .md-nav__link--active {
+  color: #e9edf4;
+  background: #1b2029;
+  box-shadow: inset 2px 0 0 #f5b23f;
+}
+.md-nav--primary .md-nav__link[href]:hover:not(.md-nav__link--active),
+.md-nav--primary .md-nav__link[href]:focus:not(.md-nav__link--active),
+.md-nav--primary .md-nav__link[for]:hover:not(.md-nav__link--active),
+.md-nav--primary .md-nav__link[for]:focus:not(.md-nav__link--active) {
+  color: #e9edf4;
+  background-color: #151922;
+}
+.md-nav--secondary .md-nav__link--active { color: #f5b23f; }
+.md-tabs__link--active, .md-tabs__item--active .md-tabs__link { color: #e9edf4; }
