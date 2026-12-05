@@ -3,6 +3,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, openOverlay, theme } from "ktrlr";
+import { Reorder } from "./reorder.js";
+
+const GAP = 2;
 
 // Same as sheet-tabs: drops a status glyph, keeps a leading bracket or quote.
 const clean = s => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
@@ -18,19 +21,26 @@ function label(tab, lead) {
 }
 
 export default class SessionTabs extends View {
+  init() {
+    this.reorder = new Reorder("tab.move");
+  }
   render() {
     const t = theme();
     const space = spaces().find(s => s.active);
     const all = panes();
+    const tabs = space?.tabs ?? [];
+    const ids = tabs.map(c => c.id);
+    const plan = this.reorder.plan(ids, GAP);
     const stop = (_e, cx) => cx.stop_propagation();
     const item = c => {
       const lead = all.find(p => p.tab === c.id && p.program?.agent) ?? all.find(p => p.tab === c.id);
       const program = lead?.program;
       const ink = c.active ? t.foreground : t.muted;
-      return h_flex().id(`stab-${c.id}`).h(28).pl(10).pr(c.active ? 6 : 10).gap(7).flex_none().items_center().rounded(7).text_size(12.5)
+      return this.reorder.tab(h_flex().id(`stab-${c.id}`), c.id, plan)
+        .h(28).pl(10).pr(c.active ? 6 : 10).gap(7).flex_none().items_center().rounded(7).text_size(12.5)
         .text_color(ink).when(c.active, el => el.bg(t.raised))
         .when(!c.active, el => el.hover(s => s.bg(t.hover).text_color(t.foreground)))
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); if (e.click_count === 2) run("tab.rename", { id: c.id }); })
+        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.reorder.down(c.id, e); if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_click(() => run("tab.select", { id: c.id }))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(div().flex_none().opacity(c.active ? 1 : 0.7)
@@ -43,8 +53,10 @@ export default class SessionTabs extends View {
           .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("tab.close", { id: c.id }); })
           .child(svg("mods/pane/close.svg").size(10))));
     };
-    return h_flex().size_full().px(10).gap(2).items_center().border_b_1().border_color(t.border).bg(t.background)
-      .children((space?.tabs ?? []).map(item))
+    return h_flex().id("stab-row").size_full().px(10).gap(GAP).items_center().border_b_1().border_color(t.border).bg(t.background)
+      .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
+      .on_window_mouse_up("left", (_e, cx) => this.reorder.up(ids, GAP, cx))
+      .children(tabs.map(item))
       .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted)
         .hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("New tab")
         .on_mouse_down("left", stop)

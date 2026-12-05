@@ -4193,6 +4193,20 @@ impl AppWindow {
                 self.reload_config(window, cx);
                 return;
             }
+            "page.move" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
+                    return self.fail("no page to move".to_owned());
+                };
+                let index = a.get("index").and_then(Value::as_u64).map(|i| (i as usize).saturating_sub(1));
+                let by = a.get("by").and_then(Value::as_i64);
+                if let Err(e) = tabs.move_tab(&id, index, by) {
+                    return self.fail(e);
+                }
+                crate::pages::save(&tabs);
+                return;
+            }
             "page.open" | "page.select" | "page.close" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);

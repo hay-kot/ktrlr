@@ -744,6 +744,7 @@ shortcuts must then be added by hand.
   It can pass several arguments, numbers, booleans, arrays or nested objects.
   String actions keep their literal first-argument shorthand, including numeric
   indexes. `agent.select:2` selects the second agent in navigation order.
+  A signed number fills `by` where the command has one: `tab.move:-1`.
   `space.new:{work}` names a space `{work}`, and `space.new:{}` names it `{}`.
   Invalid binding objects or rejected arguments show an error toast when pressed;
   the key does not go to the terminal program.
@@ -1108,6 +1109,10 @@ close with their ×. The window keeps the open tabs; no layout file changes.
 - `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
   kind is pinned) and shows it.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
+- `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
+  dragging a tab does. The order is yours and stays. Session tabs drag the
+  same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]
+  elsewhere).
 - Mods read the open tabs with `pages()` (`id`, `layout`, `title`, `icon`,
   `pinned`, `active`) and the kinds there are with `pageKinds()`.
 

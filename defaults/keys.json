@@ -38,6 +38,8 @@
     "ctrl-shift-tab": "tab.prev",
     "alt-]": "tab.next",
     "alt-[": "tab.prev",
+    "alt-shift-]": "tab.move:+1",
+    "alt-shift-[": "tab.move:-1",
     "ctrl-shift-pagedown": "space.next",
     "ctrl-shift-pageup": "space.prev",
     "alt-down": "agent.next",

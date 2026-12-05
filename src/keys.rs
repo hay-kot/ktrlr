@@ -33,7 +33,7 @@ pub const DEFAULTS: &str = include_str!("../defaults/keys.json");
 pub const DEFAULTS: &str = include_str!("../defaults/keys.macos.json");
 
 // Exact originals from release tags, deduplicated across herdr v0.1.4–v0.1.15
-// and ktrlr v0.1.1 (the `-ktrlr-` files).
+// and ktrlr v0.1.1 and v0.1.2 (the `-ktrlr-` files).
 // Keep these when defaults change: only untouched shipped files may migrate.
 #[cfg(any(not(target_os = "macos"), test))]
 const SHIPPED_KEYS: &[&str] = &[
@@ -41,6 +41,7 @@ const SHIPPED_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.5-keys.json"),
     include_str!("keys/shipped/v0.1.12-keys.json"),
     include_str!("keys/shipped/v0.1.1-ktrlr-keys.json"),
+    include_str!("keys/shipped/v0.1.2-ktrlr-keys.json"),
 ];
 #[cfg(any(target_os = "macos", test))]
 const SHIPPED_MACOS_KEYS: &[&str] = &[
@@ -48,6 +49,7 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.5-keys.macos.json"),
     include_str!("keys/shipped/v0.1.15-keys.macos.json"),
     include_str!("keys/shipped/v0.1.1-ktrlr-keys.macos.json"),
+    include_str!("keys/shipped/v0.1.2-ktrlr-keys.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]
@@ -494,6 +496,9 @@ mod tests {
             assert_eq!(crate::commands::shorthand(crate::commands::find(name).unwrap(), payload), json!({"name":value}));
         }
         assert_eq!(crate::commands::shorthand(crate::commands::find("tab.select").unwrap(), "3"), json!({"index":3}));
+        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "-1"), json!({"by":-1}));
+        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "+1"), json!({"by":1}));
+        assert_eq!(crate::commands::shorthand(crate::commands::find("tab.move").unwrap(), "2"), json!({"index":2}));
     }
 
     #[gpui::test]

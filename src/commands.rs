@@ -101,6 +101,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("feature.set", &[req("id"), req("enabled")], "Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json. What it adds shows or goes at once."),
     cmd("page.open", &[req("kind")], "Open a page of a kind (pageKinds(): code, tasks, ...) and show it. A pinned kind shows its one tab; any other opens a new tab each time."),
     cmd("page.select", &[req("id")], "Show the page tab with this id (pages())."),
+    cmd("page.move", &[opt("id"), opt("index"), opt("by")], "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping."),
     cmd("page.close", &[req("id")], "Close a page tab. Pinned pages (Code, Chats, Inbox) don't close: turn their feature off."),
     cmd("tasks.open", &[opt("id")], "Show the tasks view (switching to the tasks layout when no block shows it), and select a task by id."),
     cmd("feature.used", &[req("id")], "Say an agent used a feature: when it is off, the person is offered to turn it on (once per run)."),
@@ -129,8 +130,12 @@ pub fn find(name: &str) -> Option<&'static Command> {
 /// A key's `name:value` shorthand: the value fills the first argument (a
 /// number fills `index` when there is one).
 pub fn shorthand(c: &Command, value: &str) -> Value {
-    let index = value.parse::<u64>().ok().filter(|_| c.args.iter().any(|a| a.name == "index"));
+    let has = |name: &str| c.args.iter().any(|a| a.name == name);
+    let index = value.parse::<u64>().ok().filter(|_| has("index"));
+    // A signed step ("tab.move:-1" in keys.json) moves by places.
+    let by = value.strip_prefix(['-', '+']).and(value.parse::<i64>().ok()).filter(|_| has("by"));
     match (index, c.args.first()) {
+        _ if by.is_some() => json!({ "by": by }),
         (Some(i), _) => json!({ "index": i }),
         (None, Some(a)) => json!({ a.name: value }),
         (None, None) => Value::Null,

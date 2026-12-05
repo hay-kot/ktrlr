@@ -5,6 +5,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { pages, layout, shared, setShared, run, openOverlay, theme, window, settings } from "ktrlr";
+import { Reorder } from "./reorder.js";
 
 const ICONS = new Set(["code", "chats", "tasks", "inbox", "board"]);
 const icon = name => `mods/page-bar/${ICONS.has(name) ? name : "page"}.svg`;
@@ -42,10 +43,18 @@ function go(h, step, open) {
   run("page.select", { id });
 }
 
+const GAP = 2;
+
 export default class PageBar extends View {
+  init() {
+    this.reorder = new Reorder("page.move");
+  }
   render() {
     const t = theme(), w = window(), root = layout();
-    const tabs = pages();
+    // pages() reads the layout files; a drag re-renders on every pointer move.
+    const tabs = this.reorder.dragging && this.tabs ? this.tabs : (this.tabs = pages());
+    const ids = tabs.map(p => p.id);
+    const plan = this.reorder.plan(ids, GAP);
     const open = new Set(tabs.map(p => p.id));
     const h = history(tabs.find(p => p.active)?.id);
     const stop = (_e, cx) => cx.stop_propagation();
@@ -66,12 +75,12 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
       .child(svg("mods/page-bar/close.svg").size(10));
 
-    const tab = p => h_flex().id(`page-${p.id}`).h(28).pl(10).pr(p.pinned ? 10 : 6).gap(7).flex_none().items_center().rounded(8)
+    const tab = p => this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(28).pl(10).pr(p.pinned ? 10 : 6).gap(7).flex_none().items_center().rounded(8)
       .border_1().border_color(p.active ? t.border : "#00000000").text_size(13)
       .text_color(p.active ? t.foreground : t.muted)
       .when(p.active, el => el.bg(t.background))
       .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
-      .on_mouse_down("left", stop)
+      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.reorder.down(p.id, e); })
       .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); if (!p.pinned) run("page.close", { id: p.id }); })
       .on_click(() => { if (!p.active) run("page.select", { id: p.id }); })
       .child(svg(icon(p.icon)).size(15)).child(p.title)
@@ -80,11 +89,13 @@ export default class PageBar extends View {
     const sidebar = findNode(root, "sidebar");
     // Linux and Windows: the system draws no window buttons, so the bar does.
     const caption = (id, name, label, command) => button(id, `mods/tabs/win-${name}.svg`, label, () => run(command));
-    return h_flex().size_full().pl(lights).pr(8).gap(1).items_center()
+    return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
+      .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
+      .on_window_mouse_up("left", (_e, cx) => this.reorder.up(ids, GAP, cx))
       .when(Boolean(sidebar), el => el.child(button("page-sidebar", "mods/page-bar/sidebar.svg", sidebar?.hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" }))))
       .child(button("page-back", "mods/page-bar/back.svg", "Back", () => go(h, -1, open), h.list.slice(0, h.at).some(id => open.has(id))))
       .child(button("page-forward", "mods/page-bar/forward.svg", "Forward", () => go(h, 1, open), h.list.slice(h.at + 1).some(id => open.has(id))))
-      .child(h_flex().flex_1().min_w(0).pl(8).gap(2).items_center().overflow_hidden()
+      .child(h_flex().flex_1().min_w(0).pl(8).gap(GAP).items_center().overflow_hidden()
         .children(tabs.map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 220 }))))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()

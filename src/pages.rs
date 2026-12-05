@@ -48,20 +48,38 @@ impl Kind {
 }
 
 impl Tabs {
-    /// Fits the tabs to the kinds offered now: pinned kinds first, in
-    /// registry order, then the opened tabs whose kind is still offered, in
-    /// the order they were opened. A pinned tab's id is its kind, so its view
-    /// state survives turning the feature off and on.
+    /// Fits the tabs to the kinds offered now: the tabs whose kind is still
+    /// offered stay in their order (the person's, from dragging), and a
+    /// pinned kind without a tab gets one at the end. A pinned tab's id is its
+    /// kind, so its view state survives turning the feature off and on.
     pub fn sync(&mut self, kinds: &[Kind]) {
-        let pinned = kinds.iter().filter(|k| k.pinned).map(|k| Tab { id: k.layout.clone(), kind: k.layout.clone() });
-        let opened = self.open.iter().filter(|t| kinds.iter().any(|k| !k.pinned && k.layout == t.kind)).cloned();
-        let open: Vec<Tab> = pinned.chain(opened).collect();
+        let mut open: Vec<Tab> = self.open.iter().filter(|t| kinds.iter().any(|k| k.layout == t.kind)).cloned().collect();
+        open.dedup_by(|a, b| a.id == b.id);
+        for k in kinds.iter().filter(|k| k.pinned) {
+            if !open.iter().any(|t| t.kind == k.layout) {
+                open.push(Tab { id: k.layout.clone(), kind: k.layout.clone() });
+            }
+        }
         if open != self.open {
             self.open = open;
         }
         if !self.active.as_ref().is_some_and(|a| self.open.iter().any(|t| &t.id == a)) {
             self.active = self.open.first().map(|t| t.id.clone());
         }
+    }
+
+    /// Moves a tab to `index` (0 = first), or `by` places, wrapping.
+    pub fn move_tab(&mut self, id: &str, index: Option<usize>, by: Option<i64>) -> Result<(), String> {
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        let n = self.open.len() as i64;
+        let to = match (index, by) {
+            (Some(i), _) => i.min(self.open.len() - 1),
+            (None, Some(by)) => (at as i64 + by).rem_euclid(n) as usize,
+            (None, None) => return Err("page.move needs index or by".into()),
+        };
+        let tab = self.open.remove(at);
+        self.open.insert(to, tab);
+        Ok(())
     }
 
     pub fn active_tab(&self) -> Option<&Tab> {
@@ -212,6 +230,26 @@ mod tests {
         t.sync(&all[..1]);
         assert_eq!(ids(&t), ["code"]);
         assert_eq!(t.active.as_deref(), Some("code"));
+    }
+
+    #[test]
+    fn tabs_keep_the_order_they_were_moved_to() {
+        let kinds = [kind("code", true), kind("tasks", false), kind("inbox", true)];
+        let mut t = Tabs::default();
+        t.sync(&kinds);
+        t.open("tasks", &kinds);
+        t.move_tab("tasks-1", Some(0), None).unwrap();
+        assert_eq!(ids(&t), ["tasks-1", "code", "inbox"]);
+        t.move_tab("code", None, Some(-1)).unwrap();
+        assert_eq!(ids(&t), ["code", "tasks-1", "inbox"]);
+        t.move_tab("code", None, Some(-1)).unwrap();
+        assert_eq!(ids(&t), ["tasks-1", "inbox", "code"], "left from the first wraps to the end");
+        t.sync(&kinds);
+        assert_eq!(ids(&t), ["tasks-1", "inbox", "code"], "sync keeps the order");
+        t.sync(&kinds[..2]);
+        t.sync(&kinds);
+        assert_eq!(ids(&t), ["tasks-1", "code", "inbox"], "a pinned kind turned back on comes at the end");
+        assert!(t.move_tab("nope", Some(0), None).is_err());
     }
 
     #[test]
