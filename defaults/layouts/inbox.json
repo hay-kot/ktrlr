@@ -3,6 +3,11 @@
   "type": "column",
   "resizable": false,
   "title": "Inbox",
+  "page": {
+    "title": "Inbox",
+    "icon": "inbox",
+    "single": true
+  },
   "titlebar": "none",
   "traffic_lights": [
     16,

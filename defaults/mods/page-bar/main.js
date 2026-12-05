@@ -1,8 +1,8 @@
 // The tab bar across the top of every page: the sidebar toggle (faded on a
 // page without a sidebar, never removed), back and forward through the tabs
 // shown, a tab per open page (pages()), and + right after the last tab, which
-// opens the page menu, as the terminal tabs' + does.
-// Pinned pages (Code, Chats, Inbox) stay; pages opened from + close.
+// opens the page menu, as the terminal tabs' + does. Every page tab closes
+// (its X, middle-click) like a session tab; the + menu opens any page again.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { pages, layout, shared, setShared, run, openOverlay, theme, window, settings } from "ktrlr";
@@ -52,6 +52,7 @@ const GAP = 2;
 export default class PageBar extends View {
   init() {
     this.reorder = new Reorder("page.move");
+    this.hovered = null;
   }
   render() {
     const t = theme(), w = window(), root = layout();
@@ -73,22 +74,30 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click(() => { if (enabled) action(); })
       .child(svg(path).size(15));
 
+    // Every tab keeps its X's place; it shows on the shown tab and on hover, so hovering never shifts the bar.
+    const hover = id => (over, cx) => {
+      if (over) this.hovered = id;
+      else if (this.hovered === id) this.hovered = null;
+      cx.notify();
+    };
     const close = p => div().id(`page-close-${p.id}`).size(16).ml(2).flex_none().flex().items_center().justify_center().rounded(4)
+      .opacity(p.active || this.hovered === p.id ? 1 : 0)
       .text_color(t.dim).cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground))
       .accessibility_label(`Close ${p.title}`)
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
       .child(svg("mods/page-bar/close.svg").size(10));
 
-    const tab = p => this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(28).pl(10).pr(p.pinned ? 10 : 6).gap(7).flex_none().items_center().rounded(8)
+    const tab = p => this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(28).pl(10).pr(6).gap(7).flex_none().items_center().rounded(8)
       .border_1().border_color(this.reorder.held(p.id) ? t.drag : p.active ? t.border : "#00000000").text_size(13)
       .text_color(p.active ? t.foreground : t.muted)
       .when(p.active, el => el.bg(t.background))
       .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.reorder.down(p.id, e); })
-      .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); if (!p.pinned) run("page.close", { id: p.id }); })
+      .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
+      .on_hover(hover(p.id))
       .on_click(() => { if (!p.active) run("page.select", { id: p.id }); })
       .child(svg(icon(p.icon)).size(15)).child(p.title)
-      .when(!p.pinned, el => el.child(close(p)));
+      .child(close(p));
 
     const sidebar = findNode(root, "sidebar");
     const page = findNode(root, "page")?.children ?? [];

@@ -1,5 +1,5 @@
-// The page bar's + menu: the pages that open as tabs (pageKinds() that
-// aren't pinned), then Settings, and turning on more pages. With
+// The page bar's + menu: every page there is (pageKinds()), so the bar shows
+// only what the person opened, then Settings, and turning on more pages. With
 // `props.sidebar`, the sidebar button's menu instead: hide it, move it.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -32,7 +32,7 @@ export default class PageMenu extends View {
   render() {
     const t = theme();
     if (props().sidebar) return this.sidebarMenu(t);
-    const kinds = pageKinds().filter(k => !k.pinned);
+    const kinds = pageKinds();
     const rows = kinds.length + 2;
     return v_flex().w_full().h(10 + rows * 31 + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(12.8)
       .id("page-menu").track_focus(this.handle)

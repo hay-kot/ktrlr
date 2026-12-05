@@ -3,6 +3,11 @@
   "type": "column",
   "resizable": false,
   "title": "Chats",
+  "page": {
+    "title": "Chats",
+    "icon": "chats",
+    "single": true
+  },
   "titlebar": "none",
   "traffic_lights": [
     16,

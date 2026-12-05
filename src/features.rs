@@ -94,10 +94,10 @@ pub struct Page {
     pub title: String,
     /// An icon name the tab bar knows (code, chats, tasks, inbox, board).
     pub icon: String,
-    /// Always in the tab bar while its feature is on, once. Otherwise the
-    /// + menu opens it, as often as wanted, and its tabs close.
+    /// At most one tab: opening it again shows that tab. Otherwise each
+    /// open is a new tab with its own view state (Tasks, Tasks 2).
     #[serde(default)]
-    pub pinned: bool,
+    pub single: bool,
 }
 
 #[derive(Deserialize)]
@@ -141,12 +141,19 @@ fn defaults() -> BTreeMap<String, bool> {
     registry().iter().map(|f| (f.id.clone(), f.default)).collect()
 }
 
+/// Features that only hid a page from the bar. The page menu opens any page
+/// now, so they went away; a features.json that still names them loads.
+const RETIRED: &[&str] = &["chats", "inbox"];
+
 /// features.json: `{ "<id>": true|false }`. Unknown ids are an error, so a
 /// typo doesn't silently leave a feature at its default.
 pub fn parse(text: &str) -> Result<BTreeMap<String, bool>, String> {
     let raw: BTreeMap<String, Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let mut chosen = BTreeMap::new();
     for (id, on) in raw {
+        if RETIRED.contains(&id.as_str()) {
+            continue;
+        }
         if feature(&id).is_none() {
             let known: Vec<&str> = registry().iter().map(|f| f.id.as_str()).collect();
             return Err(format!("{id:?} is not a feature (features are {})", known.join(", ")));
@@ -261,14 +268,15 @@ pub fn pages(layouts: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<V
         .filter(|f| enabled(&f.id))
         .flat_map(|f| f.adds.pages.iter().map(move |p| (f, p)))
         .filter(|(_, p)| layouts.contains(&p.layout))
-        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": p.icon, "feature": f.id, "pinned": p.pinned }))
+        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": p.icon, "feature": f.id, "single": p.single }))
         .collect();
     for name in layouts.iter().filter(|n| !registered(n)) {
         let page = read(name).and_then(|text| serde_json::from_str::<Value>(&text).ok()).map(|root| root["page"].clone());
         if let Some(Value::Object(page)) = page {
             let title = page.get("title").and_then(Value::as_str).unwrap_or(name);
             let icon = page.get("icon").and_then(Value::as_str).unwrap_or("page");
-            list.push(json!({ "layout": name, "title": title, "icon": icon, "pinned": false }));
+            let single = page.get("single").and_then(Value::as_bool).unwrap_or(false);
+            list.push(json!({ "layout": name, "title": title, "icon": icon, "single": single }));
         }
     }
     list
@@ -354,16 +362,25 @@ mod tests {
         let names: Vec<String> = ["main", "code", "chats", "tasks", "inbox", "mine", "plain"].map(String::from).into();
         let read = |name: &str| match name {
             "mine" => Some(r#"{ "id": "root", "page": { "title": "Mine", "icon": "board" } }"#.to_owned()),
-            "chats" => Some(r#"{ "page": { "title": "Not twice" } }"#.to_owned()),
+            "chats" => Some(r#"{ "page": { "title": "Chats", "single": true } }"#.to_owned()),
+            "tasks" => Some(r#"{ "page": { "title": "Not twice" } }"#.to_owned()),
             _ => Some(r#"{ "id": "root" }"#.to_owned()),
         };
-        assert_eq!(titles(pages(&names, read)), ["Code", "Mine"], "only sessions is on by default");
+        assert_eq!(titles(pages(&names, read)), ["Code", "Chats", "Mine"], "a feature's pages, then the layouts that are pages");
+        assert_eq!(pages(&names, read)[1]["single"], true);
         assert!(!titles(pages(&names[2..], read)).contains(&"Code".to_owned()), "a page without its layout isn't offered");
-        install(parse(r#"{ "tasks": true, "chats": true }"#).unwrap());
-        assert_eq!(titles(pages(&names, read)), ["Code", "Chats", "Tasks", "Mine"]);
+        install(parse(r#"{ "tasks": true }"#).unwrap());
+        assert_eq!(titles(pages(&names, read)), ["Code", "Tasks", "Chats", "Mine"]);
         install(parse(r#"{ "sessions": false }"#).unwrap());
         assert!(!layout_enabled("code") && layout_enabled("main"));
-        assert_eq!(titles(pages(&names, read)), ["Mine"]);
+        assert_eq!(titles(pages(&names, read)), ["Chats", "Mine"]);
+    }
+
+    #[test]
+    fn a_features_json_that_names_a_retired_page_flag_still_loads() {
+        reset_for_test();
+        let chosen = parse(r#"{ "chats": true, "inbox": false, "tasks": true }"#).unwrap();
+        assert_eq!(chosen.keys().collect::<Vec<_>>(), ["tasks"]);
     }
 
     #[test]

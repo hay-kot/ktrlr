@@ -378,26 +378,27 @@ export interface PageKind {
   icon: string;
   /** The feature that adds it; absent for a layout that makes itself a page. */
   feature?: string;
-  /** Always one tab while its feature is on (Code, Chats, Inbox). Other kinds
-   *  open from the + menu, as many tabs as wanted, and close. */
-  pinned: boolean;
+  /** At most one tab (Code, Chats, Inbox): opening it again shows that tab.
+   *  Other kinds open a new tab each time. Every tab closes. */
+  single: boolean;
 }
 
 export interface Page extends PageKind {
-  /** The tab: `page.select { id }`, `page.close { id }`. A pinned kind's id is
-   *  its layout; opened tabs are `<layout>-<n>`. */
+  /** The tab: `page.select { id }`, `page.close { id }`. A single kind's id is
+   *  its layout; other tabs are `<layout>-<n>`. */
   id: string;
   /** The tab shown now. */
   active: boolean;
 }
 
 /** The kinds of page there are now: each enabled feature's in registry order,
- *  then the person's layouts whose root has `"page": { title, icon }`. */
+ *  then the layouts whose root has `"page": { title, icon, single? }` (Chats,
+ *  Inbox and the person's own), by name. */
 export function pageKinds(): PageKind[];
 
-/** The open page tabs, in order: pinned kinds first, then the tabs opened
- *  from + in the order they were opened. A second tab of a kind is titled
- *  "Tasks 2". */
+/** The open page tabs, in the person's order (a new window has only Code;
+ *  `page.move` and dragging reorder them). Never empty: closing the last
+ *  leaves Code. A second tab of a kind is titled "Tasks 2". */
 export function pages(): Page[];
 
 /** A feature the person can turn on or off (Settings > Features, features.json). */

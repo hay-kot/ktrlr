@@ -225,11 +225,9 @@ pub(crate) fn layout_names() -> Vec<String> {
     names
 }
 
-/// The layouts that are page kinds now, pinned ones first (features.rs `pages`).
+/// The layouts that are page kinds now, Code first (features.rs `pages`).
 pub(crate) fn page_layouts() -> Vec<String> {
-    let mut kinds = crate::pages::kinds();
-    kinds.sort_by_key(|k| !k.pinned);
-    kinds.into_iter().map(|k| k.layout).collect()
+    crate::pages::kinds().into_iter().map(|k| k.layout).collect()
 }
 
 /// Where the window opens: the saved layout, except `main` (the default

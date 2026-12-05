@@ -217,10 +217,11 @@ those files or the generated guide. The app rewrites them on start.
   returns the layout as written with saved clicks. Option sets affect
   the window only.
 - Pages are the top tabs: each is a whole layout with its own sidebar.
-  Code, Chats and Inbox are pinned while their feature is on. Tasks and
-  layouts of your own (root `"page": {"title", "icon"}`) open from + as
-  closable tabs, several at once: `page.open {kind}`, `page.select {id}`,
-  `page.close {id}`.
+  The bar shows only opened pages: a new window has Code; + lists every
+  kind. Every tab closes (the last leaves Code) and drags to reorder. Code,
+  Chats and Inbox are single (one tab); Tasks and layouts of your own (root
+  `"page": {"title", "icon"}`) open several at once: `page.open {kind}`,
+  `page.select {id}`, `page.move {id, index}`, `page.close {id}`.
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:

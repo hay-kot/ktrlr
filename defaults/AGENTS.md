@@ -1161,9 +1161,12 @@ and agents can use every feature either way.
 
 The features: `sessions` (Coding sessions: the Code page, the sessions tree
 in the sidebar, which takes the plain spaces list's place, the Files and
-Changes panels and the worktree dialogs; on by default), `chats`, `tasks`
-and `inbox` (each adds its page; off by default; their views are still to
-come) and `drive` (off by default).
+Changes panels and the worktree dialogs; on by default), `tasks` (the
+Tasks page, the Tasks view in sessions and `tasks.open`; off by default)
+and `drive` (off by default; its views are still to come). Pages need no
+feature to be hidden: the bar shows only what was opened (see Pages), so a
+features.json that still names the old `chats` or `inbox` loads and ignores
+them.
 
 ### Pages
 
@@ -1172,15 +1175,23 @@ sidebar, under a tab bar (the `page-bar` mod) with back and forward through
 the tabs shown and a + right after the last tab. Switching pages is
 `layout.switch` underneath: every page shows the same spaces, tabs and panes.
 
+Page tabs act like tabs: the bar shows only the pages someone opened. A new
+window has Code alone; the + at the end of the bar lists every kind there is
+and opens one. Drag a tab to move it (`page.move`), and close any tab with
+its × (shown on the shown tab and on hover) or a middle-click; closing the
+last leaves Code. A single kind (Code, Chats, Inbox) has at most one tab, and
+opening it again shows that tab; the others (Tasks, and layouts of your own)
+open a new tab each time, each with its own state (two Tasks tabs keep their
+own filter). The window keeps the open tabs and their order (shared.json
+`page.tabs`); no layout file changes. A key or command that goes to a page
+(`layout.switch`, `tasks.open`) opens it when it is closed.
+
 A feature adds its kinds of page in Ktrlr's registry (`pages`: layout, title,
-icon, `pinned`), so a page whose feature is off has no tab and its layout is
-refused. Pinned kinds (Code, Chats, Inbox) always have one tab. The others
-(Tasks, and layouts of your own) open from the + menu, as many tabs as you
-want, each with its own state (two Tasks tabs keep their own filter), and
-close with their ×. The window keeps the open tabs; no layout file changes.
+icon, `single`), so a page whose feature is off has no tab and its layout is
+refused.
 
 - `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
-  kind is pinned) and shows it.
+  kind is single) and shows it.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
@@ -1203,13 +1214,14 @@ close with their ×. The window keeps the open tabs; no layout file changes.
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]
   elsewhere).
 - Mods read the open tabs with `pages()` (`id`, `layout`, `title`, `icon`,
-  `pinned`, `active`) and the kinds there are with `pageKinds()`.
+  `single`, `active`) and the kinds there are with `pageKinds()`.
 
 The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
 tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and
 `chats` and `inbox` (placeholders for now, drawn by the `placeholder` mod
-with `props: {title, body}`). A layout of your own becomes a kind of page
-when its root says `"page": { "title": "Board", "icon": "board" }` (icons:
+with `props: {title, body}`; their layouts make themselves single pages). A
+layout of your own becomes a kind of page when its root says
+`"page": { "title": "Board", "icon": "board" }` (`"single": true` for one tab at most; icons:
 `code`, `chats`, `tasks`, `inbox`, `board`; others get a plain one); it opens
 from +. Start from a copy, `layout.clone {"name": "code", "as": "my-page"}`,
 then add `page` and change its sidebar and content.
