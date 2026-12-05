@@ -80,6 +80,7 @@ const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("session.update", "hc-aceg60lv: session ids are bare"),
     ("task.comment", "hc-aceg60lv: task ids are bare"),
     ("task.create", "hc-aceg60lv: no machine input"),
+    ("task.delete", "hc-aceg60lv: task ids are bare"),
     ("task.list", "hc-aceg60lv: no machine filter or merge"),
     ("task.next", "hc-aceg60lv: no machine input"),
     ("task.show", "hc-aceg60lv: task ids are bare"),

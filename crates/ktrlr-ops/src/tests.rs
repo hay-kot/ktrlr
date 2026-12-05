@@ -65,7 +65,7 @@ fn select_filters_by_toolset() {
             .unwrap()
             .iter()
             .count(),
-        6
+        7
     );
     assert!(catalog.select(&["nope".to_string()]).is_err());
 }
@@ -207,7 +207,7 @@ fn select_accepts_layer_names() {
             .unwrap()
             .iter()
             .count(),
-        16
+        17
     );
     assert_eq!(
         catalog
@@ -217,7 +217,7 @@ fn select_accepts_layer_names() {
             .count(),
         12
     );
-    assert_eq!(catalog.layer(Layer::Core).iter().count(), 16);
+    assert_eq!(catalog.layer(Layer::Core).iter().count(), 17);
     assert_eq!(catalog.layer(Layer::Agent).iter().count(), 12);
 }
 

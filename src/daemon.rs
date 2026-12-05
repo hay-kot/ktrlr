@@ -70,6 +70,12 @@ impl Tasks {
                     self.items.insert(id.to_owned(), data);
                 }
             }
+            "task.deleted" => {
+                if let Some(id) = data["id"].as_str() {
+                    self.items.remove(id);
+                    self.comment_revs.remove(id);
+                }
+            }
             "task.comment.created" => {
                 if let Some(id) = data["item_id"].as_str() {
                     *self.comment_revs.entry(id.to_owned()).or_default() += 1;
@@ -152,6 +158,15 @@ pub fn with_sessions<T>(f: impl FnOnce(&Sessions) -> T) -> T {
 #[cfg(test)]
 pub fn set_sessions_for_test(items: Vec<Value>) {
     change(|s| s.sessions.replace(1, items));
+}
+
+/// Tasks as a running daemon would send them, for window tests.
+#[cfg(test)]
+pub fn set_tasks_for_test(items: Vec<Value>) {
+    change(|s| {
+        s.tasks.loaded = true;
+        s.tasks.items = items.into_iter().filter_map(|i| Some((i["id"].as_str()?.to_owned(), i))).collect();
+    });
 }
 
 /// Fires (coalesced) after the status, the tasks or the sessions change.
@@ -288,6 +303,8 @@ mod tests {
         assert!(tasks.items.contains_key("t-2"));
         assert_eq!(tasks.comment_revs["t-2"], 1);
         assert_eq!(tasks.seq, 7);
+        tasks.apply(8, "task.deleted", json!({"id": "t-2"}));
+        assert!(!tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"), "a deleted task leaves the list");
     }
 
     #[test]

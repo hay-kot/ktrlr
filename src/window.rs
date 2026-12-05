@@ -774,7 +774,7 @@ impl AppWindow {
             update_status: String::new(),
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
-            tasks_view: cx.new(|cx| crate::tasks_view::TasksView::new(window, cx)),
+            tasks_view: Self::new_tasks_view(window, cx),
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             new_session: None,
@@ -1473,9 +1473,9 @@ impl AppWindow {
                 continue;
             }
             let scope = props["scope"].as_str().map(str::to_owned);
-            let view = cx.new(|cx| crate::tasks_view::TasksView::new(window, cx));
+            let view = Self::new_tasks_view(window, cx);
             if scope.is_some() {
-                view.update(cx, |v, cx| v.show(None, scope, window, cx));
+                view.update(cx, |v, cx| v.show(None, scope, false, window, cx));
             }
             self.pane_views.insert(pane, view);
         }
@@ -1523,7 +1523,7 @@ impl AppWindow {
         if let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) {
             let id = tab.id.clone();
             if !self.tasks_views.contains_key(&id) {
-                let view = cx.new(|cx| crate::tasks_view::TasksView::new(window, cx));
+                let view = Self::new_tasks_view(window, cx);
                 self.tasks_views.insert(id, view);
             }
         }
@@ -4109,6 +4109,23 @@ impl AppWindow {
                 }
                 self.session_lifecycle(name, id, label, force, false, window, cx);
             }
+            "tasks.delete" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("tasks.delete needs id") };
+                let Some(title) = crate::daemon::with_tasks(|t| t.items.get(&id).map(|i| i["title"].as_str().unwrap_or_default().to_owned())) else {
+                    return self.fail(format!("no task {id:?}"));
+                };
+                if person && a.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                    let detail = format!("\u{201c}{title}\u{201d}, its comments and its blocker links go. This can't be undone.");
+                    return self.ask("Delete task?", &detail, "Delete", "tasks.delete", json!({ "id": id, "confirmed": true }), window, cx);
+                }
+                let call = cx.background_executor().spawn(async move { crate::daemon::call("task.delete", json!({ "id": id })) });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Err(e) = call.await {
+                        this.update_in(cx, |this, window, cx| this.error_notice("Task not deleted", &e.message, window, cx)).ok();
+                    }
+                })
+                .detach();
+            }
             "agent.notify" => {
                 let Some(terminal) = Self::owned(a, "terminal") else { return self.fail("agent.notify needs terminal") };
                 let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("agent.notify needs on (true or false)") };
@@ -4764,7 +4781,7 @@ impl AppWindow {
                 let query = Self::owned(a, "query");
                 let id = Self::owned(a, "id");
                 self.shown_tasks_view().update(cx, |view, cx| {
-                    view.show(mode.as_deref(), query, window, cx);
+                    view.show(mode.as_deref(), query, true, window, cx);
                     if let Some(id) = id {
                         view.select(id, cx);
                     }
@@ -6098,6 +6115,17 @@ impl AppWindow {
             Some(cover) => cover.wrap(el),
             None => el.into_any_element(),
         }
+    }
+
+    /// A tasks view whose actions that need the person (a delete) run here, where the confirm lives.
+    fn new_tasks_view(window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::tasks_view::TasksView> {
+        let view = cx.new(|cx| crate::tasks_view::TasksView::new(window, cx));
+        cx.subscribe_in(&view, window, |this, _, event: &crate::tasks_view::TasksEvent, window, cx| {
+            let crate::tasks_view::TasksEvent::Run(name, args) = event;
+            this.run_as(name, args.clone(), true, window, cx);
+        })
+        .detach();
+        view
     }
 
     /// A right-click on a view pane, or on its header: the pane menu terminals get.
@@ -8574,6 +8602,29 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |this, _| assert!(this.model.space("p1").is_none(), "Confirm closes it"));
+    }
+
+    #[test]
+    fn a_person_confirms_a_task_delete() {
+        in_own_process("task_delete_asks");
+    }
+
+    #[gpui::test]
+    fn task_delete_asks(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("task_delete_asks") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_tasks_for_test(vec![json!({ "id": "t-1", "title": "Parser rework" })]);
+        view.update_in(cx, |this, window, cx| {
+            let reply = this.run_as("tasks.delete", json!({ "id": "t-nope" }), false, window, cx);
+            assert!(reply.get("error").is_some(), "an unknown task fails: {reply}");
+            this.run_as("tasks.delete", json!({ "id": "t-1" }), true, window, cx);
+            assert!(this.question.is_some(), "a person is asked before a task is deleted");
+            this.close_question(window, cx);
+            this.run_as("tasks.delete", json!({ "id": "t-1", "confirmed": true }), true, window, cx);
+            assert!(this.question.is_none(), "the confirmed run asks no second time");
+        });
     }
 
     #[test]

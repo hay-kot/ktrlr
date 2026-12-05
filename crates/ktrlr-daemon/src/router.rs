@@ -228,6 +228,33 @@ mod tests {
     }
 
     #[test]
+    fn task_delete_removes_a_leaf_and_refuses_a_parent() {
+        let mut f = Fixture::new();
+        let epic = f.epic();
+        let child = f.child(&epic, "child");
+        let other = f.child(&epic, "other");
+        f.call("task.comment", json!({"id": child, "message": "hi"})).unwrap();
+        f.call("task.update", json!({"id": other, "add_blocker": child})).unwrap();
+
+        let error = f.call("task.delete", json!({"id": epic})).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Invalid);
+        assert!(error.message.contains("delete or move"), "{}", error.message);
+
+        let sub = f.state.hub.subscribe(Vec::new(), 64);
+        assert_eq!(f.call("task.delete", json!({"id": child})).unwrap(), json!({"id": child}));
+        let mut events = Vec::new();
+        while let Ok(line) = sub.rx.try_recv() {
+            events.push((line["params"]["type"].as_str().unwrap().to_string(), line["params"]["data"].clone()));
+        }
+        assert_eq!(events[0], ("task.deleted".to_string(), json!({"id": child})));
+        assert!(events.iter().any(|(kind, data)| kind == "task.updated" && data["id"] == json!(other)));
+
+        assert_eq!(f.call("task.show", json!({"id": child})).unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(f.call("task.delete", json!({"id": child})).unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(f.call("task.show", json!({"id": other})).unwrap()["task"]["blocked"], json!(false));
+    }
+
+    #[test]
     fn props_round_trip_through_create_update_and_comment() {
         let mut f = Fixture::new();
         let epic = f.call("task.create", json!({"title": "e", "type": "epic", "props": {"a.x": 1, "a.y": 2}})).unwrap();

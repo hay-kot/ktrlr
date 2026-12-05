@@ -137,7 +137,7 @@ fn hello_lists_every_method_and_the_features() {
     let mut sorted = methods.clone();
     sorted.sort_unstable();
     assert_eq!(methods, sorted);
-    for expected in ["hello", "events.subscribe", "daemon.status", "daemon.stop", "task.create", "task.list", "task.show", "task.update", "task.comment", "task.next"] {
+    for expected in ["hello", "events.subscribe", "daemon.status", "daemon.stop", "task.create", "task.list", "task.show", "task.update", "task.delete", "task.comment", "task.next"] {
         assert!(methods.contains(&expected), "{expected} missing from {methods:?}");
     }
 }

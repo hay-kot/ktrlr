@@ -605,3 +605,56 @@ fn props_on_comments_round_trip() {
     let (plain, _) = s.comment(&e.id, "no props", Default::default()).unwrap();
     assert!(plain.props.is_empty());
 }
+
+#[test]
+fn delete_removes_a_leaf_with_its_comments_and_blocker_links() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let leaf = task(&mut s, "leaf", &e);
+    let other = task(&mut s, "other", &e);
+    s.comment(&leaf.id, "note", Default::default()).unwrap();
+    s.update(&other.id, ItemUpdate { add_blocker: Some(leaf.id.clone()), ..Default::default() }).unwrap();
+    assert!(s.get(&other.id).unwrap().blocked);
+
+    let changes = s.delete(&leaf.id).unwrap();
+
+    assert_eq!(changes.first(), Some(&Change::Deleted(leaf.id.clone())));
+    assert!(updated_ids(&changes).contains(&other.id));
+    assert!(matches!(s.get(&leaf.id), Err(TaskError::NotFound(_))));
+    assert!(!s.get(&other.id).unwrap().blocked);
+    let count = |table: &str| -> i64 { s.conn_for_test().query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap() };
+    assert_eq!((count("task_comments"), count("task_blockers")), (0, 0));
+}
+
+#[test]
+fn delete_removes_links_where_the_item_is_blocked() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &e);
+    s.update(&b.id, ItemUpdate { add_blocker: Some(a.id.clone()), ..Default::default() }).unwrap();
+    s.delete(&b.id).unwrap();
+    let links: i64 = s.conn_for_test().query_row("SELECT COUNT(*) FROM task_blockers", [], |r| r.get(0)).unwrap();
+    assert_eq!(links, 0);
+}
+
+#[test]
+fn delete_refuses_an_item_with_tasks_under_it() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let parent = task(&mut s, "parent", &e);
+    let child = task(&mut s, "child", &parent);
+    assert!(matches!(s.delete(&parent.id), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.delete(&e.id), Err(TaskError::Invalid(_))));
+    assert!(s.get(&child.id).is_ok());
+    s.delete(&child.id).unwrap();
+    s.delete(&parent.id).unwrap();
+    s.delete(&e.id).unwrap();
+    assert!(s.all().unwrap().is_empty());
+}
+
+#[test]
+fn delete_of_an_unknown_id_is_not_found() {
+    let mut s = store();
+    assert!(matches!(s.delete("t-nope"), Err(TaskError::NotFound(_))));
+}

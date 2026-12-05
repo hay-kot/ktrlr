@@ -3918,6 +3918,42 @@
       "toolset": "tasks"
     },
     {
+      "effect": "write",
+      "guidance": "Delete the item and answer with its id. An item that has tasks under it is invalid: delete or move those tasks first. Items it blocked, or that blocked it, lose the link and may stop being blocked.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The item's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TaskDeleteIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The id of the removed item.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TaskDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete a task, its comments and its blocker links. An epic or parent with tasks under it is refused.",
+      "toolset": "tasks"
+    },
+    {
       "effect": "read",
       "guidance": "List items, open ones by default. repo, session_id, epic_id, status and tag narrow the list together. An empty list means nothing matched.",
       "input_schema": {

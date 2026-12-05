@@ -238,4 +238,6 @@ pub enum Change {
     Created(Item),
     Updated(Item),
     Commented(Comment),
+    /// Carries the id only: the item no longer exists to send.
+    Deleted(String),
 }

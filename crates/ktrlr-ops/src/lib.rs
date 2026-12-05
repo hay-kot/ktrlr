@@ -121,6 +121,7 @@ impl Catalog {
                 info::<core::tasks::TaskList>(),
                 info::<core::tasks::TaskShow>(),
                 info::<core::tasks::TaskUpdate>(),
+                info::<core::tasks::TaskDelete>(),
                 info::<core::tasks::TaskComment>(),
                 info::<core::tasks::TaskNext>(),
                 info::<core::runs::RunList>(),

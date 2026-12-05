@@ -283,6 +283,38 @@ impl Op for TaskUpdate {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TaskDeleteIn {
+    /// The item's id.
+    #[arg(index = 1)]
+    pub id: String,
+}
+
+impl Validate for TaskDeleteIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskDeleteOut {
+    /// The id of the removed item.
+    pub id: String,
+}
+
+pub struct TaskDelete;
+
+impl Op for TaskDelete {
+    const SPEC: Spec = Spec {
+        name: "task.delete",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Delete a task, its comments and its blocker links. An epic or parent with tasks under it is refused.",
+        guidance: "Delete the item and answer with its id. \
+                   An item that has tasks under it is invalid: delete or move those tasks first. \
+                   Items it blocked, or that blocked it, lose the link and may stop being blocked.",
+    };
+    type In = TaskDeleteIn;
+    type Out = TaskDeleteOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TaskCommentIn {
     /// The item's id.
     #[arg(index = 1)]

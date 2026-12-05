@@ -55,6 +55,13 @@ struct Detail {
     comments: Vec<Value>,
 }
 
+/// Asks the window to run an app command as the person (so it can confirm first).
+pub enum TasksEvent {
+    Run(&'static str, Value),
+}
+
+impl EventEmitter<TasksEvent> for TasksView {}
+
 pub struct TasksView {
     mode: Mode,
     segment: Segment,
@@ -157,6 +164,20 @@ fn completes(fields: &[ui::FilterField]) -> HashMap<String, Vec<String>> {
     out.insert("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect());
     out.insert("is".into(), ["blocked", "assigned", "unassigned"].map(String::from).to_vec());
     out
+}
+
+/// Sessions a task can go to, by name: active ones of the task's repo first,
+/// then the rest, at most eight so the menu stays short.
+fn assignable(repo: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(bool, String, String)> = daemon::with_sessions(|d| {
+        d.items
+            .iter()
+            .filter(|(_, s)| s["state"] == "active")
+            .map(|(id, s)| (s["repo"].as_str() != Some(repo) || repo.is_empty(), s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned(), id.clone()))
+            .collect()
+    });
+    out.sort();
+    out.into_iter().take(8).map(|(_, name, id)| (id, name)).collect()
 }
 
 /// F opens the filter, unless a key press is typing.
@@ -266,7 +287,9 @@ impl TasksView {
     }
 
     /// `tasks.open`: the list or board, and a query for the search box.
-    pub fn show(&mut self, mode: Option<&str>, query: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `focus`: the caret goes after the query (`tasks.open`), not when a pane
+    /// sets its scope as it is made.
+    pub fn show(&mut self, mode: Option<&str>, query: Option<String>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         match mode {
             Some("board") => self.mode = Mode::Board,
             Some("list") => self.mode = Mode::List,
@@ -278,7 +301,9 @@ impl TasksView {
                 s.set_value(query, window, cx);
                 s.set_selected_range(end..end, cx);
             });
-            window.focus(&self.search.read(cx).focus_handle(cx), cx);
+            if focus {
+                window.focus(&self.search.read(cx).focus_handle(cx), cx);
+            }
         }
         cx.notify();
     }
@@ -582,10 +607,22 @@ impl TasksView {
                 let current = items.get(task).map(|i| text(i, "status").to_owned()).unwrap_or_default();
                 let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| MenuEntry::item(format!("status:{s}"), *l, None, *s == current)).collect();
                 if matches!(open.kind, MenuFor::Actions(_)) {
+                    let item = items.get(task);
+                    let assigned = item.map(|i| text(i, "session_id").to_owned()).unwrap_or_default();
                     entries.insert(0, MenuEntry::Label("Status".into()));
                     entries.push(MenuEntry::Separator);
-                    entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
+                    entries.push(MenuEntry::Label("Assign".into()));
+                    for (id, name) in assignable(item.map_or("", |i| text(i, "repo"))) {
+                        let on = id == assigned;
+                        entries.push(MenuEntry::item(format!("assign:{id}"), name, Some(Icon::Terminal), on));
+                    }
+                    if !assigned.is_empty() {
+                        entries.push(MenuEntry::item("unassign", "Unassign", None, false));
+                    }
+                    entries.push(MenuEntry::Separator);
                     entries.push(MenuEntry::item("open", "Open", None, false));
+                    entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
+                    entries.push(MenuEntry::item("delete", "Delete\u{2026}", None, false));
                 }
                 let task = task.clone();
                 ui::menu(
@@ -600,6 +637,12 @@ impl TasksView {
                             cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
                         } else if id == "open" {
                             this.select(task.clone(), cx);
+                        } else if let Some(session) = id.strip_prefix("assign:") {
+                            this.send("task.update", json!({ "id": task, "assign_session": session }), |_, _, _, _| {}, window, cx);
+                        } else if id == "unassign" {
+                            this.send("task.update", json!({ "id": task, "unassign": true }), |_, _, _, _| {}, window, cx);
+                        } else if id == "delete" {
+                            cx.emit(TasksEvent::Run("tasks.delete", json!({ "id": task })));
                         }
                         cx.notify();
                     }),

@@ -711,6 +711,15 @@ Show the tasks view (switching to the tasks layout when no block shows it), sele
 | `view` | no |
 | `query` | no |
 
+## `tasks.delete`
+
+Delete a task, its comments and its blocker links. A person confirms first unless confirmed is true; a task with tasks under it is refused.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `confirmed` | no |
+
 ## `tasks.filter`
 
 Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, repo, tag) when given; open false closes it. F does the same in the view.

@@ -256,6 +256,23 @@ impl TaskStore {
         Ok((updated, changes))
     }
 
+    /// Comments and blocker links go with the item through their `ON DELETE CASCADE`.
+    /// Children are never cascaded: a parent or epic with tasks under it is refused, so no
+    /// record is left pointing at a missing parent.
+    pub fn delete(&mut self, id: &str) -> Result<Vec<Change>, TaskError> {
+        let tx = self.conn.transaction()?;
+        let before = index_by_id(snapshot(&tx)?);
+        get_item(&tx, id)?;
+        let has_children: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM task_items WHERE parent_id = ?1 OR epic_id = ?1)", [id], |row| row.get(0))?;
+        if has_children {
+            return Err(TaskError::Invalid(format!("task {id:?} has tasks under it: delete or move them first")));
+        }
+        tx.execute("DELETE FROM task_items WHERE id = ?", [id])?;
+        let changes = collect_changes(&tx, Change::Deleted(id.to_string()), id, &before)?;
+        tx.commit()?;
+        Ok(changes)
+    }
+
     pub fn comment(&mut self, id: &str, message: &str, props: Map<String, Value>) -> Result<(Comment, Vec<Change>), TaskError> {
         if message.trim().is_empty() {
             return Err(TaskError::Invalid("message must not be empty".into()));

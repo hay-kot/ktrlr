@@ -100,6 +100,7 @@ Items form a tree: an epic holds tasks, and a task can hold tasks. `repo` and `s
 | `task.list` | List items. The default status filter is `open`, and `status: "all"` lists everything |
 | `task.show` | One item with its comments, oldest first |
 | `task.update` | Status, title, description, assignment, tags, blockers, props: all in one transaction |
+| `task.delete` | Delete an item, its comments and its blocker links. An item with tasks under it is `invalid`. Answers `{id}` |
 | `task.comment` | Add a comment |
 | `task.next` | The next leaf task that is ready. With `assign`, claim it for the caller |
 
@@ -231,6 +232,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 ```jsonc
 {"jsonrpc":"2.0","method":"event","params":{"seq":42,"type":"task.created","data":{ /* item */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"task.updated","data":{ /* item */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"task.deleted","data":{ "id": "t-k3j9x0ab" }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"task.comment.created","data":{ /* comment */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"session.created","data":{ /* session */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":46,"type":"session.updated","data":{ /* session */ }}}
@@ -244,7 +246,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"tasks":[ /* ... */ ]}}}
 ```
 
-- **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or its state changes (stopped, recycled). A deleted session sends `session.deleted` with `{ "id": ... }` only: drop it. One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
+- **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or its state changes (stopped, recycled). A deleted task sends `task.deleted` with `{ "id": ... }` only, plus `task.updated` for each item whose `blocked` moved. A deleted session sends `session.deleted` with `{ "id": ... }` only: drop it. One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
 - **Runs.** `run.created` and `run.updated` carry the whole run with its steps, as `run.show` has them: replace the one with that id. `run.updated` follows a status change and every step that starts or ends. `run.log` carries a batch of log lines, in order and with their ids; the daemon sends one about every 250 ms while a run writes, and again when a step or the run ends. Append the lines to that run's log, and drop any whose `id` you already have. To catch up on a run you did not watch, read `run.logs` with `after`.
 - **Config.** `config.changed` follows an edit of `daemon.json` that the daemon applied. `config.invalid` follows one it refused; it keeps running on the last good config. Read the new values through the ops that use them (`repo.list` for `workspaces` and `repos`).
 - **seq.** It rises by one for each event across all topics. It starts again when the daemon restarts, so take a fresh snapshot after you reconnect.

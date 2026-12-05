@@ -1,4 +1,4 @@
-use ktrlr_ops::core::tasks::{TaskComment, TaskCreate, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
+use ktrlr_ops::core::tasks::{TaskComment, TaskCreate, TaskDelete, TaskDeleteOut, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, StatusFilter, TaskError};
 
@@ -27,6 +27,7 @@ pub(crate) fn publish_changes(hub: &mut EventHub, changes: Vec<Change>) {
             Change::Created(item) => ("task.created", serde_json::to_value(item)),
             Change::Updated(item) => ("task.updated", serde_json::to_value(item)),
             Change::Commented(comment) => ("task.comment.created", serde_json::to_value(comment)),
+            Change::Deleted(id) => ("task.deleted", Ok(serde_json::json!({ "id": id }))),
         };
         match data {
             Ok(data) => hub.publish(Topic::Tasks, kind, data),
@@ -97,6 +98,12 @@ pub fn task_handlers(router: &mut Router) {
         let (item, changes) = ctx.state.tasks.update(&input.id, update).map_err(task_error)?;
         publish_changes(&mut ctx.state.hub, changes);
         Ok(item)
+    });
+
+    router.bind::<TaskDelete>(|ctx, input| {
+        let changes = ctx.state.tasks.delete(&input.id).map_err(task_error)?;
+        publish_changes(&mut ctx.state.hub, changes);
+        Ok(TaskDeleteOut { id: input.id })
     });
 
     router.bind::<TaskComment>(|ctx, input| {
