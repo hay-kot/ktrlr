@@ -1,5 +1,12 @@
 # ktrlr changelog
 
+## [0.1.47] - 2026-12-05
+
+### Improvements
+- The Drive reader reads like a document: text in a centered column, the scrollbar at the pane's edge, and the title and properties scroll away with the text. Drive is off by default: turn it on in features.json.
+- Code blocks in Drive drop their header bar and offer a copy button on hover.
+- Every sidebar section uses the same row shape as Pinned: square, full-width rows with a gap between them, a quiet left bar for the shown row, and tooltips that stay inside the sidebar.
+
 ## [0.1.46] - 2026-12-05
 
 ### Features
