@@ -9,7 +9,7 @@
         "mods": ["files", "changes", "worktree"],
         "nodes": ["sessions"],
         "commands": ["sessions.focus"],
-        "pages": [{ "layout": "code", "title": "Code", "icon": "code" }]
+        "pages": [{ "layout": "code", "title": "Code", "icon": "code", "pinned": true }]
       },
       "hides": { "nodes": ["spaces"] }
     },
@@ -18,7 +18,7 @@
       "title": "Chats",
       "about": "Talk with an agent in a chat pane instead of a terminal, with the conversation kept per session.",
       "default": false,
-      "adds": { "pages": [{ "layout": "chats", "title": "Chats", "icon": "chats" }] }
+      "adds": { "pages": [{ "layout": "chats", "title": "Chats", "icon": "chats", "pinned": true }] }
     },
     {
       "id": "tasks",
@@ -38,7 +38,7 @@
       "title": "Inbox",
       "about": "One feed for what needs you: pull requests, reviews and agents that are waiting.",
       "default": false,
-      "adds": { "pages": [{ "layout": "inbox", "title": "Inbox", "icon": "inbox" }] }
+      "adds": { "pages": [{ "layout": "inbox", "title": "Inbox", "icon": "inbox", "pinned": true }] }
     }
   ]
 }

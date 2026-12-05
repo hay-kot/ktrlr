@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, pages, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, modEnabled, window as win } from "ktrlr";
+import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, modEnabled, window as win } from "ktrlr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -154,7 +154,9 @@ function entries(mods = []) {
     .filter(([n]) => !(mac && n.startsWith("window.")))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
   for (const p of pages())
-    list.push({ name: "layout.switch", args: { name: p.layout }, group: "Page", title: `Go to ${p.title}`, words: `page ${p.layout}` });
+    list.push({ name: "page.select", args: { id: p.id }, group: "Page", title: `Go to ${p.title}`, words: `page ${p.layout}` });
+  for (const k of pageKinds().filter((k) => !k.pinned))
+    list.push({ name: "page.open", args: { kind: k.layout }, group: "Page", title: `Open a ${k.title} page`, words: `page new ${k.layout}` });
   // `app.theme` sets the half of its theme's lightness, so only the themes
   // that can show now are offered: dark ones in a dark window, light ones in a
   // light one. A theme named like a layout is that layout's own (as in Settings).

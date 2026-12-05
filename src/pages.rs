@@ -1,0 +1,228 @@
+//! The page tabs across the top of the window. A kind of page (features.rs
+//! `pages`: Code, Tasks, a layout of your own) is a layout; a tab is one open
+//! page of a kind. Pinned kinds (Code, Chats, Inbox) always have exactly one
+//! tab while their feature is on. The others open from the + menu as often as
+//! wanted, each tab with its own id, so two Tasks tabs keep their own view
+//! state, and they close.
+//!
+//! The window owns this list (saved with the window state), not a layout
+//! file: which pages are open is about the window, and the layouts stay
+//! replaceable underneath.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: String,
+    /// The page kind: its layout name.
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tabs {
+    pub open: Vec<Tab>,
+    pub active: Option<String>,
+}
+
+/// A kind as tabs need it, from a `features::pages` entry.
+#[derive(Clone, Debug)]
+pub struct Kind {
+    pub layout: String,
+    pub title: String,
+    pub icon: String,
+    pub pinned: bool,
+    pub feature: Option<String>,
+}
+
+impl Kind {
+    pub fn from_value(v: &Value) -> Option<Kind> {
+        Some(Kind {
+            layout: v["layout"].as_str()?.to_owned(),
+            title: v["title"].as_str().unwrap_or_default().to_owned(),
+            icon: v["icon"].as_str().unwrap_or("page").to_owned(),
+            pinned: v["pinned"].as_bool().unwrap_or(false),
+            feature: v["feature"].as_str().map(str::to_owned),
+        })
+    }
+}
+
+impl Tabs {
+    /// Fits the tabs to the kinds offered now: pinned kinds first, in
+    /// registry order, then the opened tabs whose kind is still offered, in
+    /// the order they were opened. A pinned tab's id is its kind, so its view
+    /// state survives turning the feature off and on.
+    pub fn sync(&mut self, kinds: &[Kind]) {
+        let pinned = kinds.iter().filter(|k| k.pinned).map(|k| Tab { id: k.layout.clone(), kind: k.layout.clone() });
+        let opened = self.open.iter().filter(|t| kinds.iter().any(|k| !k.pinned && k.layout == t.kind)).cloned();
+        let open: Vec<Tab> = pinned.chain(opened).collect();
+        if open != self.open {
+            self.open = open;
+        }
+        if !self.active.as_ref().is_some_and(|a| self.open.iter().any(|t| &t.id == a)) {
+            self.active = self.open.first().map(|t| t.id.clone());
+        }
+    }
+
+    pub fn active_tab(&self) -> Option<&Tab> {
+        self.active.as_ref().and_then(|a| self.open.iter().find(|t| &t.id == a))
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Tab> {
+        self.open.iter().find(|t| t.id == id)
+    }
+
+    /// Opens a page of `kind` and makes it active: the pinned tab of a pinned
+    /// kind, else a new tab. None when the kind isn't offered.
+    pub fn open(&mut self, kind: &str, kinds: &[Kind]) -> Option<String> {
+        let k = kinds.iter().find(|k| k.layout == kind)?;
+        let id = if k.pinned {
+            k.layout.clone()
+        } else {
+            let id = (1..).map(|n| format!("{kind}-{n}")).find(|id| self.get(id).is_none()).expect("unbounded");
+            self.open.push(Tab { id: id.clone(), kind: kind.to_owned() });
+            id
+        };
+        self.active = Some(id.clone());
+        Some(id)
+    }
+
+    /// Makes the tab for `kind` active: the active one when it is that kind,
+    /// else the first, else a new one. What `layout.switch` to a page means.
+    pub fn show_kind(&mut self, kind: &str, kinds: &[Kind]) -> Option<String> {
+        if self.active_tab().is_some_and(|t| t.kind == kind) {
+            return self.active.clone();
+        }
+        match self.open.iter().find(|t| t.kind == kind) {
+            Some(t) => {
+                self.active = Some(t.id.clone());
+                self.active.clone()
+            }
+            None => self.open(kind, kinds),
+        }
+    }
+
+    /// Closes an opened tab; pinned tabs don't close. Returns the tab that
+    /// is active afterwards when the closed one was active: the one to its
+    /// left, as browsers do.
+    pub fn close(&mut self, id: &str, kinds: &[Kind]) -> Result<Option<String>, String> {
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        if kinds.iter().any(|k| k.pinned && k.layout == self.open[at].kind) {
+            return Err(format!("{id:?} is pinned: turn its feature off to remove it"));
+        }
+        self.open.remove(at);
+        if self.active.as_deref() != Some(id) {
+            return Ok(None);
+        }
+        self.active = self.open.get(at.saturating_sub(1)).or(self.open.first()).map(|t| t.id.clone());
+        Ok(self.active.clone())
+    }
+
+    /// What mods read as `pages()`: the tabs in order. Tabs of one opened
+    /// kind after the first are numbered (Tasks, Tasks 2).
+    pub fn shown(&self, kinds: &[Kind]) -> Vec<Value> {
+        let mut seen = std::collections::HashMap::<&str, usize>::new();
+        self.open
+            .iter()
+            .filter_map(|t| {
+                let k = kinds.iter().find(|k| k.layout == t.kind)?;
+                let n = seen.entry(&t.kind).and_modify(|n| *n += 1).or_insert(1);
+                let title = if *n > 1 { format!("{} {n}", k.title) } else { k.title.clone() };
+                Some(json!({
+                    "id": t.id, "layout": k.layout, "title": title, "icon": k.icon,
+                    "feature": k.feature, "pinned": k.pinned, "active": self.active.as_deref() == Some(&t.id),
+                }))
+            })
+            .collect()
+    }
+}
+
+/// The page kinds offered now (features.rs `pages` over the layouts there are).
+pub fn kinds() -> Vec<Kind> {
+    let read = |name: &str| std::fs::read_to_string(crate::window::layout_path(name)).ok();
+    crate::features::pages(&crate::window::layout_names(), read).iter().filter_map(Kind::from_value).collect()
+}
+
+const KEY: &str = "page.tabs";
+
+/// The tabs as saved, fitted to `kinds`.
+pub fn load(kinds: &[Kind]) -> Tabs {
+    let mut tabs: Tabs = crate::mods::shared(KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    tabs.sync(kinds);
+    tabs
+}
+
+/// Saves the tabs where every mod can read them (and re-render).
+pub fn save(tabs: &Tabs) {
+    let value = serde_json::to_value(tabs).expect("tabs serialize");
+    if crate::mods::shared(KEY).as_ref() != Some(&value) {
+        crate::mods::set_shared(KEY.into(), value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(layout: &str, pinned: bool) -> Kind {
+        let title = layout[..1].to_uppercase() + &layout[1..];
+        Kind { layout: layout.into(), title, icon: layout.into(), pinned, feature: None }
+    }
+
+    fn ids(t: &Tabs) -> Vec<&str> {
+        t.open.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    #[test]
+    fn pinned_kinds_always_have_one_tab_and_opened_ones_come_after() {
+        let kinds = [kind("code", true), kind("tasks", false), kind("inbox", true)];
+        let mut t = Tabs::default();
+        t.sync(&kinds);
+        assert_eq!(ids(&t), ["code", "inbox"]);
+        assert_eq!(t.active.as_deref(), Some("code"));
+        assert_eq!(t.open("tasks", &kinds).as_deref(), Some("tasks-1"));
+        assert_eq!(t.open("tasks", &kinds).as_deref(), Some("tasks-2"));
+        assert_eq!(t.open("code", &kinds).as_deref(), Some("code"), "a pinned kind opens its one tab");
+        assert_eq!(ids(&t), ["code", "inbox", "tasks-1", "tasks-2"]);
+        let titles: Vec<String> = t.shown(&kinds).iter().map(|p| p["title"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(titles, ["Code", "Inbox", "Tasks", "Tasks 2"]);
+        assert_eq!(t.open("board", &kinds), None, "a kind that isn't offered");
+    }
+
+    #[test]
+    fn closing_goes_left_and_pinned_tabs_stay() {
+        let kinds = [kind("code", true), kind("tasks", false)];
+        let mut t = Tabs::default();
+        t.sync(&kinds);
+        t.open("tasks", &kinds);
+        t.open("tasks", &kinds);
+        assert!(t.close("code", &kinds).is_err());
+        assert_eq!(t.close("tasks-2", &kinds).unwrap().as_deref(), Some("tasks-1"));
+        t.active = Some("code".into());
+        assert_eq!(t.close("tasks-1", &kinds).unwrap(), None, "closing a tab in the back keeps the active one");
+        assert_eq!(t.open("tasks", &kinds).as_deref(), Some("tasks-1"), "ids are reused once free");
+    }
+
+    #[test]
+    fn turning_a_feature_off_drops_its_tabs_and_moves_off_them() {
+        let all = [kind("code", true), kind("tasks", false)];
+        let mut t = Tabs::default();
+        t.sync(&all);
+        t.open("tasks", &all);
+        t.sync(&all[..1]);
+        assert_eq!(ids(&t), ["code"]);
+        assert_eq!(t.active.as_deref(), Some("code"));
+    }
+
+    #[test]
+    fn showing_a_kind_prefers_the_active_tab_then_the_first() {
+        let kinds = [kind("code", true), kind("tasks", false)];
+        let mut t = Tabs::default();
+        t.sync(&kinds);
+        assert_eq!(t.show_kind("tasks", &kinds).as_deref(), Some("tasks-1"), "opens one when none is open");
+        t.open("tasks", &kinds);
+        assert_eq!(t.show_kind("tasks", &kinds).as_deref(), Some("tasks-2"));
+        t.active = Some("code".into());
+        assert_eq!(t.show_kind("tasks", &kinds).as_deref(), Some("tasks-1"));
+    }
+}

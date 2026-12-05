@@ -17,6 +17,7 @@ mod model;
 mod mirror;
 mod mirror_sync;
 mod place;
+mod pages;
 mod persist;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

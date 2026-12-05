@@ -201,10 +201,11 @@ those files or the generated guide. The app rewrites them on start.
   that would reveal missing mods are unavailable in Settings. `layout()`
   returns the layout as written with saved clicks. Option sets affect
   the window only.
-- Pages are the top tabs (Code, Chats, Tasks, Inbox): each is a whole
-  layout with its own sidebar, shown with `layout.switch {name}`. Enabled
-  features add theirs; a layout of your own becomes one with root
-  `"page": {"title", "icon"}`.
+- Pages are the top tabs: each is a whole layout with its own sidebar.
+  Code, Chats and Inbox are pinned while their feature is on. Tasks and
+  layouts of your own (root `"page": {"title", "icon"}`) open from + as
+  closable tabs, several at once: `page.open {kind}`, `page.select {id}`,
+  `page.close {id}`.
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:

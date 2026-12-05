@@ -120,6 +120,7 @@ import {
   featureEnabled,
   modEnabled,
   pages,
+  pageKinds,
   commands,
   window as ktrlrWindow,
   setWindowTitle,
@@ -452,6 +453,7 @@ export default class KitchenSink extends View {
     void featureEnabled("tasks");
     void modEnabled("files");
     void pages();
+    void pageKinds();
     void commands();
     void ktrlrWindow();
     setWindowTitle("Kitchen Sink");

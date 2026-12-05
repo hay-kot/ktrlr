@@ -69,6 +69,10 @@ pub struct Page {
     pub title: String,
     /// An icon name the tab bar knows (code, chats, tasks, inbox, board).
     pub icon: String,
+    /// Always in the tab bar while its feature is on, once. Otherwise the
+    /// + menu opens it, as often as wanted, and its tabs close.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Deserialize)]
@@ -232,14 +236,14 @@ pub fn pages(layouts: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<V
         .filter(|f| enabled(&f.id))
         .flat_map(|f| f.adds.pages.iter().map(move |p| (f, p)))
         .filter(|(_, p)| layouts.contains(&p.layout))
-        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": p.icon, "feature": f.id }))
+        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": p.icon, "feature": f.id, "pinned": p.pinned }))
         .collect();
     for name in layouts.iter().filter(|n| !registered(n)) {
         let page = read(name).and_then(|text| serde_json::from_str::<Value>(&text).ok()).map(|root| root["page"].clone());
         if let Some(Value::Object(page)) = page {
             let title = page.get("title").and_then(Value::as_str).unwrap_or(name);
             let icon = page.get("icon").and_then(Value::as_str).unwrap_or("page");
-            list.push(json!({ "layout": name, "title": title, "icon": icon }));
+            list.push(json!({ "layout": name, "title": title, "icon": icon, "pinned": false }));
         }
     }
     list

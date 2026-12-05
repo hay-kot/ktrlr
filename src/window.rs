@@ -190,7 +190,7 @@ fn key_context(name: &'static str, key: &'static str, value: &str) -> KeyContext
     context
 }
 
-fn layout_path(name: &str) -> PathBuf {
+pub(crate) fn layout_path(name: &str) -> PathBuf {
     file(&format!("layouts/{name}.json"))
 }
 
@@ -224,10 +224,11 @@ pub(crate) fn layout_names() -> Vec<String> {
     names
 }
 
-/// The layouts shown as pages now, in tab order (features.rs `pages`).
+/// The layouts that are page kinds now, pinned ones first (features.rs `pages`).
 pub(crate) fn page_layouts() -> Vec<String> {
-    let read = |name: &str| std::fs::read_to_string(layout_path(name)).ok();
-    crate::features::pages(&layout_names(), read).iter().filter_map(|p| p["layout"].as_str().map(str::to_owned)).collect()
+    let mut kinds = crate::pages::kinds();
+    kinds.sort_by_key(|k| !k.pinned);
+    kinds.into_iter().map(|k| k.layout).collect()
 }
 
 /// Where the window opens: the saved layout, except `main` (the default
@@ -615,6 +616,8 @@ pub struct AppWindow {
     /// The tasks pane (`{ "view": "tasks" }`); one per window, so every block
     /// showing it shares the selection.
     tasks_view: Entity<crate::tasks_view::TasksView>,
+    /// Per page tab (pages.rs), so each Tasks tab keeps its own state.
+    tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
@@ -738,6 +741,7 @@ impl AppWindow {
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
             tasks_view: cx.new(|cx| crate::tasks_view::TasksView::new(window, cx)),
+            tasks_views: HashMap::new(),
             _focus_lost: None,
             _place: None,
             place_write: None,
@@ -1298,7 +1302,9 @@ impl AppWindow {
         let name = start_layout(saved.as_deref());
         // A layout whose mods are gone starts on Ktrlr's instead of a wall of errors.
         let gone = missing_mods(&name);
-        self.load_layout(if gone.is_empty() { &name } else { "main" });
+        let name_shown = if gone.is_empty() { name.clone() } else { "main".to_owned() };
+        self.load_layout(&name_shown);
+        self.show_page_tab(&name_shown, window, cx);
         // Prepare the look without mounting mods. The first sync uses these
         // options and the saved clicks on the selected layout.
         self.sync_feature_owners();
@@ -1385,6 +1391,38 @@ impl AppWindow {
         let _ = std::fs::write(file("layout.error"), format!("layouts/{name}.json was not applied: {message}\n"));
     }
 
+    /// Keeps the page tabs in step with the layout shown: a page kind's
+    /// layout shows one of its tabs (opening one if none is open). Each tab
+    /// gets its own tasks view, so two Tasks tabs keep their own filter.
+    fn show_page_tab(&mut self, layout: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let kinds = crate::pages::kinds();
+        let mut tabs = crate::pages::load(&kinds);
+        if kinds.iter().any(|k| k.layout == layout) {
+            tabs.show_kind(layout, &kinds);
+        }
+        crate::pages::save(&tabs);
+        self.tasks_views.retain(|id, _| tabs.get(id).is_some());
+        if let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) {
+            let id = tab.id.clone();
+            if !self.tasks_views.contains_key(&id) {
+                let view = cx.new(|cx| crate::tasks_view::TasksView::new(window, cx));
+                self.tasks_views.insert(id, view);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The tasks view of the page tab shown, or the window's own off pages.
+    pub(super) fn shown_tasks_view(&self) -> Entity<crate::tasks_view::TasksView> {
+        let kinds = crate::pages::kinds();
+        let tabs = crate::pages::load(&kinds);
+        tabs.active_tab()
+            .filter(|t| t.kind == self.layout_name)
+            .and_then(|t| self.tasks_views.get(&t.id))
+            .unwrap_or(&self.tasks_view)
+            .clone()
+    }
+
     /// Shows the layout `name`, or the next one after the current.
     fn switch_layout(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let names = layout_names();
@@ -1395,16 +1433,24 @@ impl AppWindow {
                 return;
             }
             None => {
-                // The key cycles what the tab bar shows; with no pages, every layout.
-                let pages = page_layouts();
-                let names = if pages.is_empty() { names } else { pages };
-                let i = names.iter().position(|n| *n == self.layout_name).map_or(0, |i| i + 1);
-                match names.get(i % names.len().max(1)) {
-                    Some(n) => n.clone(),
-                    None => return,
+                // The key cycles the page tabs; with none, every layout.
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                if let Some(at) = tabs.active.as_ref().and_then(|a| tabs.open.iter().position(|t| &t.id == a)) {
+                    let tab = tabs.open[(at + 1) % tabs.open.len()].clone();
+                    tabs.active = Some(tab.id);
+                    crate::pages::save(&tabs);
+                    tab.kind
+                } else {
+                    let i = names.iter().position(|n| *n == self.layout_name).map_or(0, |i| i + 1);
+                    match names.get(i % names.len().max(1)) {
+                        Some(n) => n.clone(),
+                        None => return,
+                    }
                 }
             }
         };
+        self.show_page_tab(&next, window, cx);
         self.save();
         self.float_drag = None;
         self.pane_drag = None;
@@ -4147,13 +4193,44 @@ impl AppWindow {
                 self.reload_config(window, cx);
                 return;
             }
+            "page.open" | "page.select" | "page.close" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let shown = match name {
+                    "page.open" => {
+                        let kind = Self::arg(a, "kind").unwrap_or_default();
+                        match tabs.open(kind, &kinds) {
+                            Some(_) => tabs.active_tab().map(|t| t.kind.clone()),
+                            None => return self.fail(format!("no page kind {kind:?} (see pageKinds())")),
+                        }
+                    }
+                    "page.select" => {
+                        let id = Self::arg(a, "id").unwrap_or_default();
+                        let Some(kind) = tabs.get(id).map(|t| t.kind.clone()) else {
+                            return self.fail(format!("no page {id:?}"));
+                        };
+                        tabs.active = Some(id.to_owned());
+                        Some(kind)
+                    }
+                    _ => match tabs.close(Self::arg(a, "id").unwrap_or_default(), &kinds) {
+                        Ok(next) => next.and_then(|id| tabs.get(&id).map(|t| t.kind.clone())),
+                        Err(e) => return self.fail(e),
+                    },
+                };
+                crate::pages::save(&tabs);
+                match shown {
+                    Some(kind) => self.switch_layout(Some(&kind), window, cx),
+                    None => self.show_page_tab(&self.layout_name.clone(), window, cx),
+                }
+                return;
+            }
             "tasks.open" => {
                 let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view }) if view == crate::tasks_view::VIEW));
                 if !shown {
                     self.run("layout.switch", json!({ "name": "tasks" }), window, cx);
                 }
                 if let Some(id) = Self::owned(a, "id") {
-                    self.tasks_view.update(cx, |view, cx| view.select(id, cx));
+                    self.shown_tasks_view().update(cx, |view, cx| view.select(id, cx));
                 }
                 return;
             }

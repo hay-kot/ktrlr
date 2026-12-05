@@ -1563,8 +1563,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         .function("layouts", |_| Ok(to_host(&json!(crate::window::layout_names()))))
         .function("features", reader(reads.clone(), "features", |s| &s.features))
         .function("pages", |_| {
+            let kinds = crate::pages::kinds();
+            Ok(to_host(&Value::Array(crate::pages::load(&kinds).shown(&kinds))))
+        })
+        .function("pageKinds", |_| {
             let names = crate::window::layout_names();
-            let read = |name: &str| std::fs::read_to_string(app_dir().join("layouts").join(format!("{name}.json"))).ok();
+            let read = |name: &str| std::fs::read_to_string(crate::window::layout_path(name)).ok();
             Ok(to_host(&Value::Array(crate::features::pages(&names, read))))
         })
         .function("featureEnabled", {

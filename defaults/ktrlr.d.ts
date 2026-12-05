@@ -338,18 +338,34 @@ export interface FeatureAdds {
 }
 
 /** A top-level page: a whole layout, with its own sidebar, under the tab bar. */
-export interface Page {
-  /** The layout it shows: `run("layout.switch", { name: page.layout })`. */
+export interface PageKind {
+  /** The layout it shows. Open one with `run("page.open", { kind: page.layout })`. */
   layout: string;
   title: string;
   /** code, chats, tasks, inbox or board: the tab bar's icon. */
   icon: string;
   /** The feature that adds it; absent for a layout that makes itself a page. */
   feature?: string;
+  /** Always one tab while its feature is on (Code, Chats, Inbox). Other kinds
+   *  open from the + menu, as many tabs as wanted, and close. */
+  pinned: boolean;
 }
 
-/** The pages to offer as top tabs: each enabled feature's in registry
- *  order, then the person's layouts whose root has `"page": { title, icon }`. */
+export interface Page extends PageKind {
+  /** The tab: `page.select { id }`, `page.close { id }`. A pinned kind's id is
+   *  its layout; opened tabs are `<layout>-<n>`. */
+  id: string;
+  /** The tab shown now. */
+  active: boolean;
+}
+
+/** The kinds of page there are now: each enabled feature's in registry order,
+ *  then the person's layouts whose root has `"page": { title, icon }`. */
+export function pageKinds(): PageKind[];
+
+/** The open page tabs, in order: pinned kinds first, then the tabs opened
+ *  from + in the order they were opened. A second tab of a kind is titled
+ *  "Tasks 2". */
 export function pages(): Page[];
 
 /** A feature the person can turn on or off (Settings > Features, features.json). */

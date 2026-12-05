@@ -1094,27 +1094,38 @@ come) and `drive` (off by default).
 ### Pages
 
 A page is a top tab: a whole layout (`layouts/<name>.json`) with its own
-sidebar, under a tab bar (the `page-bar` mod) that lists the pages, Settings
-and + (Settings → Features), with back and forward through the pages shown.
-Switching pages is `layout.switch`: every page shows the same spaces, tabs
-and panes. A feature adds its pages in Ktrlr's registry (`pages`: layout,
-title, icon), so a page whose feature is off has no tab and its layout is
-refused. Mods read the shown list with `pages()`. The shipped pages are
-`code` (sessions: the sidebar of `main`, the space's tabs in `session-tabs`,
-and the tab's panes), and `chats`, `tasks` and `inbox` (placeholders for now,
-drawn by the `placeholder` mod with `props: {title, body}`). A layout of your
-own becomes a page when its root says `"page": { "title": "Board", "icon":
-"board" }` (icons: `code`, `chats`, `tasks`, `inbox`, `board`; others get a
-plain one). Start from a copy, `layout.clone {"name": "code", "as":
-"my-page"}`, then add `page` and change its sidebar and content. Pages of
-your own come after Ktrlr's, by name.
+sidebar, under a tab bar (the `page-bar` mod) with back and forward through
+the tabs shown and a + right after the last tab. Switching pages is
+`layout.switch` underneath: every page shows the same spaces, tabs and panes.
+
+A feature adds its kinds of page in Ktrlr's registry (`pages`: layout, title,
+icon, `pinned`), so a page whose feature is off has no tab and its layout is
+refused. Pinned kinds (Code, Chats, Inbox) always have one tab. The others
+(Tasks, and layouts of your own) open from the + menu, as many tabs as you
+want, each with its own state (two Tasks tabs keep their own filter), and
+close with their ×. The window keeps the open tabs; no layout file changes.
+
+- `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
+  kind is pinned) and shows it.
+- `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
+- Mods read the open tabs with `pages()` (`id`, `layout`, `title`, `icon`,
+  `pinned`, `active`) and the kinds there are with `pageKinds()`.
+
+The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
+tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and
+`chats` and `inbox` (placeholders for now, drawn by the `placeholder` mod
+with `props: {title, body}`). A layout of your own becomes a kind of page
+when its root says `"page": { "title": "Board", "icon": "board" }` (icons:
+`code`, `chats`, `tasks`, `inbox`, `board`; others get a plain one); it opens
+from +. Start from a copy, `layout.clone {"name": "code", "as": "my-page"}`,
+then add `page` and change its sidebar and content.
 
 The window opens on the first page, or on the layout you used last when that
 is not `main`. A layout that is not a page stays reachable with
-`layout.switch {"name": ...}`, but nothing in the window lists it. With no layout name, `layout.switch` goes to
-the next page. The theme you pick on a page goes to `settings.json`
-(`theme`) and applies to every page. A layout that is not a page keeps its own
-theme on its root.
+`layout.switch {"name": ...}`, but nothing in the window lists it. With no
+layout name, `layout.switch` goes to the next tab. The theme you pick on a
+page goes to `settings.json` (`theme`) and applies to every page. A layout
+that is not a page keeps its own theme on its root.
 
 ```json
 { "sessions": true, "tasks": false }
