@@ -75,7 +75,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "sections" || options.menu === "agent") return;
+    if (options.menu === "sections" || options.menu === "agent" || options.menu === "items") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -190,6 +190,14 @@ export class SidebarMenu {
     ];
   }
 
+  // Commands the app lists itself (a workspace row's menu): label, icon, command and args come in the options.
+  commandItems() {
+    return (this.options.items ?? []).map(item => ({ label: item.label, icon: item.icon, separated: item.separated === true, action: () => {
+      closeOverlay(props().overlay);
+      run(item.command, item.args ?? {});
+    } }));
+  }
+
   agentItems() {
     const { terminal } = this.options;
     const on = () => agents().find(a => a.address === terminal)?.notify === true;
@@ -219,6 +227,7 @@ export class SidebarMenu {
   render(t) {
     const menu = this.options.menu === "space" ? this.fadeOffline(this.spaceItems())
       : this.options.menu === "agent" ? this.agentItems()
+      : this.options.menu === "items" ? this.commandItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
     const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)

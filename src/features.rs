@@ -79,6 +79,8 @@ pub struct SessionView {
     pub mod_name: Option<String>,
     /// The spaces it belongs in: `sessions` (coding sessions), `terminals`
     /// (every other space: the plain terminals and spaces no session owns). Empty: both.
+    /// `commands`: no space lists it; only its own commands open it (the workspace editor
+    /// needs a workspace or a create flow, so a bare one from the + menu would be empty).
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<String>,
 }
@@ -344,6 +346,14 @@ pub(crate) fn reset_for_test() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_commands_only_view_fits_no_space() {
+        let view: SessionView = serde_json::from_str(r#"{ "kind": "workspace", "title": "Workspace", "view": "workspace", "where": ["commands"] }"#).unwrap();
+        assert!(!view.fits(true) && !view.fits(false));
+        let anywhere: SessionView = serde_json::from_str(r#"{ "kind": "x", "title": "X" }"#).unwrap();
+        assert!(anywhere.fits(true) && anywhere.fits(false));
+    }
 
     #[test]
     fn the_registry_parses_and_names_each_thing_once() {

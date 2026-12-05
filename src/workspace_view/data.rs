@@ -1,0 +1,211 @@
+//! What the editor reads from the daemon and what it sends back. Every call
+//! blocks, so the view runs them on the background executor; tests supply
+//! their own `Backend`.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Value, json};
+
+use crate::new_session::Failure;
+
+/// `workspace.show`: the row, its context and what it names that the machine lacks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail {
+    pub id: String,
+    pub machine: String,
+    pub name: String,
+    pub external: bool,
+    pub path: String,
+    pub command: String,
+    pub mcps: Vec<String>,
+    pub skills: Vec<String>,
+    pub problems: Vec<String>,
+    pub context: String,
+    pub missing_mcps: Vec<String>,
+    pub missing_packages: Vec<String>,
+}
+
+fn strings(v: &Value, key: &str) -> Vec<String> {
+    v[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+fn text(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or_default().to_owned()
+}
+
+impl Detail {
+    /// `None` without an id and a machine: guessing `local` would edit another machine's folder.
+    pub fn from_json(v: &Value) -> Option<Detail> {
+        Some(Detail {
+            id: v["id"].as_str().filter(|i| !i.is_empty())?.to_owned(),
+            machine: v["machine"].as_str().filter(|m| !m.is_empty())?.to_owned(),
+            name: text(v, "name"),
+            external: v["external"] == true,
+            path: text(v, "path"),
+            command: text(v, "command"),
+            mcps: strings(v, "mcps"),
+            skills: strings(v, "skills"),
+            problems: strings(v, "problems"),
+            context: text(v, "context"),
+            missing_mcps: strings(v, "missing_mcps"),
+            missing_packages: strings(v, "missing_packages"),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpOption {
+    pub id: String,
+    pub transport: String,
+    pub shipped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PackageOption {
+    pub name: String,
+    pub skills: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+}
+
+/// `workspace.library`: what a workspace on one machine can pick.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Library {
+    pub mcps: Vec<McpOption>,
+    pub packages: Vec<PackageOption>,
+    pub presets: Vec<Preset>,
+}
+
+impl Library {
+    pub fn from_json(v: &Value) -> Library {
+        let rows = |key: &str| v[key].as_array().cloned().unwrap_or_default();
+        Library {
+            mcps: rows("mcps").iter().map(|m| McpOption { id: text(m, "id"), transport: text(m, "transport"), shipped: m["shipped"] == true }).filter(|m| !m.id.is_empty()).collect(),
+            packages: rows("packages").iter().map(|p| PackageOption { name: text(p, "name"), skills: strings(p, "skills") }).filter(|p| !p.name.is_empty()).collect(),
+            presets: rows("presets").iter().map(|p| Preset { id: text(p, "id"), label: text(p, "label"), command: text(p, "command") }).filter(|p| !p.id.is_empty()).collect(),
+        }
+    }
+}
+
+/// What the form holds, to compare with what the daemon sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Form {
+    pub name: String,
+    pub command: String,
+    pub mcps: Vec<String>,
+    pub skills: Vec<String>,
+    pub context: String,
+}
+
+fn same_set(a: &[String], b: &[String]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// `workspace.update` params with only the fields the person changed, or `None` when nothing changed.
+pub fn update_input(base: &Detail, form: &Form) -> Option<Value> {
+    let mut input = json!({ "workspace": base.id });
+    let mut changed = false;
+    let mut set = |key: &str, value: Value| {
+        input[key] = value;
+        changed = true;
+    };
+    if form.name != base.name {
+        set("name", json!(form.name));
+    }
+    if form.command != base.command {
+        set("command", json!(form.command));
+    }
+    if !same_set(&form.mcps, &base.mcps) {
+        set("mcps", json!(form.mcps));
+    }
+    if !same_set(&form.skills, &base.skills) {
+        set("skills", json!(form.skills));
+    }
+    if form.context != base.context {
+        set("context", json!(form.context));
+    }
+    changed.then_some(input)
+}
+
+/// `workspace.create` params. The context is left out when empty.
+pub fn create_input(machine: &str, dir: &str, form: &Form) -> Value {
+    let mut input = json!({ "machine": machine, "dir": dir, "name": form.name, "command": form.command, "mcps": form.mcps, "skills": form.skills });
+    if !form.context.trim().is_empty() {
+        input["context"] = json!(form.context);
+    }
+    input
+}
+
+pub trait Backend: Send + Sync + 'static {
+    /// The machines linked to this one, as `machine.list` has them. `local` is not in it.
+    fn machines(&self) -> Vec<Value>;
+    fn show(&self, id: &str) -> Result<Detail, Failure>;
+    fn library(&self, machine: &str) -> Result<Library, Failure>;
+    fn create(&self, input: Value) -> Result<Value, Failure>;
+    fn update(&self, input: Value) -> Result<Value, Failure>;
+    fn add(&self, input: Value) -> Result<Value, Failure>;
+}
+
+pub struct DaemonBackend;
+
+impl Backend for DaemonBackend {
+    fn machines(&self) -> Vec<Value> {
+        crate::daemon::with_machines(|m| m.list())
+    }
+
+    fn show(&self, id: &str) -> Result<Detail, Failure> {
+        let reply = crate::daemon::call("workspace.show", json!({ "workspace": id }))?;
+        Detail::from_json(&reply).ok_or_else(|| Failure { message: "The daemon sent a workspace with no id or machine.".into(), hint: String::new(), op_id: None })
+    }
+
+    fn library(&self, machine: &str) -> Result<Library, Failure> {
+        Ok(Library::from_json(&crate::daemon::call("workspace.library", json!({ "machine": machine }))?))
+    }
+
+    fn create(&self, input: Value) -> Result<Value, Failure> {
+        Ok(crate::daemon::call("workspace.create", input)?)
+    }
+
+    fn update(&self, input: Value) -> Result<Value, Failure> {
+        Ok(crate::daemon::call("workspace.update", input)?)
+    }
+
+    fn add(&self, input: Value) -> Result<Value, Failure> {
+        Ok(crate::daemon::call("workspace.add", input)?)
+    }
+}
+
+/// What window tests use: they run no daemon, and a call to the real one would wait for a connection.
+pub struct NoDaemon;
+
+impl NoDaemon {
+    fn refuse<T>() -> Result<T, Failure> {
+        Err(Failure { message: "no daemon in this test".into(), hint: String::new(), op_id: None })
+    }
+}
+
+impl Backend for NoDaemon {
+    fn machines(&self) -> Vec<Value> {
+        Vec::new()
+    }
+    fn show(&self, _: &str) -> Result<Detail, Failure> {
+        Self::refuse()
+    }
+    fn library(&self, _: &str) -> Result<Library, Failure> {
+        Self::refuse()
+    }
+    fn create(&self, _: Value) -> Result<Value, Failure> {
+        Self::refuse()
+    }
+    fn update(&self, _: Value) -> Result<Value, Failure> {
+        Self::refuse()
+    }
+    fn add(&self, _: Value) -> Result<Value, Failure> {
+        Self::refuse()
+    }
+}

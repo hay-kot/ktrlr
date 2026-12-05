@@ -1,0 +1,72 @@
+//! Every word the workspace editor and its menus show. "Workspace" and "Chats"
+//! are working names (plan 2026-12-05, "Naming"): they come from the two
+//! constants in `sessions`, so a rename is one sweep there and here.
+
+pub use crate::sessions::WORKSPACE_LABEL;
+
+fn lower() -> String {
+    WORKSPACE_LABEL.to_lowercase()
+}
+
+pub fn new_item() -> String {
+    format!("New {}", lower())
+}
+
+pub fn edit_item() -> String {
+    format!("Edit {}", lower())
+}
+
+pub fn delete_item() -> String {
+    format!("Delete {}", lower())
+}
+
+pub const ADD_ITEM: &str = "Add existing folder";
+
+pub fn add_title() -> String {
+    format!("Add {}", lower())
+}
+
+pub fn external_reason() -> String {
+    format!("This {} is registered from outside the workspace root, so its manifest is read-only here.", lower())
+}
+
+pub const MISSING_NOTE: &str = "Not on this machine";
+
+pub fn delete_title() -> String {
+    format!("Delete {}?", lower())
+}
+
+/// What the delete dialog says: where the folder goes and how many chats go with it.
+pub fn delete_detail(name: &str, machine: &str, external: bool, chats: u64) -> String {
+    if external {
+        return format!("{name} is only unregistered on {machine}. Its folder and files stay where they are.");
+    }
+    let chats = crate::confirm::count(chats as usize, "chat");
+    format!("{name}: its folder moves to the Trash on {machine} and {chats} are deleted.")
+}
+
+pub const MACHINE: &str = "Machine";
+pub const DIR: &str = "Folder name";
+pub const PATH: &str = "Folder path";
+pub const PATH_PLACEHOLDER: &str = "/absolute/path/to/a/folder/with/agent-workspace.yaml";
+pub const NAME: &str = "Name";
+pub const PRESET: &str = "Agent";
+pub const COMMAND: &str = "Command";
+pub const MCPS: &str = "MCP servers";
+pub const SKILLS: &str = "Skill packages";
+pub const CONTEXT: &str = "Context";
+pub const PROBLEMS: &str = "Problems";
+pub const CUSTOM: &str = "Custom";
+pub const NO_MCPS: &str = "This machine has no MCP servers to pick.";
+pub const NO_SKILLS: &str = "This machine has no skill packages to pick.";
+
+pub const SAVE: &str = "Save";
+pub const SAVING: &str = "Saving\u{2026}";
+pub const CREATE: &str = "Create";
+pub const CREATING: &str = "Creating\u{2026}";
+pub const ADD: &str = "Add";
+pub const ADDING: &str = "Adding\u{2026}";
+pub const RETRY: &str = "Try again";
+
+pub const NEW_FOLDER: &str = "New folder";
+pub const EXISTING_FOLDER: &str = "Existing folder";

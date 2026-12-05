@@ -1,0 +1,918 @@
+//! The workspace editor as a pane (`{ "view": "workspace", "props": { "workspace": id } }`):
+//! an agent workspace's name, command, MCP servers, skill packages and context,
+//! saved through `workspace.update`. With `props.machine` and no workspace it
+//! makes one (`workspace.create`), or with `props.existing` registers a folder
+//! (`workspace.add`), and then shows the new workspace. The daemon owns
+//! everything; the view only reads and writes through `Backend`. The window
+//! owns the Delete flow, since it asks first and closes panes.
+
+mod data;
+pub mod strings;
+
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::input::{InputEvent, InputState, TextareaState};
+use serde_json::{Value, json};
+
+pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon};
+
+use crate::new_session::{Failure, LOCAL, machine_items, slugify};
+use crate::settings::{self, color as c, z};
+use crate::ui::form::{error_band, form_field, text_area_field, text_field};
+use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent, SelectItem};
+
+pub const VIEW: &str = "workspace";
+
+/// What the view tells the window.
+pub enum WorkspaceViewEvent {
+    /// The workspace at `id` is called `name`: a create made it, or a save renamed it.
+    Changed { id: String, name: String },
+    /// The Delete button: the window asks first.
+    Delete(String),
+}
+
+impl EventEmitter<WorkspaceViewEvent> for WorkspaceView {}
+
+/// What a pane's props ask the view to show.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Edit(String),
+    Create { machine: Option<String>, existing: bool },
+}
+
+impl Target {
+    pub fn from_props(props: &Value) -> Target {
+        match props["workspace"].as_str().filter(|w| !w.is_empty()) {
+            Some(id) => Target::Edit(id.to_owned()),
+            None => Target::Create { machine: props["machine"].as_str().filter(|m| !m.is_empty()).map(str::to_owned), existing: props["existing"] == true },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Edit,
+    Create,
+    Add,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Field {
+    Machine,
+    Dir,
+    Path,
+    Name,
+    Preset,
+    Command,
+    Context,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Load {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Mcp,
+    Skill,
+}
+
+/// One row of a checklist.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub id: String,
+    pub detail: String,
+    pub checked: bool,
+    /// Checked in the manifest, but this machine has no such entry.
+    pub missing: bool,
+}
+
+/// The library's entries, then what the workspace names that the machine lacks, so nothing it asks for is hidden.
+pub fn checks(options: &[(String, String)], selected: &[String], missing: &[String]) -> Vec<Check> {
+    let row = |id: &str, detail: &str, missing: bool| Check { id: id.to_owned(), detail: detail.to_owned(), checked: selected.iter().any(|s| s == id), missing };
+    options.iter().map(|(id, detail)| row(id, detail, false)).chain(missing.iter().filter(|m| options.iter().all(|(id, _)| id != *m)).map(|id| row(id, "", true))).collect()
+}
+
+pub struct WorkspaceView {
+    backend: Arc<dyn Backend>,
+    mode: Mode,
+    id: Option<String>,
+    machine: String,
+    machine_items: Vec<SelectItem>,
+    detail: Option<Detail>,
+    library: Library,
+    load: Load,
+    library_load: Load,
+    mcps: Vec<String>,
+    skills: Vec<String>,
+    machines: Entity<Select>,
+    preset: Entity<Select>,
+    dir: Entity<InputState>,
+    path: Entity<InputState>,
+    name: Entity<InputState>,
+    command: Entity<TextareaState>,
+    context: Entity<TextareaState>,
+    busy: bool,
+    failure: Option<Failure>,
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl WorkspaceView {
+    pub fn new(backend: Arc<dyn Backend>, target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let machines = cx.new(|cx| Select::new("ws-machine", window, cx));
+        let preset = cx.new(|cx| {
+            let mut select = Select::new("ws-preset", window, cx);
+            select.set_placeholder("Loading\u{2026}", cx);
+            select
+        });
+        let dir = cx.new(|cx| InputState::new(window, cx).placeholder("Named after the workspace"));
+        let path = cx.new(|cx| InputState::new(window, cx).placeholder(strings::PATH_PLACEHOLDER));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name the workspace"));
+        let command = cx.new(|cx| TextareaState::new(window, cx).placeholder("The agent command, for example claude").rows(3));
+        let context = cx.new(|cx| TextareaState::new(window, cx).placeholder("Standing instructions for the agent. They become its AGENTS.md.").rows(8));
+        let changed = |this: &mut Self, event: &InputEvent, cx: &mut Context<Self>| {
+            if let InputEvent::Change = event {
+                this.failure = None;
+                cx.notify();
+            }
+        };
+        let mut subscriptions = vec![
+            cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| this.machine_picked(item.value.to_string(), window, cx)),
+            cx.subscribe_in(&preset, window, |this, _, SelectEvent::Change(item), window, cx| this.preset_picked(item, window, cx)),
+            cx.subscribe_in(&dir, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
+            cx.subscribe_in(&path, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
+            cx.subscribe_in(&name, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
+            cx.subscribe_in(&context, window, move |this, _, event: &InputEvent, _, cx| changed(this, event, cx)),
+            cx.subscribe_in(&command, window, |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    this.failure = None;
+                    this.sync_preset(cx);
+                    cx.notify();
+                }
+            }),
+        ];
+        let weak = cx.entity().downgrade();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            if weak.update(cx, |this, cx| this.on_keystroke(&event.keystroke, window, cx)).unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        }));
+        let (mode, id, machine) = match target {
+            Target::Edit(id) => (Mode::Edit, Some(id), LOCAL.to_owned()),
+            Target::Create { machine, existing } => (if existing { Mode::Add } else { Mode::Create }, None, machine.unwrap_or_else(|| LOCAL.to_owned())),
+        };
+        let mut view = WorkspaceView {
+            backend,
+            mode,
+            id,
+            machine,
+            machine_items: Vec::new(),
+            detail: None,
+            library: Library::default(),
+            load: if mode == Mode::Edit { Load::Loading } else { Load::Ready },
+            library_load: Load::Loading,
+            mcps: Vec::new(),
+            skills: Vec::new(),
+            machines,
+            preset,
+            dir,
+            path,
+            name,
+            command,
+            context,
+            busy: false,
+            failure: None,
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+        };
+        if mode == Mode::Edit {
+            view.load_detail(window, cx);
+        } else {
+            view.sync_machines(cx);
+            // A machine that cannot take a workspace is no default: the form opens on this computer.
+            if view.machine_items.iter().any(|i| i.value == view.machine && i.disabled) {
+                view.machine = LOCAL.to_owned();
+                view.sync_machines_selection(cx);
+            }
+            view.load_library(window, cx);
+        }
+        view
+    }
+
+    fn load<T: Send + 'static>(&self, window: &Window, cx: &mut Context<Self>, work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
+        let backend = self.backend.clone();
+        let fetch = cx.background_executor().spawn(async move { work(backend) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = fetch.await;
+            this.update_in(cx, |this, window, cx| done(this, result, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn load_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.id.clone() else { return };
+        self.load = Load::Loading;
+        self.load(window, cx, move |b| b.show(&id), |this, result, window, cx| {
+            match result {
+                Ok(detail) => {
+                    let first = this.detail.is_none();
+                    this.machine = detail.machine.clone();
+                    this.apply_detail(detail, window, cx);
+                    this.load = Load::Ready;
+                    if first || this.library_load != Load::Ready {
+                        this.load_library(window, cx);
+                    }
+                }
+                Err(failure) => this.load = Load::Failed(failure.message),
+            }
+            cx.notify();
+        });
+    }
+
+    fn apply_detail(&mut self, detail: Detail, window: &mut Window, cx: &mut Context<Self>) {
+        self.name.update(cx, |s, cx| s.set_value(detail.name.clone(), window, cx));
+        self.command.update(cx, |s, cx| s.set_value(detail.command.clone(), window, cx));
+        self.context.update(cx, |s, cx| s.set_value(detail.context.clone(), window, cx));
+        self.mcps = detail.mcps.clone();
+        self.skills = detail.skills.clone();
+        self.detail = Some(detail);
+        self.sync_preset(cx);
+    }
+
+    /// The library is the machine's: what one machine offers says nothing about another.
+    fn load_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.library_load = Load::Loading;
+        let machine = self.machine.clone();
+        let asked = machine.clone();
+        self.load(window, cx, move |b| b.library(&asked), move |this, result, window, cx| {
+            if this.machine != machine {
+                return;
+            }
+            match result {
+                Ok(library) => {
+                    this.library = library;
+                    this.library_load = Load::Ready;
+                    if this.mode != Mode::Edit && this.command.read(cx).value().trim().is_empty()
+                        && let Some(first) = this.library.presets.first().map(|p| p.command.clone())
+                    {
+                        this.command.update(cx, |s, cx| s.set_value(first, window, cx));
+                    }
+                }
+                Err(failure) => this.library_load = Load::Failed(failure.message),
+            }
+            this.sync_preset(cx);
+            cx.notify();
+        });
+    }
+
+    fn read_only(&self) -> bool {
+        self.mode == Mode::Edit && self.detail.as_ref().is_some_and(|d| d.external)
+    }
+
+    /// Whether the fields take typing: not while the workspace loads, and never for an external one.
+    fn editable(&self) -> bool {
+        !self.read_only() && self.load == Load::Ready
+    }
+
+    fn form(&self, cx: &App) -> Form {
+        Form {
+            name: self.name.read(cx).value().trim().to_owned(),
+            command: self.command.read(cx).value().trim().to_owned(),
+            mcps: self.mcps.clone(),
+            skills: self.skills.clone(),
+            context: self.context.read(cx).value().to_string(),
+        }
+    }
+
+    /// The folder name: typed, else the workspace name as a slug.
+    fn effective_dir(&self, form: &Form, cx: &App) -> String {
+        let typed = self.dir.read(cx).value().trim().to_owned();
+        if typed.is_empty() { slugify(&form.name) } else { typed }
+    }
+
+    fn ready(&self, cx: &App) -> bool {
+        if self.busy || !self.editable() {
+            return false;
+        }
+        let form = self.form(cx);
+        match self.mode {
+            Mode::Edit => !form.name.is_empty() && !form.command.is_empty() && self.detail.as_ref().is_some_and(|d| data::update_input(d, &form).is_some()),
+            Mode::Create => !form.name.is_empty() && !form.command.is_empty() && !self.effective_dir(&form, cx).is_empty(),
+            Mode::Add => !self.path.read(cx).value().trim().is_empty(),
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ready(cx) {
+            return;
+        }
+        let form = self.form(cx);
+        self.busy = true;
+        self.failure = None;
+        cx.notify();
+        match self.mode {
+            Mode::Edit => {
+                let Some(input) = self.detail.as_ref().and_then(|d| data::update_input(d, &form)) else { return };
+                let id = self.id.clone().unwrap_or_default();
+                self.load(window, cx, move |b| b.update(input), move |this, result, window, cx| {
+                    this.busy = false;
+                    match result {
+                        Ok(_) => {
+                            cx.emit(WorkspaceViewEvent::Changed { id, name: form.name });
+                            this.load_detail(window, cx);
+                        }
+                        Err(failure) => this.failure = Some(failure),
+                    }
+                    cx.notify();
+                });
+            }
+            Mode::Create => {
+                let input = data::create_input(&self.machine, &self.effective_dir(&form, cx), &form);
+                self.load(window, cx, move |b| b.create(input), Self::made);
+            }
+            Mode::Add => {
+                let input = json!({ "machine": self.machine, "path": self.path.read(cx).value().trim() });
+                self.load(window, cx, move |b| b.add(input), Self::made);
+            }
+        }
+    }
+
+    /// A create or an add answered: the view now edits the workspace it made.
+    fn made(&mut self, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = false;
+        match result {
+            Ok(row) => match row["id"].as_str() {
+                Some(id) => {
+                    self.id = Some(id.to_owned());
+                    self.mode = Mode::Edit;
+                    self.detail = None;
+                    cx.emit(WorkspaceViewEvent::Changed { id: id.to_owned(), name: row["name"].as_str().unwrap_or_default().to_owned() });
+                    self.load_detail(window, cx);
+                }
+                None => self.failure = Some(Failure { message: "The daemon made the workspace but sent no id.".into(), hint: String::new(), op_id: None }),
+            },
+            Err(failure) => self.failure = Some(failure),
+        }
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode == Mode::Edit || self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.failure = None;
+        cx.notify();
+    }
+
+    fn machine_picked(&mut self, machine: String, window: &mut Window, cx: &mut Context<Self>) {
+        if machine == self.machine || self.mode == Mode::Edit {
+            return;
+        }
+        self.machine = machine;
+        self.failure = None;
+        self.library = Library::default();
+        self.mcps.clear();
+        self.skills.clear();
+        self.load_library(window, cx);
+    }
+
+    fn many_machines(&self) -> bool {
+        self.machine_items.len() > 1
+    }
+
+    /// Reads the link states again, so a machine that went offline or came back shows at once.
+    fn sync_machines(&mut self, cx: &mut Context<Self>) {
+        let items = machine_items(&self.backend.machines());
+        if items == self.machine_items {
+            return;
+        }
+        self.machine_items = items.clone();
+        let selected = items.iter().find(|i| i.value == self.machine).cloned();
+        self.machines.update(cx, |select, cx| {
+            select.set_items(items, cx);
+            select.set_selected(selected, cx);
+        });
+    }
+
+    fn sync_machines_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self.machine_items.iter().find(|i| i.value == self.machine).cloned();
+        self.machines.update(cx, |select, cx| select.set_selected(selected, cx));
+    }
+
+    /// The preset whose command the text holds, else Custom.
+    fn sync_preset(&mut self, cx: &mut Context<Self>) {
+        let current = self.command.read(cx).value().trim().to_owned();
+        let mut items: Vec<SelectItem> = self.library.presets.iter().map(|p| SelectItem::new(p.id.clone(), p.label.clone()).icon(Icon::Terminal).detail(p.command.clone())).collect();
+        items.push(SelectItem::new("", strings::CUSTOM).icon(Icon::Code));
+        let chosen = self.library.presets.iter().find(|p| p.command.trim() == current).map_or("", |p| p.id.as_str()).to_owned();
+        let selected = items.iter().find(|i| i.value.as_ref() == chosen).cloned();
+        let placeholder = if self.library_load == Load::Loading { "Loading\u{2026}" } else { "Pick an agent" };
+        self.preset.update(cx, |select, cx| {
+            select.set_items(items, cx);
+            select.set_selected(selected, cx);
+            select.set_placeholder(placeholder, cx);
+        });
+    }
+
+    fn preset_picked(&mut self, item: &SelectItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
+        match self.library.presets.iter().find(|p| p.id == item.value.as_ref()).map(|p| p.command.clone()) {
+            Some(command) => self.command.update(cx, |s, cx| s.set_value(command, window, cx)),
+            None => self.command.read(cx).focus_handle(cx).focus(window, cx),
+        }
+        self.sync_preset(cx);
+        cx.notify();
+    }
+
+    fn toggle(&mut self, pick: Pick, id: &str, cx: &mut Context<Self>) {
+        if !self.editable() {
+            return;
+        }
+        let list = if pick == Pick::Mcp { &mut self.mcps } else { &mut self.skills };
+        match list.iter().position(|e| e == id) {
+            Some(at) => {
+                list.remove(at);
+            }
+            None => list.push(id.to_owned()),
+        }
+        self.failure = None;
+        cx.notify();
+    }
+
+    fn fields(&self) -> Vec<Field> {
+        let mut fields = Vec::new();
+        if self.mode != Mode::Edit && self.many_machines() {
+            fields.push(Field::Machine);
+        }
+        match self.mode {
+            Mode::Add => fields.push(Field::Path),
+            Mode::Create => fields.extend([Field::Dir, Field::Name, Field::Preset, Field::Command, Field::Context]),
+            Mode::Edit => fields.extend([Field::Name, Field::Preset, Field::Command, Field::Context]),
+        }
+        fields
+    }
+
+    fn focus_handle_of(&self, field: Field, cx: &App) -> FocusHandle {
+        match field {
+            Field::Machine => self.machines.read(cx).focus_handle().clone(),
+            Field::Preset => self.preset.read(cx).focus_handle().clone(),
+            Field::Dir => self.dir.read(cx).focus_handle(cx),
+            Field::Path => self.path.read(cx).focus_handle(cx),
+            Field::Name => self.name.read(cx).focus_handle(cx),
+            Field::Command => self.command.read(cx).focus_handle(cx),
+            Field::Context => self.context.read(cx).focus_handle(cx),
+        }
+    }
+
+    fn focused_field(&self, window: &Window, cx: &App) -> Option<Field> {
+        self.fields().into_iter().find(|f| match f {
+            Field::Machine => self.machines.read(cx).has_focus(window, cx),
+            Field::Preset => self.preset.read(cx).has_focus(window, cx),
+            other => self.focus_handle_of(*other, cx).is_focused(window),
+        })
+    }
+
+    fn move_focus(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for select in [&self.machines, &self.preset] {
+            select.update(cx, |s, cx| s.close(window, cx));
+        }
+        let fields = self.fields();
+        let target = match self.focused_field(window, cx).and_then(|f| fields.iter().position(|x| *x == f)) {
+            Some(at) if backwards => fields[(at + fields.len() - 1) % fields.len()],
+            Some(at) => fields[(at + 1) % fields.len()],
+            None => fields[0],
+        };
+        self.focus_handle_of(target, cx).focus(window, cx);
+    }
+
+    /// Whether the key was the view's. Runs from a keystroke interceptor because the inputs bind Tab, Enter and Esc as actions that would otherwise win.
+    fn on_keystroke(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.focused_field(window, cx).is_none() {
+            return false;
+        }
+        let m = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "enter" if m.secondary(cx) => {
+                self.submit(window, cx);
+                return true;
+            }
+            "tab" if !m.platform && !m.control && !m.alt => {
+                self.move_focus(m.shift, window, cx);
+                return true;
+            }
+            _ => {}
+        }
+        [self.machines.clone(), self.preset.clone()].into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
+    }
+
+    fn checklist(&self, group: &'static str, pick: Pick, rows: Vec<Check>, empty: &'static str, load: &Load, cx: &mut Context<Self>) -> Div {
+        let editable = self.editable();
+        let body = match load {
+            Load::Failed(message) => div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(format!("Could not list them: {message}")).into_any_element(),
+            Load::Loading if rows.is_empty() => div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child("Loading\u{2026}").into_any_element(),
+            _ if rows.is_empty() => div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(empty).into_any_element(),
+            _ => div()
+                .flex()
+                .flex_col()
+                .gap(z(2.0))
+                .when(!editable, |d| d.opacity(0.55))
+                .children(rows.into_iter().enumerate().map(|(i, row)| {
+                    let id = row.id.clone();
+                    let key = format!("{group}-{}", row.id);
+                    div()
+                        .id((group, i))
+                        .debug_selector(move || key.clone())
+                        .flex()
+                        .items_center()
+                        .gap(z(10.0))
+                        .h(z(30.0))
+                        .px(z(8.0))
+                        .rounded(z(8.0))
+                        .when(editable, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
+                        .when(!editable, |d| d.cursor(CursorStyle::OperationNotAllowed))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(pick, &id, cx)))
+                        .child(ui::filter::checkbox(row.checked))
+                        .child(div().min_w_0().truncate().text_size(z(13.0)).text_color(c("foreground")).child(row.id.clone()))
+                        .when(!row.detail.is_empty(), |d| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(row.detail.clone())))
+                        .when(row.missing, |d| d.child(div().flex_none().text_size(z(11.0)).text_color(ui::danger()).child(strings::MISSING_NOTE)))
+                }))
+                .into_any_element(),
+        };
+        div().flex().flex_col().child(body)
+    }
+
+    fn mcp_rows(&self) -> Vec<Check> {
+        let options: Vec<(String, String)> = self.library.mcps.iter().map(|m| (m.id.clone(), if m.shipped { format!("{}, built in", m.transport) } else { m.transport.clone() })).collect();
+        checks(&options, &self.mcps, self.detail.as_ref().map_or(&[], |d| d.missing_mcps.as_slice()))
+    }
+
+    fn skill_rows(&self) -> Vec<Check> {
+        let options: Vec<(String, String)> = self.library.packages.iter().map(|p| (p.name.clone(), crate::confirm::count(p.skills.len(), "skill"))).collect();
+        checks(&options, &self.skills, self.detail.as_ref().map_or(&[], |d| d.missing_packages.as_slice()))
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match self.mode {
+            Mode::Edit => self.detail.as_ref().map_or_else(strings::edit_item, |d| d.name.clone()),
+            Mode::Create => strings::new_item(),
+            Mode::Add => strings::add_title(),
+        };
+        let place = self.detail.as_ref().filter(|_| self.mode == Mode::Edit).map(|d| format!("{} \u{b7} {}", d.path, crate::new_session::machine_label(&d.machine)));
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(10.0))
+            .h(z(44.0))
+            .px(z(20.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(ui::icon(Icon::Chat, 15.0, c("muted")))
+            .child(div().flex_none().text_size(z(14.0)).font_weight(FontWeight::MEDIUM).child(title))
+            .when_some(place, |d, place| d.child(div().flex_1().min_w_0().truncate().text_size(z(11.5)).text_color(c("dim")).child(place)))
+            .child(div().flex_1())
+            .when(self.mode != Mode::Edit, |d| {
+                d.child(
+                    ui::segmented()
+                        .child(ui::icon_segment("ws-new", Icon::Plus, strings::NEW_FOLDER, self.mode == Mode::Create, false).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Create, cx))))
+                        .child(ui::icon_segment("ws-existing", Icon::Folder, strings::EXISTING_FOLDER, self.mode == Mode::Add, false).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Add, cx)))),
+                )
+            })
+    }
+}
+
+impl Render for WorkspaceView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.mode != Mode::Edit {
+            self.sync_machines(cx);
+        }
+        let editable = self.editable();
+        let reason: Option<SharedString> = if self.read_only() { Some(strings::external_reason().into()) } else if !editable { Some("Loading\u{2026}".into()) } else { None };
+        for input in [&self.dir, &self.path, &self.name] {
+            input.update(cx, |s, cx| {
+                s.set_editor_style(ui::input_style());
+                s.set_disabled(!editable, cx);
+            });
+        }
+        for area in [&self.command, &self.context] {
+            area.update(cx, |s, cx| {
+                s.set_editor_style(ui::input_style());
+                s.set_disabled(!editable, cx);
+            });
+        }
+        self.preset.update(cx, |s, cx| s.set_disabled(reason.clone(), cx));
+        let focused = |field: Field| self.focus_handle_of(field, cx).is_focused(window);
+        let (dir_focused, path_focused, name_focused, command_focused, context_focused) = (focused(Field::Dir), focused(Field::Path), focused(Field::Name), focused(Field::Command), focused(Field::Context));
+        let band = match (&self.failure, &self.load) {
+            (Some(failure), _) => Some(error_band(failure.message.clone(), Some(failure.hint.clone().into()))),
+            (None, Load::Failed(message)) => Some(error_band(message.clone(), None)),
+            _ => None,
+        };
+        let problems: Vec<String> = self.detail.as_ref().filter(|_| self.mode == Mode::Edit).map(|d| d.problems.clone()).unwrap_or_default();
+        let (mcp_rows, skill_rows) = (self.mcp_rows(), self.skill_rows());
+        let (mcps, skills) = (self.checklist("ws-mcp", Pick::Mcp, mcp_rows, strings::NO_MCPS, &self.library_load, cx), self.checklist("ws-skill", Pick::Skill, skill_rows, strings::NO_SKILLS, &self.library_load, cx));
+        let add = self.mode == Mode::Add;
+        let label = match (self.mode, self.busy, self.failure.is_some()) {
+            (_, false, true) => strings::RETRY,
+            (Mode::Edit, true, _) => strings::SAVING,
+            (Mode::Edit, false, _) => strings::SAVE,
+            (Mode::Create, true, _) => strings::CREATING,
+            (Mode::Create, false, _) => strings::CREATE,
+            (Mode::Add, true, _) => strings::ADDING,
+            (Mode::Add, false, _) => strings::ADD,
+        };
+        let keys = if cfg!(target_os = "macos") { "\u{2318}\u{21b5}" } else { "Ctrl\u{21b5}" };
+        let ready = self.ready(cx);
+        let delete_id = self.id.clone().filter(|_| self.mode == Mode::Edit);
+        let form = div()
+            .flex()
+            .flex_col()
+            .gap(z(16.0))
+            .w_full()
+            .max_w(z(640.0))
+            .mx_auto()
+            .p(z(20.0))
+            .when_some(reason.filter(|_| self.read_only()), |d, why| d.child(div().text_size(z(12.0)).text_color(c("dim")).child(why)))
+            .when(self.mode != Mode::Edit && self.many_machines(), |d| d.child(form_field(strings::MACHINE, false, self.machines.clone())))
+            .when(add, |d| d.child(text_field(strings::PATH, false, &self.path, path_focused)))
+            .when(self.mode == Mode::Create, |d| d.child(text_field(strings::DIR, true, &self.dir, dir_focused)))
+            .when(!add, |d| {
+                d.child(text_field(strings::NAME, false, &self.name, name_focused))
+                    .child(form_field(strings::PRESET, false, self.preset.clone()))
+                    .child(div().id("ws-command").child(text_area_field(strings::COMMAND, false, &self.command, command_focused, 76.0)))
+                    .child(form_field(strings::MCPS, true, mcps))
+                    .child(form_field(strings::SKILLS, true, skills))
+                    .child(div().id("ws-context").child(text_area_field(strings::CONTEXT, true, &self.context, context_focused, 200.0)))
+            })
+            .when(!problems.is_empty(), |d| {
+                d.child(form_field(
+                    strings::PROBLEMS,
+                    false,
+                    div().flex().flex_col().gap(z(4.0)).children(problems.iter().map(|p| div().text_size(z(12.5)).text_color(ui::danger()).child(p.clone()))),
+                ))
+            });
+        div()
+            .id("workspace-view")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c("surface"))
+            .text_color(c("foreground"))
+            .font_family(settings::get().ui_font_family.clone())
+            .child(self.header(cx))
+            .child(div().id("workspace-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(form))
+            .children(band.map(|b| b.mt(z(12.0))))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(z(12.0))
+                    .h(z(56.0))
+                    .px(z(20.0))
+                    .border_t_1()
+                    .border_color(c("border"))
+                    .when_some(delete_id, |d, id| {
+                        d.child(Button::new("ws-delete", strings::delete_item(), ButtonKind::Secondary).on_click(cx.listener(move |_, _, _, cx| cx.emit(WorkspaceViewEvent::Delete(id.clone())))))
+                    })
+                    .child(div().flex_1())
+                    .when(!self.read_only(), |d| {
+                        d.child(Button::new("ws-save", label, ButtonKind::Primary).kbd(keys).disabled(!ready).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+                    }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's glob import brings its own `test` attribute.
+    use super::data::{McpOption, PackageOption, Preset};
+    use super::{Backend, Check, Detail, Failure, Library, Mode, Target, WorkspaceView, checks};
+    use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+
+    fn detail(id: &str, external: bool) -> Detail {
+        let (machine, key) = id.split_once("/workspace/").unwrap();
+        Detail {
+            id: id.into(),
+            machine: machine.into(),
+            name: key.into(),
+            external,
+            path: format!("/ws/{key}"),
+            command: "claude".into(),
+            mcps: vec!["dns".into(), "gone".into()],
+            skills: vec!["ops".into()],
+            problems: vec!["skill package ops is not defined".into()],
+            context: "Be careful.".into(),
+            missing_mcps: vec!["gone".into()],
+            missing_packages: Vec::new(),
+        }
+    }
+
+    fn library() -> Library {
+        Library {
+            mcps: vec![McpOption { id: "dns".into(), transport: "stdio".into(), shipped: true }, McpOption { id: "git".into(), transport: "http".into(), shipped: false }],
+            packages: vec![PackageOption { name: "ops".into(), skills: vec!["a".into(), "b".into()] }],
+            presets: vec![Preset { id: "claude".into(), label: "Claude".into(), command: "claude".into() }, Preset { id: "codex".into(), label: "Codex".into(), command: "codex --x".into() }],
+        }
+    }
+
+    #[derive(Default)]
+    struct Fake {
+        updated: Arc<Mutex<Vec<Value>>>,
+        created: Arc<Mutex<Vec<Value>>>,
+        added: Arc<Mutex<Vec<Value>>>,
+        /// The machine of each `workspace.library` call.
+        libraries: Arc<Mutex<Vec<String>>>,
+        external: bool,
+        fail_update: bool,
+    }
+
+    impl Backend for Fake {
+        fn machines(&self) -> Vec<Value> {
+            vec![json!({ "name": "box", "link": "connected" })]
+        }
+        fn show(&self, id: &str) -> Result<Detail, Failure> {
+            Ok(detail(id, self.external))
+        }
+        fn library(&self, machine: &str) -> Result<Library, Failure> {
+            self.libraries.lock().unwrap().push(machine.to_owned());
+            Ok(library())
+        }
+        fn create(&self, input: Value) -> Result<Value, Failure> {
+            self.created.lock().unwrap().push(input.clone());
+            Ok(json!({ "id": format!("{}/workspace/{}", input["machine"].as_str().unwrap(), input["dir"].as_str().unwrap()), "name": input["name"] }))
+        }
+        fn update(&self, input: Value) -> Result<Value, Failure> {
+            self.updated.lock().unwrap().push(input);
+            if self.fail_update { Err(Failure { message: "the manifest is invalid".into(), hint: "Fix the command.".into(), op_id: None }) } else { Ok(json!({})) }
+        }
+        fn add(&self, input: Value) -> Result<Value, Failure> {
+            self.added.lock().unwrap().push(input);
+            Ok(json!({ "id": "box/workspace//srv/gtm", "name": "gtm" }))
+        }
+    }
+
+    struct Host(Entity<WorkspaceView>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    fn open(cx: &mut TestAppContext, backend: Fake, target: Target) -> (Entity<WorkspaceView>, &mut VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| WorkspaceView::new(Arc::new(backend), target, window, cx))));
+        cx.run_until_parked();
+        let view = cx.read(|cx| host.read(cx).0.clone());
+        (view, cx)
+    }
+
+    fn edit(id: &str) -> Target {
+        Target::Edit(id.into())
+    }
+
+    #[test]
+    fn what_a_workspace_names_but_the_machine_lacks_stays_listed_checked_and_marked() {
+        let options = vec![("dns".to_owned(), "stdio".to_owned()), ("git".to_owned(), "http".to_owned())];
+        let rows = checks(&options, &["dns".into(), "gone".into()], &["gone".into()]);
+        let row = |id: &str, checked: bool, missing: bool, detail: &str| Check { id: id.into(), detail: detail.into(), checked, missing };
+        assert_eq!(rows, [row("dns", true, false, "stdio"), row("git", false, false, "http"), row("gone", true, true, "")]);
+    }
+
+    #[test]
+    fn props_say_which_form_opens() {
+        assert_eq!(Target::from_props(&json!({ "workspace": "local/workspace/a", "machine": "local" })), edit("local/workspace/a"));
+        assert_eq!(Target::from_props(&json!({ "machine": "box", "existing": true })), Target::Create { machine: Some("box".into()), existing: true });
+        assert_eq!(Target::from_props(&json!({ "machine": null })), Target::Create { machine: None, existing: false });
+    }
+
+    #[gpui::test]
+    fn save_sends_exactly_the_edited_fields(cx: &mut TestAppContext) {
+        let backend = Fake::default();
+        let updated = backend.updated.clone();
+        let (view, cx) = open(cx, backend, edit("local/workspace/homelab"));
+        assert!(!cx.read(|cx| view.read(cx).ready(cx)), "nothing changed, nothing to save");
+
+        view.update_in(cx, |v, window, cx| v.name.update(cx, |s, cx| s.set_value("Home lab", window, cx)));
+        view.update_in(cx, |v, window, cx| v.submit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(*updated.lock().unwrap(), vec![json!({ "workspace": "local/workspace/homelab", "name": "Home lab" })]);
+
+        view.update_in(cx, |v, window, cx| {
+            v.toggle(super::Pick::Mcp, "git", cx);
+            v.toggle(super::Pick::Skill, "ops", cx);
+            v.command.update(cx, |s, cx| s.set_value("codex --x", window, cx));
+            v.context.update(cx, |s, cx| s.set_value("", window, cx));
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        let second = updated.lock().unwrap()[1].clone();
+        assert_eq!(second, json!({ "workspace": "local/workspace/homelab", "command": "codex --x", "mcps": ["dns", "gone", "git"], "skills": [], "context": "" }));
+    }
+
+    #[gpui::test]
+    fn picking_a_preset_fills_the_command_and_the_command_picks_the_preset(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake::default(), edit("local/workspace/homelab"));
+        let selected = |view: &Entity<WorkspaceView>, cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).preset.read(cx).selected().map(|i| i.value.to_string()));
+        assert_eq!(selected(&view, cx).as_deref(), Some("claude"));
+        view.update_in(cx, |v, window, cx| v.command.update(cx, |s, cx| s.set_value("my-agent --go", window, cx)));
+        view.update_in(cx, |v, _, cx| v.sync_preset(cx));
+        assert_eq!(selected(&view, cx).as_deref(), Some(""), "a command no preset has is Custom");
+        let codex = crate::ui::SelectItem::new("codex", "Codex");
+        view.update_in(cx, |v, window, cx| v.preset_picked(&codex, window, cx));
+        assert_eq!(cx.read(|cx| view.read(cx).command.read(cx).value().to_string()), "codex --x");
+        assert_eq!(selected(&view, cx).as_deref(), Some("codex"));
+    }
+
+    #[gpui::test]
+    fn a_failed_save_shows_the_daemons_error_and_keeps_the_edit(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { fail_update: true, ..Fake::default() }, edit("local/workspace/homelab"));
+        view.update_in(cx, |v, window, cx| {
+            v.name.update(cx, |s, cx| s.set_value("x", window, cx));
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        let failure = cx.read(|cx| view.read(cx).failure.clone()).unwrap();
+        assert_eq!((failure.message.as_str(), failure.hint.as_str()), ("the manifest is invalid", "Fix the command."));
+        assert!(cx.read(|cx| view.read(cx).ready(cx)), "the edit is still there to retry");
+    }
+
+    #[gpui::test]
+    fn an_external_workspace_is_read_only(cx: &mut TestAppContext) {
+        let backend = Fake { external: true, ..Fake::default() };
+        let updated = backend.updated.clone();
+        let (view, cx) = open(cx, backend, edit("box/workspace//srv/gtm"));
+        assert!(cx.read(|cx| view.read(cx).read_only() && !view.read(cx).editable()));
+        view.update_in(cx, |v, window, cx| {
+            v.toggle(super::Pick::Mcp, "git", cx);
+            v.name.update(cx, |s, cx| s.set_value("x", window, cx));
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(updated.lock().unwrap().is_empty(), "no save for an external workspace");
+        assert_eq!(cx.read(|cx| view.read(cx).mcps.clone()), ["dns", "gone"], "its checklist does not toggle");
+        assert!(cx.read(|cx| view.read(cx).preset.read(cx).selected().is_some()), "the fields still show their values");
+    }
+
+    #[gpui::test]
+    fn create_sends_the_machine_and_then_edits_the_new_workspace(cx: &mut TestAppContext) {
+        let backend = Fake::default();
+        let (created, libraries) = (backend.created.clone(), backend.libraries.clone());
+        let (view, cx) = open(cx, backend, Target::Create { machine: Some("box".into()), existing: false });
+        assert_eq!(*libraries.lock().unwrap(), ["box"], "the picks are the chosen machine's");
+        assert_eq!(cx.read(|cx| view.read(cx).command.read(cx).value().to_string()), "claude", "the first preset fills an empty command");
+        assert!(!cx.read(|cx| view.read(cx).ready(cx)), "a name is needed");
+
+        view.update_in(cx, |v, window, cx| {
+            v.name.update(cx, |s, cx| s.set_value("GTM plan", window, cx));
+            v.toggle(super::Pick::Mcp, "git", cx);
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*created.lock().unwrap(), vec![json!({ "machine": "box", "dir": "gtm-plan", "name": "GTM plan", "command": "claude", "mcps": ["git"], "skills": [] })]);
+        assert_eq!(cx.read(|cx| (view.read(cx).mode, view.read(cx).id.clone())), (Mode::Edit, Some("box/workspace/gtm-plan".to_owned())));
+        assert_eq!(cx.read(|cx| view.read(cx).detail.as_ref().map(|d| d.machine.clone())).as_deref(), Some("box"));
+    }
+
+    #[gpui::test]
+    fn picking_another_machine_asks_that_machines_library(cx: &mut TestAppContext) {
+        let backend = Fake::default();
+        let libraries = backend.libraries.clone();
+        let (view, cx) = open(cx, backend, Target::Create { machine: None, existing: false });
+        view.update_in(cx, |v, window, cx| v.machine_picked("box".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(*libraries.lock().unwrap(), ["local", "box"]);
+    }
+
+    #[gpui::test]
+    fn adding_an_existing_folder_sends_the_machine_and_path(cx: &mut TestAppContext) {
+        let backend = Fake::default();
+        let added = backend.added.clone();
+        let (view, cx) = open(cx, backend, Target::Create { machine: Some("box".into()), existing: true });
+        assert!(!cx.read(|cx| view.read(cx).ready(cx)), "a path is needed");
+        view.update_in(cx, |v, window, cx| {
+            v.path.update(cx, |s, cx| s.set_value(" /srv/gtm ", window, cx));
+            v.submit(window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*added.lock().unwrap(), vec![json!({ "machine": "box", "path": "/srv/gtm" })]);
+        assert_eq!(cx.read(|cx| view.read(cx).mode), Mode::Edit);
+    }
+
+    #[test]
+    fn the_delete_question_names_the_machine_and_what_goes() {
+        use super::strings::delete_detail;
+        assert_eq!(delete_detail("homelab", "This computer", false, 3), "homelab: its folder moves to the Trash on This computer and 3 chats are deleted.");
+        assert_eq!(delete_detail("gtm", "box", true, 2), "gtm is only unregistered on box. Its folder and files stay where they are.");
+    }
+}

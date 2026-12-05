@@ -7,6 +7,7 @@
 
 use super::{AppWindow, Kind, Span, c};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
+use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, TerminalFacts, Workspace};
 use crate::settings::{self, z};
 use crate::ui::{self, Icon, Tip, hover_only, icon};
@@ -28,6 +29,13 @@ const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
 /// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Start agent, New terminal, Tasks, Rename, worktrees, Color, Notify me, Show in Code (chats), Stop or Start, Recycle, Delete.
 const SESSION_MENU_HEIGHT: f32 = 492.0;
+
+/// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
+fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
+    let rows: Vec<Value> = items.iter().map(|(label, icon, command, args, separated)| json!({ "label": label, "icon": icon, "command": command, "args": args, "separated": separated })).collect();
+    let height = 10.0 + 31.0 * items.len() as f32 + 9.0 + 9.0 * items.iter().filter(|i| i.4).count() as f32;
+    json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": height, "props": { "menu": "items", "items": rows } })
+}
 /// A session or terminal row: its X shows while it is hovered.
 const ROW: &str = "sessions-row";
 
@@ -106,6 +114,10 @@ impl AppWindow {
             "chats" => self.render_session_tree(block, true, cx),
             crate::tasks_view::VIEW => self.shown_tasks_view().into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
+            crate::workspace_view::VIEW => match self.workspace_views.get(block) {
+                Some((editor, _)) => editor.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::run_view::VIEW => match self.run_views.get(block) {
                 Some((run, _)) => run.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -229,7 +241,7 @@ impl AppWindow {
             .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
             .child(div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(if chats { crate::sessions::CHATS_LABEL } else { "Sessions" }).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string()))))
-            .child(div().flex().items_center().gap(z(2.0)).when(!chats, |d| d.child(self.sort_button(cx))).child(
+            .child(div().flex().items_center().gap(z(2.0)).when(!chats, |d| d.child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).child(
                 div()
                     .id("sessions-new")
                     .size(z(22.0))
@@ -244,6 +256,35 @@ impl AppWindow {
                     .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx)))
                     .child("+"),
             ))
+    }
+
+    /// The Chats heading's folder button: a menu that makes a workspace or registers an existing folder.
+    fn workspaces_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (rows, anchor) = (self.tree_rows.clone(), "workspaces-menu".to_owned());
+        div()
+            .id("sessions-workspaces")
+            .relative()
+            .size(z(22.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(6.0))
+            .hover(|s| s.bg(c("hover")))
+            .cursor_pointer()
+            .tooltip(|_, cx| cx.new(|_| Tip(crate::sessions::WORKSPACE_LABEL.into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.tree_rows.track(anchor.clone()))
+            .child(icon(Icon::Folder, 14.0, c("dim")))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(bounds) = rows.bounds(&anchor) {
+                    ktrlr_shell::clicked::set(bounds);
+                }
+                let spec = items_menu(&[
+                    (strings::new_item(), "folder-plus", "workspace.new", json!({}), false),
+                    (strings::ADD_ITEM.to_owned(), "folder", "workspace.new", json!({ "existing": true }), false),
+                ]);
+                this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+            }))
     }
 
     /// The heading's sort menu, the one the Agents section has (`sessions.sort`).
@@ -437,6 +478,10 @@ impl AppWindow {
                 Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "in_code": in_code } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
+            NodeId::Workspace(id) => Some(items_menu(&[
+                (strings::edit_item(), "square-pen", "workspace.open", json!({ "id": id }), false),
+                (strings::delete_item(), "x", "workspace.delete", json!({ "id": id }), true),
+            ])),
             _ => None,
         }
     }
@@ -622,6 +667,8 @@ impl AppWindow {
             NodeId::Workspace(id) => Some((format!("sessions-band-new-{id}"), json!({ "kind": "chat", "workspace": id }))),
             _ => None,
         };
+        let menu = matches!(row.id, NodeId::Workspace(_)).then(|| row.id.clone());
+        let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
         el.group(BAND)
             .mt(z(4.0))
             .h(z(26.0))
@@ -635,10 +682,17 @@ impl AppWindow {
             .text_size(z(11.5))
             .hover(|s| s.bg(c("hover")))
             .when_some(offline.clone(), |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
+            .when_some(menu, |d, node| {
+                d.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_row_menu(&node, window, cx);
+                }))
+            })
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
             .when(!open, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
             .when_some(new, |d, (key, input)| d.child(self.band_new(key, input, offline.clone(), cx)))
+            .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx)))
             .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, 13.0, c("dim"))))
     }
 
@@ -669,6 +723,35 @@ impl AppWindow {
                 }
             }))
             .child("+")
+    }
+
+    /// A band's ⋮: the row's menu, hung from the button. It shows on hover beside the +.
+    fn band_more(&self, node: NodeId, anchor: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let (rows, key) = (self.tree_rows.clone(), anchor.clone());
+        div()
+            .id(SharedString::from(format!("sessions-{anchor}")))
+            .debug_selector(move || format!("sessions-{key}"))
+            .relative()
+            .flex_none()
+            .size(z(20.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(5.0))
+            .opacity(0.0)
+            .group_hover(BAND, |s| s.opacity(1.0))
+            .hover(|s| s.bg(c("selected")))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.tree_rows.track(anchor.clone()))
+            .child(icon(Icon::MoreVertical, 11.0, c("dim")))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if let Some(bounds) = rows.bounds(&anchor) {
+                    ktrlr_shell::clicked::set(bounds);
+                }
+                this.open_row_menu(&node, window, cx);
+            }))
     }
 
     fn session_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {

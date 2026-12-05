@@ -1260,6 +1260,25 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   (`session.stop`); Start resumes it.
 - A chat that started a new conversation because it could not resume shows
   "Started fresh" in its row, with the daemon's reason in the tooltip.
+- Workspace editor (the `workspace` view kind, opened as a tab): `workspace.open
+  {id}` shows a workspace (an id from `ktrl workspace list`) with its name,
+  command (an agent preset from `workspace.library`, or Custom, and the command
+  text), MCP server and skill package checklists from that machine's library,
+  context and problems. Save sends `workspace.update` with only the fields that
+  changed and shows the daemon's error in the form. A name in the manifest that
+  the machine does not have stays checked, marked "Not on this machine". An
+  external workspace (registered with `workspace.add`) is read-only: its fields
+  fade with the reason and there is no Save. `workspace.new {machine?, existing?}`
+  opens the same view to make one (folder name, name, command, pickers; Save is
+  `workspace.create`), or with `existing: true` to register a folder by its path
+  on that machine (`workspace.add`); both then show the editor on the new
+  workspace. `workspace.delete {id, confirmed?}` asks a person first ("moves the
+  folder to the Trash on <machine> and deletes N chats"; an external workspace is
+  only unregistered), sends `workspace.delete` with `confirmed`, and closes the
+  workspace's editor tabs. A workspace row in the Chats tree has the same Edit
+  and Delete in its ⋮ and right-click menu, and the Chats heading's folder
+  button offers New workspace and Add existing folder. The per-machine overrides
+  of an external workspace live in daemon.json; the editor does not write them.
 - The words "Chats" and "Workspace" are working names.
 
 ### Pages
@@ -1343,7 +1362,7 @@ then add `page` and change its sidebar and content.
 
 Drag a tab down off the session tab bar onto an edge of a pane in the shown tab, and it joins that tab as a split; drag a pane by its grip onto the tab bar, and it becomes a tab of its own. The drop zone shows in the drag color.
 
-Views are pane content, like terminals: a Tasks list filtered to the session's repo, for one. A view can be a tab of its own or sit in a split beside a terminal, and splits, `tab.move`, rename and close work the same as for terminal tabs. A feature adds its kinds in the registry (`views`: kind, title, icon, view, and `where`: the spaces it opens in, `sessions` (a coding session) and/or `terminals` (any other space); Tasks is sessions only), and a mod adds its own in `mod.json` (`views`, below), drawn as a mod pane; the + menu lists them under Views, the pane menu offers "Split right with ...", and `viewKinds()` gives them to mods (`viewKinds(spaceId)`: only the kinds that open in that space, the same check `tab.new` and `pane.split` make). In a session, a pane header's split icons open the same list as the + menu (Terminal first, the installed agents, then the views), hung from the icon, and put the choice in a split beside that pane (`openOverlay({ mod: "new-menu", kind: "popup", props: { split: { pane, direction } } })`); ↑/↓ move the highlight and Enter takes it (Terminal first). Anywhere else the split icons split a terminal at once, as do a modifier-click and the split keys. Launchers are not in these lists: they run from their keys and the palette. `tab.new {"launcher": id}` and `pane.split {"launcher": id}` run a launcher in a tab or pane instead of its popup. A tab that is one view pane has `spaces()[].tabs[].view` (kind, title, icon). A view pane is in `panes()` with `terminal: null`, `view` (its kind) and `icon`, so a pane header mod draws it like any pane: the shipped header shows its title and icon, and split, zoom and close on hover. A right-click on a view pane in a tab opens the pane menu; a right-click on a task row or card opens that task's menu instead (status, Assign to a session by name, Unassign, Open, Copy ID, Delete). A view pane keeps what it shows in its `props` (`machine`, and `scope`, such as `repo:owner/name`), saved with the tab.
+Views are pane content, like terminals: a Tasks list filtered to the session's repo, for one. A view can be a tab of its own or sit in a split beside a terminal, and splits, `tab.move`, rename and close work the same as for terminal tabs. A feature adds its kinds in the registry (`views`: kind, title, icon, view, and `where`: the spaces it opens in, `sessions` (a coding session) and/or `terminals` (any other space), or `commands` (no menu lists it, only its own commands open it, as the workspace editor); Tasks is sessions only), and a mod adds its own in `mod.json` (`views`, below), drawn as a mod pane; the + menu lists them under Views, the pane menu offers "Split right with ...", and `viewKinds()` gives them to mods (`viewKinds(spaceId)`: only the kinds that open in that space, the same check `tab.new` and `pane.split` make). In a session, a pane header's split icons open the same list as the + menu (Terminal first, the installed agents, then the views), hung from the icon, and put the choice in a split beside that pane (`openOverlay({ mod: "new-menu", kind: "popup", props: { split: { pane, direction } } })`); ↑/↓ move the highlight and Enter takes it (Terminal first). Anywhere else the split icons split a terminal at once, as do a modifier-click and the split keys. Launchers are not in these lists: they run from their keys and the palette. `tab.new {"launcher": id}` and `pane.split {"launcher": id}` run a launcher in a tab or pane instead of its popup. A tab that is one view pane has `spaces()[].tabs[].view` (kind, title, icon). A view pane is in `panes()` with `terminal: null`, `view` (its kind) and `icon`, so a pane header mod draws it like any pane: the shipped header shows its title and icon, and split, zoom and close on hover. A right-click on a view pane in a tab opens the pane menu; a right-click on a task row or card opens that task's menu instead (status, Assign to a session by name, Unassign, Open, Copy ID, Delete). A view pane keeps what it shows in its `props` (`machine`, and `scope`, such as `repo:owner/name`), saved with the tab.
 
 - `tab.new {"view": "tasks"}` opens a view as a tab in the shown session (or `"space": ...`).
 - `pane.split {"direction": "right", "view": "tasks"}` opens one beside the focused pane.

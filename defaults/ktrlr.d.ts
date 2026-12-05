@@ -212,7 +212,8 @@ export interface ViewKind {
   title: string;
   icon: string;
   /** The spaces it opens in: "sessions" (a coding session), "terminals" (any
-   *  other space). Empty: both. Menus offer it only there, and the app refuses it elsewhere. */
+   *  other space). Empty: both. "commands": none; only its own commands open it.
+   *  Menus offer it only there, and the app refuses it elsewhere. */
   where: string[];
 }
 

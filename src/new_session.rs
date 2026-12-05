@@ -398,7 +398,7 @@ pub fn machine_label(machine: &str) -> &str {
 }
 
 /// The machine picker's rows: this computer, then each linked machine by name. One whose link is not `connected` stays listed, faded, with why.
-fn machine_items(linked: &[Value]) -> Vec<SelectItem> {
+pub(crate) fn machine_items(linked: &[Value]) -> Vec<SelectItem> {
     let local = SelectItem::new(LOCAL, machine_label(LOCAL)).icon(Icon::Terminal);
     let others = linked.iter().filter(|m| m["temporary"] != true).filter_map(|m| {
         let name = m["name"].as_str().filter(|n| !n.is_empty())?;

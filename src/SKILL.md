@@ -92,6 +92,19 @@ and "Show in Code". A chat stays out of the Code tree until `session.in_code
 {id?, on: true}` (Show in Code in its row menu; Hide from Code reverses it). Its
 menu's End is `session.stop`.
 
+`workspace.open {id}` opens a workspace's editor as a tab (name, command, MCP
+servers, skill packages, context, problems; Save sends only what changed; an
+external workspace is read-only). `workspace.new {machine?, existing?}` opens the
+form that makes a workspace, or with `existing: true` registers a folder by its
+path. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,
+and an external workspace is only unregistered.
+
+```sh
+ktrlr do workspace.open --id local/workspace/homelab
+ktrlr do workspace.new --machine box
+ktrlr do workspace.delete --id local/workspace/old --confirmed true
+```
+
 A daemon session has a lifecycle the app runs through the daemon:
 
 ```sh

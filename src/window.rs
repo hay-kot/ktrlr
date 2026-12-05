@@ -668,6 +668,8 @@ pub struct AppWindow {
     pane_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The run view of each run pane in a tab, by pane id, with the subscription that carries its Cancel and Retry.
     run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
+    /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
+    workspace_views: HashMap<String, (Entity<crate::workspace_view::WorkspaceView>, Subscription)>,
     /// The Runs page (`{ "view": "runs" }`): one per window, as the page has a single tab.
     runs_view: Entity<crate::runs_view::RunsView>,
     /// Sessions whose create failed, waiting for their run to say why before the toast opens.
@@ -837,6 +839,7 @@ impl AppWindow {
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
+            workspace_views: HashMap::new(),
             runs_view: Self::new_runs_view(window, cx),
             failed_creates: Vec::new(),
             new_session: None,
@@ -1585,6 +1588,124 @@ impl AppWindow {
             });
             self.run_views.insert(pane, (view, subscription));
         }
+        let workspaces: Vec<(String, Value)> = self
+            .model
+            .tabs()
+            .flat_map(|t| t.root.panes())
+            .filter_map(|n| match n.content() {
+                Some(Content::View { view, props }) if view == crate::workspace_view::VIEW => Some((n.id.clone(), props.clone())),
+                _ => None,
+            })
+            .collect();
+        self.workspace_views.retain(|id, _| workspaces.iter().any(|(p, _)| p == id));
+        for (pane, props) in workspaces {
+            if self.workspace_views.contains_key(&pane) {
+                continue;
+            }
+            let target = crate::workspace_view::Target::from_props(&props);
+            let backend: std::sync::Arc<dyn crate::workspace_view::Backend> = if cfg!(test) { std::sync::Arc::new(crate::workspace_view::NoDaemon) } else { std::sync::Arc::new(crate::workspace_view::DaemonBackend) };
+            let view = cx.new(|cx| crate::workspace_view::WorkspaceView::new(backend, target, window, cx));
+            let subscription = cx.subscribe_in(&view, window, move |this, view, event: &crate::workspace_view::WorkspaceViewEvent, window, cx| {
+                let pane = this.workspace_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone());
+                match event {
+                    crate::workspace_view::WorkspaceViewEvent::Changed { id, name } => {
+                        if let Some(pane) = pane {
+                            this.workspace_changed(&pane, id, name, window, cx);
+                        }
+                    }
+                    crate::workspace_view::WorkspaceViewEvent::Delete(id) => this.run("workspace.delete", json!({ "id": id }), window, cx),
+                }
+            });
+            self.workspace_views.insert(pane, (view, subscription));
+        }
+    }
+
+    /// A workspace pane made or renamed its workspace: the pane now names it, so a restart reopens the editor on it, and its tab carries its name.
+    fn workspace_changed(&mut self, pane: &str, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
+        let Some(tab) = self.model.tab_mut(&tab) else { return };
+        if let Some(props) = tab.root.find_mut(pane).and_then(Node::view_props_mut) {
+            if !props.is_object() {
+                *props = json!({});
+            }
+            props["workspace"] = json!(id);
+            props.as_object_mut().map(|p| (p.remove("existing"), p.remove("machine")));
+        }
+        if !name.is_empty() {
+            tab.name = name.to_owned();
+        }
+        self.flush_documents(false, window, cx);
+        self.publish_model(cx);
+        cx.notify();
+    }
+
+    /// The editor's tab for a workspace: the one that shows it already, else a new tab in the shown space. `None` opens the create form.
+    fn open_workspace(&mut self, workspace: Option<&str>, props: Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let kind = crate::workspace_view::VIEW;
+        if let Some(id) = workspace {
+            let shown = self.model.tabs().find_map(|t| {
+                let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props["workspace"] == id))?;
+                Some((t.id.clone(), pane.id.clone()))
+            });
+            if let Some((tab, pane)) = shown {
+                self.model.select_tab(&tab);
+                return Ok(json!({ "tab": tab, "pane": pane }));
+            }
+        }
+        let name = match workspace {
+            Some(id) => crate::daemon::with_workspaces(|w| w.items.get(id).and_then(|r| r["name"].as_str().map(str::to_owned))).unwrap_or_else(|| id.rsplit('/').next().unwrap_or(id).to_owned()),
+            None if props["existing"] == true => crate::workspace_view::strings::add_title(),
+            None => crate::workspace_view::strings::new_item(),
+        };
+        let space = self.tab_target(None)?;
+        let machine = self.machine_of(&space);
+        self.require_document(machine.as_deref())?;
+        let (tab, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
+        let content = Content::View { view: kind.to_owned(), props };
+        let folder = self.folder_for(&space);
+        self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true);
+        self.sync_pane_views(window, cx);
+        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
+    /// Asks before `workspace.delete`; a confirmed call deletes through the daemon and closes the workspace's editor panes.
+    fn delete_workspace(&mut self, id: String, confirmed: bool, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if person && !confirmed {
+            let (name, machine, external, chats) = crate::daemon::with_workspaces(|w| {
+                let row = w.items.get(&id);
+                (
+                    row.and_then(|r| r["name"].as_str()).unwrap_or(&id).to_owned(),
+                    row.and_then(|r| r["machine"].as_str()).unwrap_or(crate::new_session::LOCAL).to_owned(),
+                    row.is_some_and(|r| r["external"] == true),
+                    row.and_then(|r| r["chats"].as_u64()).unwrap_or(0),
+                )
+            });
+            let detail = crate::workspace_view::strings::delete_detail(&name, &crate::new_session::machine_label(&machine), external, chats);
+            let title = crate::workspace_view::strings::delete_title();
+            return self.ask(&title, &detail, &crate::workspace_view::strings::delete_item(), "workspace.delete", json!({ "id": id, "confirmed": true }), window, cx);
+        }
+        let asked = id.clone();
+        let call = cx.background_executor().spawn(async move { crate::daemon::call("workspace.delete", json!({ "workspace": asked, "confirmed": confirmed })) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    let panes: Vec<String> = this
+                        .model
+                        .tabs()
+                        .flat_map(|t| t.root.panes())
+                        .filter(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::workspace_view::VIEW && props["workspace"] == id.as_str()))
+                        .map(|n| n.id.clone())
+                        .collect();
+                    for pane in panes {
+                        this.run("pane.close", json!({ "pane": pane }), window, cx);
+                    }
+                }
+                Err(e) => this.error_notice(&format!("{} not deleted", crate::workspace_view::strings::WORKSPACE_LABEL), &e.message, window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// A run's own tab: the one that shows it already, else a new one in the
@@ -1692,7 +1813,10 @@ impl AppWindow {
         let plain = self.model.space(space).map_or(space == model::terminals_space(self.machine_of(space).as_deref()), |s| s.holds_plain_terminals());
         let daemon: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         if !kind.fits(crate::sessions::is_session(space, plain, daemon.as_ref())) {
-            return Err(format!("{} opens only in a coding session", kind.title));
+            return Err(match kind.places.iter().any(|w| w == "commands") {
+                true => format!("{} opens only from its own commands", kind.title),
+                false => format!("{} opens only in a coding session", kind.title),
+            });
         }
         let mut props = if props.is_object() { props } else { json!({}) };
         if props.get("machine").is_none() {
@@ -4572,6 +4696,20 @@ impl AppWindow {
                     self.run("layout.switch", json!({ "name": "runs" }), window, cx);
                 }
                 self.runs_view.update(cx, |view, cx| view.show(id, session, cx));
+            }
+            "workspace.open" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("workspace.open needs id") };
+                let r = self.open_workspace(Some(&id), json!({ "workspace": id }), window, cx);
+                self.answer(r);
+            }
+            "workspace.new" => {
+                let props = json!({ "machine": Self::arg(a, "machine").filter(|m| !m.is_empty()), "existing": a.get("existing").and_then(Value::as_bool) == Some(true) });
+                let r = self.open_workspace(None, props, window, cx);
+                self.answer(r);
+            }
+            "workspace.delete" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("workspace.delete needs id") };
+                self.delete_workspace(id, a.get("confirmed").and_then(Value::as_bool) == Some(true), person, window, cx);
             }
             "run.cancel" | "run.retry" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail(format!("{name} needs id")) };
@@ -9377,6 +9515,41 @@ mod tests {
             let before = this.overlays.len();
             this.run("session.delete", json!({ "id": "s-2" }), window, cx);
             assert!(this.session_risk.is_some() && this.overlays.len() == before, "a person sees the risk dialog before a delete");
+        });
+    }
+
+    #[test]
+    fn the_workspace_editor_opens_once_and_delete_asks_first() {
+        in_own_process("workspace_editor_tabs");
+    }
+
+    /// `workspace.open` shows the editor as a tab, once per workspace; `workspace.new` always opens
+    /// the create form; a person is asked before `workspace.delete`, with the machine and the chat count.
+    #[gpui::test]
+    fn workspace_editor_tabs(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("workspace_editor_tabs") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        crate::daemon::set_workspaces_for_test(vec![json!({"id": "local/workspace/homelab", "machine": "local", "name": "homelab", "key": "homelab", "external": false, "chats": 3})]);
+        let id = "local/workspace/homelab";
+        let opened = view.update_in(cx, |this, window, cx| this.run_as("workspace.open", json!({ "id": id }), false, window, cx));
+        let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("a tab: {opened}")).to_owned();
+        let again = view.update_in(cx, |this, window, cx| this.run_as("workspace.open", json!({ "id": id }), false, window, cx));
+        assert_eq!(again["tab"].as_str(), Some(tab.as_str()), "the same workspace is not opened twice");
+        view.update(cx, |this, _| {
+            assert_eq!(this.workspace_views.len(), 1);
+            assert_eq!(this.model.tab(&tab).map(|t| t.name.as_str()), Some("homelab"));
+        });
+        let made = view.update_in(cx, |this, window, cx| this.run_as("workspace.new", json!({ "machine": "local" }), false, window, cx));
+        assert_ne!(made["tab"], opened["tab"]);
+        view.update(cx, |this, _| assert_eq!(this.workspace_views.len(), 2));
+
+        view.update_in(cx, |this, window, cx| { this.run_as("workspace.delete", json!({ "id": id }), true, window, cx); });
+        view.update(cx, |this, cx| {
+            let question = this.question.as_ref().map(|(d, _)| (d.read(cx).title().to_owned(), d.read(cx).detail().to_owned()));
+            assert_eq!(question, Some(("Delete workspace?".to_owned(), "homelab: its folder moves to the Trash on This computer and 3 chats are deleted.".to_owned())));
         });
     }
 

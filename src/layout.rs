@@ -740,6 +740,14 @@ impl Node {
         }
     }
 
+    /// The props of a view pane, to change what it shows (the workspace editor moves from create to edit).
+    pub fn view_props_mut(&mut self) -> Option<&mut Value> {
+        match &mut self.kind {
+            Kind::Block { content: Content::View { props, .. } } => Some(props),
+            _ => None,
+        }
+    }
+
     pub fn terminal(&self) -> Option<&str> {
         match self.content() {
             Some(Content::Terminal { terminal }) => Some(terminal),

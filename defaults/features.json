@@ -25,7 +25,7 @@
       "title": "Chats",
       "about": "Talk with an agent in a workspace folder, with no repository or checkout. Chats group under their workspace on a page of their own, and show in Code when you ask.",
       "default": true,
-      "adds": { "pages": [{ "layout": "chats", "title": "Chats", "icon": "chats", "single": true }] }
+      "adds": { "pages": [{ "layout": "chats", "title": "Chats", "icon": "chats", "single": true }], "views": [{ "kind": "workspace", "title": "Workspace", "icon": "chats", "view": "workspace", "where": ["commands"] }], "commands": ["workspace.open", "workspace.new", "workspace.delete"] }
     },
     {
       "id": "runs",
