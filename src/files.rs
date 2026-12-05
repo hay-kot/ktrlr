@@ -174,9 +174,11 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
     let host = crate::wsl::host_path_if_active(Path::new(&path))?;
     let root = host.canonicalize().map_err(|e| format!("{path}: {e}"))?;
     let guest = crate::wsl::active().is_some() && path.starts_with('/') && !path.starts_with("//");
-    let pending = {
+    let starting = {
         let mut all = folders();
-        if !all.contains_key(&root) {
+        if all.contains_key(&root) {
+            None
+        } else {
             if all.len() >= MAX_FOLDERS {
                 reclaim_idle(&mut all);
             }
@@ -184,9 +186,22 @@ pub async fn next_change(path: String) -> Result<Vec<String>, String> {
                 return Err(format!("already watching {MAX_FOLDERS} folders"));
             }
             let generation = Arc::new(());
-            all.insert(root.clone(), Folder { _watcher: start_folder(&root, generation.clone())?, generation, waiters: Vec::new(), pending: HashSet::new() });
+            let (stop, stopped) = std::sync::mpsc::channel();
+            all.insert(root.clone(), Folder { _watcher: stop, generation: generation.clone(), waiters: Vec::new(), pending: HashSet::new() });
+            Some((generation, stopped))
         }
-        let f = all.get_mut(&root).unwrap();
+    };
+    // Starting an OS watch can take seconds on a loaded Mac (FSEvents setup), so it runs
+    // without the registry lock: holding it stalled every other folder's deliveries.
+    if let Some((generation, stopped)) = starting {
+        if let Err(e) = start_folder(&root, generation.clone(), stopped) {
+            remove_folder(&root, &generation);
+            return Err(e);
+        }
+    }
+    let pending = {
+        let mut all = folders();
+        let Some(f) = all.get_mut(&root) else { return Err("stopped watching".to_owned()) };
         if f.pending.is_empty() {
             f.waiters.retain(|w| !w.is_closed());
             let (tx, rx) = async_channel::bounded(1);
@@ -363,7 +378,8 @@ fn collect_event(event: notify::Event, root: &Path, directories: &HashSet<PathBu
     refresh
 }
 
-fn start_folder(root: &Path, generation: Arc<()>) -> Result<std::sync::mpsc::Sender<()>, String> {
+/// Watches `root` and delivers its changes to the registry entry of `generation` until `stopped` disconnects.
+fn start_folder(root: &Path, generation: Arc<()>, stopped: std::sync::mpsc::Receiver<()>) -> Result<(), String> {
     let mut directories = watch_directories(root).inspect_err(|e| tracing::warn!("{e}"))?;
     let (tx, events) = std::sync::mpsc::sync_channel(1024);
     let overflow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -381,7 +397,6 @@ fn start_folder(root: &Path, generation: Arc<()>) -> Result<std::sync::mpsc::Sen
         watcher.watch(path, folder_watch_mode()).map_err(|e| format!("cannot watch {}: {e}", path.display()))?;
     }
     let root = root.to_path_buf();
-    let (stop, stopped) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         'watching: loop {
             if matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)) {
@@ -451,7 +466,7 @@ fn start_folder(root: &Path, generation: Arc<()>) -> Result<std::sync::mpsc::Sen
             }
         }
     });
-    Ok(stop)
+    Ok(())
 }
 
 fn remove_folder(root: &Path, generation: &Arc<()>) {
@@ -703,10 +718,9 @@ mod tests {
     fn install_watch(root: &Path) {
         // These event tests need an idle watch that buffers between calls.
         let generation = Arc::new(());
-        folders().insert(root.to_owned(), Folder {
-            _watcher: start_folder(root, generation.clone()).unwrap(),
-            generation, waiters: Vec::new(), pending: HashSet::new(),
-        });
+        let (stop, stopped) = std::sync::mpsc::channel();
+        folders().insert(root.to_owned(), Folder { _watcher: stop, generation: generation.clone(), waiters: Vec::new(), pending: HashSet::new() });
+        start_folder(root, generation, stopped).unwrap();
     }
 
     fn wait_for_change(root: &Path, path: &Path) {
