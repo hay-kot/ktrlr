@@ -94,9 +94,11 @@ export default class NewMenu extends View {
     const split = props().split;
     const all = spaces();
     const tab = split && panes().find(p => p.pane === split.pane)?.tab;
-    // A split's pane's space, else the session whose + opened it (props.space), else the shown one.
+    // A split's pane's space, else the session whose + opened it (props.space,
+    // which has no space yet while it has no terminals), else the shown one.
     const space = (tab && all.find(s => (s.tabs ?? []).some(c => c.id === tab)))
-      || (props().space && all.find(s => s.id === props().space)) || all.find(s => s.active);
+      || (props().space && (all.find(s => s.id === props().space) ?? { id: props().space, session: true, plain: false }))
+      || all.find(s => s.active);
     const plain = Boolean(space?.plain);
     // Into a split beside the pane, or a tab of its own.
     const open = what => split ? run("pane.split", { ...split, ...what }) : run("tab.new", { space: space?.id, ...what });

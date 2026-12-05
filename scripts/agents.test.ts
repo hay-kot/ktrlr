@@ -454,6 +454,14 @@ test("a session row's + opens tabs in that session", async () => {
   expect(menu.runs).toEqual([["tab.new", { space: "s1" }]]);
 });
 
+test("a + on a session with no terminals yet opens in that session, not the shown space", async () => {
+  const menu = await newMenu({ space: "s9" });
+  menu.find("terminal").click();
+  menu.find("claude").click();
+  expect(menu.asked).toEqual(["s9"]);
+  expect(menu.runs).toEqual([["tab.new", { space: "s9" }], ["tab.new", { space: "s9", argv: ["claude"] }]]);
+});
+
 test("in the plain terminals space the + menu offers only a terminal", async () => {
   const menu = await newMenu({}, true);
   const text = textOf(menu.tree);

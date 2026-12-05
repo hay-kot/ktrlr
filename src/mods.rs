@@ -1524,7 +1524,11 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 // With a space: only the kinds that open there (Tasks only in a session).
                 let session = a.string(0).ok().map(|id| {
                     let spaces = read_value(&reads, "spaces", |s| &s.spaces);
-                    spaces.as_array().into_iter().flatten().find(|s| s["id"] == id).is_some_and(|s| s["session"] == true)
+                    // A session with no terminals has no space yet.
+                    spaces.as_array().into_iter().flatten().find(|s| s["id"] == id).map_or_else(
+                        || crate::daemon::with_sessions(|d| d.items.contains_key(id)),
+                        |s| s["session"] == true,
+                    )
                 });
                 let kinds: Vec<Value> = crate::features::views()
                     .iter()
