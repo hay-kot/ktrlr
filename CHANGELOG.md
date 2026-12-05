@@ -1,5 +1,10 @@
 # ktrlr changelog
 
+## [0.1.27] - 2026-12-05
+
+- fix: count only a script's CPU time against its interpreter budget
+- fix: keep daemon child output from hanging on an inherited pipe
+
 ## [0.1.26] - 2026-12-05
 
 - feat: dim an offline machine's runs on the Runs page
