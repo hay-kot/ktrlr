@@ -1036,7 +1036,8 @@ export default class extends View {
     let root = window.update(cx, |_, window, cx| runtime.try_load(&fixture.0, window, cx).unwrap()).unwrap();
     let start = Instant::now();
     window.update(cx, |_, window, cx| runtime.close(&root, start + Duration::from_millis(15), window, cx).detach()).unwrap();
-    assert!(start.elapsed() < Duration::from_millis(200));
+    // The loop never ends, so any bound proves the interrupt; 200 ms failed on a loaded machine.
+    assert!(start.elapsed() < Duration::from_secs(2));
     cx.run_until_parked();
     window.update(cx, |_, window, _| window.remove_window()).unwrap();
 }

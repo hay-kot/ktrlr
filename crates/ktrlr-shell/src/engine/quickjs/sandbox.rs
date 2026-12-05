@@ -435,10 +435,15 @@ struct Budgets {
 
 impl Default for Budgets {
     fn default() -> Self {
+        // Debug builds run JavaScript several times slower, and the test suite
+        // runs them beside parallel builds: at 50 ms a shipped mod's first
+        // render was interrupted under load. The budget only has to stop a
+        // runaway script, so debug builds get more room.
+        let scale = if cfg!(debug_assertions) { 5 } else { 1 };
         Self {
-            render: Duration::from_millis(50),
-            event: Duration::from_millis(500),
-            detached: Duration::from_secs(5),
+            render: Duration::from_millis(50) * scale,
+            event: Duration::from_millis(500) * scale,
+            detached: Duration::from_secs(5) * scale,
         }
     }
 }
