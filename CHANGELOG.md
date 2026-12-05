@@ -1,5 +1,14 @@
 # ktrlr changelog
 
+## [0.1.49] - 2026-12-05
+
+### Features
+- [CLI only] Send to a session only when its agent's input box is empty, so a script never types into your draft. A box with text, or a screen with no box, refuses the send and types nothing. Try it: `ktrl session send <session> "text" --if-input-empty`.
+
+### Fixes
+- Each sidebar section's header band is lighter than the list under it in every theme, not only the Hive themes.
+- Repository rows show on one line.
+
 ## [0.1.48] - 2026-12-05
 
 ### Features
