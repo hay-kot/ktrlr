@@ -24,4 +24,5 @@ ktrlr-core-client = { path = "../core-client" }
 ktrlr-runs = { path = "../runs" }
 ktrlr-sessions = { path = "../sessions" }
 ktrlr-tasks = { path = "../tasks" }
+sha2 = "0.10"
 tempfile = "3"

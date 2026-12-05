@@ -46,6 +46,7 @@ Commit subjects are lowercase conventional commits (`fix: ...`, `feat: ...`). Ad
 - `just install`: release build, installed with the platform installer.
 - `just target-size`: how much disk this checkout's `target/` takes.
 - `just trim`: drops stale build output (see below).
+- `just box-test`: the tests against a real machine over real ssh (`crates/ktrl/tests/box_ssh.rs`), after `scripts/box up` starts the Docker container (OrbStack) with sshd and a Linux ktrl. Manual only, never in `just test`; `scripts/box down` when done.
 - `just notices`: regenerates `THIRD-PARTY-NOTICES` after a dependency or bundled-asset change (needs `cargo-about` 0.9.3: `cargo install cargo-about --version 0.9.3 --locked --features cli`). `cargo test` fails until you do.
 
 Every session checkout builds into its own `target/`, and together they filled the disk once. Dev and test builds keep only line tables for workspace crates and no debug info for dependencies; set `debug = true` locally when you need a debugger. sccache (`~/.cargo/config.toml`, 20 GiB cap) shares dependency builds across checkouts, but it cannot cache workspace crates, whose incremental data is most of `target/`. Vendored path crates build without incremental data.

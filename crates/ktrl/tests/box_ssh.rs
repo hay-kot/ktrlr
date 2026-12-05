@@ -1,0 +1,243 @@
+//! A hub against a real machine over real ssh, through a real herdr-core: the
+//! container `scripts/box up` starts (remote-machines design, "Outside CI").
+//! Manual only: `just box-test`. Without the box every test here is ignored.
+//!
+//! The hub runs in a scratch daemon with its own core session. Its ssh is the
+//! box's wrapper (`ssh -F <box config>`): first on PATH for the daemon, and
+//! `HC_SSH` for core. Both use the box's key and known_hosts and never your
+//! own `~/.ssh`.
+
+#![cfg(unix)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+use common::Scratch;
+use serde_json::{Value, json};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const BOX: &str = "box";
+
+struct TheBox {
+    bin: PathBuf,
+    ssh: PathBuf,
+    container: String,
+    hc: PathBuf,
+}
+
+impl TheBox {
+    fn from_env() -> TheBox {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set: run `scripts/box up`, then `just box-test`"));
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        let hc = std::env::var_os("KTRLR_TEST_HC").map_or_else(|| core_client::pin::pinned_dir(&home).join("hc"), PathBuf::from);
+        TheBox { bin: var("KTRLR_BOX_BIN").into(), ssh: var("KTRLR_BOX_SSH").into(), container: var("KTRLR_BOX_CONTAINER"), hc }
+    }
+
+    fn known_hosts(&self) -> PathBuf {
+        self.ssh.join("known_hosts")
+    }
+
+    /// Runs `args` on the box as the login user.
+    fn exec(&self, args: &[&str]) -> Output {
+        Command::new("docker").args(["exec", "-u", "can", "-e", "HOME=/home/can", &self.container]).args(args).output().unwrap()
+    }
+
+    fn remote_ktrl(&self) -> String {
+        format!("/home/can/.local/share/ktrlr/bin/ktrl-{VERSION}")
+    }
+
+    /// The box's sshd host key, as `ssh-keyscan` reads it through the wrapper's port.
+    fn trust_host_key(&self) {
+        let config = std::fs::read_to_string(self.ssh.join("config")).unwrap();
+        let port = config.lines().find_map(|l| l.trim().strip_prefix("Port ")).unwrap().trim().to_owned();
+        let scan = Command::new("ssh-keyscan").args(["-p", &port, "-t", "ed25519", "127.0.0.1"]).output().unwrap();
+        assert!(!scan.stdout.is_empty(), "ssh-keyscan read no key: {}", String::from_utf8_lossy(&scan.stderr));
+        std::fs::write(self.known_hosts(), scan.stdout).unwrap();
+    }
+}
+
+/// The hub: a scratch daemon on a core session of its own, with the box's `ssh` first on PATH.
+struct Hub<'a> {
+    the_box: &'a TheBox,
+    scratch: Scratch,
+    session: String,
+    env: Vec<(String, String)>,
+}
+
+impl Hub<'_> {
+    fn new(the_box: &TheBox) -> Hub<'_> {
+        let path = format!("{}:{}", the_box.bin.display(), std::env::var("PATH").unwrap_or_default());
+        // The daemon finds `ssh` on PATH; core takes its ssh program from HC_SSH.
+        let env = vec![("PATH".into(), path), ("HC_SSH".into(), the_box.bin.join("ssh").display().to_string())];
+        Hub { the_box, scratch: Scratch::new(), session: format!("kbox{}", std::process::id()), env }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.scratch.command(args);
+        command.env("KTRLR_HC", &self.the_box.hc).env("KTRLR_HC_SESSION", &self.session);
+        for (k, v) in &self.env {
+            command.env(k, v);
+        }
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        common::run_with_deadline(self.command(args))
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let output = self.run(args);
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        common::parse_line(&output.stdout)
+    }
+
+    fn hc(&self, args: &[&str]) -> Output {
+        let mut command = Command::new(&self.the_box.hc);
+        command.args(args).env("HC_SESSION", &self.session);
+        for (k, v) in &self.env {
+            command.env(k, v);
+        }
+        command.output().unwrap()
+    }
+
+    /// What a person runs when `machine.add` says hc is missing (the machine-add mod shows it): core installs its own hc there.
+    /// Then `machine.update` installs ktrl and links, as Retry does.
+    fn install_hc_then_update(&self) -> Value {
+        let added = self.hc(&["machine", "add", BOX, "--install", "--json"]);
+        assert!(added.status.success(), "hc machine add --install: {} {}", String::from_utf8_lossy(&added.stdout), String::from_utf8_lossy(&added.stderr));
+        self.json(&["machine", "update", BOX, "--wait"])
+    }
+
+    fn machine(&self) -> Value {
+        self.json(&["machine", "list"])["machines"].as_array().unwrap().iter().find(|m| m["name"] == BOX).cloned().unwrap_or(Value::Null)
+    }
+}
+
+impl Drop for Hub<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let log = std::fs::read_to_string(self.scratch.path("data/daemon.log")).unwrap_or_default();
+            let tail: Vec<&str> = log.lines().rev().take(40).collect();
+            eprintln!("hub daemon.log, last lines:\n{}", tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+        }
+        let _ = self.hc(&["machine", "rm", BOX, "--json"]);
+        let _ = common::run_with_deadline(self.command(&["daemon", "stop"]));
+        let _ = self.hc(&["server", "stop"]);
+    }
+}
+
+/// The box as a machine nobody has added yet: no host key here, no herdr-core there, its ktrl daemon stopped.
+fn the_box() -> TheBox {
+    let the_box = TheBox::from_env();
+    std::fs::write(the_box.known_hosts(), "").unwrap();
+    let ktrl = the_box.remote_ktrl();
+    let reset = the_box.exec(&["sh", "-c", &format!("\"{ktrl}\" daemon stop >/dev/null 2>&1; pkill -u can herdr-core; rm -rf ~/.local/bin/hc ~/.local/bin/herdr-core ~/.local/state/herdr-core ~/.local/share/herdr-core; exit 0")]);
+    assert!(reset.status.success(), "resetting the box: {}", String::from_utf8_lossy(&reset.stderr));
+    the_box
+}
+
+fn error_of(output: &Output) -> Value {
+    let text = String::from_utf8_lossy(&output.stderr);
+    serde_json::from_str(text.trim().lines().last().unwrap_or("")).unwrap_or_else(|_| panic!("stderr is not an error: {text}"))
+}
+
+fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !probe() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[test]
+#[ignore = "needs scripts/box up; run with just box-test"]
+fn machine_add_over_real_ssh_refuses_an_unknown_host_key_then_links_once_it_is_known() {
+    let the_box = the_box();
+    let hub = Hub::new(&the_box);
+
+    let refused = hub.run(&["machine", "add", BOX, "--wait"]);
+    assert_ne!(refused.status.code(), Some(0), "an unknown host key must not link");
+    let error = error_of(&refused);
+    assert_eq!(error["detail"]["reason"], "host_key", "core names the host key problem: {error}");
+    assert_eq!(hub.machine(), Value::Null, "a failed add leaves no machine behind");
+
+    the_box.trust_host_key();
+    let missing = hub.run(&["machine", "add", BOX, "--wait"]);
+    assert_eq!(error_of(&missing)["detail"]["reason"], "hc_missing", "core asks a person before it installs hc");
+    hub.install_hc_then_update();
+    let linked = hub.machine();
+    assert_eq!(linked["link"], "connected", "{linked}");
+    assert_eq!(linked["version"], VERSION);
+
+    let status = the_box.exec(&[&the_box.remote_ktrl(), "daemon", "status"]);
+    let remote: Value = serde_json::from_slice(&status.stdout).unwrap_or_else(|_| panic!("ktrl on the box: {}", String::from_utf8_lossy(&status.stderr)));
+    assert_eq!(hub.machine()["machine_id"], remote["machine_id"], "the hub links to the box's own daemon");
+}
+
+/// A release server on this machine, laid out like GitHub Releases, that lists the box's Linux ktrl.
+struct Releases {
+    child: Child,
+    url: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Releases {
+    fn serving(ktrl: &Path, platform: &str) -> Releases {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join(format!("download/v{VERSION}"));
+        std::fs::create_dir_all(&at).unwrap();
+        let bytes = std::fs::read(ktrl).unwrap();
+        std::fs::write(at.join(format!("ktrl-{platform}")), &bytes).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}");
+        let sha: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let manifest = json!({"version": VERSION, "targets": {}, "ktrl": {platform: {"url": format!("{url}/download/v{VERSION}/ktrl-{platform}"), "sha256": sha}}});
+        std::fs::write(at.join("latest.json"), manifest.to_string()).unwrap();
+        let child = Command::new("python3").args(["-m", "http.server", &port.to_string(), "--bind", "127.0.0.1"]).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        wait_for("the release server", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+        Releases { child, url, _dir: dir }
+    }
+}
+
+impl Drop for Releases {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+#[ignore = "needs scripts/box up; run with just box-test"]
+fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core() {
+    let the_box = the_box();
+    the_box.trust_host_key();
+    let uname = String::from_utf8(the_box.exec(&["uname", "-m"]).stdout).unwrap();
+    let platform = format!("linux-{}", if uname.trim() == "x86_64" { "x86_64" } else { "aarch64" });
+    let releases = Releases::serving(&the_box.ssh.parent().unwrap().join("ktrl-linux"), &platform);
+    let kept = format!("{}.kept", the_box.remote_ktrl());
+    assert!(the_box.exec(&["mv", &the_box.remote_ktrl(), &kept]).status.success());
+    struct PutBack<'a>(&'a TheBox, String);
+    impl Drop for PutBack<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.exec(&["sh", "-c", &format!("rm -f {0}.part-*; mv -f {1} {0}", self.0.remote_ktrl(), self.1)]);
+        }
+    }
+    let _put_back = PutBack(&the_box, kept);
+
+    let mut hub = Hub::new(&the_box);
+    hub.env.push(("KTRLR_RELEASES_URL".into(), releases.url.clone()));
+    let updated = hub.install_hc_then_update();
+    assert_eq!(hub.machine()["link"], "connected", "{}", hub.machine());
+
+    let logs = hub.json(&["run", "logs", updated["run_id"].as_str().unwrap()]);
+    let log = serde_json::to_string(&logs).unwrap();
+    assert!(log.contains(&format!("fetching ktrl {VERSION} for {platform}")) && log.contains(&format!("installed ktrl {VERSION}")), "{logs}");
+    let version = the_box.exec(&[&the_box.remote_ktrl(), "--version"]);
+    assert!(String::from_utf8_lossy(&version.stdout).contains(VERSION));
+    let leftovers = the_box.exec(&["sh", "-c", &format!("ls {}.part-* 2>/dev/null | wc -l", the_box.remote_ktrl())]);
+    assert_eq!(String::from_utf8_lossy(&leftovers.stdout).trim(), "0", "no part file stays");
+}

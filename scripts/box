@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# A real remote machine for the tests that need one (remote-machines design,
+# "Outside CI"): a Docker container with sshd, reached over real ssh.
+#
+#   scripts/box up      build Linux ktrl, start the container, print its env
+#   scripts/box env     print the env the tests read (KTRLR_BOX_*)
+#   scripts/box ssh     a shell on it, as the tests log in
+#   scripts/box down    stop and remove the container
+#
+# Manual only: never part of just test or CI (`just box-test` runs the tests).
+# It needs Docker (OrbStack). Everything on this side lives under
+# /var/tmp/ktrlr-<id>/box: the run's key, an ssh config and known_hosts, and
+# bin/ssh, a wrapper that runs ssh with that config. The tests put bin/ first
+# on PATH, so core and the daemon reach host `box` with the run's key, and
+# nothing reads or writes your own ~/.ssh (ssh finds ~/.ssh from the passwd
+# entry, not $HOME, so a scratch HOME would not keep it out).
+#
+# Linux ktrl comes from a builder container capped at 6 CPUs, with its target
+# and cargo registry in Docker volumes, and goes to the path the hub installs
+# to. Releases carry no Linux ktrl yet (approval #181).
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+checkout=$(cd "$here/.." && pwd -P)
+id=$(printf %s "$checkout" | shasum | cut -c1-8)
+root=/var/tmp/ktrlr-$id/box
+name=ktrlr-box-$id
+image=ktrlr-box
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$checkout/Cargo.toml" | head -1)
+rust=rust:1.95-slim-bookworm
+
+say() { printf 'box: %s\n' "$*" >&2; }
+fail() { printf 'box: %s\n' "$*" >&2; exit 1; }
+
+command -v docker >/dev/null || fail "needs docker (OrbStack: orb start)"
+docker info >/dev/null 2>&1 || fail "docker is not running (OrbStack: orb start)"
+
+port() { docker port "$name" 22/tcp 2>/dev/null | head -1 | sed 's/.*://'; }
+
+print_env() {
+  local p
+  p=$(port) || true
+  [[ -n $p ]] || fail "the box is not up: scripts/box up"
+  echo "KTRLR_BOX_BIN=$root/bin"
+  echo "KTRLR_BOX_SSH=$root/ssh"
+  echo "KTRLR_BOX_CONTAINER=$name"
+}
+
+build_ktrl() {
+  say "building Linux ktrl $version (6 CPUs)"
+  docker volume create ktrlr-box-target >/dev/null
+  docker volume create ktrlr-box-cargo >/dev/null
+  docker run --rm --cpus 6 \
+    -e CARGO_BUILD_JOBS=6 -e CARGO_TARGET_DIR=/target -e CARGO_INCREMENTAL=0 \
+    -v "$checkout:/src:ro" -v ktrlr-box-target:/target -v ktrlr-box-cargo:/usr/local/cargo/registry \
+    -w /src "$rust" sh -c 'apt-get update -qq >/dev/null && apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null && cargo build --locked -p ktrl && cp /target/debug/ktrl /target/ktrl-box'
+  mkdir -p "$root"
+  # docker cp, not a bind mount: Docker Desktop and OrbStack share only some host folders, and /var/tmp is not always one.
+  local holder
+  holder=$(docker create -v ktrlr-box-target:/target "$rust")
+  docker cp "$holder:/target/ktrl-box" "$root/ktrl-linux"
+  docker rm "$holder" >/dev/null
+}
+
+up() {
+  mkdir -p "$root/ssh"
+  chmod 700 "$root/ssh"
+  [[ -f $root/ssh/id_ed25519 ]] || ssh-keygen -q -t ed25519 -N '' -C ktrlr-box -f "$root/ssh/id_ed25519"
+  docker build -q -t "$image" -f "$here/box.Dockerfile" "$here" >/dev/null
+  build_ktrl
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker run -d --name "$name" --cpus 2 -p 127.0.0.1::22 "$image" >/dev/null
+  docker exec "$name" sh -c 'install -d -o can -g can -m 700 /home/can/.ssh /home/can/.local/share/ktrlr/bin'
+  docker cp "$root/ssh/id_ed25519.pub" "$name:/home/can/.ssh/authorized_keys"
+  docker cp "$root/ktrl-linux" "$name:/home/can/.local/share/ktrlr/bin/ktrl-$version"
+  docker exec "$name" sh -c "chown -R can:can /home/can && chmod 600 /home/can/.ssh/authorized_keys && chmod 755 /home/can/.local/share/ktrlr/bin/ktrl-$version"
+  local p
+  p=$(port)
+  cat > "$root/ssh/config" <<EOF
+Host box
+  HostName 127.0.0.1
+  Port $p
+  User can
+  IdentityFile $root/ssh/id_ed25519
+  IdentitiesOnly yes
+  UserKnownHostsFile $root/ssh/known_hosts
+  GlobalKnownHostsFile /dev/null
+EOF
+  mkdir -p "$root/bin"
+  printf '#!/bin/sh\nexec /usr/bin/ssh -F %s "$@"\n' "$root/ssh/config" > "$root/bin/ssh"
+  chmod 755 "$root/bin/ssh"
+  # The tests start without the host key and add it themselves: an unknown key is one of the cases.
+  : > "$root/ssh/known_hosts"
+  say "up: $name"
+  print_env
+}
+
+case ${1:-} in
+  up) up ;;
+  env) print_env ;;
+  ssh)
+    p=$(port) || true
+    [[ -n $p ]] || fail "the box is not up: scripts/box up"
+    exec /usr/bin/ssh -F "$root/ssh/config" -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no box
+    ;;
+  down)
+    docker rm -f "$name" >/dev/null 2>&1 && say "removed $name" || say "$name was not running"
+    ;;
+  *) fail "usage: scripts/box up|env|ssh|down" ;;
+esac

@@ -30,6 +30,14 @@ cargo *args:
 notices:
     bun scripts/notices.ts
 
+# The tests against a real machine over ssh (crates/ktrl/tests/box_ssh.rs). Needs `scripts/box up` first; never part of `just test`.
+[unix]
+box-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$(scripts/box env | sed 's/^/export /')"
+    {{cargo}} test --locked -p ktrl --test box_ssh -- --ignored --test-threads 1
+
 # Drop stale build output: workspace crates in every version, incremental data, target/release.
 [unix]
 trim:
