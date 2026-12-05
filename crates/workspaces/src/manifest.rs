@@ -6,16 +6,90 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::error::Error;
+use crate::schedule::Cron;
+use crate::template;
 use crate::yamlx::{decode, null_default};
 
-pub const WORKSPACE_VERSION: u32 = 1;
+/// Hive's manifest version. Files at another version are refused: Hive
+/// migrates them on load, and this crate does not.
+pub const WORKSPACE_VERSION: u32 = 6;
+
+/// What a schedule does with a fire that came due while nothing was running.
+/// The YAML key is Hive's `on_missed`; `run` is the default and is not
+/// written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OnMissed {
+    #[default]
+    Run,
+    Skip,
+}
+
+/// One `schedules:` entry. The key names are Hive's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Schedule {
+    #[serde(default, deserialize_with = "null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub cron: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub prompt: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub disabled: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub on_missed: OnMissed,
+}
+
+impl Schedule {
+    /// The name to show: the id when no name is set. The file keeps the name
+    /// empty, so a display name is never written back.
+    pub fn display_name(&self) -> &str {
+        if self.name.is_empty() { &self.id } else { &self.name }
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        let id = &self.id;
+        if id.is_empty() {
+            return Err(invalid("schedule: id is required"));
+        }
+        if !valid_schedule_id(id) {
+            return Err(invalid(format!(
+                "schedule {}: id must be lowercase letters, digits and hyphens",
+                crate::gocompat::go_quote(id)
+            )));
+        }
+        Cron::parse(&self.cron).map_err(|e| {
+            invalid(format!("schedule {}: {e}", crate::gocompat::go_quote(id)))
+        })?;
+        if self.prompt.trim().is_empty() {
+            return Err(invalid(format!(
+                "schedule {}: prompt is required",
+                crate::gocompat::go_quote(id)
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Hive's `^[a-z0-9][a-z0-9-]*$`.
+fn valid_schedule_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
 
 /// One `agent-workspace.yaml`. `dir` is the directory name under the root,
 /// the identity a session record stores, so a record survives a machine
 /// whose root is somewhere else.
 ///
-/// The type is read-only. A writer that serialized it would lose comments,
-/// key order and keys this build does not know.
+/// Writing goes through `write::write_workspace`, which edits the existing
+/// document: serializing this type alone would lose keys this build does not
+/// know.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
@@ -25,8 +99,8 @@ pub struct Workspace {
     pub version: u32,
     #[serde(default, deserialize_with = "null_default")]
     pub name: String,
-    /// The whole invocation that starts the agent. It is opaque here:
-    /// rendering belongs to session start.
+    /// The whole invocation that starts the agent, a Go-template subset
+    /// (see [`crate::template`]).
     #[serde(default, deserialize_with = "null_default")]
     pub command: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -39,6 +113,8 @@ pub struct Workspace {
     /// generated `AGENTS.gen.md`.
     #[serde(default, deserialize_with = "null_default")]
     pub context: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub schedules: Vec<Schedule>,
 }
 
 impl Workspace {
@@ -49,6 +125,12 @@ impl Workspace {
         }
         if self.command.is_empty() {
             return Err(invalid("command is required"));
+        }
+        // A bad template is a broken workspace the list can explain, not a
+        // chat that fails to start.
+        let command = template::parse(&self.command).map_err(invalid)?;
+        if command.renders_empty() {
+            return Err(invalid("command template: rendered empty"));
         }
         let dup = first_duplicate(&self.mcps);
         if !dup.is_empty() {
@@ -70,11 +152,31 @@ impl Workspace {
         if self.skills.iter().any(String::is_empty) {
             return Err(invalid("skill package entries must not be empty"));
         }
+        // A schedule whose prompt the command drops would start an agent that
+        // sits idle with nobody watching.
+        if !self.schedules.is_empty() && !command.supports_prompt() {
+            return Err(invalid(
+                "schedules need a command that passes the prompt; add {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}",
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for schedule in &self.schedules {
+            schedule.validate()?;
+            if !seen.insert(schedule.id.as_str()) {
+                return Err(invalid(format!(
+                    "duplicate schedule {}",
+                    crate::gocompat::go_quote(&schedule.id)
+                )));
+            }
+        }
         Ok(())
     }
 }
 
 fn invalid(message: impl std::fmt::Display) -> Error {
+    // Messages from nested validators already carry the file prefix.
+    let message = message.to_string();
+    let message = message.strip_prefix("agent-workspace.yaml: ").unwrap_or(&message);
     Error::invalid(format!("agent-workspace.yaml: {message}"))
 }
 
@@ -126,7 +228,7 @@ mod tests {
 
     fn valid() -> Workspace {
         Workspace {
-            version: 1,
+            version: 6,
             name: "X".into(),
             command: "claude".into(),
             ..Workspace::default()
@@ -175,7 +277,7 @@ mod tests {
     #[test]
     fn round_trips_through_yaml() {
         let ws = parse_workspace(
-            b"version: 1\nname: Home Assistant\ncommand: claude\nmcps:\n  - home-assistant\nskills:\n  - infra\ncontext: |\n  Be careful.\n",
+            b"version: 6\nname: Home Assistant\ncommand: claude\nmcps:\n  - home-assistant\nskills:\n  - infra\ncontext: |\n  Be careful.\n",
         )
         .unwrap();
         assert_eq!(ws.name, "Home Assistant");
@@ -186,27 +288,27 @@ mod tests {
 
     #[test]
     fn strict_decode_rejects_unknown_keys() {
-        for extra in ["foo: bar", "agent: claude", "schedules: []"] {
-            let doc = format!("version: 1\nname: X\ncommand: claude\n{extra}\n");
+        for extra in ["foo: bar", "agent: claude", "schedules:\n  - id: a\n    bogus: 1"] {
+            let doc = format!("version: 6\nname: X\ncommand: claude\n{extra}\n");
             assert!(parse_workspace(doc.as_bytes()).is_err(), "{extra}");
         }
     }
 
     #[test]
     fn wrong_and_missing_versions_are_rejected() {
-        let err = parse_workspace(b"version: 6\nname: X\ncommand: claude\n").unwrap_err();
+        let err = parse_workspace(b"version: 1\nname: X\ncommand: claude\n").unwrap_err();
         assert!(
-            err.to_string().contains("version must be 1, got 6"),
+            err.to_string().contains("version must be 6, got 1"),
             "{err}"
         );
         let err = parse_workspace(b"").unwrap_err();
         assert!(
-            err.to_string().contains("version must be 1, got 0"),
+            err.to_string().contains("version must be 6, got 0"),
             "{err}"
         );
         let err = parse_workspace(b"# only a comment\n").unwrap_err();
         assert!(
-            err.to_string().contains("version must be 1, got 0"),
+            err.to_string().contains("version must be 6, got 0"),
             "{err}"
         );
     }
@@ -214,16 +316,77 @@ mod tests {
     #[test]
     fn keys_with_no_value_are_empty() {
         let ws =
-            parse_workspace(b"version: 1\nname: X\ncommand: claude\nmcps:\nskills:\ncontext:\n")
+            parse_workspace(b"version: 6\nname: X\ncommand: claude\nmcps:\nskills:\ncontext:\n")
                 .unwrap();
         assert!(ws.mcps.is_empty() && ws.skills.is_empty() && ws.context.is_empty());
     }
 
     #[test]
-    fn command_is_not_parsed() {
-        let ws =
-            parse_workspace(b"version: 1\nname: X\ncommand: \"claude {{ .Nonsense }}\"\n").unwrap();
-        assert_eq!(ws.command, "claude {{ .Nonsense }}");
+    fn an_unsupported_template_construct_is_rejected() {
+        let err = parse_workspace(
+            b"version: 6\nname: X\ncommand: \"claude {{ range .Dir }}x{{ end }}\"\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unsupported action \"range\""), "{err}");
+        let err =
+            parse_workspace(b"version: 6\nname: X\ncommand: \"claude {{ .Nonsense }}\"\n").unwrap_err();
+        assert!(err.to_string().contains(".Nonsense"), "{err}");
+    }
+
+    const SCHEDULED: &str = "version: 6\nname: X\ncommand: \"claude {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}\"\nschedules:\n  - id: nightly\n    cron: 0 8 * * *\n    prompt: Do it\n";
+
+    #[test]
+    fn schedules_load_with_hives_keys() {
+        let ws = parse_workspace(
+            format!("{SCHEDULED}    name: Nightly\n    disabled: true\n    on_missed: skip\n").as_bytes(),
+        )
+        .unwrap();
+        let schedule = &ws.schedules[0];
+        assert_eq!(schedule.id, "nightly");
+        assert_eq!(schedule.display_name(), "Nightly");
+        assert!(schedule.disabled);
+        assert_eq!(schedule.on_missed, OnMissed::Skip);
+
+        let ws = parse_workspace(SCHEDULED.as_bytes()).unwrap();
+        assert_eq!(ws.schedules[0].display_name(), "nightly");
+        assert!(!ws.schedules[0].disabled);
+        assert_eq!(ws.schedules[0].on_missed, OnMissed::Run);
+    }
+
+    #[test]
+    fn invalid_schedules_are_rejected() {
+        let entry = "  - id: nightly\n    cron: 0 8 * * *\n    prompt: Do it\n";
+        let head = SCHEDULED.split("  - id").next().unwrap();
+        for (doc, needle) in [
+            (format!("{head}{entry}{entry}"), "duplicate schedule \"nightly\""),
+            (format!("{head}  - id: Bad_ID\n    cron: 0 8 * * *\n    prompt: x\n"), "lowercase"),
+            (format!("{head}  - cron: 0 8 * * *\n    prompt: x\n"), "id is required"),
+            (format!("{head}  - id: a\n    cron: 61 8 * * *\n    prompt: x\n"), "cron"),
+            (format!("{head}  - id: a\n    cron: 0 8 * * *\n"), "prompt is required"),
+            (format!("{head}  - id: a\n    cron: 0 8 * * *\n    prompt: x\n    on_missed: later\n"), "on_missed"),
+            (
+                "version: 6\nname: X\ncommand: claude\nschedules:\n  - id: a\n    cron: 0 8 * * *\n    prompt: x\n".to_owned(),
+                "pass",
+            ),
+        ] {
+            let err = parse_workspace(doc.as_bytes()).unwrap_err();
+            assert!(err.to_string().contains(needle), "{needle}: {err}");
+        }
+    }
+
+    #[test]
+    fn haydens_real_manifests_load_and_validate() {
+        let homelab = parse_workspace(include_bytes!("../testdata/hive-manifests/homelab.yaml")).unwrap();
+        assert_eq!(homelab.name, "Homelab");
+        assert_eq!(
+            homelab.schedules.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["matrix-inbox", "ha-audit"]
+        );
+        assert!(homelab.schedules[0].prompt.contains("\n\n"));
+        let orchestrator =
+            parse_workspace(include_bytes!("../testdata/hive-manifests/orchestrator.yaml")).unwrap();
+        assert_eq!(orchestrator.mcps, ["hive-desktop"]);
+        assert!(orchestrator.schedules.is_empty());
     }
 
     #[test]
@@ -232,7 +395,7 @@ mod tests {
         let dir = root.path().join("homeassistant");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("agent-workspace.yaml");
-        fs::write(&path, "version: 1\nname: X\ncommand: claude\n").unwrap();
+        fs::write(&path, "version: 6\nname: X\ncommand: claude\n").unwrap();
         assert_eq!(load_workspace(&path).unwrap().dir, "homeassistant");
     }
 

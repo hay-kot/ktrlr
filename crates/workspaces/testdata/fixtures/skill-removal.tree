@@ -48,7 +48,7 @@ packages:
 dir step2 755
 dir step2/ws 755
 file step2/ws/agent-workspace.yaml 644 58
-version: 1
+version: 6
 name: Skills
 command: claude
 skills:
@@ -86,7 +86,7 @@ file ws/AGENTS.md 644 15
 No title here.
 
 file ws/agent-workspace.yaml 644 67
-version: 1
+version: 6
 name: Skills
 command: claude
 skills:

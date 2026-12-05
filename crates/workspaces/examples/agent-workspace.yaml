@@ -1,4 +1,4 @@
-version: 1
+version: 6
 name: Home Assistant
 # The whole invocation that starts the agent.
 command: claude --permission-mode acceptEdits

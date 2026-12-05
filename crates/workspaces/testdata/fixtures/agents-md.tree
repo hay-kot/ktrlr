@@ -25,7 +25,7 @@ Keep changes small.
 ```
 
 file ws/agent-workspace.yaml 644 165
-version: 1
+version: 6
 name: "She said \"hi\"\tcaf\u00e9 \u2603"
 command: claude
 mcps:

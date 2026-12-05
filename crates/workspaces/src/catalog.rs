@@ -2,6 +2,7 @@
 //! own library.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::library::{McpLibrary, McpServer};
 
@@ -86,7 +87,19 @@ pub struct Descriptor {
 /// release to revise, so the set grows reluctantly: first-party or
 /// well-known servers with a keyless, pinnable invocation only; `mcps.yaml`
 /// is the escape hatch for everything else.
-pub fn shipped() -> BTreeMap<String, Descriptor> {
+///
+/// `ktrl` is the absolute path of this machine's `ktrl` binary. With one, the
+/// set also holds the `ktrl` server (`ktrl mcp`), which gives an agent the
+/// daemon's tools. Without it the entry is absent, because an MCP config
+/// that names a missing binary would break the agent's start.
+pub fn shipped(ktrl: Option<&Path>) -> BTreeMap<String, Descriptor> {
+    let ktrl_entry = ktrl.map(|path| Descriptor {
+        id: "ktrl",
+        title: "ktrl",
+        description: "The ktrlr daemon's tools: tasks, sessions and chats on this machine.",
+        stability: Stability::Experimental,
+        server: Server::stdio(&path.to_string_lossy(), &["mcp"]),
+    });
     let entries = [
         Descriptor {
             id: "chrome-devtools",
@@ -113,6 +126,7 @@ pub fn shipped() -> BTreeMap<String, Descriptor> {
     ];
     entries
         .into_iter()
+        .chain(ktrl_entry)
         .map(|descriptor| (descriptor.id.to_owned(), descriptor))
         .collect()
 }
@@ -133,8 +147,8 @@ pub struct CatalogueEntry {
 
 /// Merges the shipped entries with the user library into one list sorted by
 /// id. A user entry shadowing a shipped id wins and says so.
-pub fn catalogue(library: &McpLibrary) -> Vec<CatalogueEntry> {
-    let shipped = shipped();
+pub fn catalogue(library: &McpLibrary, ktrl: Option<&Path>) -> Vec<CatalogueEntry> {
+    let shipped = shipped(ktrl);
     let mut entries: BTreeMap<String, CatalogueEntry> = BTreeMap::new();
     for (id, descriptor) in &shipped {
         entries.insert(
@@ -216,7 +230,7 @@ mod tests {
                 ..McpServer::default()
             },
         )]);
-        let entries = catalogue(&lib);
+        let entries = catalogue(&lib, None);
         let playwright = entry(&entries, "playwright");
 
         assert!(
@@ -237,7 +251,7 @@ mod tests {
 
     #[test]
     fn unshadowed_shipped_entry_still_appears() {
-        let entries = catalogue(&McpLibrary::default());
+        let entries = catalogue(&McpLibrary::default(), None);
         let playwright = entry(&entries, "playwright");
         assert!(playwright.shipped);
         assert!(playwright.shadows.is_none());
@@ -245,7 +259,7 @@ mod tests {
 
     #[test]
     fn ships_only_chrome_devtools_and_playwright() {
-        let ids: Vec<String> = shipped().into_keys().collect();
+        let ids: Vec<String> = shipped(None).into_keys().collect();
         assert_eq!(ids, ["chrome-devtools", "playwright"]);
     }
 
@@ -258,7 +272,7 @@ mod tests {
                 ..McpServer::default()
             },
         )]);
-        let ids: Vec<String> = catalogue(&lib).into_iter().map(|e| e.id).collect();
+        let ids: Vec<String> = catalogue(&lib, None).into_iter().map(|e| e.id).collect();
         assert_eq!(ids, ["aaa", "chrome-devtools", "playwright"]);
     }
 
@@ -271,15 +285,25 @@ mod tests {
                 ..McpServer::default()
             },
         )]);
-        assert_eq!(entry(&catalogue(&lib), "playwright").title, "Playwright");
+        assert_eq!(entry(&catalogue(&lib, None), "playwright").title, "Playwright");
     }
 
     #[test]
     fn every_shipped_server_is_launchable() {
-        for descriptor in shipped().values() {
+        for descriptor in shipped(None).values() {
             assert_eq!(descriptor.server.transport, Transport::Stdio);
             assert!(!descriptor.server.command.is_empty(), "{}", descriptor.id);
         }
+    }
+
+    #[test]
+    fn the_ktrl_server_ships_only_with_a_path() {
+        assert!(!shipped(None).contains_key("ktrl"));
+        let with = shipped(Some(Path::new("/opt/ktrlr/bin/ktrl")));
+        let ktrl = &with["ktrl"];
+        assert_eq!(ktrl.server, Server::stdio("/opt/ktrlr/bin/ktrl", &["mcp"]));
+        let entries = catalogue(&McpLibrary::default(), Some(Path::new("/opt/ktrlr/bin/ktrl")));
+        assert!(entry(&entries, "ktrl").shipped);
     }
 
     #[test]
@@ -292,7 +316,7 @@ mod tests {
                 ..McpServer::default()
             },
         )]);
-        let entries = catalogue(&lib);
+        let entries = catalogue(&lib, None);
         assert_eq!(entry(&entries, "remote").server.transport, Transport::Http);
     }
 }

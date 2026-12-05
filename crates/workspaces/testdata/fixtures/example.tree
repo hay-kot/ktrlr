@@ -81,7 +81,7 @@ packages:
 
 dir ws 755
 file ws/agent-workspace.yaml 644 299
-version: 1
+version: 6
 name: Home Assistant
 command: claude --permission-mode acceptEdits
 mcps:

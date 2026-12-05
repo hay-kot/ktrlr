@@ -7,12 +7,16 @@
 //! byte, so the two can share a workspace directory.
 
 pub mod catalog;
+pub mod external;
 pub mod generate;
 pub mod library;
 pub mod manifest;
+pub mod schedule;
 pub mod seed;
 pub mod skills;
 pub mod store;
+pub mod template;
+pub mod write;
 
 mod agents;
 mod error;
@@ -39,7 +43,7 @@ mod examples {
         let workspace = parse_workspace(WORKSPACE.as_bytes()).unwrap();
         let library = parse_library(MCPS.as_bytes()).unwrap();
 
-        let ids: Vec<String> = catalogue(&library)
+        let ids: Vec<String> = catalogue(&library, None)
             .into_iter()
             .map(|entry| entry.id)
             .collect();

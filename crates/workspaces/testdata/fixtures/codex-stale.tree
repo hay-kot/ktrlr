@@ -23,7 +23,7 @@ file ws/.codex/stale.txt 644 10
 left over
 
 file ws/agent-workspace.yaml 644 69
-version: 1
+version: 6
 name: Codex
 command: claude
 mcps:

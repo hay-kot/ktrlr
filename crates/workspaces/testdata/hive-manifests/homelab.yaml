@@ -1,0 +1,43 @@
+# rewritten by a config migration; original comments were not retained
+command: claude --dangerously-skip-permissions --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}
+mcps:
+    - home-assistant
+    - paperless
+    - hive-drive
+    - lifeos
+    - tally
+name: Homelab
+schedules:
+    - cron: 0 8 * * *
+      id: matrix-inbox
+      name: Matrix inbox
+      prompt: |
+        Work through the Matrix inbox room, following "Matrix inbox" in
+        AGENTS.md. Start with `./scripts/matrix prune`, then
+        `./scripts/matrix pending`. Handle each pending message in order, then
+        post one marker with `./scripts/matrix mark` through the last message
+        you finished. If nothing is pending, post no marker.
+
+        Finish with a run report (the run-report skill), workflow
+        `matrix-inbox`, even when nothing was pending or the run failed. List
+        anything you could not reach under sources with its error.
+    - cron: 30 8 * * 1
+      id: ha-audit
+      name: Home Assistant audit
+      prompt: |
+        Audit Home Assistant for breakage, following "Home Assistant audit" in
+        AGENTS.md. This run is read-only: do not call any tool that changes
+        Home Assistant, its add-ons, or anything else.
+
+        Check repairs (Spook adds its own), config_check, dead_entities,
+        integrations not in the `loaded` state, Z-Wave dead nodes, ZHA devices
+        that are unavailable, pending updates, and the ha-mcp update status.
+        Compare with the newest `ha-audit-*.json` in run-reports/ and mark each
+        finding as new or still open.
+
+        Finish with a run report (the run-report skill), workflow `ha-audit`,
+        even when the run failed. Put each finding on one line with the
+        entity or device and what is wrong.
+skills:
+    - run-report
+version: 6

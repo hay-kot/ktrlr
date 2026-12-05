@@ -299,7 +299,7 @@ mod tests {
     fn workspace() -> Workspace {
         Workspace {
             dir: "demo".into(),
-            version: 1,
+            version: 6,
             name: "Demo".into(),
             command: "claude".into(),
             ..Workspace::default()
@@ -448,7 +448,7 @@ mod tests {
         write(&d.join("AGENTS.md"), "# Demo\n");
         write(
             &d.join("agent-workspace.yaml"),
-            "version: 1\nname: Demo\ncommand: claude\n",
+            "version: 6\nname: Demo\ncommand: claude\n",
         );
         write(&d.join("docs/notes.md"), "agent notes\n");
         run(d, &workspace(), &servers(), &[]).unwrap();

@@ -35,8 +35,12 @@ pub fn is_watched_file(path: &Path) -> bool {
 /// rather than having it vanish.
 #[derive(Debug, Clone)]
 pub struct WorkspaceStatus {
-    /// The directory name under the root.
+    /// The key: the directory name under the root, or for an external
+    /// workspace its absolute path. A path cannot collide with a folder name
+    /// or with another external that ends in the same segment.
     pub dir: String,
+    /// Registered in `external-workspaces.yml`, outside the root.
+    pub external: bool,
     pub path: PathBuf,
     pub workspace: Option<Workspace>,
     pub error: Option<String>,
@@ -50,17 +54,22 @@ pub struct Store {
     library: Result<McpLibrary, String>,
     skills: Result<SkillLibrary, String>,
     statuses: BTreeMap<String, WorkspaceStatus>,
+    ktrl: Option<PathBuf>,
 }
 
 impl Store {
-    /// Reads `mcps.yaml`, `skills.yml` and every workspace directory under
-    /// `root`. It fails only when the root itself cannot be read, and a
-    /// missing root is an empty store: nothing has been created yet.
-    /// Per-file failures land in the statuses and in
+    /// Reads `mcps.yaml`, `skills.yml`, every workspace directory under
+    /// `root` and each folder in `external`. It fails only when the root
+    /// itself cannot be read, and a missing root is an empty store: nothing
+    /// has been created yet. Per-file failures land in the statuses and in
     /// [`library_error`](Store::library_error) and
     /// [`skills_error`](Store::skills_error). Entries that are symlinks are
     /// skipped, even when they point at a directory.
-    pub fn load(root: &Path) -> Result<Store, Error> {
+    ///
+    /// An external folder without a readable manifest is a broken status,
+    /// not an ignored directory: someone registered it, so it should say why
+    /// it is gone.
+    pub fn load(root: &Path, external: &[PathBuf]) -> Result<Store, Error> {
         let entries = match fs::read_dir(root) {
             Ok(entries) => entries.collect::<io::Result<Vec<_>>>(),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -81,32 +90,14 @@ impl Store {
                 continue;
             }
             let path = root.join(&name);
-            match load_workspace(&path.join(MANIFEST_FILE)) {
-                // No manifest: this directory is not a workspace (yet), and
-                // that is not an error.
-                Err(e) if e.is_not_found() => {}
-                Err(e) => {
-                    statuses.insert(
-                        name.clone(),
-                        WorkspaceStatus {
-                            dir: name,
-                            path,
-                            workspace: None,
-                            error: Some(e.to_string()),
-                        },
-                    );
-                }
-                Ok(workspace) => {
-                    statuses.insert(
-                        name.clone(),
-                        WorkspaceStatus {
-                            dir: name,
-                            path,
-                            workspace: Some(workspace),
-                            error: None,
-                        },
-                    );
-                }
+            if let Some(status) = load_status(name.clone(), path, false) {
+                statuses.insert(name, status);
+            }
+        }
+        for path in external {
+            let key = path.to_string_lossy().into_owned();
+            if let Some(status) = load_status(key.clone(), path.clone(), true) {
+                statuses.insert(key, status);
             }
         }
 
@@ -117,21 +108,28 @@ impl Store {
             library: load_or_default(load_library(&root.join(LIBRARY_FILE))),
             skills: load_or_default(load_skill_library(&skill_library_path(root))),
             statuses,
+            ktrl: None,
         })
+    }
+
+    /// Sets this machine's `ktrl` binary, which adds the `ktrl` server to
+    /// what a workspace's `mcps` can resolve.
+    pub fn with_ktrl(mut self, ktrl: Option<PathBuf>) -> Store {
+        self.ktrl = ktrl;
+        self
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Every recognized workspace directory, sorted by name, valid and
-    /// broken alike.
+    /// Every recognized workspace, sorted by key, valid and broken alike.
     pub fn statuses(&self) -> impl Iterator<Item = &WorkspaceStatus> {
         self.statuses.values()
     }
 
-    pub fn status(&self, dir: &str) -> Option<&WorkspaceStatus> {
-        self.statuses.get(dir)
+    pub fn status(&self, key: &str) -> Option<&WorkspaceStatus> {
+        self.statuses.get(key)
     }
 
     /// Why `mcps.yaml` did not load, if it did not.
@@ -151,17 +149,20 @@ impl Store {
     /// A library that failed to load resolves as an empty one, so the
     /// workspace still opens with what it can resolve, and the failure is
     /// reported in `problems`.
-    pub fn open(&self, dir: &str, shipped: &[RenderedSkill]) -> Result<Outcome, Error> {
-        if !valid_dir_name(dir) {
-            return Err(Error::invalid(format!(
-                "workspace {} is not a valid workspace directory name",
-                go_quote(dir)
-            )));
-        }
-        let status = self
-            .statuses
-            .get(dir)
-            .ok_or_else(|| Error::NotFound(go_quote(dir)))?;
+    pub fn open(&self, key: &str, shipped: &[RenderedSkill]) -> Result<Outcome, Error> {
+        // The folder comes from the status, so the name check only guards a
+        // key that would be joined onto the root.
+        let Some(status) = self.statuses.get(key) else {
+            return Err(if valid_dir_name(key) || Path::new(key).is_absolute() {
+                Error::NotFound(go_quote(key))
+            } else {
+                Error::invalid(format!(
+                    "workspace {} is not a valid workspace directory name",
+                    go_quote(key)
+                ))
+            });
+        };
+        let dir = key;
         let workspace = match (&status.workspace, &status.error) {
             (Some(workspace), None) => workspace,
             (_, error) => {
@@ -200,7 +201,7 @@ impl Store {
     /// `missing_mcps` by comparing the declared ids with this map.
     fn resolve_servers(&self, workspace: &Workspace) -> BTreeMap<String, Server> {
         let library = self.library.as_ref().ok().cloned().unwrap_or_default();
-        let by_id: BTreeMap<String, Server> = catalogue(&library)
+        let by_id: BTreeMap<String, Server> = catalogue(&library, self.ktrl.as_deref())
             .into_iter()
             // An http or sse entry with no url would be written out for an
             // agent that cannot reach it.
@@ -261,6 +262,27 @@ impl Store {
     }
 }
 
+/// One workspace folder's status, or `None` for a root folder with no
+/// manifest, which is not a workspace yet.
+fn load_status(key: String, path: PathBuf, external: bool) -> Option<WorkspaceStatus> {
+    let outcome = load_workspace(&path.join(MANIFEST_FILE));
+    let (workspace, error) = match outcome {
+        Err(e) if e.is_not_found() && !external => return None,
+        Err(e) => (None, Some(e.to_string())),
+        Ok(mut workspace) => {
+            workspace.dir.clone_from(&key);
+            (Some(workspace), None)
+        }
+    };
+    Some(WorkspaceStatus {
+        dir: key,
+        external,
+        path,
+        workspace,
+        error,
+    })
+}
+
 fn load_or_default<T: Default>(loaded: Result<T, Error>) -> Result<T, String> {
     match loaded {
         Ok(value) => Ok(value),
@@ -282,7 +304,7 @@ mod tests {
         let path = root.join(dir).join(MANIFEST_FILE);
         write(
             &path,
-            &format!("version: 1\nname: {name}\ncommand: claude\n"),
+            &format!("version: 6\nname: {name}\ncommand: claude\n"),
         );
         path
     }
@@ -292,7 +314,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "a", "Alpha");
         let path_b = write_workspace(root.path(), "b", "Bravo");
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
         assert_eq!(
             store.status("a").unwrap().workspace.as_ref().unwrap().name,
             "Alpha"
@@ -302,9 +324,9 @@ mod tests {
             "Bravo"
         );
 
-        fs::write(&path_b, "version: 1\nfoo: bar\n").unwrap();
+        fs::write(&path_b, "version: 6\nfoo: bar\n").unwrap();
         write_workspace(root.path(), "a", "Alpha Prime");
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
 
         assert_eq!(
             store.status("a").unwrap().workspace.as_ref().unwrap().name,
@@ -329,10 +351,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write_workspace(root.path(), "a", "Alpha");
         write(&root.path().join(LIBRARY_FILE), "version: 1\nservers: {}\n");
-        assert!(Store::load(root.path()).unwrap().library_error().is_none());
+        assert!(Store::load(root.path(), &[]).unwrap().library_error().is_none());
 
         write(&root.path().join(LIBRARY_FILE), "version: 1\nfoo: bar\n");
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
         assert!(store.library_error().is_some());
         assert!(store.status("a").is_some());
     }
@@ -342,7 +364,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("empty")).unwrap();
         write_workspace(root.path(), "a", "Alpha");
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
         assert!(store.status("empty").is_none());
         assert_eq!(store.statuses().count(), 1);
     }
@@ -352,7 +374,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write(&root.path().join("stray.txt"), "hello");
         fs::create_dir_all(root.path().join("weird").join(MANIFEST_FILE)).unwrap();
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
 
         assert!(
             store.status("stray.txt").is_none(),
@@ -374,13 +396,13 @@ mod tests {
         write_workspace(elsewhere.path(), "real", "Real");
         std::os::unix::fs::symlink(elsewhere.path().join("real"), root.path().join("link"))
             .unwrap();
-        assert_eq!(Store::load(root.path()).unwrap().statuses().count(), 0);
+        assert_eq!(Store::load(root.path(), &[]).unwrap().statuses().count(), 0);
     }
 
     #[test]
     fn a_missing_root_is_an_empty_store() {
         let root = tempfile::tempdir().unwrap();
-        let store = Store::load(&root.path().join("does-not-exist")).unwrap();
+        let store = Store::load(&root.path().join("does-not-exist"), &[]).unwrap();
         assert_eq!(store.statuses().count(), 0);
         assert!(store.library_error().is_none());
         assert!(store.skills_error().is_none());
@@ -405,7 +427,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write(
             &root.path().join("ws").join(MANIFEST_FILE),
-            &format!("version: 1\nname: Demo\ncommand: claude\n{manifest_extra}"),
+            &format!("version: 6\nname: Demo\ncommand: claude\n{manifest_extra}"),
         );
         write(
             &root.path().join(LIBRARY_FILE),
@@ -423,7 +445,7 @@ mod tests {
             &shared_skills_dir(root.path()).join("ship-mcp/SKILL.md"),
             "# shared wins\n",
         );
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
         (root, store)
     }
 
@@ -498,7 +520,7 @@ mod tests {
             &root.path().join("bad/agent-workspace.yaml"),
             "version: 1\nfoo: bar\n",
         );
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
 
         assert!(matches!(store.open("../x", &[]), Err(Error::Invalid(_))));
         assert!(matches!(store.open("", &[]), Err(Error::Invalid(_))));
@@ -511,7 +533,7 @@ mod tests {
     fn open_reports_a_broken_library_the_workspace_uses() {
         let (root, _) = open_fixture("mcps: [playwright]\n");
         write(&root.path().join(LIBRARY_FILE), "version: 1\nfoo: bar\n");
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
         let outcome = store.open("ws", &[]).unwrap();
         assert_eq!(outcome.problems.len(), 1);
         assert!(outcome.problems[0].contains("mcps.yaml"));
@@ -527,9 +549,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         write(
             &root.path().join("ws").join(MANIFEST_FILE),
-            "version: 1\nname: Demo\ncommand: claude\nmcps: [playwright]\n",
+            "version: 6\nname: Demo\ncommand: claude\nmcps: [playwright]\n",
         );
-        let store = Store::load(root.path()).unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
         let mut library = McpLibrary::default();
         library.servers.insert(
             "x".into(),
@@ -547,5 +569,47 @@ mod tests {
             ..Workspace::default()
         });
         assert_eq!(servers.keys().collect::<Vec<_>>(), ["playwright"]);
+    }
+
+    #[test]
+    fn external_workspaces_are_keyed_by_path_and_open_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        write_workspace(root.path(), "gtm", "Root gtm");
+        let outside = elsewhere.path().join("gtm");
+        write_workspace(elsewhere.path(), "gtm", "Outside gtm");
+        let missing = elsewhere.path().join("moved");
+        let store = Store::load(root.path(), &[outside.clone(), missing.clone()]).unwrap();
+
+        let key = outside.to_string_lossy();
+        let external = store.status(&key).unwrap();
+        assert!(external.external);
+        assert_eq!(external.workspace.as_ref().unwrap().dir, key);
+        assert_eq!(external.workspace.as_ref().unwrap().name, "Outside gtm");
+        let internal = store.status("gtm").unwrap();
+        assert!(!internal.external);
+        assert_eq!(internal.workspace.as_ref().unwrap().name, "Root gtm");
+        assert!(
+            store.status(&missing.to_string_lossy()).unwrap().error.is_some(),
+            "a registered folder that lost its manifest is reported"
+        );
+
+        store.open(&key, &[]).unwrap();
+        assert!(outside.join("AGENTS.gen.md").exists());
+        assert!(!root.path().join("gtm/AGENTS.gen.md").exists());
+        assert!(matches!(
+            store.open("/nowhere/at/all", &[]),
+            Err(Error::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn open_resolves_the_ktrl_server_only_with_a_path() {
+        let (root, store) = open_fixture("mcps: [ktrl]\n");
+        assert_eq!(store.open("ws", &[]).unwrap().missing_mcps, ["ktrl"]);
+        let store = store.with_ktrl(Some(PathBuf::from("/opt/ktrl")));
+        assert!(store.open("ws", &[]).unwrap().missing_mcps.is_empty());
+        let json = fs::read_to_string(root.path().join("ws/.mcp.json")).unwrap();
+        assert!(json.contains("/opt/ktrl") && json.contains("\"mcp\""), "{json}");
     }
 }

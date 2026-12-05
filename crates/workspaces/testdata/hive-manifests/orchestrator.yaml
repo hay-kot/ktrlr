@@ -1,0 +1,8 @@
+# rewritten by a config migration; original comments were not retained
+command: claude --dangerously-skip-permissions --settings claude-hooks.json --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}
+mcps:
+    - hive-desktop
+name: Orchestrator
+skills:
+    - hive-mcp-only
+version: 6

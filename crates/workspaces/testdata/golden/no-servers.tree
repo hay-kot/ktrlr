@@ -27,7 +27,7 @@ file CLAUDE.md 600 15
 @AGENTS.gen.md
 
 file agent-workspace.yaml 644 39
-version: 1
+version: 6
 name: Empty
 command: claude
 

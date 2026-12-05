@@ -101,7 +101,7 @@ file CLAUDE.md 600 31
 No title here.
 
 file agent-workspace.yaml 644 58
-version: 1
+version: 6
 name: Skills
 command: claude
 skills:

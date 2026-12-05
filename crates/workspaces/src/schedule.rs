@@ -1,0 +1,403 @@
+//! Cron expressions for workspace schedules.
+//!
+//! Hive parses them with robfig/cron's standard parser, so this follows it:
+//! five fields, `*` or `?`, lists, ranges, steps, month and weekday names,
+//! and the `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`,
+//! `@midnight` and `@hourly` aliases. `@every` and `TZ=` prefixes parse in
+//! Hive, but nothing a manifest should use needs them, so they are rejected
+//! here with a message.
+
+use jiff::civil::{DateTime, Weekday};
+use jiff::tz::AmbiguousOffset;
+use jiff::{ToSpan, ZonedDateTime};
+
+use crate::error::Error;
+
+/// How far past the start the search goes before giving up. An expression
+/// like `0 0 29 2 *` can wait eight years across a skipped leap day.
+const SEARCH_YEARS: i16 = 12;
+
+/// A parsed 5-field cron expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cron {
+    minutes: u64,
+    hours: u32,
+    days_of_month: u32,
+    months: u16,
+    days_of_week: u8,
+    /// Whether the field was written with `*` or `?`. cron ANDs the two day
+    /// fields when either is a wildcard and ORs them when both are given.
+    dom_wildcard: bool,
+    dow_wildcard: bool,
+}
+
+struct Bounds {
+    name: &'static str,
+    min: u32,
+    max: u32,
+    names: &'static [(&'static str, u32)],
+}
+
+const MINUTE: Bounds = Bounds { name: "minute", min: 0, max: 59, names: &[] };
+const HOUR: Bounds = Bounds { name: "hour", min: 0, max: 23, names: &[] };
+const DOM: Bounds = Bounds { name: "day of month", min: 1, max: 31, names: &[] };
+const MONTH: Bounds = Bounds {
+    name: "month",
+    min: 1,
+    max: 12,
+    names: &[
+        ("jan", 1),
+        ("feb", 2),
+        ("mar", 3),
+        ("apr", 4),
+        ("may", 5),
+        ("jun", 6),
+        ("jul", 7),
+        ("aug", 8),
+        ("sep", 9),
+        ("oct", 10),
+        ("nov", 11),
+        ("dec", 12),
+    ],
+};
+const DOW: Bounds = Bounds {
+    name: "day of week",
+    min: 0,
+    max: 6,
+    names: &[
+        ("sun", 0),
+        ("mon", 1),
+        ("tue", 2),
+        ("wed", 3),
+        ("thu", 4),
+        ("fri", 5),
+        ("sat", 6),
+    ],
+};
+
+fn bad(expr: &str, why: impl std::fmt::Display) -> Error {
+    Error::invalid(format!("cron {expr:?} is not valid: {why}"))
+}
+
+impl Cron {
+    pub fn parse(expr: &str) -> Result<Cron, Error> {
+        let trimmed = expr.trim();
+        if trimmed.is_empty() {
+            return Err(Error::invalid("cron is required"));
+        }
+        let expanded = match trimmed {
+            "@yearly" | "@annually" => "0 0 1 1 *",
+            "@monthly" => "0 0 1 * *",
+            "@weekly" => "0 0 * * 0",
+            "@daily" | "@midnight" => "0 0 * * *",
+            "@hourly" => "0 * * * *",
+            other if other.starts_with("@every") => {
+                return Err(bad(expr, "@every is not supported, use five fields"));
+            }
+            other if other.starts_with('@') => {
+                return Err(bad(expr, format!("unrecognized descriptor {other:?}")));
+            }
+            other if other.starts_with("TZ=") || other.starts_with("CRON_TZ=") => {
+                return Err(bad(expr, "a time zone prefix is not supported"));
+            }
+            other => other,
+        };
+        let fields: Vec<&str> = expanded.split_whitespace().collect();
+        let [minute, hour, dom, month, dow] = fields[..] else {
+            return Err(bad(
+                expr,
+                format!("expected exactly 5 fields, found {}", fields.len()),
+            ));
+        };
+        let (minutes, _) = parse_field(expr, minute, &MINUTE)?;
+        let (hours, _) = parse_field(expr, hour, &HOUR)?;
+        let (days_of_month, dom_wildcard) = parse_field(expr, dom, &DOM)?;
+        let (months, _) = parse_field(expr, month, &MONTH)?;
+        let (days_of_week, dow_wildcard) = parse_field(expr, dow, &DOW)?;
+        Ok(Cron {
+            minutes,
+            hours: hours as u32,
+            days_of_month: days_of_month as u32,
+            months: months as u16,
+            days_of_week: days_of_week as u8,
+            dom_wildcard,
+            dow_wildcard,
+        })
+    }
+
+    /// The first matching minute strictly after `t`, in `t`'s zone. `None`
+    /// when the expression never matches within the search window
+    /// (`0 0 30 2 *`).
+    ///
+    /// A local time that does not exist (the spring-forward gap) is skipped.
+    /// A local time that happens twice (the fall-back overlap) fires once, at
+    /// its first occurrence, so a daily job does not run twice. The cost is
+    /// that a very frequent job skips the repeated hour's second pass.
+    pub fn after(&self, t: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let zone = t.time_zone();
+        let local = t.datetime();
+        let start = local.date().at(local.hour(), local.minute(), 0, 0);
+        let mut at = start.checked_add(1.minute()).ok()?;
+        let last_year = start.year().saturating_add(SEARCH_YEARS);
+        while at.year() <= last_year {
+            if !self.months_match(at.month() as u32) {
+                at = first_of_next_month(at)?;
+                continue;
+            }
+            if !self.day_matches(at) {
+                at = start_of_next_day(at)?;
+                continue;
+            }
+            if self.hours & (1 << at.hour()) == 0 {
+                at = start_of_next_hour(at)?;
+                continue;
+            }
+            if self.minutes & (1 << at.minute()) == 0 {
+                at = at.checked_add(1.minute()).ok()?;
+                continue;
+            }
+            let ambiguous = zone.to_ambiguous_zoned_datetime(at);
+            let resolved = match ambiguous.offset() {
+                AmbiguousOffset::Gap { .. } => None,
+                AmbiguousOffset::Unambiguous { .. } => ambiguous.compatible().ok(),
+                AmbiguousOffset::Fold { .. } => ambiguous.earlier().ok(),
+            };
+            if let Some(found) = resolved
+                && found.timestamp() > t.timestamp()
+            {
+                return Some(found);
+            }
+            at = at.checked_add(1.minute()).ok()?;
+        }
+        None
+    }
+
+    fn months_match(&self, month: u32) -> bool {
+        self.months & (1 << month) != 0
+    }
+
+    fn day_matches(&self, at: DateTime) -> bool {
+        let dom = self.days_of_month & (1 << at.day()) != 0;
+        let dow = self.days_of_week & (1 << weekday_from_sunday(at.weekday())) != 0;
+        if self.dom_wildcard || self.dow_wildcard {
+            dom && dow
+        } else {
+            dom || dow
+        }
+    }
+}
+
+fn weekday_from_sunday(weekday: Weekday) -> u32 {
+    weekday.to_sunday_zero_offset() as u32
+}
+
+fn first_of_next_month(at: DateTime) -> Option<DateTime> {
+    let first = at.date().first_of_month().checked_add(1.month()).ok()?;
+    Some(first.at(0, 0, 0, 0))
+}
+
+fn start_of_next_day(at: DateTime) -> Option<DateTime> {
+    Some(at.date().tomorrow().ok()?.at(0, 0, 0, 0))
+}
+
+fn start_of_next_hour(at: DateTime) -> Option<DateTime> {
+    at.date().at(at.hour(), 0, 0, 0).checked_add(1.hour()).ok()
+}
+
+/// Returns the bit set for one field and whether it was a wildcard.
+fn parse_field(expr: &str, field: &str, bounds: &Bounds) -> Result<(u64, bool), Error> {
+    let mut bits = 0u64;
+    let mut wildcard = false;
+    for part in field.split(',') {
+        let (range, step) = match part.split_once('/') {
+            Some((range, step)) => (range, Some(step)),
+            None => (part, None),
+        };
+        let (start, end, star) = if range == "*" || range == "?" {
+            (bounds.min, bounds.max, true)
+        } else if let Some((low, high)) = range.split_once('-') {
+            (value(expr, low, bounds)?, value(expr, high, bounds)?, false)
+        } else {
+            let single = value(expr, range, bounds)?;
+            // "5/15" runs from 5 to the field's maximum.
+            (single, if step.is_some() { bounds.max } else { single }, false)
+        };
+        wildcard |= star;
+        if start > end {
+            return Err(bad(
+                expr,
+                format!("beginning of {} range ({start}) beyond end ({end})", bounds.name),
+            ));
+        }
+        let step = match step {
+            None => 1,
+            Some(text) => match text.parse::<u32>() {
+                Ok(0) | Err(_) => {
+                    return Err(bad(expr, format!("step {text:?} must be a positive number")));
+                }
+                Ok(step) => step,
+            },
+        };
+        let mut v = start;
+        while v <= end {
+            bits |= 1 << v;
+            v += step;
+        }
+    }
+    Ok((bits, wildcard))
+}
+
+fn value(expr: &str, text: &str, bounds: &Bounds) -> Result<u32, Error> {
+    let lowered = text.to_ascii_lowercase();
+    let parsed = bounds
+        .names
+        .iter()
+        .find(|(name, _)| *name == lowered)
+        .map(|(_, v)| *v)
+        .or_else(|| text.parse::<u32>().ok());
+    let Some(parsed) = parsed else {
+        return Err(bad(expr, format!("failed to parse {text:?} as {}", bounds.name)));
+    };
+    if parsed < bounds.min || parsed > bounds.max {
+        return Err(bad(
+            expr,
+            format!(
+                "{} {parsed} is out of range [{}, {}]",
+                bounds.name, bounds.min, bounds.max
+            ),
+        ));
+    }
+    Ok(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(stamp: &str) -> ZonedDateTime {
+        stamp.parse().unwrap()
+    }
+
+    fn next(expr: &str, from: &str) -> String {
+        Cron::parse(expr)
+            .unwrap()
+            .after(&at(from))
+            .map(|z| z.to_string())
+            .unwrap_or_else(|| "none".into())
+    }
+
+    const CHI: &str = "[America/Chicago]";
+
+    #[test]
+    fn matches_the_next_minute_strictly_after() {
+        let from = format!("2026-03-02T08:00:00-06:00{CHI}");
+        assert_eq!(next("0 8 * * *", &from), "2026-03-03T08:00:00-06:00[America/Chicago]");
+        assert_eq!(next("* * * * *", &from), "2026-03-02T08:01:00-06:00[America/Chicago]");
+        let from = format!("2026-03-02T07:59:59.5-06:00{CHI}");
+        assert_eq!(next("0 8 * * *", &from), "2026-03-02T08:00:00-06:00[America/Chicago]");
+    }
+
+    #[test]
+    fn lists_ranges_and_steps() {
+        let from = format!("2026-03-02T08:00:00-06:00{CHI}");
+        assert_eq!(next("*/15 * * * *", &from), "2026-03-02T08:15:00-06:00[America/Chicago]");
+        assert_eq!(next("5,40 9-10 * * *", &from), "2026-03-02T09:05:00-06:00[America/Chicago]");
+        assert_eq!(next("10-20/5 8 * * *", &from), "2026-03-02T08:10:00-06:00[America/Chicago]");
+        assert_eq!(next("50/5 8 * * *", &from), "2026-03-02T08:50:00-06:00[America/Chicago]");
+    }
+
+    #[test]
+    fn weekday_expressions_follow_hayden_s_manifest() {
+        // 2026-03-02 is a Monday; "30 8 * * 1" is the ha-audit schedule.
+        let from = format!("2026-03-02T08:30:00-06:00{CHI}");
+        // The clocks changed on Mar 8, so the same wall time has a new offset.
+        assert_eq!(next("30 8 * * 1", &from), "2026-03-09T08:30:00-05:00[America/Chicago]");
+        assert_eq!(next("30 8 * * mon", &from), "2026-03-09T08:30:00-05:00[America/Chicago]");
+        assert_eq!(next("0 0 * jan-feb sun", &from), "2027-01-03T00:00:00-06:00[America/Chicago]");
+    }
+
+    #[test]
+    fn day_of_month_and_week_or_when_both_are_given() {
+        let from = format!("2026-03-02T00:00:00-06:00{CHI}");
+        // The 13th or any Friday: the first Friday (Mar 6) comes before the 13th.
+        assert_eq!(next("0 0 13 * 5", &from), "2026-03-06T00:00:00-06:00[America/Chicago]");
+        // A wildcard in either day field switches to AND: Friday the 13th.
+        assert_eq!(next("0 0 13 * *", &from), "2026-03-13T00:00:00-05:00[America/Chicago]");
+        // "*/2" counts as a wildcard too: odd days that are also Fridays.
+        assert_eq!(next("0 0 */2 * 5", &from), "2026-03-13T00:00:00-05:00[America/Chicago]");
+    }
+
+    #[test]
+    fn aliases_expand() {
+        let from = format!("2026-03-02T08:30:00-06:00{CHI}");
+        assert_eq!(next("@hourly", &from), "2026-03-02T09:00:00-06:00[America/Chicago]");
+        assert_eq!(next("@daily", &from), "2026-03-03T00:00:00-06:00[America/Chicago]");
+        assert_eq!(next("@midnight", &from), "2026-03-03T00:00:00-06:00[America/Chicago]");
+        assert_eq!(next("@weekly", &from), "2026-03-08T00:00:00-06:00[America/Chicago]");
+        assert_eq!(next("@monthly", &from), "2026-04-01T00:00:00-05:00[America/Chicago]");
+        assert_eq!(next("@yearly", &from), "2027-01-01T00:00:00-06:00[America/Chicago]");
+    }
+
+    #[test]
+    fn rejects_what_hive_rejects() {
+        for expr in [
+            "", "   ", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *",
+            "* * * 13 *", "* * * * 7", "*/0 * * * *", "5-1 * * * *", "a * * * *", "@sometimes",
+            "* * 1,,2 * *",
+        ] {
+            assert!(Cron::parse(expr).is_err(), "{expr:?}");
+        }
+        for expr in ["@every 5m", "TZ=UTC 0 8 * * *", "CRON_TZ=UTC 0 8 * * *"] {
+            assert!(Cron::parse(expr).is_err(), "{expr:?}");
+        }
+    }
+
+    #[test]
+    fn an_impossible_date_has_no_next_time() {
+        let from = format!("2026-03-02T00:00:00-06:00{CHI}");
+        assert_eq!(next("0 0 30 2 *", &from), "none");
+    }
+
+    #[test]
+    fn leap_day_waits_for_the_next_leap_year() {
+        let from = format!("2026-03-02T00:00:00-06:00{CHI}");
+        assert_eq!(next("0 0 29 2 *", &from), "2028-02-29T00:00:00-06:00[America/Chicago]");
+    }
+
+    #[test]
+    fn a_time_in_the_spring_forward_gap_is_skipped() {
+        // 2026-03-08: clocks jump from 02:00 to 03:00 in Chicago.
+        let from = format!("2026-03-07T02:30:00-06:00{CHI}");
+        assert_eq!(next("30 2 * * *", &from), "2026-03-09T02:30:00-05:00[America/Chicago]");
+        let from = format!("2026-03-08T01:59:00-06:00{CHI}");
+        assert_eq!(next("* * * * *", &from), "2026-03-08T03:00:00-05:00[America/Chicago]");
+        assert_eq!(next("0 3 * * *", &from), "2026-03-08T03:00:00-05:00[America/Chicago]");
+    }
+
+    #[test]
+    fn a_repeated_time_in_the_fall_back_overlap_fires_once() {
+        // 2026-11-01: 02:00 CDT becomes 01:00 CST, so 01:30 happens twice.
+        let from = format!("2026-10-31T01:30:00-05:00{CHI}");
+        let first = Cron::parse("30 1 * * *").unwrap().after(&from.parse().unwrap()).unwrap();
+        assert_eq!(first.to_string(), "2026-11-01T01:30:00-05:00[America/Chicago]");
+        let second = Cron::parse("30 1 * * *").unwrap().after(&first).unwrap();
+        assert_eq!(second.to_string(), "2026-11-02T01:30:00-06:00[America/Chicago]");
+    }
+
+    #[test]
+    fn a_walk_through_the_overlap_never_goes_backwards() {
+        let cron = Cron::parse("*/30 * * * *").unwrap();
+        let mut t: ZonedDateTime = format!("2026-11-01T00:00:00-05:00{CHI}").parse().unwrap();
+        for _ in 0..12 {
+            let next = cron.after(&t).unwrap();
+            assert!(next.timestamp() > t.timestamp(), "{t} -> {next}");
+            t = next;
+        }
+    }
+
+    #[test]
+    fn results_stay_in_the_start_zone() {
+        let from = at("2026-03-02T08:00:00+09:00[Asia/Tokyo]");
+        assert_eq!(next("0 9 * * *", &from.to_string()), "2026-03-02T09:00:00+09:00[Asia/Tokyo]");
+    }
+}
