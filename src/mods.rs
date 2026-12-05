@@ -29,6 +29,26 @@ pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
 }
 
+const MAX_PALETTE_ROWS: usize = 200;
+
+/// Every shown copy's run-time palette rows, each with its `mod`, in copy order;
+/// a mod whose feature is off adds none.
+fn palette_rows() -> Value {
+    PALETTE_ROWS.with_borrow_mut(|all| {
+        all.retain(|_, (alive, _, _)| alive.strong_count() > 0);
+        Value::Array(
+            all.values()
+                .filter(|(_, name, _)| crate::features::mod_enabled(name))
+                .flat_map(|(_, name, rows)| rows.iter().map(move |row| {
+                    let mut row = row.clone();
+                    row["mod"] = json!(name);
+                    row
+                }))
+                .collect(),
+        )
+    })
+}
+
 /// Where a mod's files live: the frame folder for the app's own `frame-` mods.
 fn mod_dir(name: &str) -> PathBuf {
     match name.strip_prefix("frame-") {
@@ -737,6 +757,9 @@ thread_local! {
     /// not act on the person's keys).
     static SHOWN_COPIES: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
     static LIVE_READS: RefCell<HashMap<u64, Weak<RefCell<LiveReads>>>> = RefCell::new(HashMap::new());
+    /// Palette rows a copy added at run time (`setPaletteEntries`), with its mod's
+    /// name; they go when the copy does (its `LiveReads` is the copy's lifetime).
+    static PALETTE_ROWS: RefCell<std::collections::BTreeMap<u64, (Weak<RefCell<LiveReads>>, String, Vec<Value>)>> = RefCell::new(std::collections::BTreeMap::new());
     static REVISIONS: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -1629,6 +1652,24 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             request(Request::SetWindowTitle(title));
             Ok(HostValue::Null)
         })
+        .function("setPaletteEntries", {
+            let alive = Rc::downgrade(&reads);
+            let name = inst.name.clone();
+            move |a| {
+                let list = a.get(0).map(from_host).unwrap_or(Value::Null);
+                let Value::Array(rows) = list else { return Err(HostError::new("setPaletteEntries takes an array of entries")) };
+                if rows.len() > MAX_PALETTE_ROWS {
+                    return Err(HostError::new(format!("at most {MAX_PALETTE_ROWS} palette entries")));
+                }
+                let rows: Vec<Value> = rows.into_iter().filter(Value::is_object).collect();
+                PALETTE_ROWS.with_borrow_mut(|all| {
+                    all.retain(|_, (alive, _, _)| alive.strong_count() > 0);
+                    if rows.is_empty() { all.remove(&copy); } else { all.insert(copy, (alive.clone(), name.clone(), rows)); }
+                });
+                Ok(HostValue::Null)
+            }
+        })
+        .function("paletteEntries", |_| Ok(to_host(&palette_rows())))
         .function("modDir", {
             let dir = mod_dir(&inst.name).to_string_lossy().into_owned();
             move |_| Ok(dir.clone().into())
@@ -2215,6 +2256,18 @@ mod tests {
             remote_exec_args("box", "orc", &[], &opts),
             ["exec", "--json", "--on", "box", "--timeout", "1.5", "--cwd", "/srv", "--env", "A=1", "--env", "B=x=y", "--stdin", "--", "orc"]
         );
+    }
+
+    #[test]
+    fn palette_rows_carry_their_mod_and_go_with_their_copy() {
+        let copy = Rc::new(RefCell::new(LiveReads::default()));
+        PALETTE_ROWS.with_borrow_mut(|all| {
+            all.insert(7001, (Rc::downgrade(&copy), "docker".into(), vec![json!({ "title": "Restart web", "command": "docker.restart" })]));
+        });
+        assert_eq!(palette_rows(), json!([{ "title": "Restart web", "command": "docker.restart", "mod": "docker" }]));
+        drop(copy);
+        assert_eq!(palette_rows(), json!([]), "a closed copy's rows go");
+        assert!(PALETTE_ROWS.with_borrow(|all| all.is_empty()));
     }
 
     #[test]

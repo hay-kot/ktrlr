@@ -28,6 +28,7 @@ let disk: Record<string, string> = {};
 let testSpaces: any[] = [];
 let testPanes: any[] = [];
 let testMachines: any[] = [];
+let liveRows: any[] = [];
 const ran: unknown[][] = [];
 const stored: Record<string, string> = {};
 (globalThis as any).localStorage ??= { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } };
@@ -47,6 +48,7 @@ const values = {
   spaces: () => testSpaces, panes: () => testPanes, agents: () => [], machines: () => testMachines, viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks" }],
   themes: () => shipped.map(([name, light]) => ({ name, light })), settings: () => ({ dark }),
   appHome: () => home,
+  paletteEntries: () => liveRows,
   readdir: async (path: string) => {
     if (path !== `${home}/mods`) throw new Error("no such folder");
     return [...new Set(Object.keys(disk).map((k) => k.split("/")[4]))];
@@ -63,8 +65,9 @@ const values = {
 const body = source
   .replace(/^import .*;\n/gm, "")
   .replace("export default class Palette", "class Palette")
-  .replace("export async function modPalettes", "async function modPalettes");
-const { Palette, modPalettes, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, keyOf, formatShortcut };`)(...Object.values(values));
+  .replace("export async function modPalettes", "async function modPalettes")
+  .replace("export async function paletteMods", "async function paletteMods");
+const { Palette, modPalettes, paletteMods, keyOf, formatShortcut } = new Function(...Object.keys(values), `${body}\nreturn { Palette, modPalettes, paletteMods, keyOf, formatShortcut };`)(...Object.values(values));
 function find(root: Element, id: string): Element | undefined {
   if (root?.calls?.id?.[0] === id) return root;
   for (const child of root?.nodes ?? []) {
@@ -160,10 +163,26 @@ async function listed(spec: Record<string, unknown>, query = "") {
   const view = new Palette();
   view.query = query; view.recent = [];
   const before = new Set(view.rows().map((r: any) => r.e.id));
-  view.mods = await modPalettes(home);
+  view.mods = await paletteMods(home);
   return view.rows().map((r: any) => r.e).filter((e: any) => !before.has(e.id));
 }
 const tui = { title: "TUI sessions", command: "mod.open", args: { name: "tui-sessions" }, words: "tui agents" };
+
+test("rows a running mod adds list beside its mod.json's and follow the same rules", async () => {
+  liveRows = [
+    { title: "Restart web", command: "docker.restart", mod: "docker", words: "container" },
+    { title: "Not its own command", command: "other.run", mod: "docker" },
+    { title: "Same as the manifest's", command: "mod.open", args: { name: "tui-sessions" }, mod: "docker" },
+    { title: "Show containers", command: "mod.open", args: { name: "docker" }, mod: "docker" },
+  ];
+  try {
+    const rows = await listed({ docker: { place: "none" }, "tui-sessions": { place: "none", palette: [tui] } });
+    expect(rows.map((e: any) => [e.title, e.name])).toEqual([["TUI sessions", "mod.open"], ["Restart web", "docker.restart"], ["Show containers", "mod.open"]]);
+    expect(rows[1].words).toContain("container docker");
+  } finally {
+    liveRows = [];
+  }
+});
 
 test("a mod's palette entry is listed under Mod and found by its words", async () => {
   const spec = { "tui-sessions": { place: "none", palette: [tui] } };

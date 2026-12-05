@@ -1486,6 +1486,10 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `tab.new {mod, props}` to open one with props. `group` defaults to "Mod"
   ("Recent" is reserved). `words` is an optional string of search terms.
   Malformed entries and duplicate command and argument pairs are skipped.
+  Rows that change while the mod runs (one per container, one per open pull
+  request) come from `setPaletteEntries([...])` in a shown copy, the same shape:
+  each call replaces that copy's rows, `[]` clears them, and they go when the
+  copy does.
 
 - The first time Ktrlr sees a folder, it docks one copy per `mod.json` into
   the shown layout (`"none"`: only where a layout or another mod puts it).

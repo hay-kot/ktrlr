@@ -98,6 +98,8 @@ import {
   home,
   appHome,
   modDir,
+  paletteEntries,
+  setPaletteEntries,
   openPath,
   checking,
   readTextFile,
@@ -436,6 +438,7 @@ export default class KitchenSink extends View {
     void home();
     void appHome();
     void modDir();
+    void paletteEntries();
     void checking();
     playSound("done");
     run("space.next");
@@ -463,6 +466,7 @@ export default class KitchenSink extends View {
     setWindowTitle("Kitchen Sink");
     setBadge("1");
     openPath("/fixture/notes.md");
+    setPaletteEntries([{ title: "Kitchen sink", command: "mod.open", args: { name: "kitchen-sink" } }]);
     void placement();
     void ktrlrTheme();
     void themes();

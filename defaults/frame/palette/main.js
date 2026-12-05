@@ -12,7 +12,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, spaces, panes, agents, machines, viewKinds, window as win } from "ktrlr";
+import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, viewKinds, window as win } from "ktrlr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -141,6 +141,11 @@ export async function modPalettes(root) {
     } catch {}
   }
   return found;
+}
+
+// mod.json's rows, then the ones shown copies added while they run (setPaletteEntries).
+export async function paletteMods(root) {
+  return [...await modPalettes(root), ...paletteEntries()];
 }
 
 const TARGET_ARGS = new Set(["id", "pane", "space", "terminal", "target"]);
@@ -425,7 +430,7 @@ export default class Palette extends View {
     this.handle = cx.focus_handle();
     this.mods = [];
     cx.spawn(async (cx) => {
-      const mods = await modPalettes(appHome());
+      const mods = await paletteMods(appHome());
       if (!mods.length) return;
       this.mods = mods;
       cx.notify();

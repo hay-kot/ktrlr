@@ -52,6 +52,22 @@ export function daemonCall(method: string, input?: object): Promise<
 /** The user's home directory. */
 export function home(): string;
 
+/** A command palette row, as in mod.json's `palette`. */
+export interface PaletteEntry {
+  title: string;
+  command: string;
+  args?: Record<string, unknown>;
+  words?: string;
+  group?: string;
+}
+
+/** Replaces this copy's palette rows: they show each time the palette opens, beside
+ *  mod.json's, and go when the copy does. At most 200; an empty list clears them. */
+export function setPaletteEntries(entries: PaletteEntry[]): null;
+
+/** Every shown copy's palette rows, each with the `mod` that added it (for the palette). */
+export function paletteEntries(): (PaletteEntry & { mod: string })[];
+
 /** This mod's own folder: `mods/<name>` in the app home. */
 export function modDir(): string;
 
