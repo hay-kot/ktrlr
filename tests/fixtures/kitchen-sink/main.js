@@ -97,6 +97,8 @@ import {
   hc,
   home,
   appHome,
+  modDir,
+  openPath,
   checking,
   readTextFile,
   writeTextFile,
@@ -433,6 +435,7 @@ export default class KitchenSink extends View {
     // Exercise all synchronous `ktrlr` module functions (against test stub)
     void home();
     void appHome();
+    void modDir();
     void checking();
     playSound("done");
     run("space.next");
@@ -459,6 +462,7 @@ export default class KitchenSink extends View {
     void ktrlrWindow();
     setWindowTitle("Kitchen Sink");
     setBadge("1");
+    openPath("/fixture/notes.md");
     void placement();
     void ktrlrTheme();
     void themes();

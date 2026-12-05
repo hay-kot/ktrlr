@@ -149,6 +149,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     let sync_values: Vec<(&str, Value)> = vec![
         ("home", json!("/fixture")),
         ("appHome", json!("/fixture/app")),
+        ("modDir", json!("/fixture/app/mods/kitchen-sink")),
         ("checking", json!(false)),
         ("machines", json!([{ "name": null, "layout": "ready" }])),
         ("daemonMachines", json!([])),
@@ -339,6 +340,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "setAgentOrder",
         "setWindowTitle",
         "setBadge",
+        "openPath",
         "presentUpdateNotes",
         "openOverlay",
         "closeOverlay",

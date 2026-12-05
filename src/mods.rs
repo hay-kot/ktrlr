@@ -29,6 +29,14 @@ pub fn frame_dir() -> PathBuf {
     app_dir().join("frame")
 }
 
+/// Where a mod's files live: the frame folder for the app's own `frame-` mods.
+fn mod_dir(name: &str) -> PathBuf {
+    match name.strip_prefix("frame-") {
+        Some(frame) => frame_dir().join(frame),
+        None => mods_dir().join(name),
+    }
+}
+
 fn os_home() -> PathBuf {
     // HOME, or the profile folder on Windows.
     std::env::home_dir().unwrap_or_else(|| "/".into())
@@ -1600,6 +1608,15 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 _ => None,
             };
             request(Request::SetWindowTitle(title));
+            Ok(HostValue::Null)
+        })
+        .function("modDir", {
+            let dir = mod_dir(&inst.name).to_string_lossy().into_owned();
+            move |_| Ok(dir.clone().into())
+        })
+        .function("openPath", |a| {
+            let path = crate::wsl::host_path_if_active(Path::new(a.string(0)?)).map_err(HostError::new)?;
+            crate::links::open_path(&path).map_err(HostError::new)?;
             Ok(HostValue::Null)
         })
         .function("setBadge", |a| {

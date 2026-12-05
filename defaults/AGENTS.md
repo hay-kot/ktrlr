@@ -1486,6 +1486,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   `image("mods/<name>/logo.svg")` (full color), `svg("mods/<name>/icon.svg")`
   (tinted with the text color). Saving an asset under `mods/` updates every
   mod showing it, including images that were missing or invalid on first load.
+  `modDir()` is the mod's own folder (`~/.config/ktrlr/mods/<name>`), for a
+  config file beside its code; read it with `readTextFile`.
 - Read the default layout's `sheet-side`, `sheet-tabs` and `sheet-pane`
   as examples of sidebar, tab and pane header mods.
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
@@ -1604,6 +1606,11 @@ Rules:
 - **Never keep a `cx` and use it later.** Every callback gets its own:
   `on_click((event, cx) => …)`, `cx.spawn(async (cx) => …)`,
   `cx.timer.every(ms, (cx) => …)`.
+- Copy and links: `cx.write_to_clipboard(text)` puts text on the clipboard of the
+  computer the person sits at. `cx.open_url(url)` opens an http(s) URL in the
+  browser (other schemes throw). `openPath(path)` from `ktrlr` opens an existing
+  file or folder on this computer with its default app; an app, script or
+  installer is shown in its folder instead of run.
 - No `setTimeout`/`setInterval` (use `cx.timer`), no top-level `await` (use
   `cx.spawn` in `init`). Anything slow goes through `exec` or `fetch`.
 - Size: put `.id("root").on_size_change((size, cx) => { this.size = size; cx.notify(); })`

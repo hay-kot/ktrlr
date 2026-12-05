@@ -50,6 +50,14 @@ export function daemonCall(method: string, input?: object): Promise<
 
 /** The user's home directory. */
 export function home(): string;
+
+/** This mod's own folder: `mods/<name>` in the app home. */
+export function modDir(): string;
+
+/** Opens an existing file or folder on this computer with its default app. An app,
+ *  script or installer is shown in its folder instead of run. Throws for a relative
+ *  or missing path. Open web links with `cx.open_url(url)`. */
+export function openPath(path: string): null;
 /** The app's folder (`~/.config/ktrlr`, or `$KTRLR_APP_HOME`): settings.json, keys.json, layouts/. */
 export function appHome(): string;
 /** True while `ktrlr check` loads this mod: `init()` runs for real there

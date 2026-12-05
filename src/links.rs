@@ -470,6 +470,47 @@ pub fn open(target: &Target) {
     open_system(arg);
 }
 
+/// Opens an existing file or folder on this computer with its default app. Something
+/// that would run when opened (an app, a script, an installer, a link file) is shown
+/// in its folder instead, so a path from a program's output can never start a program.
+pub fn open_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!("{} is not an absolute path", path.display()));
+    }
+    let meta = std::fs::metadata(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    if launches(path, &meta) { reveal(path) } else { open_system(path.as_os_str()) }
+    Ok(())
+}
+
+const LAUNCHING_EXTENSIONS: &[&str] = &[
+    "app", "command", "tool", "terminal", "workflow", "pkg", "mpkg", "scpt", "applescript", "jar", "desktop", "appimage",
+    "sh", "bash", "zsh", "fish", "py", "rb", "pl", "exe", "bat", "cmd", "com", "msi", "ps1", "vbs", "vbe", "js", "jse",
+    "wsf", "scr", "lnk", "url", "webloc", "inetloc", "fileloc", "reg", "hta", "cpl",
+];
+
+fn launches(path: &Path, meta: &std::fs::Metadata) -> bool {
+    let by_name = path.extension().and_then(|e| e.to_str()).is_some_and(|e| LAUNCHING_EXTENSIONS.iter().any(|l| l.eq_ignore_ascii_case(e)));
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = { let _ = meta; false };
+    by_name || executable
+}
+
+#[cfg(target_os = "macos")]
+fn reveal(path: &Path) {
+    run_opener(std::process::Command::new("open").arg("-R").arg(path));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reveal(path: &Path) {
+    // No portable "select this file": open its folder.
+    open_system(path.parent().unwrap_or(path).as_os_str());
+}
+
 #[cfg(windows)]
 fn open_system(arg: &std::ffi::OsStr) {
     use std::os::windows::ffi::OsStrExt;
@@ -503,8 +544,12 @@ fn open_system(arg: &std::ffi::OsStr) {
 #[cfg(not(windows))]
 fn open_system(arg: &std::ffi::OsStr) {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let spawned = std::process::Command::new(opener)
-        .arg(arg)
+    run_opener(std::process::Command::new(opener).arg(arg));
+}
+
+#[cfg(not(windows))]
+fn run_opener(command: &mut std::process::Command) {
+    let spawned = command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -512,12 +557,37 @@ fn open_system(arg: &std::ffi::OsStr) {
     match spawned {
         // Reaped off the UI thread so it never lingers as a zombie.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(e) => tracing::warn!("cannot run {opener}: {e}"),
+        Err(e) => tracing::warn!("cannot run {:?}: {e}", command.get_program()),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_path_shows_programs_in_their_folder_instead_of_running_them() {
+        let dir = std::env::temp_dir().join(format!("ktrlr-open-path-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Thing.app")).unwrap();
+        let meta = |name: &str| std::fs::metadata(dir.join(name)).unwrap();
+        for name in ["notes.md", "run.SH", "script", "installer.pkg", "page.webloc"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        assert!(!super::launches(&dir.join("notes.md"), &meta("notes.md")));
+        assert!(!super::launches(&dir, &std::fs::metadata(&dir).unwrap()), "a plain folder opens");
+        for name in ["Thing.app", "run.SH", "installer.pkg", "page.webloc"] {
+            assert!(super::launches(&dir.join(name), &meta(name)), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(!super::launches(&dir.join("script"), &meta("script")));
+            std::fs::set_permissions(dir.join("script"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(super::launches(&dir.join("script"), &meta("script")), "an executable file without an extension");
+        }
+        assert!(super::open_path(std::path::Path::new("relative/notes.md")).is_err());
+        assert!(super::open_path(&dir.join("missing.md")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]
