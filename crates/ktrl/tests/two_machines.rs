@@ -1698,3 +1698,50 @@ fn a_machine_going_offline_keeps_its_pins() {
     f.machines.local.json(&["session", "list"]);
     assert_eq!(hub_pins(&f), pins, "a reconnect snapshot drops no pin either");
 }
+
+/// Both machines hold `orc/lane` with different values; the hub is linked.
+fn kv_machines() -> Machines {
+    let machines = Machines::new();
+    machines.local.json(&["kv", "set", "orc", "lane", r#""here""#]);
+    machines.remote.json(&["kv", "set", "orc", "lane", r#""there""#]);
+    machines.link(json!({}));
+    machines
+}
+
+#[test]
+fn two_machines_kv_get() {
+    let machines = kv_machines();
+    let there = machines.local.json(&["kv", "get", "orc", "lane", "--machine", REMOTE]);
+    assert_eq!((there["value"].as_str(), there["machine"].as_str()), (Some("there"), Some(REMOTE)), "{there}");
+    assert_eq!(machines.local.json(&["kv", "get", "orc", "lane"])["value"], "here");
+}
+
+#[test]
+fn two_machines_kv_set() {
+    let machines = kv_machines();
+    let set = machines.local.json(&["kv", "set", "orc", "lane", r#"{"owner": "a"}"#, "--version", "1", "--machine", REMOTE]);
+    assert_eq!((set["version"].as_u64(), set["machine"].as_str()), (Some(2), Some(REMOTE)), "{set}");
+    let stale = machines.local.run(&["kv", "set", "orc", "lane", r#""b""#, "--version", "1", "--machine", REMOTE]);
+    assert_ne!(stale.status.code(), Some(0), "a compare-and-set with a stale version is refused on the machine");
+    assert_eq!(machines.remote.json(&["kv", "get", "orc", "lane"])["value"], json!({"owner": "a"}));
+    assert_eq!(machines.local.json(&["kv", "get", "orc", "lane"])["value"], "here", "the local record does not change");
+}
+
+#[test]
+fn two_machines_kv_delete() {
+    let machines = kv_machines();
+    let deleted = machines.local.json(&["kv", "delete", "orc", "lane", "--machine", REMOTE]);
+    assert_eq!((deleted["value"].clone(), deleted["version"].as_u64()), (Value::Null, Some(2)), "{deleted}");
+    assert_eq!(machines.remote.json(&["kv", "get", "orc", "lane"])["value"], Value::Null);
+    assert_eq!(machines.local.json(&["kv", "get", "orc", "lane"])["value"], "here");
+}
+
+#[test]
+fn two_machines_kv_list() {
+    let machines = kv_machines();
+    machines.remote.json(&["kv", "set", "orc", "lane2", "2"]);
+    let listed = machines.local.json(&["kv", "list", "orc", "--machine", REMOTE]);
+    let rows: Vec<(&str, &str)> = listed["entries"].as_array().unwrap().iter().map(|e| (e["key"].as_str().unwrap(), e["machine"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("lane", REMOTE), ("lane2", REMOTE)], "{listed}");
+    assert_eq!(machines.local.json(&["kv", "list", "orc"])["entries"].as_array().unwrap().len(), 1);
+}

@@ -9,6 +9,7 @@ pub mod config;
 mod drive;
 mod events;
 mod herdr_labels;
+mod kv;
 pub mod hive_import;
 mod logging;
 mod machines;
@@ -61,6 +62,7 @@ pub use terminals::{ChangeStream, CoreLink, Terminals, terminal_handlers};
 pub fn all_handlers(router: &mut Router) {
     task_handlers(router);
     terminal_handlers(router);
+    kv::kv_handlers(router);
     session_handlers(router);
     run_handlers(router);
     machine_handlers(router);
@@ -124,11 +126,13 @@ pub struct State {
     pub(crate) workspace_rows: Vec<serde_json::Value>,
     /// Wakes the herdr label sync when the pin list changes.
     pub(crate) pins_changed: Arc<herdr_labels::Wake>,
+    /// This machine's key/value records. In memory until the daemon opens `kv.db`.
+    pub(crate) kv: kv::KvStore,
 }
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default() }
+        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens") }
     }
 }
 
@@ -195,6 +199,7 @@ impl Daemon {
         let terminals = options.terminals.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned()));
         let hub = machines::Hub::open(&options.paths.data_home, options.machines.clone(), options.installer.clone())?;
         let mut state = State::new(tasks, sessions, runs);
+        state.kv = kv::KvStore::open(&options.paths.data_home.join("kv.db"))?;
         state.config_error = initial_error.clone();
         let inner = Inner {
             state: Mutex::new(state),

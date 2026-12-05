@@ -240,9 +240,13 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if matches!(method, "rules.resolve" | "machine.which" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit") {
+    } else if matches!(method, "rules.resolve" | "machine.which" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete") {
         if let Some(slot) = reply.get_mut("machine") {
             *slot = Value::String(machine.to_owned());
+        }
+    } else if method == "kv.list" {
+        for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
+            entry["machine"] = Value::String(machine.to_owned());
         }
     } else if method.starts_with("schedule.") {
         schedule_reply(machine, method, reply);

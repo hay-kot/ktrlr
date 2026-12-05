@@ -32,10 +32,10 @@ const MAX_LEN: usize = 128;
 /// How long a repeat waits for the first call with the same key to finish.
 const IN_FLIGHT_WAIT: Duration = Duration::from_secs(120);
 
-/// The ops that carry keys: the writes that session, run and task routing forwards.
+/// The ops that carry keys: the writes that session, run, task and kv routing forwards.
 pub fn takes_key(method: &str) -> bool {
     static WRITES: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
-    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "run.", "task."].iter().any(|prefix| name.starts_with(prefix))).collect());
+    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "run.", "task.", "kv."].iter().any(|prefix| name.starts_with(prefix))).collect());
     writes.contains(method)
 }
 

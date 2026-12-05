@@ -247,6 +247,19 @@ The `drive` events topic sends `drive.changed { machine, project, paths }` after
 
 The title is the front matter `title`, else the first `# ` heading outside a code block, else the file name without its extension (for HTML, the `<title>` text).
 
+### Key/value records
+
+Core ops, toolset `kv`. Small JSON records a machine's daemon keeps in `kv.db`, under a namespace (`ns`: lowercase letters, digits, `.`, `_`, `-`, up to 64 characters) and a key (1 to 256 bytes). Any client can use them: a script, an orchestrator, or a mod through `daemonCall`. Every op takes `machine` (default `local`); the hub forwards a call that names another machine to that machine's daemon, which keeps its own records. A record is `{ machine, ns, key, value, version, updated_at }`. A key never written answers `value: null`, `version: 0`. Each set or delete raises `version` by one, and a delete keeps the row with a null value, so a version is never used twice for one key.
+
+| Method | What it does |
+| --- | --- |
+| `kv.get` | The record under `ns` and `key` |
+| `kv.set` | Store `value` (any JSON but null, at most 1 MiB as JSON) and answer the record. With `version`, the write applies only when the record is at that version now (`0` for a key never written); otherwise it is a `conflict` whose `data.detail` is the current record, and nothing changes. On the command line `value` is JSON text: `ktrl kv set orc lane '"text"'` |
+| `kv.delete` | Make the value null and answer the record. `version` works as for `kv.set`. Deleting a key with no value changes nothing |
+| `kv.list` | `{ entries, more }`: the records of `ns` that hold a value, by key, with their values. `prefix` keeps keys that start with it (no wildcards). `limit` (default 500, at most 5000) caps the list; `more` says there were more |
+
+`kv.set` and `kv.delete` take `op_id` like the other forwarded writes. There are no `kv` events yet.
+
 ### Machines
 
 Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon keeps one link per non-temporary machine and does not store a second list. A link is two relays, a call stream and an events stream, each the command `ssh ... <remote ktrl> daemon stdio`, or for a machine core added with `--via`, core's transport command with `<remote ktrl> daemon stdio` as its last argument (`machines.<name>.argv` in `daemon.json` replaces either), each starting with `hello`. The events stream subscribes, and its traffic, including the 15 s heartbeat, is the liveness signal. A daemon serves only its own data: it never relays what another machine's daemon reaches through links of its own.

@@ -358,6 +358,352 @@
     },
     {
       "effect": "write",
+      "guidance": "Remove the value under ns and key and answer the record, now null, with its new version. With version, it applies only when the record is at that version now, else it is a conflict. Deleting a key with no value changes nothing.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon keeps it. Default: local.",
+            "type": "string"
+          },
+          "ns": {
+            "type": "string"
+          },
+          "version": {
+            "description": "Delete only if the record is at this version now.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ns",
+          "key"
+        ],
+        "title": "KvDeleteIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "kv.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One record. A key never written has version 0 and a null value. Deleting keeps the version, so a compare-and-set never mistakes a new record for an old one.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose daemon keeps it.",
+            "type": "string"
+          },
+          "ns": {
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When it last changed, in ms since the epoch; null for a key never written.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "Any JSON; null when the key was never written or was deleted."
+          },
+          "version": {
+            "description": "Rises by one with each set or delete; 0 for a key never written.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "ns",
+          "key",
+          "value",
+          "version"
+        ],
+        "title": "KvEntry",
+        "type": "object"
+      },
+      "summary": "Delete a key/value record, optionally only at a known version",
+      "toolset": "kv"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the record under ns and key on the machine. A key never written has version 0 and a null value; a deleted one keeps its version. Give the version to kv.set or kv.delete to change it only if nobody changed it since.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon keeps it. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "ns": {
+            "description": "The namespace: lowercase letters, digits, '.', '_' or '-', up to 64 characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ns",
+          "key"
+        ],
+        "title": "KvKeyIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "kv.get",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One record. A key never written has version 0 and a null value. Deleting keeps the version, so a compare-and-set never mistakes a new record for an old one.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose daemon keeps it.",
+            "type": "string"
+          },
+          "ns": {
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When it last changed, in ms since the epoch; null for a key never written.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "Any JSON; null when the key was never written or was deleted."
+          },
+          "version": {
+            "description": "Rises by one with each set or delete; 0 for a key never written.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "ns",
+          "key",
+          "value",
+          "version"
+        ],
+        "title": "KvEntry",
+        "type": "object"
+      },
+      "summary": "Read a key/value record and its version",
+      "toolset": "kv"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer the records of ns on the machine that hold a value, by key, with their values and versions. prefix narrows the keys.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "limit": {
+            "description": "The most records to answer, by key. Default: 500, at most 5000.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon keeps them. Default: local.",
+            "type": "string"
+          },
+          "ns": {
+            "description": "The namespace.",
+            "type": "string"
+          },
+          "prefix": {
+            "description": "Only keys that start with this.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ns"
+        ],
+        "title": "KvListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "kv.list",
+      "output_schema": {
+        "$defs": {
+          "KvEntry": {
+            "description": "One record. A key never written has version 0 and a null value. Deleting keeps the version, so a compare-and-set never mistakes a new record for an old one.",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose daemon keeps it.",
+                "type": "string"
+              },
+              "ns": {
+                "type": "string"
+              },
+              "updated_at": {
+                "description": "When it last changed, in ms since the epoch; null for a key never written.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "value": {
+                "description": "Any JSON; null when the key was never written or was deleted."
+              },
+              "version": {
+                "description": "Rises by one with each set or delete; 0 for a key never written.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "machine",
+              "ns",
+              "key",
+              "value",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "entries": {
+            "description": "The records that hold a value, by key.",
+            "items": {
+              "$ref": "#/$defs/KvEntry"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "True when more records match than limit.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "entries",
+          "more"
+        ],
+        "title": "KvListOut",
+        "type": "object"
+      },
+      "summary": "List the key/value records of a namespace",
+      "toolset": "kv"
+    },
+    {
+      "effect": "write",
+      "guidance": "Store value under ns and key on the machine and answer the record with its new version. With version, the write applies only when the record is at that version now (0: never written), else it is a conflict and nothing changes: read with kv.get, merge, and try again. That makes claims and leases safe between clients.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon keeps it. Default: local.",
+            "type": "string"
+          },
+          "ns": {
+            "type": "string"
+          },
+          "value": {
+            "description": "The value, any JSON other than null (kv.delete removes). On the command line, JSON text: quote a string as '\"text\"'."
+          },
+          "version": {
+            "description": "Write only if the record is at this version now: 0 for a key never written. Without it, the write always applies.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ns",
+          "key",
+          "value"
+        ],
+        "title": "KvSetIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "kv.set",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One record. A key never written has version 0 and a null value. Deleting keeps the version, so a compare-and-set never mistakes a new record for an old one.",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose daemon keeps it.",
+            "type": "string"
+          },
+          "ns": {
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "When it last changed, in ms since the epoch; null for a key never written.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "Any JSON; null when the key was never written or was deleted."
+          },
+          "version": {
+            "description": "Rises by one with each set or delete; 0 for a key never written.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "ns",
+          "key",
+          "value",
+          "version"
+        ],
+        "title": "KvEntry",
+        "type": "object"
+      },
+      "summary": "Write a key/value record, optionally only at a known version",
+      "toolset": "kv"
+    },
+    {
+      "effect": "write",
       "guidance": "Runs `hc machine add --session ktrlr` so core knows the machine, installs ktrl in ~/.local/share/ktrlr/bin there and links hc and herdr-core beside it to that machine's core, then opens the link and waits for hello. The work is a run of kind machine.add; follow it with run.show or run.logs. A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. With wait the call holds until the run ends and answers the machine or the error. The install is skipped for a machine whose daemon.json entry sets machines.<name>.argv.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -2190,6 +2190,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl session wait <session>... [--until done,blocked] [--timeout 600]`
   sleeps until one of them reaches a status (`ready` is idle or done; no
   `--until` is any change) instead of polling the list.
+- Shared state: `ktrl kv set <ns> <key> '<json>' [--version N] [--machine box]`,
+  `ktrl kv get|delete <ns> <key>`, `ktrl kv list <ns> [--prefix p]`. The
+  daemon of that machine keeps it; `--version` writes only if nobody changed
+  it since you read that version (0: never written), else a conflict. Mods
+  reach it with `daemonCall("kv.get", {ns, key})`.
 - A session's life: `ktrl session stop <session>` ends its terminals and
   keeps the checkout and the name (state `stopped`); `ktrl session start
   <session>` runs its agent (no prompt) and shells again in the same
