@@ -143,6 +143,7 @@ pub(crate) const DEFAULT_LINES: usize = 200;
 pub(crate) fn info(t: &Terminal) -> TerminalInfo {
     TerminalInfo {
         address: t.address.clone(),
+        machine: sessions::machine_of(&t.address).to_owned(),
         state: t.state.clone(),
         cwd: t.cwd.clone(),
         argv: t.argv.clone(),

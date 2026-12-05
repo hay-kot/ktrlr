@@ -54,6 +54,8 @@ pub struct SessionTerminal {
     pub role: Role,
     /// The core terminal's address, for the terminal ops.
     pub address: String,
+    /// The machine its core runs on (`local` for this one), from the address.
+    pub machine: String,
     /// blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.
     pub status: Option<String>,
     /// The program's own report (OSC 7501), as it sent it.
@@ -120,7 +122,7 @@ mod tests {
     use crate::{State, Timestamp};
 
     fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
-        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), status: status.map(str::to_owned), report: None, turn: 0 }
+        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0 }
     }
 
     fn session() -> Session {

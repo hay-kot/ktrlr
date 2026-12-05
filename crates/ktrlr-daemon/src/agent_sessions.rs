@@ -62,6 +62,7 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         name: label(TERMINAL_LABEL).cloned().unwrap_or_else(|| t.address.clone()),
         role: if label(ROLE_LABEL).map(String::as_str) == Some(Role::Agent.as_str()) { Role::Agent } else { Role::Shell },
         address: t.address.clone(),
+        machine: sessions::machine_of(&t.address).to_owned(),
         status: t.status.as_ref().map(|s| shown_status(&s.state, t.turn, seen).to_owned()),
         report: t.status.as_ref().map(|s| sessions::view::Report { state: s.state.clone(), app: s.app.clone(), kind: s.kind.clone(), msg: s.msg.clone() }),
         turn: t.turn,

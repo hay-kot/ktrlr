@@ -33,6 +33,8 @@ pub struct TerminalReport {
 pub struct TerminalInfo {
     /// What the other terminal ops take: `t7`, or `box/t7` on another machine.
     pub address: String,
+    /// The machine its core runs on: `local` for this one, `box` for `box/t7`.
+    pub machine: String,
     /// live, or exited for a kept terminal whose program ended.
     pub state: String,
     pub cwd: String,

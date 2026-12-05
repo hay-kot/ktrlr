@@ -152,7 +152,9 @@ impl SessionSource for DaemonSessions<'_> {
                         .then(|| Repo { name: repo_name(&common), key: common }),
                 };
                 let color = text(&item["props"][COLOR_PROP]);
-                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, stopped: item["state"] == "stopped", terminals }
+                // The tree names only other machines; this one's records say `local`.
+                let machine = text(&item["machine"]).filter(|m| m != "local");
+                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, stopped: item["state"] == "stopped", terminals }
             })
             .collect()
     }

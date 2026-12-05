@@ -163,11 +163,11 @@ Sessions take an id (`s-` and eight characters) or the name or slug of a session
 { "id": "s-k3j9x0ab", "name": "fix login", "slug": "fix-login", "remote": "git@github.com:acme/app.git",
   "repo": "acme/app", "path": "/home/u/.local/share/ktrlr/repos/app-x81kd0", "owned": true, "state": "active",
   "launch": { "agent": "claude", "terminals": ["shell"] },
-  "props": {}, "created_at": "...", "updated_at": "...", "branch": "main", "status": "blocked",
+  "props": {}, "created_at": "...", "updated_at": "...", "machine": "local", "branch": "main", "status": "blocked",
   "terminals": [
-    { "name": "claude", "role": "agent", "address": "t4", "status": "blocked", "turn": 3,
+    { "name": "claude", "role": "agent", "address": "t4", "machine": "local", "status": "blocked", "turn": 3,
       "report": { "state": "blocked", "app": "claude", "kind": "permission", "msg": "Run rm?" } },
-    { "name": "shell", "role": "shell", "address": "t5", "status": null, "turn": 0, "report": null } ] }
+    { "name": "shell", "role": "shell", "address": "t5", "machine": "local", "status": null, "turn": 0, "report": null } ] }
 ```
 
 - **Status.** A terminal's `status` is what a person should see, by the rules in `docs/labels.md`: `blocked` (also `error`) needs a person, `working` is working, and any other report is `done` until someone has looked at that turn (`ktrlr.seen`), then `idle`. `null` means the program has not reported. The session's `status` is the most urgent of its terminals: blocked, then done, working, idle.

@@ -18,6 +18,20 @@ pub mod worktree;
 /// carry that machine's name once the local daemon reaches remote daemons.
 pub const LOCAL_MACHINE: &str = "local";
 
+/// The machine a core address belongs to: `box` for `box/t7`, local for `t7`.
+pub fn machine_of(address: &str) -> &str {
+    address.split_once('/').map_or(LOCAL_MACHINE, |(machine, _)| machine)
+}
+
 pub use git::{GitRunner, Risk};
 pub use model::{Launch, Session, SessionError, State, Timestamp};
 pub use store::{SessionStore, new_id, new_session, random_chars};
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_address_names_its_machine() {
+        assert_eq!(super::machine_of("t7"), "local");
+        assert_eq!(super::machine_of("box/t7"), "box");
+    }
+}

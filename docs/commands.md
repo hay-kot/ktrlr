@@ -66,6 +66,41 @@ Turn OS (desktop) notifications on or off for a session (default: the shown one)
 | `id` | no |
 | `on` | yes |
 
+## `session.stop`
+
+Stop a daemon session (default: the shown one): its terminals end, and its checkout, name and record stay. It stays in the sessions tree, dimmed, until session.start brings its agent and shells back.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `session.start`
+
+Start a stopped daemon session (default: the shown one) again: its agent and shells run in the same checkout. The first prompt is not kept.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
+## `session.recycle`
+
+End a daemon session (default: the shown one) and free its checkout for the next session; a worktree session's worktree and branch are removed. A checkout with uncommitted or unpushed work is refused with that work listed: a person sees a dialog, a script an error, and force true goes on anyway.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `force` | no |
+
+## `session.delete`
+
+Delete a daemon session (default: the shown one): end its terminals, remove the checkout the daemon made (a folder given by path is only forgotten) and drop the record. A person is asked first unless confirmed; work at risk is refused as in session.recycle unless force true.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `force` | no |
+| `confirmed` | no |
+
 ## `agent.notify`
 
 Turn OS (desktop) notifications on or off for one agent, by terminal address, on top of its session's.
@@ -95,7 +130,7 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, it goes to the plain terminals space (`terminals`), which holds terminals no session owns and is made with its first tab.
+Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task); or with a mod as its only pane (`mod`, its `props`: a file, a board), or a view (`view`: a kind from viewKinds() such as tasks; `props` default to the space's machine and, in a session, its repo as `scope`). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, it goes to the plain terminals space (`terminals`), which holds terminals no session owns and is made with its first tab.
 
 | Argument | Required |
 |---|---|
@@ -105,6 +140,7 @@ Make a tab in a space (default: the selected one; name default: none, so it's ca
 | `argv` | no |
 | `task` | no |
 | `mod` | no |
+| `view` | no |
 | `props` | no |
 | `focus` | no |
 
@@ -138,7 +174,7 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 
 ## `pane.split`
 
-Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) beside it.
+Split a pane (default: the focused one) "right" or "down" with a new terminal, or with a mod (`mod`, its `props`) or a view (`view`: tasks, ...; `props` as in tab.new) beside it.
 
 | Argument | Required |
 |---|---|
@@ -146,6 +182,7 @@ Split a pane (default: the focused one) "right" or "down" with a new terminal, o
 | `pane` | no |
 | `argv` | no |
 | `mod` | no |
+| `view` | no |
 | `props` | no |
 
 ## `pane.close`
@@ -628,31 +665,6 @@ Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json
 |---|---|
 | `id` | yes |
 | `enabled` | yes |
-
-## `view.open`
-
-Open a view tab in a session and show it (viewKinds(): tasks, ...). The view replaces the session's terminal in the main area until you pick a terminal tab. space defaults to the shown one.
-
-| Argument | Required |
-|---|---|
-| `kind` | yes |
-| `space` | no |
-
-## `view.select`
-
-Show a session's view tab (spaces()[].views).
-
-| Argument | Required |
-|---|---|
-| `id` | yes |
-
-## `view.close`
-
-Close a session's view tab; the terminal shows again if it was the one shown.
-
-| Argument | Required |
-|---|---|
-| `id` | yes |
 
 ## `page.open`
 
