@@ -73,6 +73,7 @@ A daemon session has a lifecycle the app runs through the daemon:
 ```sh
 ktrlr do session.stop --id s-k3j9x0ab      # ends its terminals; the row stays, dimmed
 ktrlr do session.start --id s-k3j9x0ab     # agent and shells again, same checkout
+ktrlr do session.open --id s-k3j9x0ab --terminal shell   # one terminal: agent, shell or a launch name
 ktrlr do session.recycle --id s-k3j9x0ab   # frees the checkout; the row goes
 ktrlr do session.delete --id s-k3j9x0ab    # removes the checkout and the record
 ```

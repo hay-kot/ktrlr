@@ -37,6 +37,7 @@ const PENDING: &[(&str, &str)] = &[
     ("session.risk", "hc-jtfeobb8"),
     ("session.send", "hc-jtfeobb8"),
     ("session.show", "hc-jtfeobb8"),
+    ("session.open", "hc-jtfeobb8"),
     ("session.start", "hc-jtfeobb8"),
     ("session.stop", "hc-jtfeobb8"),
     ("session.update", "hc-jtfeobb8"),

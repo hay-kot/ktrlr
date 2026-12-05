@@ -6,6 +6,7 @@
 
 use core_client::Core;
 mod corners;
+mod empty_view;
 mod floats;
 mod movable;
 mod pane_drag;
@@ -643,6 +644,10 @@ pub struct AppWindow {
     /// A space to show once it exists: a created session's terminals reach
     /// the app later than session.create answers, and adoption makes its space.
     pending_space: Option<(String, std::time::Instant)>,
+    /// The session row picked while it had no open tabs: the tab area shows its empty view.
+    empty_session: Option<empty_view::EmptySession>,
+    /// The empty session view's focus, so Enter starts its agent.
+    empty_focus: FocusHandle,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
@@ -785,6 +790,8 @@ impl AppWindow {
             gone_sessions: HashSet::new(),
             session_calls: std::sync::Arc::new(crate::sessions::calls::DaemonCalls),
             pending_space: None,
+            empty_session: None,
+            empty_focus: cx.focus_handle(),
             _focus_lost: None,
             _place: None,
             place_write: None,
@@ -3874,6 +3881,9 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn({ let name = name.clone(); async move { calls.lifecycle(&name, params) } }).await;
             let Err(e) = result else {
+                if name == "session.start" {
+                    let _ = this.update(cx, |this, _| this.pending_space = Some((id.clone(), std::time::Instant::now())));
+                }
                 // The daemon's event normally retires the entry first; this keeps a lost event from hiding the row for good.
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let _ = this.update(cx, |this, cx| {
@@ -4097,9 +4107,22 @@ impl AppWindow {
                     Self::set_flag(crate::sessions::notify::SESSION_FLAGS, &id, on);
                 }
             }
+            "session.open" => {
+                let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail("no session to open a terminal in") };
+                if self.session_item(&id).is_none() {
+                    return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can open a terminal"));
+                }
+                let terminal = Self::owned(a, "terminal").unwrap_or_else(|| "agent".into());
+                self.session_open(id, terminal, window, cx);
+            }
+            "session.tasks" => {
+                let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail("no session to show tasks for") };
+                let scope = Self::session_tasks_scope(&id);
+                self.run("tasks.open", scope.map_or_else(|| json!({}), |scope| json!({ "query": scope })), window, cx);
+            }
             "session.stop" | "session.start" | "session.recycle" | "session.delete" => {
                 let verb = name.trim_start_matches("session.");
-                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail(format!("no session to {verb}")) };
+                let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail(format!("no session to {verb}")) };
                 let Some(label) = crate::daemon::with_sessions(|d| d.items.get(&id).map(|s| s["name"].as_str().unwrap_or(&id).to_owned())) else {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can {verb}"));
                 };
@@ -6201,8 +6224,10 @@ impl AppWindow {
                     .into_any_element(),
             },
             Content::Context { pane, .. } => {
-                let body = match self.model.active_tab() {
-                    Some(tab) => {
+                let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
+                let empty = self.shown_empty_session();
+                let body = match (self.model.active_tab().filter(|_| empty.is_none()), &empty) {
+                    (Some(tab), _) => {
                         let style = self.pane_style();
                         let frame = style.and_then(|style| pane_size::TabFrame::for_tab(style, tab));
                         let tab_scope = match (pane.as_ref(), style) {
@@ -6211,25 +6236,15 @@ impl AppWindow {
                         };
                         self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
                     }
-                    None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
-                    None => {
+                    (None, Some(id)) => self.render_empty_session(id, radius, cx),
+                    (None, None) if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
+                    (None, None) => {
                         let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
                             .map_or_else(
                                 || "A space keeps a folder, its terminals, and its agents together.".into(),
                                 |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
                             );
-                        let surface = c("surface");
-                        let opacity = settings::get().terminal_opacity;
-                        let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
-                        div().size_full().flex().items_center().justify_center().bg(surface.opacity(opacity)).rounded(radius)
-                            .child(div().w_full().max_w(settings::z(420.0)).min_w_0()
-                                .flex().flex_col().items_center().gap(settings::z(8.0))
-                                .p(settings::z(12.0)).text_center().whitespace_normal()
-                                .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
-                                .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
-                                .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
-                            .into_any_element()
+                        self.render_no_space(hint, radius, cx)
                     }
                 };
                 if let Some(cover) = scope.active()
@@ -8470,6 +8485,48 @@ mod tests {
                 None => Ok(serde_json::json!({})),
             }
         }
+    }
+
+    #[test]
+    fn a_session_with_no_tabs_shows_an_empty_view_that_starts_terminals() {
+        in_own_process("empty_session_view");
+    }
+
+    /// hc-atd43o7v: closing every tab of a session leaves its row and an
+    /// empty view; its buttons start terminals through `session.open`. With
+    /// no space at all the pane area offers a New terminal button.
+    #[gpui::test]
+    fn empty_session_view(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::{Action, NodeId};
+        use serde_json::json;
+        if !running_alone("empty_session_view") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            {"id":"tree","type":"block","content":{"view":"sessions"}},
+            {"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("empty-new-terminal").is_some(), "no space open: the pane area has a New terminal button");
+
+        let item = |state: &str| json!({"id": "s-1", "name": "app", "state": state, "path": "/r/app", "repo": "a/app", "branch": "main", "machine": "local", "terminals": []});
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        for state in ["stopped", "active"] {
+            crate::daemon::set_sessions_for_test(vec![item(state)]);
+            view.update_in(cx, |this, window, cx| this.session_tree_open(Some(Action::Open(NodeId::Session("s-1".into()))), window, cx));
+            cx.run_until_parked();
+            assert_eq!(view.update(cx, |this, _| this.shown_empty_session()).as_deref(), Some("s-1"), "{state}: the empty view shows");
+            assert!(cx.debug_bounds("empty-session-buttons").is_some(), "{state}: its buttons are drawn");
+            assert!(cx.debug_bounds("empty-new-terminal").is_none());
+            let rows = view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)));
+            assert!(rows.iter().any(|r| r.id == NodeId::Session("s-1".into()) && r.active), "{state}: the row stays and is the shown one");
+        }
+
+        fake.calls.lock().unwrap().clear();
+        view.update_in(cx, |this, window, cx| this.run("session.open", json!({ "id": "s-1", "terminal": "shell" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.open".to_owned(), json!({ "session": "s-1", "terminal": "shell" }))]);
+        assert!(view.update(cx, |this, _| this.pending_space.is_some()), "the new terminal's space is shown once it is adopted");
     }
 
     #[test]

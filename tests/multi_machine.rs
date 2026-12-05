@@ -70,6 +70,7 @@ const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("run.show", "hc-aceg60lv: run ids are bare"),
     ("session.delete", "hc-aceg60lv: session ids are bare"),
     ("session.list", "hc-aceg60lv: no machine filter or merge"),
+    ("session.open", "hc-aceg60lv: session ids are bare"),
     ("session.read", "hc-aceg60lv: session ids are bare"),
     ("session.recycle", "hc-aceg60lv: session ids are bare"),
     ("session.risk", "hc-aceg60lv: session ids are bare"),

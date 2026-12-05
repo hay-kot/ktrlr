@@ -140,6 +140,7 @@ impl Catalog {
                 info::<agent::sessions::SessionUpdate>(),
                 info::<agent::sessions::SessionStop>(),
                 info::<agent::sessions::SessionStart>(),
+                info::<agent::sessions::SessionOpen>(),
                 info::<agent::sessions::SessionRisk>(),
                 info::<agent::sessions::SessionRecycle>(),
                 info::<agent::sessions::SessionDelete>(),

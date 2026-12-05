@@ -2055,6 +2055,368 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt. terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. Any other terminal is the name of one of the session's launch terminals. With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. tab sets the ktrlr.tab label the app adopts the terminal by, for a terminal that joins an existing tab; size sets its first size in cells. The call answers when the terminal has started, with the session as session.show gives it and the terminal's core address. Works on an active or stopped session; any other state fails with kind conflict, and so does a stopped session whose checkout folder is gone. session.start starts every launch terminal at once instead.",
+      "input_schema": {
+        "$defs": {
+          "OpenRole": {
+            "description": "Whether an opened terminal is the session's agent or a shell.",
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "OpenSize": {
+            "description": "A terminal's first size, in cells.",
+            "properties": {
+              "cols": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rows": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cols",
+              "rows"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "argv": {
+            "description": "Run this command and its arguments instead of the agent or the shell.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenRole"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The terminal's role. Default: shell when argv is given, else what terminal implies."
+          },
+          "session": {
+            "description": "The session's id, or an active or stopped session's name or slug.",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The terminal's first size."
+          },
+          "tab": {
+            "description": "The `ktrlr.tab` label to give the terminal, which decides the app tab that adopts it. Default: `<session id>:<name>`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminal": {
+            "description": "What to open: `agent`, `shell` (a new shell), or the name of one of the session's launch terminals.\nWith argv it is only the new terminal's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "terminal"
+        ],
+        "title": "SessionOpenIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.open",
+      "output_schema": {
+        "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine its core runs on (`local` for this one), from the address.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "machine",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "SessionView": {
+            "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+            "properties": {
+              "branch": {
+                "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "launch": {
+                "$ref": "#/$defs/Launch"
+              },
+              "machine": {
+                "description": "The machine the session runs on.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owned": {
+                "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The checkout on this machine.",
+                "type": "string"
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              },
+              "remote": {
+                "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "owner/repo from the remote, empty when there is none.",
+                "type": "string"
+              },
+              "run_id": {
+                "default": null,
+                "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slug": {
+                "description": "The name as a slug: unique among active and stopped sessions.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/State"
+              },
+              "status": {
+                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "Agents first, then by name.",
+                "items": {
+                  "$ref": "#/$defs/SessionTerminal"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "slug",
+              "remote",
+              "repo",
+              "path",
+              "owned",
+              "state",
+              "launch",
+              "props",
+              "created_at",
+              "updated_at",
+              "machine",
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "A create is still checking it out and starting its terminals. It holds its name.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "A create ended without finishing. The record, its name and any partial checkout stay for a retry or a delete.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The terminal `session.open` started, and the session as it is now.",
+        "properties": {
+          "session": {
+            "$ref": "#/$defs/SessionView"
+          },
+          "terminal": {
+            "description": "The started terminal's core address, qualified by its machine as the session's terminals are (`address` in the view).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "terminal"
+        ],
+        "title": "SessionOpenOut",
+        "type": "object"
+      },
+      "summary": "Start one terminal in a coding session",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text.",
       "input_schema": {

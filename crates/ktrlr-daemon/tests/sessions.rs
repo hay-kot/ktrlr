@@ -523,6 +523,110 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
 }
 
+/// Core ends every terminal of the session and the watcher hears of it.
+fn end_all_terminals(h: &Harness) {
+    h.fake.core.lock().unwrap().terminals.clear();
+    h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
+}
+
+#[test]
+fn a_session_whose_last_terminal_ends_is_stopped_not_failed_or_deleted() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let folder = h.folder("work");
+    let created = create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    end_all_terminals(&h);
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "stopped");
+    let shown = conn.call("session.show", json!({"session": "s"})).unwrap();
+    assert_eq!((shown["state"].as_str(), shown["name"].as_str(), shown["path"].as_str()), (Some("stopped"), Some("s"), Some(folder.as_str())));
+    assert!(shown["terminals"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_whose_terminals_never_started_stays_active() {
+    let h = Harness::start_seeded(|paths, store| {
+        let mut s = sessions::new_session("s-idle".into(), "Idle".into(), paths.data_home.to_string_lossy().into_owned(), "r".into(), false, Default::default(), sessions::Timestamp(1));
+        s.state = sessions::State::Active;
+        store.save(&s).unwrap();
+    });
+    let mut conn = h.conn();
+    conn.call("session.list", json!({})).unwrap();
+    h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
+    h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
+    // The watcher answers calls in order with its own thread; a read after two empty snapshots is enough.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(conn.call("session.show", json!({"session": "Idle"})).unwrap()["state"], "active");
+}
+
+#[test]
+fn opening_a_terminal_in_a_stopped_session_makes_it_active_with_that_terminal_and_its_env() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("work");
+    let created = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex", "terminal": ["api"]})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    end_all_terminals(&h);
+    wait_for_state(&mut conn, &id, "stopped");
+
+    let out = conn.call("session.open", json!({"session": "s", "terminal": "agent"})).unwrap();
+    let opened = out["session"].clone();
+    assert_eq!(opened["state"], "active");
+    assert_eq!(out["terminal"], h.fake.terminals()[0].address.as_str(), "the answer names the started terminal");
+    assert_eq!(names(&opened), [("codex".into(), "agent".into())]);
+    let terminals = h.fake.terminals();
+    let agent = &terminals[0];
+    assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.session"].as_str(), agent.labels["ktrlr.space"].as_str()), (folder.as_str(), id.as_str(), id.as_str()));
+    assert!(agent.argv.iter().any(|a| a.starts_with("codex ")), "{:?}", agent.argv);
+    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], id);
+
+    let opened = conn.call("session.open", json!({"session": id, "terminal": "api"})).unwrap()["session"].clone();
+    assert_eq!(names(&opened), [("codex".into(), "agent".into()), ("api".into(), "shell".into())], "a launch terminal opens by name on an active session");
+    assert_eq!(kind(&conn.call("session.open", json!({"session": id, "terminal": "nope"})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn opened_shells_get_unique_names_and_an_agentless_session_falls_back_to_the_default_agent() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let created = create(&mut conn, json!({"name": "plain", "path": h.folder("w"), "no_agent": true, "terminal": []})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let mut opened = Value::Null;
+    for _ in 0..3 {
+        opened = conn.call("session.open", json!({"session": id, "terminal": "shell"})).unwrap()["session"].clone();
+    }
+    assert_eq!(terminal_names(&h), ["shell", "shell-2", "shell-3", "shell-4"], "the created shell holds the first name");
+    assert_eq!(opened["terminals"].as_array().unwrap().len(), 4);
+    let opened = conn.call("session.open", json!({"session": id, "terminal": "agent"})).unwrap()["session"].clone();
+    assert!(names(&opened).contains(&("claude".into(), "agent".into())));
+}
+
+#[test]
+fn opening_with_argv_runs_that_command_with_the_role_tab_and_size_given() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("work");
+    let created = create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true, "terminal": ["api"]})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let out = conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": ["htop", "-d", "5"]})).unwrap();
+    let started = h.fake.terminals().into_iter().find(|t| t.address == out["terminal"].as_str().unwrap()).expect("the answer is the core address");
+    assert_eq!(started.argv, ["htop", "-d", "5"]);
+    assert_eq!((started.cwd.as_str(), started.labels["ktrlr.role"].as_str(), started.labels["ktrlr.terminal"].as_str()), (folder.as_str(), "shell", "shell"));
+    assert_eq!(started.labels["ktrlr.tab"], format!("{id}:shell"), "the default tab label");
+    assert_eq!(h.fake.core.lock().unwrap().env[&started.address]["KTRLR_SESSION"], id);
+
+    let out = conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": ["top"], "role": "agent", "tab": "tb7", "size": {"cols": 100, "rows": 30}})).unwrap();
+    let second = h.fake.terminals().into_iter().find(|t| t.address == out["terminal"].as_str().unwrap()).unwrap();
+    assert_eq!((second.labels["ktrlr.role"].as_str(), second.labels["ktrlr.tab"].as_str(), second.labels["ktrlr.terminal"].as_str()), ("agent", "tb7", "shell-2"), "a taken name gets a suffix with argv too");
+    assert_eq!(kind(&conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": [""]})).unwrap_err()), "invalid");
+}
+
 #[test]
 fn a_session_without_an_agent_restarts_with_its_shells_only() {
     let h = Harness::start();
@@ -820,6 +924,7 @@ fn a_creating_session_keeps_its_name_refuses_lifecycle_ops_and_a_cancel_fails_it
     for op in ["session.stop", "session.start", "session.recycle"] {
         assert_eq!(kind(&conn.call(op, json!({"session": "slow"})).unwrap_err()), "conflict", "{op}");
     }
+    assert_eq!(kind(&conn.call("session.open", json!({"session": "slow", "terminal": "shell"})).unwrap_err()), "conflict", "session.open");
     let refused = conn.call("session.delete", json!({"session": id})).unwrap_err();
     assert_eq!(kind(&refused), "conflict");
     assert!(refused["data"]["hint"].as_str().unwrap().contains(&run_id), "{refused}");
@@ -895,6 +1000,7 @@ fn a_session_left_creating_by_an_earlier_daemon_is_failed_and_a_failed_one_is_de
     });
     let mut conn = h.conn();
     assert_eq!(conn.call("session.show", json!({"session": "Midway"})).unwrap()["state"], "failed");
+    assert_eq!(kind(&conn.call("session.open", json!({"session": "Midway", "terminal": "shell"})).unwrap_err()), "conflict", "a failed session opens nothing");
     let snapshot = h.conn().call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
     assert_eq!(snapshot["snapshot"]["sessions"].as_array().unwrap().len(), 2, "creating and failed sessions are in the snapshot");
 

@@ -25,8 +25,8 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
-/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Rename, worktrees, Color, Notify me, Stop or Start, Recycle, Delete.
-const SESSION_MENU_HEIGHT: f32 = 360.0;
+/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Start agent, New terminal, Tasks, Rename, worktrees, Color, Notify me, Stop or Start, Recycle, Delete.
+const SESSION_MENU_HEIGHT: f32 = 460.0;
 /// A session or terminal row: its X shows while it is hovered.
 const ROW: &str = "sessions-row";
 
@@ -104,7 +104,11 @@ impl AppWindow {
         });
         // A session colored while it was a plain space keeps that color.
         let colors = crate::mods::shared(crate::sessions::SPACE_COLORS).unwrap_or_default();
+        let empty = self.shown_empty_session();
         for s in &mut sessions {
+            if let Some(shown) = &empty {
+                s.active = &s.id == shown;
+            }
             if s.color.is_none() {
                 s.color = colors[&s.id].as_str().map(str::to_owned);
             }
@@ -289,7 +293,7 @@ impl AppWindow {
                 let space = space.clone();
                 d.child(button("add", Icon::Plus).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    let spec = json!({ "mod": "new-menu", "kind": "popup", "width": 250, "height": 420, "props": { "space": space } });
+                    let spec = json!({ "mod": "new-menu", "kind": "popup", "width": 250, "height": 420, "props": { "space": space, "session": true } });
                     this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
                 })))
             })
@@ -679,15 +683,13 @@ impl AppWindow {
         cx.notify();
     }
 
-    fn session_tree_open(&mut self, action: Option<Action>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn session_tree_open(&mut self, action: Option<Action>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Action::Open(id)) = action else { return };
         match id {
-            // A stopped session has no terminals, so no space to show: Start brings it back.
-            NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["state"] == "stopped")) => return,
-            // An active session whose last tab closed has no space: a click starts a terminal in its folder.
-            NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["state"] == "active")) => {
-                let folder = crate::daemon::with_sessions(|d| d.items.get(&id).and_then(|s| s["path"].as_str()).map(str::to_owned));
-                self.run("tab.new", json!({ "space": id, "folder": folder }), window, cx)
+            // A session with no open tabs has no space to show: its pane area offers what to start.
+            NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| matches!(s["state"].as_str(), Some("active" | "stopped")))) => {
+                self.leave_session_tree(window, cx);
+                return self.show_empty_session(id, window, cx);
             }
             NodeId::Session(id) => self.run("space.select", json!({ "id": id }), window, cx),
             // A daemon session's terminal the window has not placed yet goes by its address.

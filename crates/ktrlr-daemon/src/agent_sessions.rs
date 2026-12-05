@@ -15,7 +15,7 @@ use std::time::Duration;
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
-use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
+use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
@@ -96,19 +96,60 @@ pub(crate) fn publish(state: &mut State, session: &Session, kind: &str) -> Sessi
     current
 }
 
+fn is_live(t: &Terminal) -> bool {
+    t.state.is_empty() || t.state == "live"
+}
+
+fn has_live(terminals: Option<&Vec<Terminal>>) -> bool {
+    terminals.is_some_and(|ts| ts.iter().any(is_live))
+}
+
 /// Replaces the live terminals and publishes every session whose view moved.
-fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) {
+/// Answers the active sessions that went from some live terminals to none.
+fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) -> Vec<String> {
     let mut by_session: BTreeMap<String, Vec<Terminal>> = BTreeMap::new();
     for t in terminals {
         if let Some(id) = t.labels.get(SESSION_LABEL).filter(|v| !v.is_empty()) {
             by_session.entry(id.clone()).or_default().push(t);
         }
     }
-    state.live.terminals = by_session;
+    let before = std::mem::replace(&mut state.live.terminals, by_session);
     state.live.loaded = true;
-    let Ok(all) = state.sessions.list() else { return };
+    let Ok(all) = state.sessions.list() else { return Vec::new() };
+    let mut ended = Vec::new();
     for session in all.iter().filter(|s| s.state == SessionState::Active) {
+        if has_live(before.get(&session.id)) && !has_live(state.live.terminals.get(&session.id)) {
+            ended.push(session.id.clone());
+        }
         publish(state, session, "session.updated");
+    }
+    ended
+}
+
+/// Marks an active session stopped when its last terminal ended. Only a
+/// transition from some terminals to none counts, so a session whose terminals
+/// have not started yet is left alone. The watcher's picture can lag a terminal
+/// that just started, so core is asked before the session is stopped.
+fn stop_ended(inner: &Arc<Inner>, ids: Vec<String>) {
+    for id in ids {
+        let Ok(session) = inner.state().sessions.get(&id) else { continue };
+        if session.state != SessionState::Active || live_terminals(inner, &session).iter().any(is_live) {
+            continue;
+        }
+        let mut state = inner.state();
+        // A delete or recycle may have taken the record while core answered.
+        let Ok(mut current) = state.sessions.get(&id) else { continue };
+        if current.state != SessionState::Active || has_live(state.live.terminals.get(&id)) {
+            continue;
+        }
+        current.state = SessionState::Stopped;
+        current.updated_at = Timestamp::now();
+        if let Err(e) = state.sessions.save(&current) {
+            tracing::error!(session = %id, error = %e, "cannot save a stopped session");
+            continue;
+        }
+        state.live.terminals.remove(&id);
+        publish(&mut state, &current, "session.updated");
     }
 }
 
@@ -151,7 +192,8 @@ fn watch(inner: &Arc<Inner>) {
                     for change in &changes {
                         board.apply(change);
                     }
-                    set_live(&mut inner.state(), board.all().cloned());
+                    let ended = set_live(&mut inner.state(), board.all().cloned());
+                    stop_ended(inner, ended);
                     if closed {
                         break;
                     }
@@ -172,7 +214,7 @@ fn refresh_if_cold(inner: &Arc<Inner>) {
         return;
     }
     match inner.terminals.list(&Labels::new(), false) {
-        Ok(terminals) => set_live(&mut inner.state(), terminals),
+        Ok(terminals) => drop(set_live(&mut inner.state(), terminals)),
         Err(e) => tracing::debug!("cannot list core terminals: {}", e.message),
     }
 }
@@ -260,10 +302,14 @@ pub(crate) fn fail_leftovers(store: &mut sessions::SessionStore) {
     }
 }
 
+fn login_shell() -> String {
+    std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
+}
+
 /// Starts the agent and the shells the session was launched with, in its checkout.
 /// Each terminal's outcome goes to `log`. Answers what failed to start, as `name: error`.
 pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Option<&str>, log: &mut dyn FnMut(String)) -> Vec<String> {
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let shell = login_shell();
     let mut specs = Vec::new();
     if let Some(agent) = &session.launch.agent {
         specs.push(run_spec(session, &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
@@ -403,6 +449,66 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     start_terminals(inner, &active, None)
 }
 
+/// `wanted`, or `wanted-2`, `wanted-3`... when a terminal of the session already has the name.
+fn unique_name(taken: &[Terminal], wanted: &str) -> String {
+    let names: Vec<&str> = taken.iter().filter(|t| is_live(t)).filter_map(|t| t.labels.get(TERMINAL_LABEL).map(String::as_str)).collect();
+    if !names.contains(&wanted) {
+        return wanted.to_owned();
+    }
+    (2..).map(|n| format!("{wanted}-{n}")).find(|candidate| !names.contains(&candidate.as_str())).expect("an unbounded range has a free name")
+}
+
+fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, RpcError> {
+    let session = resolve(&inner.state(), &input.session)?;
+    if !matches!(session.state, SessionState::Active | SessionState::Stopped) {
+        return Err(wrong_state(&session));
+    }
+    if !Path::new(&session.path).is_dir() {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path)).hint(format!("delete the session with `ktrl session delete {}`", session.id)));
+    }
+    let taken = live_terminals(inner, &session);
+    let terminal = input.terminal.as_str();
+    let (name, role, argv) = if !input.argv.is_empty() {
+        let role = input.role.map_or(Role::Shell, |r| if r == OpenRole::Agent { Role::Agent } else { Role::Shell });
+        (unique_name(&taken, terminal), role, input.argv.clone())
+    } else {
+        let (name, implied, argv) = match terminal {
+            "agent" => {
+                let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
+                (agent_name(agent), Role::Agent, agent_argv(&login_shell(), agent, None))
+            }
+            "shell" => (DEFAULT_SHELL.to_owned(), Role::Shell, Vec::new()),
+            launch if session.launch.terminals.iter().any(|t| t == launch) => (launch.to_owned(), Role::Shell, Vec::new()),
+            other => return Err(RpcError::new(ErrorKind::NotFound, format!("session {} has no launch terminal {other:?}", session.id)).hint("use agent, shell, or the name of a terminal the session was created with")),
+        };
+        let role = input.role.map_or(implied, |r| if r == OpenRole::Agent { Role::Agent } else { Role::Shell });
+        (unique_name(&taken, &name), role, argv)
+    };
+    let was_stopped = session.state == SessionState::Stopped;
+    let active = Session { state: SessionState::Active, ..session.clone() };
+    if was_stopped {
+        mark(inner, &session, SessionState::Active);
+    }
+    let mut spec = run_spec(&active, &name, role, argv);
+    if let Some(tab) = &input.tab {
+        spec.labels.insert("ktrlr.tab".into(), tab.clone());
+    }
+    spec.size = input.size.map(|s| (s.cols, s.rows));
+    let address = match inner.terminals.run(&spec) {
+        Ok(address) => address,
+        Err(e) => {
+            if was_stopped {
+                mark(inner, &active, SessionState::Stopped);
+            }
+            return Err(e);
+        }
+    };
+    let terminals = live_terminals(inner, &active);
+    let mut state = inner.state();
+    state.live.terminals.insert(active.id.clone(), terminals);
+    Ok(SessionOpenOut { session: publish(&mut state, &active, "session.updated"), terminal: address })
+}
+
 fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let risk = git::risk(Path::new(&session.path));
@@ -521,6 +627,8 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionStop>(|inner, _, input| stop(inner, &input.session));
 
     router.bind_free::<SessionStart>(|inner, _, input| start(inner, &input.session));
+
+    router.bind_free::<SessionOpen>(|inner, _, input| open(inner, &input));
 
     router.bind_free::<SessionRisk>(|inner, _, input| risk(inner, &input.session));
 

@@ -462,6 +462,94 @@ impl Op for SessionRecycle {
     type Out = SessionView;
 }
 
+/// Whether an opened terminal is the session's agent or a shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenRole {
+    Agent,
+    Shell,
+}
+
+/// A terminal's first size, in cells.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+pub struct OpenSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionOpenIn {
+    /// The session's id, or an active or stopped session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// What to open: `agent`, `shell` (a new shell), or the name of one of the session's launch terminals.
+    /// With argv it is only the new terminal's name.
+    #[arg(index = 2)]
+    pub terminal: String,
+    /// Run this command and its arguments instead of the agent or the shell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long)]
+    pub argv: Vec<String>,
+    /// The terminal's role. Default: shell when argv is given, else what terminal implies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub role: Option<OpenRole>,
+    /// The `ktrlr.tab` label to give the terminal, which decides the app tab that adopts it. Default: `<session id>:<name>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub tab: Option<String>,
+    /// The terminal's first size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub size: Option<OpenSize>,
+}
+
+impl Validate for SessionOpenIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if !valid_terminal_name(&self.terminal) {
+            return Err(invalid(format!("terminal {:?}: use agent, shell or a name of letters, digits, - and _, up to 40", self.terminal)));
+        }
+        if self.argv.first().is_some_and(|a| a.is_empty()) {
+            return Err(invalid("argv starts with a program"));
+        }
+        if self.tab.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(invalid("tab cannot be empty"));
+        }
+        Ok(())
+    }
+}
+
+/// The terminal `session.open` started, and the session as it is now.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionOpenOut {
+    pub session: SessionView,
+    /// The started terminal's core address, qualified by its machine as the session's terminals are (`address` in the view).
+    pub terminal: String,
+}
+
+pub struct SessionOpen;
+
+impl Op for SessionOpen {
+    const SPEC: Spec = Spec {
+        name: "session.open",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Start one terminal in a coding session",
+        guidance: "Start one terminal in the session's checkout, with the session's labels and environment, and mark a stopped session active. \
+                   terminal agent starts the session's agent command (the one it was created with, else claude) with no prompt. \
+                   terminal shell starts a new shell, named shell, then shell-2, shell-3 and so on: unique among the session's terminals. \
+                   Any other terminal is the name of one of the session's launch terminals. \
+                   With argv the terminal runs that command instead, still in the checkout with the session's labels and environment, and terminal only names it (made unique the same way); role defaults to shell then. \
+                   tab sets the ktrlr.tab label the app adopts the terminal by, for a terminal that joins an existing tab; size sets its first size in cells. \
+                   The call answers when the terminal has started, with the session as session.show gives it and the terminal's core address. \
+                   Works on an active or stopped session; any other state fails with kind conflict, and so does a stopped session whose checkout folder is gone. \
+                   session.start starts every launch terminal at once instead.",
+    };
+    type In = SessionOpenIn;
+    type Out = SessionOpenOut;
+}
+
 pub struct SessionStop;
 
 impl Op for SessionStop {

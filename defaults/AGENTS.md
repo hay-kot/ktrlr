@@ -815,6 +815,8 @@ The main ones:
   one agent; a daemon session keeps the flag in its props as `ktrlr.notify`;
   `spaces()[i].notify` and `agents()[i].notify` give the state; the `notify_on`
   setting picks the events),
+  `session.open {id?, terminal?}` (start one terminal in a daemon session: `agent`, the default, `shell`, or a name it was created with; a stopped session becomes active),
+  `session.tasks {id?}` (the tasks view, filtered to the session's repository),
   `session.stop {id?}`, `session.start {id?}`, `session.recycle {id?, force?}`,
   `session.delete {id?, force?}` (daemon sessions only; id defaults to the
   shown one. Stop ends the terminals and keeps the checkout, name and row, dimmed in the
@@ -1770,7 +1772,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - A session's life: `ktrl session stop <session>` ends its terminals and
   keeps the checkout and the name (state `stopped`); `ktrl session start
   <session>` runs its agent (no prompt) and shells again in the same
-  checkout. `ktrl session risk <session>` lists what a recycle or delete
+  checkout. A session whose last terminal ends on its own (every tab closed)
+  becomes `stopped` too, never failed or deleted. `ktrl session open <session>
+  agent|shell|<name>` starts one terminal in it, and a stopped session becomes
+  active. A session with no open tab shows an empty view in the app with Start
+  agent, New terminal, Tasks and Recycle. `ktrl session risk <session>` lists what a recycle or delete
   would lose: `dirty` (uncommitted and untracked files), `unpushed` (commits
   no remote has) and `branch`. `ktrl session recycle <session> [--force]`
   ends the terminals; resets a clone the daemon made to the default branch;

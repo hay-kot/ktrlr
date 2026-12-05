@@ -142,8 +142,19 @@ export class SidebarMenu {
         ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
         props: { space: id, action } });
     } });
+    // What a session with no open tabs needs first: a way to start something in it.
+    const start = (label, icon, name, args = {}) => ({ label, icon, action: () => {
+      closeOverlay(props().overlay);
+      run(name, { id, ...args });
+    } });
+    const session = this.sessionState() !== null;
     return [
-      command("Rename", "square-pen", "space.rename"),
+      ...(session ? [
+        start("Start agent", "play", "session.open", { terminal: "agent" }),
+        start("New terminal", "terminal", "session.open", { terminal: "shell" }),
+        start("Tasks", "circle-check", "session.tasks"),
+      ] : []),
+      { ...command("Rename", "square-pen", "space.rename"), separated: session },
       ...(this.git && modEnabled("worktree") ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" && modEnabled("worktree") ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
