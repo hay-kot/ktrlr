@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.4] - 2026-12-05
+
+- feat: resize a page's sidebar and move it to the other side
+- fix: group sessions by origin so clones of one remote share a band
+- feat: let tasks.open pick the list or board and set the search query
+
 ## [0.1.3] - 2026-12-05
 
 - feat: bring the tasks view to Hive's standard with list, board and search
