@@ -61,7 +61,7 @@ impl KvStore {
             .optional()
             .map_err(store_error)?;
         let (value, version, updated_at) = match found {
-            Some((text, version, at)) => (text.map_or(Ok(Value::Null), |t| serde_json::from_str(&t)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("kv store holds bad JSON: {e}")))?, version as u64, Some(at)),
+            Some((text, version, at)) => (text.map_or(Ok(Value::Null), |t| serde_json::from_str(&t)).map_err(|e| RpcError::new(ErrorKind::Internal, format!("kv store holds bad JSON: {e}")))?, version as u64, Some(Timestamp(at))),
             None => (Value::Null, 0, None),
         };
         Ok(KvEntry { machine: LOCAL.to_owned(), ns: ns.to_owned(), key: key.to_owned(), value, version, updated_at })

@@ -393,6 +393,12 @@
       "layer": "core",
       "name": "kv.delete",
       "output_schema": {
+        "$defs": {
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "One record. A key never written has version 0 and a null value. Deleting keeps the version, so a compare-and-set never mistakes a new record for an old one.",
         "properties": {
@@ -407,12 +413,15 @@
             "type": "string"
           },
           "updated_at": {
-            "description": "When it last changed, in ms since the epoch; null for a key never written.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last changed; null for a key never written."
           },
           "value": {
             "description": "Any JSON; null when the key was never written or was deleted."
@@ -466,6 +475,12 @@
       "layer": "core",
       "name": "kv.get",
       "output_schema": {
+        "$defs": {
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "One record. A key never written has version 0 and a null value. Deleting keeps the version, so a compare-and-set never mistakes a new record for an old one.",
         "properties": {
@@ -480,12 +495,15 @@
             "type": "string"
           },
           "updated_at": {
-            "description": "When it last changed, in ms since the epoch; null for a key never written.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last changed; null for a key never written."
           },
           "value": {
             "description": "Any JSON; null when the key was never written or was deleted."
@@ -566,12 +584,15 @@
                 "type": "string"
               },
               "updated_at": {
-                "description": "When it last changed, in ms since the epoch; null for a key never written.",
-                "format": "int64",
-                "type": [
-                  "integer",
-                  "null"
-                ]
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When it last changed; null for a key never written."
               },
               "value": {
                 "description": "Any JSON; null when the key was never written or was deleted."
@@ -591,6 +612,10 @@
               "version"
             ],
             "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -658,6 +683,12 @@
       "layer": "core",
       "name": "kv.set",
       "output_schema": {
+        "$defs": {
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "One record. A key never written has version 0 and a null value. Deleting keeps the version, so a compare-and-set never mistakes a new record for an old one.",
         "properties": {
@@ -672,12 +703,15 @@
             "type": "string"
           },
           "updated_at": {
-            "description": "When it last changed, in ms since the epoch; null for a key never written.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When it last changed; null for a key never written."
           },
           "value": {
             "description": "Any JSON; null when the key was never written or was deleted."
