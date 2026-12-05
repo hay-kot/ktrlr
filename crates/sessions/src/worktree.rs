@@ -1,0 +1,176 @@
+//! The worktree clone strategy, after Hive's (`.hive/hive-answers/worktree-clone-strategy.md`):
+//! one shared clone per repository, and a worktree on a new branch per session.
+//!
+//! Two changes from Hive. The shared clone keeps origin's branches as
+//! `refs/remotes/origin/*`, so a worktree answers the same git questions as a
+//! full clone. And `git worktree prune` runs before every add and remove, so a
+//! worktree folder deleted by hand does not block its branch.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::SessionError;
+use crate::git::{default_branch, git, origin};
+use crate::remote;
+
+/// The shared clone of `remote` under `repos`: `.base/<host>/<path>`.
+pub fn base_dir(repos: &Path, remote: &str) -> PathBuf {
+    let identity = remote::identity(remote);
+    let safe: String = identity.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.') { c } else { '_' }).collect();
+    let parts = safe.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..");
+    parts.fold(repos.join(".base"), |dir, part| dir.join(part))
+}
+
+/// One lock per shared clone. Fetches and worktree changes on one clone run
+/// one at a time; the daemon is the only process that touches these clones.
+pub fn lock(base: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: Mutex<Option<HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.get_or_insert_with(HashMap::new).entry(base.to_path_buf()).or_default().clone()
+}
+
+/// Makes the shared clone, or points it at `remote` and fetches. Answers the
+/// default branch. A failed first clone leaves nothing behind; a failed fetch
+/// after a new spelling of the remote restores the old one, so the worktrees
+/// that work keep working.
+pub fn ensure_base(base: &Path, remote: &str) -> Result<String, SessionError> {
+    if !base.join("HEAD").is_file() {
+        if let Some(parent) = base.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| SessionError::Git(format!("cannot create {}: {e}", parent.display())))?;
+        }
+        let made = git(None, &["clone", "--bare", "--", remote, &base.to_string_lossy()])
+            .and_then(|_| git(Some(base), &["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]))
+            .and_then(|_| git(Some(base), &["fetch", "--prune", "origin"]))
+            .and_then(|_| git(Some(base), &["remote", "set-head", "origin", "--auto"]));
+        if let Err(e) = made {
+            let _ = std::fs::remove_dir_all(base);
+            return Err(e);
+        }
+        return Ok(default_branch(base));
+    }
+    let old = origin(base).unwrap_or_default();
+    let rewritten = old != remote;
+    if rewritten {
+        git(Some(base), &["remote", "set-url", "origin", remote])?;
+    }
+    if let Err(e) = git(Some(base), &["fetch", "--prune", "origin"]) {
+        if rewritten && !old.is_empty() {
+            let _ = git(Some(base), &["remote", "set-url", "origin", &old]);
+        }
+        return Err(e);
+    }
+    let _ = git(Some(base), &["remote", "set-head", "origin", "--auto"]);
+    Ok(default_branch(base))
+}
+
+/// Adds a worktree at `path` on the new branch `branch`, from origin's `start`.
+pub fn add(base: &Path, path: &Path, branch: &str, start: &str) -> Result<(), SessionError> {
+    git(Some(base), &["worktree", "prune"])?;
+    git(Some(base), &["worktree", "add", "-b", branch, &path.to_string_lossy(), &format!("origin/{start}")]).map(drop)
+}
+
+/// Removes the worktree at `path` and deletes `branch`, unpushed commits
+/// included. A folder already gone still has its branch deleted.
+pub fn remove(base: &Path, path: &Path, branch: Option<&str>) -> Result<(), SessionError> {
+    git(Some(base), &["worktree", "prune"])?;
+    if path.exists() {
+        // git refuses a worktree it no longer knows (its metadata lost some other
+        // way than a deleted folder); the folder is still ours to delete.
+        if git(Some(base), &["worktree", "remove", "--force", &path.to_string_lossy()]).is_err() {
+            std::fs::remove_dir_all(path).map_err(|e| SessionError::Git(format!("cannot remove {}: {e}", path.display())))?;
+            git(Some(base), &["worktree", "prune"])?;
+        }
+    }
+    if let Some(branch) = branch
+        && git(Some(base), &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+    {
+        git(Some(base), &["branch", "-D", branch])?;
+    }
+    Ok(())
+}
+
+/// A checkout whose `.git` is a file: a worktree (or a submodule).
+pub fn is_worktree(path: &Path) -> bool {
+    path.join(".git").is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::branch;
+
+    fn run(dir: &Path, args: &[&str]) {
+        git(Some(dir), &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat()).unwrap();
+    }
+
+    /// An origin with one commit on main.
+    fn origin_repo(root: &Path) -> String {
+        let seed = root.join("seed");
+        std::fs::create_dir(&seed).unwrap();
+        run(&seed, &["init", "-q", "-b", "main"]);
+        run(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let bare = root.join("origin.git");
+        git(None, &["clone", "-q", "--bare", &seed.to_string_lossy(), &bare.to_string_lossy()]).unwrap();
+        bare.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn the_shared_clone_lives_under_the_remotes_host_and_path() {
+        let repos = Path::new("/r");
+        assert_eq!(base_dir(repos, "git@github.com:Acme/App.git"), Path::new("/r/.base/github.com/acme/app"));
+        assert_eq!(base_dir(repos, "https://github.com/acme/app"), Path::new("/r/.base/github.com/acme/app"));
+        assert_eq!(base_dir(repos, "ssh://git@host:2222/x/y.git"), Path::new("/r/.base/host_2222/x/y"));
+        assert_eq!(base_dir(repos, "/tmp/../x.git"), Path::new("/r/.base/tmp/x.git"));
+    }
+
+    #[test]
+    fn two_worktrees_share_one_clone_and_removing_one_leaves_the_other() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = origin_repo(root.path());
+        let base = base_dir(&root.path().join("repos"), &remote);
+        let default = ensure_base(&base, &remote).unwrap();
+        assert_eq!(default, "main");
+        let (one, two) = (root.path().join("repos/app-wt-1"), root.path().join("repos/app-wt-2"));
+        add(&base, &one, "ktrlr/one", &default).unwrap();
+        assert_eq!(ensure_base(&base, &remote).unwrap(), "main", "a second create fetches the same clone");
+        add(&base, &two, "ktrlr/two", &default).unwrap();
+        assert!(is_worktree(&one) && is_worktree(&two));
+        assert_eq!(branch(&one).as_deref(), Some("ktrlr/one"));
+        assert_eq!(crate::git::default_branch(&one), "main", "a worktree sees origin's branches");
+
+        run(&one, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+        remove(&base, &one, Some("ktrlr/one")).unwrap();
+        assert!(!one.exists());
+        assert!(git(Some(&base), &["rev-parse", "--verify", "--quiet", "refs/heads/ktrlr/one"]).is_err(), "the branch goes too");
+        assert_eq!(branch(&two).as_deref(), Some("ktrlr/two"));
+    }
+
+    #[test]
+    fn a_worktree_deleted_by_hand_still_frees_its_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let remote = origin_repo(root.path());
+        let base = base_dir(&root.path().join("repos"), &remote);
+        let default = ensure_base(&base, &remote).unwrap();
+        let path = root.path().join("repos/app-wt-1");
+        add(&base, &path, "ktrlr/one", &default).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
+        remove(&base, &path, Some("ktrlr/one")).unwrap();
+        add(&base, &path, "ktrlr/one", &default).unwrap();
+    }
+
+    #[test]
+    fn a_failed_first_clone_leaves_nothing_and_a_bad_new_spelling_keeps_the_old_one() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing.git").to_string_lossy().into_owned();
+        let base = base_dir(&root.path().join("repos"), &missing);
+        assert!(ensure_base(&base, &missing).is_err());
+        assert!(!base.exists());
+
+        let remote = origin_repo(root.path());
+        let base = base_dir(&root.path().join("repos"), &remote);
+        ensure_base(&base, &remote).unwrap();
+        assert!(ensure_base(&base, &missing).is_err());
+        assert_eq!(origin(&base).as_deref(), Some(remote.as_str()));
+    }
+}

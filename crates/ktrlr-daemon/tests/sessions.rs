@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -351,6 +351,64 @@ fn a_recycled_clone_is_reset_and_reused_by_the_next_session_of_its_repo() {
     assert_eq!(all["sessions"].as_array().unwrap().len(), 1, "the old record goes with its clone");
 }
 
+/// A bare origin with one commit on main, under the harness folder.
+fn origin(h: &Harness) -> String {
+    let seed = Path::new(&h.folder("seed")).to_path_buf();
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let origin = h.dir.path().join("origin.git");
+    let status = Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&origin).status().unwrap();
+    assert!(status.success());
+    origin.to_string_lossy().into_owned()
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[test]
+fn worktree_sessions_share_one_clone_and_recycling_one_removes_only_its_worktree() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    let remote = origin(&h);
+
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::create_dir_all(&h.paths.config_home).unwrap();
+    std::fs::write(&file, json!({"repos": [{"remote": remote, "clone": "worktree"}]}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+
+    let one = conn.call("session.create", json!({"name": "one", "remote": remote, "no_agent": true})).unwrap();
+    let two = conn.call("session.create", json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
+    let (one_path, two_path) = (PathBuf::from(one["path"].as_str().unwrap()), PathBuf::from(two["path"].as_str().unwrap()));
+    assert_ne!(one_path, two_path);
+    for (view, path) in [(&one, &one_path), (&two, &two_path)] {
+        assert!(path.join(".git").is_file(), "{} is a worktree, chosen by the live daemon.json edit", path.display());
+        assert!(view["branch"].as_str().unwrap().starts_with(&format!("ktrlr/{}-", view["name"].as_str().unwrap())), "{view}");
+    }
+    let common = |p: &Path| PathBuf::from(git_out(p, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    let base = common(&one_path);
+    assert_eq!(base, common(&two_path), "one shared clone");
+    assert!(base.starts_with(h.paths.data_home.join("repos").join(".base").canonicalize().unwrap()), "{}", base.display());
+    let listed = conn.call("session.list", json!({})).unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 2, "two separate sessions");
+
+    let one_branch = one["branch"].as_str().unwrap().to_owned();
+    git(&one_path, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+    let recycled = conn.call("session.recycle", json!({"session": "one"})).unwrap();
+    assert_eq!(recycled["state"], "recycled");
+    assert!(!one_path.exists(), "recycling removes the worktree");
+    assert_eq!(git_out(&base, &["branch", "--list", &one_branch]), "", "and its branch");
+    assert!(two_path.join(".git").is_file());
+    assert_eq!(conn.call("session.show", json!({"session": "two"})).unwrap()["state"], "active");
+
+    let three = conn.call("session.create", json!({"name": "three", "remote": remote, "no_agent": true, "clone": "full"})).unwrap();
+    assert!(Path::new(three["path"].as_str().unwrap()).join(".git").is_dir(), "the input wins over daemon.json");
+    let four = conn.call("session.create", json!({"name": "four", "remote": remote, "no_agent": true})).unwrap();
+    assert_ne!(four["path"], one["path"], "a recycled worktree is never reused");
+}
+
 #[test]
 fn bad_input_is_refused_before_any_work() {
     let h = Harness::start();
@@ -359,6 +417,7 @@ fn bad_input_is_refused_before_any_work() {
     assert_eq!(kind(&conn.call("session.create", json!({"name": "x", "path": "/nope/not/here"})).unwrap_err()), "invalid");
     let folder = h.folder("w");
     assert_eq!(kind(&conn.call("session.create", json!({"name": "x", "path": folder, "terminal": ["claude"]})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("session.create", json!({"name": "x", "path": folder, "clone": "worktree"})).unwrap_err()), "invalid");
     assert_eq!(kind(&conn.call("session.show", json!({"session": "nope"})).unwrap_err()), "not_found");
     assert!(h.fake.terminals().is_empty());
 }

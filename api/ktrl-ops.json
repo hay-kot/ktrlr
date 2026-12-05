@@ -111,8 +111,25 @@
     },
     {
       "effect": "write",
-      "guidance": "Clone remote (or reuse a recycled clone of it), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. It can take minutes for a large clone. Answer with the session and its terminals.",
+      "guidance": "Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. It can take minutes for a large clone. Answer with the session and its terminals.",
       "input_schema": {
+        "$defs": {
+          "CloneStrategy": {
+            "description": "How a session checks out its remote.",
+            "oneOf": [
+              {
+                "const": "full",
+                "description": "A clone of its own. Recycling resets it for the next session of the repository.",
+                "type": "string"
+              },
+              {
+                "const": "worktree",
+                "description": "A worktree on a new branch off one shared clone per repository. Recycling removes the\nworktree and its branch.",
+                "type": "string"
+              }
+            ]
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent": {
@@ -121,6 +138,17 @@
               "string",
               "null"
             ]
+          },
+          "clone": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CloneStrategy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How to check out remote: a full clone of its own, or a git worktree off one shared clone of the\nrepository. Default: the `clone` of the repository's entry in daemon.json, else full."
           },
           "machine": {
             "description": "The machine to start it on. Default: local, the daemon's own machine.",
@@ -703,7 +731,7 @@
     },
     {
       "effect": "write",
-      "guidance": "End the session's terminals and mark it recycled, which frees its name. A clone the daemon made is first reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), which drops uncommitted and unpushed work, and the next session of that repository reuses it. A folder given by path is never reset. A clone that fails the git check is marked corrupted and is not recycled.",
+      "guidance": "End the session's terminals and mark it recycled, which frees its name. A clone the daemon made is first reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), which drops uncommitted and unpushed work, and the next session of that repository reuses it. A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. A folder given by path is never reset. A clone that fails the git check is marked corrupted and is not recycled.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {

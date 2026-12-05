@@ -12,6 +12,7 @@ pub mod name;
 pub mod remote;
 mod store;
 pub mod view;
+pub mod worktree;
 
 /// The machine name a daemon gives its own records. Another machine's records
 /// carry that machine's name once the local daemon reaches remote daemons.

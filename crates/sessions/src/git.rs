@@ -18,7 +18,7 @@ pub fn recycle_commands(default_branch: &str) -> Vec<Vec<String>> {
     ]
 }
 
-fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
+pub(crate) fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
     let mut command = Command::new("git");
     if let Some(dir) = dir {
         command.arg("-C").arg(dir);

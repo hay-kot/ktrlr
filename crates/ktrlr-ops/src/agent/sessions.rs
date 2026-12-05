@@ -37,6 +37,11 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub path: Option<String>,
+    /// How to check out remote: a full clone of its own, or a git worktree off one shared clone of the
+    /// repository. Default: the `clone` of the repository's entry in daemon.json, else full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub clone: Option<CloneStrategy>,
     /// The agent command, run by the login shell in the checkout. Default: claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -68,6 +73,9 @@ impl Validate for SessionCreateIn {
             (Some(r), _) | (_, Some(r)) if r.trim().is_empty() => return Err(invalid("remote and path cannot be empty")),
             _ => {}
         }
+        if self.clone.is_some() && self.remote.is_none() {
+            return Err(invalid("clone applies to a remote; a folder at path is used as it is"));
+        }
         if self.no_agent && (self.agent.is_some() || self.prompt.is_some()) {
             return Err(invalid("no_agent cannot be combined with agent or prompt"));
         }
@@ -94,12 +102,25 @@ impl Op for SessionCreate {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Start a coding session: a checkout with an agent and shells",
-        guidance: "Clone remote (or reuse a recycled clone of it), or use the folder at path, then start the agent and the shell terminals in it. \
+        guidance: "Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
+                   or use the folder at path, then start the agent and the shell terminals in it. \
                    Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. \
                    It can take minutes for a large clone. Answer with the session and its terminals.",
     };
     type In = SessionCreateIn;
     type Out = SessionView;
+}
+
+/// How a session checks out its remote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum CloneStrategy {
+    /// A clone of its own. Recycling resets it for the next session of the repository.
+    #[default]
+    Full,
+    /// A worktree on a new branch off one shared clone per repository. Recycling removes the
+    /// worktree and its branch.
+    Worktree,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
@@ -227,6 +248,7 @@ impl Op for SessionRecycle {
         guidance: "End the session's terminals and mark it recycled, which frees its name. \
                    A clone the daemon made is first reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), \
                    which drops uncommitted and unpushed work, and the next session of that repository reuses it. \
+                   A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. \
                    A folder given by path is never reset. A clone that fails the git check is marked corrupted and is not recycled.",
     };
     type In = SessionRef;

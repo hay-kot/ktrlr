@@ -15,12 +15,12 @@ use std::time::Duration;
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
-use ktrlr_ops::agent::sessions::{SessionCreate, SessionCreateIn, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionSend, SessionShow, SessionUpdate, StateFilter};
+use ktrlr_ops::agent::sessions::{CloneStrategy, SessionCreate, SessionCreateIn, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionSend, SessionShow, SessionUpdate, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
-use sessions::{Session, SessionError, State as SessionState, discover, git, remote};
+use sessions::{Session, SessionError, State as SessionState, discover, git, remote, worktree};
 
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
 use crate::{Inner, Router, State, lock};
@@ -263,21 +263,41 @@ fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, Rpc
         return Err(RpcError::new(ErrorKind::Invalid, format!("terminal {name:?} is the agent's name; give the shell another")));
     }
 
+    let strategy = match &input.remote {
+        Some(r) => input.clone.or_else(|| lock(&inner.config).repos.iter().find(|e| remote::equivalent(&e.remote, r)).and_then(|e| e.clone)).unwrap_or_default(),
+        None => CloneStrategy::Full,
+    };
     let (name, recyclable) = {
         let state = inner.state();
         let name = state.sessions.claim_name(&input.name, None).map_err(session_error)?;
         let recyclable = match &input.remote {
-            Some(r) => state.sessions.list().map_err(session_error)?.into_iter().find(|s| s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, r)),
-            None => None,
+            Some(r) if strategy == CloneStrategy::Full => state.sessions.list().map_err(session_error)?.into_iter().find(|s| {
+                let path = Path::new(&s.path);
+                s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, r) && path.is_dir() && !worktree::is_worktree(path)
+            }),
+            _ => None,
         };
         (name, recyclable)
     };
+    let mut added_worktree = None;
 
     let (path, remote, owned, replaces) = match (input.path, input.remote) {
         (Some(path), _) => {
             let path = std::fs::canonicalize(&path).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?;
             let origin = git::origin(&path).unwrap_or_default();
             (path, origin, false, None)
+        }
+        (None, Some(remote)) if strategy == CloneStrategy::Worktree => {
+            let id = sessions::random_chars(6);
+            let dest = inner.repos_dir.join(format!("{}-wt-{id}", remote::repo_name(&remote)));
+            let branch = worktree_branch(&sessions::name::slugify(&name), &id);
+            let base = worktree::base_dir(&inner.repos_dir, &remote);
+            let base_lock = worktree::lock(&base);
+            let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let default = worktree::ensure_base(&base, &remote).map_err(session_error)?;
+            worktree::add(&base, &dest, &branch, &default).map_err(session_error)?;
+            added_worktree = Some((base, dest.clone(), branch));
+            (dest, remote, true, None)
         }
         (None, Some(remote)) => match recyclable.filter(|old| refresh_recycled(inner, old, &remote)) {
             Some(old) => (PathBuf::from(&old.path), remote, true, Some(old.id)),
@@ -291,16 +311,27 @@ fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, Rpc
     };
 
     let session = sessions::new_session(sessions::new_id(), name, path.to_string_lossy().into_owned(), remote, owned, input.props.unwrap_or_default(), Timestamp::now());
-    {
+    let stored = {
         let mut state = inner.state();
         // Another create may have taken the name while this one cloned.
-        state.sessions.claim_name(&session.name, None).map_err(session_error)?;
-        match &replaces {
+        let stored = state.sessions.claim_name(&session.name, None).and_then(|_| match &replaces {
             Some(old) => state.sessions.replace(old, &session),
             None => state.sessions.save(&session),
+        });
+        if stored.is_ok() {
+            publish(&mut state, &session, "session.created");
         }
-        .map_err(session_error)?;
-        publish(&mut state, &session, "session.created");
+        stored
+    };
+    if let Err(e) = stored {
+        if let Some((base, path, branch)) = &added_worktree {
+            let base_lock = worktree::lock(base);
+            let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(cleanup) = worktree::remove(base, path, Some(branch)) {
+                tracing::warn!(path = %path.display(), "cannot remove the worktree of a session that was not saved: {cleanup}");
+            }
+        }
+        return Err(session_error(e));
     }
 
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
@@ -324,10 +355,61 @@ fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, Rpc
     Ok(view)
 }
 
+/// The branch a worktree session starts on.
+fn worktree_branch(slug: &str, id: &str) -> String {
+    format!("ktrlr/{slug}-{id}")
+}
+
+/// A worktree the daemon added, found from its folder: a `.git` file, or for a
+/// folder deleted by hand, the `<repo>-wt-<id>` name directly in the repos folder.
+/// Answers the shared clone and the branch to delete.
+fn added_worktree(inner: &Inner, session: &Session) -> Option<(PathBuf, String)> {
+    let path = Path::new(&session.path);
+    if !session.owned || session.remote.is_empty() {
+        return None;
+    }
+    let id = path.file_name()?.to_str()?.rsplit_once("-wt-").map(|(_, id)| id.to_owned());
+    let gone_worktree = !path.exists() && path.parent() == Some(inner.repos_dir.as_path()) && id.as_ref().is_some_and(|id| id.len() == 6);
+    if !worktree::is_worktree(path) && !gone_worktree {
+        return None;
+    }
+    let branch = git::branch(path).or_else(|| id.map(|id| worktree_branch(&session.slug, &id)))?;
+    Some((worktree::base_dir(&inner.repos_dir, &session.remote), branch))
+}
+
+/// Ends a worktree session's terminals, then removes its worktree and branch.
+/// Unlike a clone it is not kept for reuse: the shared clone already makes the next create fast.
+fn recycle_worktree(inner: &Arc<Inner>, session: &Session, base: &Path, branch: &str) -> Result<SessionView, RpcError> {
+    kill_terminals(inner, session)?;
+    let base_lock = worktree::lock(base);
+    let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if base.join("HEAD").is_file() {
+        worktree::remove(base, Path::new(&session.path), Some(branch)).map_err(session_error)?;
+    } else if Path::new(&session.path).exists() {
+        std::fs::remove_dir_all(&session.path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
+    }
+    Ok(mark(inner, session, SessionState::Recycled))
+}
+
+fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcError> {
+    let terminals = inner.terminals.list(&Labels::from([(SESSION_LABEL.to_owned(), session.id.clone())]), true)?;
+    for t in terminals {
+        if let Err(e) = inner.terminals.kill(&t.address)
+            && e.kind() != ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 fn recycle(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     let session = resolve(&inner.state(), reference)?;
     if session.state != SessionState::Active {
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}", session.id, session.state.as_str())));
+    }
+    if let Some((base, branch)) = added_worktree(inner, &session) {
+        return recycle_worktree(inner, &session, &base, &branch);
     }
     let path = Path::new(&session.path);
     if session.owned {
@@ -337,14 +419,7 @@ fn recycle(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError>
         }
         git::recycle(path).map_err(session_error)?;
     }
-    let terminals = inner.terminals.list(&Labels::from([(SESSION_LABEL.to_owned(), session.id.clone())]), true)?;
-    for t in terminals {
-        if let Err(e) = inner.terminals.kill(&t.address)
-            && e.kind() != ErrorKind::NotFound
-        {
-            return Err(e);
-        }
-    }
+    kill_terminals(inner, &session)?;
     Ok(mark(inner, &session, SessionState::Recycled))
 }
 

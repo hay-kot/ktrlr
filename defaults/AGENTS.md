@@ -1674,7 +1674,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   agent (default `claude`) and named shells.
   `ktrl session create fix-login --remote <git url> --prompt "fix it"`
   clones (or reuses a recycled clone of that repo);
-  `--path <folder>` uses a folder as it is; `--agent "codex"`,
+  `--clone worktree` instead adds a git worktree on a new branch
+  `ktrlr/<name>-<id>` off one shared clone of the repo, so several sessions
+  on one repo start fast (default: the repo's `clone` in `daemon.json`, else
+  `full`); `--path <folder>` uses a folder as it is; `--agent "codex"`,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
   `KTRLR_SESSION=<id>` and the `ktrlr.space` label, so the window shows
   the session as a space, and the sidebar tree lists it.
@@ -1682,7 +1685,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   working, done, idle), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait]`, `--key escape` to press
   keys, `ktrl session recycle <session>` (ends the terminals; resets a
-  clone the daemon made to the default branch, dropping local work).
+  clone the daemon made to the default branch, dropping local work; removes
+  a worktree session's worktree and branch, unpushed commits included).
   `ktrl terminal list|read|send|keys` do the same for any core terminal.
 - The new-session dialog (`session.new`) is the person's way to make one. It is
   part of the app, not a mod. A closed select shows the repository (owner/repo,
@@ -1709,8 +1713,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are
   `daemon.json` in this folder: `log` (a tracing filter, default `info`),
   `workspaces` (folders whose direct children are repos, `~` expands) and
-  `repos` (`[{ "remote": "git@github.com:acme/app.git", "path": "~/src/app" }]`,
-  `path` optional). Edits apply live; a bad edit keeps the last good
+  `repos` (`[{ "remote": "git@github.com:acme/app.git", "path": "~/src/app", "clone": "worktree" }]`,
+  `path` optional; `clone` is `full` or `worktree`, how its sessions check it out). Edits apply live; a bad edit keeps the last good
   config, writes the reason to `daemon.error` and sends a `config.invalid`
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the

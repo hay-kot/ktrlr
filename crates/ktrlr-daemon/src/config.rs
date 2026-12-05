@@ -33,6 +33,8 @@ pub struct RepoEntry {
     pub remote: String,
     /// A local checkout of `remote`. `~` expands where it is used.
     pub path: Option<String>,
+    /// How sessions of this repository check it out when session.create names no `clone`.
+    pub clone: Option<ktrlr_ops::agent::sessions::CloneStrategy>,
 }
 
 impl Default for Config {
@@ -183,7 +185,7 @@ mod tests {
         write(dir.path(), r#"{"workspaces": ["~/code"], "repos": [{"remote": "git@github.com:acme/app.git", "path": "~/src/app"}, {"remote": "https://example.com/x.git"}]}"#);
         let config = load(dir.path(), &Config::default());
         assert_eq!(config.workspaces, ["~/code"]);
-        assert_eq!(config.repos, [RepoEntry { remote: "git@github.com:acme/app.git".into(), path: Some("~/src/app".into()) }, RepoEntry { remote: "https://example.com/x.git".into(), path: None }]);
+        assert_eq!(config.repos, [RepoEntry { remote: "git@github.com:acme/app.git".into(), path: Some("~/src/app".into()), clone: None }, RepoEntry { remote: "https://example.com/x.git".into(), path: None, clone: None }]);
         assert_eq!(error_file(dir.path()), None);
     }
 

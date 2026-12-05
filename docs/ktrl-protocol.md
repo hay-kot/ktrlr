@@ -142,11 +142,11 @@ Agent ops. A session is a folder on this machine plus the core terminals labeled
 
 | Method | What it does |
 | --- | --- |
-| `session.create` | Clone `remote` into the daemon's data folder (reusing a recycled clone of the same repository after a pull), or use the folder at `path` as it is. Then start the agent (`agent`, `prompt`, or `no_agent`) and the shells (`terminal: [names]`, default `["shell"]`) |
+| `session.create` | Clone `remote` into the daemon's data folder (reusing a recycled clone of the same repository after a pull), or with `clone: "worktree"` add a git worktree on a new branch `ktrlr/<slug>-<id>` from `origin/<default>` of one shared clone per repository (`repos/.base/<host>/<path>`, fetched on each create), or use the folder at `path` as it is. `clone` (`full` or `worktree`) defaults to the repository's `clone` in `daemon.json`, else `full`. Then start the agent (`agent`, `prompt`, or `no_agent`) and the shells (`terminal: [names]`, default `["shell"]`) |
 | `session.list` | Sessions with their terminals and status. `state` (default `active`, or `recycled`, `corrupted`, `all`) and `repo` narrow it |
 | `session.show` | One session |
 | `session.update` | Rename a session and change its `props`: given keys merge, a `null` value removes the key, the rest stay. Emits `session.updated` |
-| `session.recycle` | End its terminals and mark it `recycled`. A clone the daemon made is first reset to the remote's default branch (`fetch`, `checkout -f`, `reset --hard`, `clean -fd`), and the next session of that repository reuses it. A `path` folder is never reset |
+| `session.recycle` | End its terminals and mark it `recycled`. A clone the daemon made is first reset to the remote's default branch (`fetch`, `checkout -f`, `reset --hard`, `clean -fd`), and the next session of that repository reuses it. A worktree session's worktree and branch are removed instead, unpushed commits included, and it is never reused. A `path` folder is never reset |
 | `session.read` | `terminal.read` on the session's agent, or on `terminal` by name |
 | `repo.list` | Repositories a session can start in: the `repos` entries of `daemon.json`, the direct children of its `workspaces` folders that hold a `.git`, and the checkouts of stored sessions, one per remote (`remote`, `name` as owner/repo, `path`, `source` of `workspace`, `config` or `session`, `last_used`). A repository with no origin has an empty `remote`. Newest `last_used` first, then the rest by name. The folders are scanned on every call |
 | `session.send` | `text` (with the `terminal.send` options) or `key: [...]` to the session's agent, or to `terminal` |
@@ -211,7 +211,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 
 ## Config
 
-`<config>/daemon.json` is optional. Keys: `log`, a [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) that defaults to `info`; `workspaces`, a list of folders whose direct children are repositories (`~` expands; default none); and `repos`, a list of `{ "remote": "...", "path": "..." }` entries where `remote` is required and `path` is an optional local checkout of it. The daemon applies edits live, with no restart, and sends a `config` event (every key the daemon reads must reload live). A bad edit keeps the last good config and writes the reason to `<config>/daemon.error`, and the next good edit removes that file.
+`<config>/daemon.json` is optional. Keys: `log`, a [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) that defaults to `info`; `workspaces`, a list of folders whose direct children are repositories (`~` expands; default none); and `repos`, a list of `{ "remote": "...", "path": "...", "clone": "worktree" }` entries where `remote` is required, `path` is an optional local checkout of it, and `clone` (`full` or `worktree`) is how its sessions check it out when `session.create` gives none. The daemon applies edits live, with no restart, and sends a `config` event (every key the daemon reads must reload live). A bad edit keeps the last good config and writes the reason to `<config>/daemon.error`, and the next good edit removes that file.
 
 ## MCP
 
