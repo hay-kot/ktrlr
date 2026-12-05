@@ -572,6 +572,45 @@ pub struct Person {
     /// Saved views by page kind (views.rs).
     #[serde(skip_serializing_if = "crate::views::Views::is_empty")]
     pub views: crate::views::Views,
+    /// The Drive reader's text size, line spacing and width.
+    #[serde(skip_serializing_if = "Drive::is_default")]
+    pub drive: Drive,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Drive {
+    pub reader: Reader,
+}
+
+impl Drive {
+    fn is_default(&self) -> bool {
+        *self == Drive::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Reader {
+    /// Body text in points, 10..24.
+    pub text_size: f32,
+    /// Line height as a multiple of the text size, 1..2.4.
+    pub line_spacing: f32,
+    /// The widest a line of text gets, in points, 400..1600.
+    pub width: f32,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Reader { text_size: 14.0, line_spacing: 1.6, width: 760.0 }
+    }
+}
+
+impl Reader {
+    fn problem(&self) -> Option<String> {
+        let checks = [("text_size", self.text_size, 10.0, 24.0), ("line_spacing", self.line_spacing, 1.0, 2.4), ("width", self.width, 400.0, 1600.0)];
+        checks.into_iter().find(|(_, v, lo, hi)| !(lo..=hi).contains(&v)).map(|(k, v, lo, hi)| format!("drive.reader.{k} {v} is outside {lo}..{hi}"))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -640,6 +679,7 @@ impl Default for Person {
             layouts: serde_json::Value::Null,
             launchers: BTreeMap::new(),
             views: crate::views::Views::default(),
+            drive: Drive::default(),
         }
     }
 }
@@ -946,6 +986,9 @@ fn parse_person(text: &str) -> Result<Person, String> {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
     if let Some(problem) = person.views.problems() {
+        return Err(problem);
+    }
+    if let Some(problem) = person.drive.reader.problem() {
         return Err(problem);
     }
     Ok(person)
@@ -1493,12 +1536,21 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, drive: Drive { reader: Reader { text_size: 15.0, ..Reader::default() } }, ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn drive_reader_settings_default_and_refuse_values_out_of_range() {
+        let person = super::parse_person(r#"{"drive":{"reader":{"text_size":16}}}"#).unwrap();
+        assert_eq!(person.drive.reader, Reader { text_size: 16.0, ..Reader::default() }, "unset keys keep their defaults");
+        assert!(super::parse_person(r#"{"drive":{"reader":{"width":90}}}"#).unwrap_err().contains("drive.reader.width"));
+        assert!(super::parse_person(r#"{"drive":{"reader":{"size":12}}}"#).is_err(), "an unknown key is refused");
+        assert!(serde_json::to_value(Person::default()).unwrap().get("drive").is_none(), "the defaults are not written out");
     }
 
     #[test]

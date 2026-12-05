@@ -360,10 +360,11 @@ impl DriveView {
             .child(div().text_size(z(11.0)).text_color(c("dim")).child(doc.path.clone()));
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => note("HTML documents show here once ktrlr has a web view.").into_any_element(),
-            (_, Some(state)) => reader::view(state).size_full().into_any_element(),
+            (_, Some(state)) => reader::column(state).into_any_element(),
             (_, None) => div().into_any_element(),
         };
-        div().flex().flex_col().size_full().px(z(28.0)).pt(z(20.0)).child(header).child(div().flex_1().min_h_0().max_w(z(760.0)).child(body)).into_any_element()
+        let front_matter = reader::front_matter(&reader::front_matter_rows(doc.front_matter.as_ref())).map(|t| t.mb(z(14.0)).max_w(z(reader::settings().width)));
+        div().flex().flex_col().size_full().px(z(28.0)).pt(z(20.0)).child(header).children(front_matter).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
 }
 
