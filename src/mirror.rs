@@ -99,7 +99,7 @@ impl Document {
             spaces: model
                 .spaces
                 .iter()
-                .filter(|s| s.machine.as_deref() == machine)
+                .filter(|s| s.machine.as_deref() == machine && !s.is_page_space())
                 .map(|s| SharedSpace {
                     id: map(&s.id),
                     name: s.name.clone(),
@@ -121,8 +121,9 @@ impl Document {
 
     pub fn replace(&self, model: &mut Model, machine: Option<&str>) {
         let view = View::capture(model);
-        let at = model.spaces.iter().position(|s| s.machine.as_deref() == machine).unwrap_or(model.spaces.len());
-        model.spaces.retain(|s| s.machine.as_deref() != machine);
+        let ours = |s: &Space| s.machine.as_deref() == machine && !s.is_page_space();
+        let at = model.spaces.iter().position(ours).unwrap_or(model.spaces.len());
+        model.spaces.retain(|s| !ours(s));
         let map = |s: &str| qualify(s, machine);
         let spaces = self.spaces.iter().map(|s| Space {
             id: map(&s.id),

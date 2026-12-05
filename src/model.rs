@@ -54,10 +54,27 @@ pub fn terminals_space(machine: Option<&str>) -> String {
     crate::mirror::qualify(TERMINALS_SPACE, machine)
 }
 
+const PAGE_SPACE_PREFIX: &str = "page:";
+
+/// The space a page tab keeps its own view tabs in (a form opened from a page
+/// with no session of its own). It is window view state: never a session,
+/// never in a machine's document.
+pub fn page_space(page_tab: &str) -> String {
+    format!("{PAGE_SPACE_PREFIX}{page_tab}")
+}
+
+pub fn is_page_space(id: &str) -> bool {
+    id.starts_with(PAGE_SPACE_PREFIX)
+}
+
 impl Space {
     /// Whether this is a machine's space for plain terminals, which is not a session.
     pub fn holds_plain_terminals(&self) -> bool {
         crate::mirror::local(&self.id, self.machine.as_deref()) == TERMINALS_SPACE
+    }
+
+    pub fn is_page_space(&self) -> bool {
+        is_page_space(&self.id)
     }
 }
 
@@ -316,10 +333,14 @@ impl Model {
     /// space is the target and does not exist yet. False: no such space.
     pub fn place_tab(&mut self, space: &str, ctx: Tab, folder: &str, focus: bool) -> bool {
         if self.space(space).is_none() {
-            if space != terminals_space(None) {
+            let name = if space == terminals_space(None) {
+                "Terminals"
+            } else if is_page_space(space) {
+                "Page"
+            } else {
                 return false;
-            }
-            self.insert_space(space, "Terminals", folder, ctx, focus);
+            };
+            self.insert_space(space, name, folder, ctx, focus);
             return true;
         }
         if focus {
@@ -547,11 +568,14 @@ impl Model {
         let Some(pi) = self.spaces.iter().position(|p| p.id == id) else { return vec![] };
         let was_active = self.active_index() == Some(pi);
         let p = self.spaces.remove(pi);
-        self.recent.retain(|r| r.name != p.name);
-        self.recent.insert(0, Recent { name: p.name.clone(), folder: p.folder.clone() });
-        self.recent.truncate(20);
+        if !p.is_page_space() {
+            self.recent.retain(|r| r.name != p.name);
+            self.recent.insert(0, Recent { name: p.name.clone(), folder: p.folder.clone() });
+            self.recent.truncate(20);
+        }
+        // A page space's neighbors belong to other pages: its page shows none then.
         if was_active {
-            self.active = self.spaces.get(pi).or(self.spaces.last()).map(|p| p.id.clone());
+            self.active = if p.is_page_space() { None } else { self.spaces.get(pi).or(self.spaces.last()).map(|p| p.id.clone()) };
         }
         p.tabs.iter().flat_map(|c| addresses(&c.root)).collect()
     }
@@ -802,7 +826,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
         "named": !p.name.is_empty(),
         "folder": p.folder,
         "machine": p.machine,
-        "plain": p.holds_plain_terminals(),
+        "plain": p.holds_plain_terminals() || p.is_page_space(),
         "branch": branch,
         "active": m.active.as_deref() == Some(&p.id),
         "status": m.rollup(&all),
@@ -842,6 +866,19 @@ mod tests {
         assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), ["1", "review", "3"]);
         m.space_mut("p1").unwrap().name = "api".into();
         assert_eq!(m.space_name(m.space("p1").unwrap(), "/home/me"), "api");
+    }
+
+    #[test]
+    fn closing_a_page_spaces_last_tab_leaves_its_page_empty() {
+        let mut m = Model::default();
+        m.add_space("s-1", "app", "/r/app", Tab::new("a", "", "pa", "t1"));
+        let page = page_space("chats-1");
+        assert!(m.place_tab(&page, Tab::new("form", "", "pf", "t2"), "/", true));
+        assert_eq!(m.active.as_deref(), Some(page.as_str()));
+        let (_, closed) = m.remove_tab("form");
+        assert!(closed);
+        assert_eq!(m.active, None, "Code's session does not move into the page");
+        assert!(m.recent.iter().all(|r| r.name != "Page"), "a page space is not a closed session");
     }
 
     #[test]

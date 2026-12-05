@@ -155,12 +155,12 @@ impl AppWindow {
     }
 
     /// How many plain terminals there are, filtered or not: the Filter dropdown's `kind:terminal` count.
-    fn plain_terminal_count(&self) -> usize {
+    pub(super) fn plain_terminal_count(&self) -> usize {
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         self.model
             .spaces
             .iter()
-            .filter(|p| !crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()))
+            .filter(|p| !p.is_page_space() && !crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()))
             .map(|p| p.tabs.iter().map(|t| t.root.panes().len()).sum::<usize>())
             .sum()
     }

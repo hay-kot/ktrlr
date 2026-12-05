@@ -1285,7 +1285,9 @@ The sidebar's + opens the new-session dialog on its Chats segment.
 A page is a top tab: a whole layout (`layouts/<name>.json`) with its own
 sidebar, under a tab bar (the `page-bar` mod) with back and forward through
 the tabs shown and a + right after the last tab. Switching pages is
-`layout.switch` underneath: every page shows the same spaces, tabs and panes.
+`layout.switch` underneath. Each page shows its own session: Code the code sessions
+(and chats shown in Code), Chats the chats, and a page remembers its last one.
+A form opened on a page (`workspace.new` on Chats) stays on that page.
 
 Page tabs act like tabs: the bar shows only the pages someone opened. A new
 window has Code alone; the + at the end of the bar lists every kind there is
