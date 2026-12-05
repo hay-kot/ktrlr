@@ -5,6 +5,8 @@
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -46,19 +48,8 @@ impl MachineCatalog for HcMachines {
 /// Runs `command` with `stdin`, and kills it when it outlives `timeout`.
 fn capture(mut command: Command, stdin: Option<Stdio>, timeout: Duration) -> io::Result<HcOutput> {
     let mut child = command.stdin(stdin.unwrap_or_else(Stdio::null)).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut text = String::new();
-            if let Some(mut pipe) = pipe {
-                let mut bytes = Vec::new();
-                let _ = pipe.read_to_end(&mut bytes);
-                text = String::from_utf8_lossy(&bytes).into_owned();
-            }
-            text
-        })
-    };
-    let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let out = Drain::start(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
+    let err = Drain::start(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -71,7 +62,46 @@ fn capture(mut command: Command, stdin: Option<Stdio>, timeout: Duration) -> io:
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    Ok(HcOutput { code: status.code().unwrap_or(-1), stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+    Ok(HcOutput { code: status.code().unwrap_or(-1), stdout: out.finish(), stderr: err.finish() })
+}
+
+/// How long to wait for a pipe to close after the process ended.
+const PIPE_GRACE: Duration = Duration::from_millis(500);
+
+/// Copies a child's pipe into memory on its own thread.
+struct Drain {
+    text: Arc<Mutex<Vec<u8>>>,
+    closed: mpsc::Receiver<()>,
+}
+
+impl Drain {
+    fn start(pipe: Option<Box<dyn Read + Send>>) -> Drain {
+        let text = Arc::new(Mutex::new(Vec::new()));
+        let (done, closed) = mpsc::channel();
+        let held = Arc::clone(&text);
+        std::thread::spawn(move || {
+            if let Some(mut pipe) = pipe {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    held.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+                }
+            }
+            let _ = done.send(());
+        });
+        Drain { text, closed }
+    }
+
+    /// What the process wrote. Another process that started while the pipe was being made can inherit its write end
+    /// (std makes it close-on-exec in a second step, which a fork on another thread can beat), and then the pipe
+    /// stays open for as long as that process lives. The process has ended, so what it wrote is already here:
+    /// wait a moment for the end of the stream, then take what came.
+    fn finish(self) -> String {
+        let _ = self.closed.recv_timeout(PIPE_GRACE);
+        String::from_utf8_lossy(&self.text.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+    }
 }
 
 /// One row of `hc machine ls --json`.
