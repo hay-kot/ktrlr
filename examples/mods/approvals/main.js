@@ -251,7 +251,7 @@ export default class Approvals extends View {
     const err = this.rowErrors.get(a.id);
     const kind = answer.choice ? (a.multi ? "multi choice" : "choice") : "approval";
     const sep = () => div().text_color(t.dim).child("·");
-    const meta = h_flex().gap(6).items_center().text_size(11).text_color(t.muted)
+    const meta = h_flex().flex_wrap().gap(6).items_center().text_size(11).text_color(t.muted)
       .child(Chip.new(`ap-lane-${a.id}`, { label: a.lane }))
       .when(Boolean(a.session_name), (el) => el.child(div().child(a.session_name)))
       .child(sep()).child(div().child(kind)).child(sep()).child(div().child(`#${a.id}`));
@@ -277,10 +277,10 @@ export default class Approvals extends View {
     // Quiet selection: the row the keys act on gets a left bar, always there, faded in.
     const body = v_flex().flex_1().min_w(0).px(14).py(12).gap(6)
       .child(h_flex().gap(8).items_start()
-        .child(div().flex_1().text_size(13).font_medium().child(a.title))
+        .child(div().flex_1().min_w(0).text_size(13).font_medium().child(a.title))
         .child(div().flex_none().text_size(11).text_color(t.dim).tooltip(`#${a.id} · ${a.created_at}`).child(ago(a.created_at))))
       .child(meta)
-      .when(Boolean(a.detail), (el) => el.child(div().text_size(12.5).text_color(t.foreground).child(TextView.markdown(`ap-detail-${a.id}`, a.detail).selectable(true))))
+      .when(Boolean(a.detail), (el) => el.child(div().min_w(0).text_size(12.5).text_color(t.foreground).child(TextView.markdown(`ap-detail-${a.id}`, a.detail).selectable(true))))
       .when((a.links ?? []).length > 0, (el) => el.child(h_flex().flex_wrap().gap(6).children(a.links.map((l, i) =>
         h_flex().id(`ap-link-${a.id}-${i}`).h(22).px(7).gap(4).items_center().rounded(5).bg(t.raised).text_size(11).cursor_pointer()
           .hover((s) => s.bg(t.hover)).tooltip(l).on_click((_e, cx) => this.openLink(l, cx))
@@ -303,10 +303,13 @@ export default class Approvals extends View {
         .on_click((_e, cx) => { this.current = a.id; this.pick(a, key, cx); })
         .child(div().size(14).mt(1).flex_none().rounded(a.multi ? 3 : 7).border_1().border_color(on ? t.accent : t.input)
           .bg(on ? t.accent : t.background).child(svg(I("check")).size(12).text_color(t.accent_foreground).opacity(on ? 1 : 0)))
-        .child(v_flex().flex_1().gap(2)
-          .child(h_flex().gap(6).child(div().text_size(12.5).child(label))
+        // min_w(0) all the way down: a flex child is as wide as its text by default, so a long
+        // option widened the row instead of wrapping (hc-sp28wan4).
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(h_flex().flex_wrap().items_center().gap_x(6).gap_y(3)
+            .child(div().min_w(0).text_size(12.5).child(label))
             .when(recommended, (el) => el.child(Chip.new(`ap-rec-${a.id}-${key}`, { label: "Recommended", tone: "success" }))))
-          .when(Boolean(detail), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(detail))))
+          .when(Boolean(detail), (el) => el.child(div().min_w(0).text_size(11.5).text_color(t.muted).child(detail))))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(typeof key === "number" && key <= 9 ? String(key) : ""));
     const options = (a.options ?? []).map((o, i) => option(i + 1, o.label, o.detail, answer.picks.has(i + 1), Boolean(o.recommended)));
     if (a.allow_other) options.push(option(answer.otherKey, "Write my own answer", "", answer.otherPicked, false));
