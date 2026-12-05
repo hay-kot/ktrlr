@@ -10,7 +10,7 @@ use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcE
 use serde_json::{Value, json};
 
 use crate::events::{Subscription, snapshot, write_events};
-use crate::{Ctx, Daemon, Inner, lock};
+use crate::{Daemon, Inner, lock};
 
 const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status", "daemon.stop"];
 
@@ -176,11 +176,7 @@ fn dispatch(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Valu
         "events.subscribe" => subscribe(inner, params),
         "daemon.status" => Outcome::Reply(Ok(status(inner))),
         "daemon.stop" => Outcome::Stop,
-        _ => {
-            let mut state = inner.state();
-            let mut ctx = Ctx { caller, state: &mut state };
-            Outcome::Reply(inner.router.call(&mut ctx, method, params))
-        }
+        _ => Outcome::Reply(crate::call(inner, caller, method, params)),
     }
 }
 
@@ -191,16 +187,20 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     }
     let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
-    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), methods, features: vec!["events".into(), "tasks".into()] };
+    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), methods, features: vec!["events".into(), "sessions".into(), "tasks".into(), "terminals".into()] };
     let result = serde_json::to_value(result).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     Ok((result, params))
 }
 
-fn subscribe(inner: &Inner, params: Value) -> Outcome {
+fn subscribe(inner: &Arc<Inner>, params: Value) -> Outcome {
     let params: SubscribeParams = match serde_json::from_value(params) {
         Ok(params) => params,
         Err(e) => return Outcome::Reply(Err(RpcError::new(ErrorKind::InvalidParams, e.to_string()))),
     };
+    let sessions = params.topics.is_empty() || params.topics.contains(&ktrlr_proto::Topic::Sessions);
+    if sessions && crate::agent_sessions::has_active(&inner.state()) {
+        crate::agent_sessions::ensure_watching(inner);
+    }
     let mut state = inner.state();
     let snapshot = match snapshot(&state, &params.topics) {
         Ok(snapshot) => snapshot,

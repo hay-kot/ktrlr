@@ -187,10 +187,11 @@ pub struct HelloResult {
 #[serde(rename_all = "snake_case")]
 pub enum Topic {
     Tasks,
+    Sessions,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -213,6 +214,9 @@ pub struct SubscribeResult {
 pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<Value>>,
+    /// Active sessions with their terminals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

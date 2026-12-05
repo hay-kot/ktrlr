@@ -2,6 +2,7 @@
 //! talk JSON-RPC over a Unix socket (`ktrlr-proto`); every op is declared in
 //! `ktrlr-ops` and bound to a handler here.
 
+mod agent_sessions;
 pub mod config;
 mod events;
 mod logging;
@@ -10,6 +11,7 @@ mod router;
 #[cfg(unix)]
 mod server;
 mod tasks;
+pub mod terminals;
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -18,12 +20,22 @@ use std::time::Duration;
 
 use ktrlr_proto::Paths;
 use ktrlr_tasks::{TaskStore, Timestamp};
+use sessions::SessionStore;
 
 pub use config::Config;
 pub use events::{EventHub, Subscription, snapshot};
 pub use logging::{LogHandle, init_logging};
 pub use router::{Ctx, Router};
+pub use agent_sessions::session_handlers;
 pub use tasks::task_handlers;
+pub use terminals::{ChangeStream, CoreLink, Terminals, terminal_handlers};
+
+/// Binds every op in the catalog.
+pub fn all_handlers(router: &mut Router) {
+    task_handlers(router);
+    terminal_handlers(router);
+    session_handlers(router);
+}
 
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
 
@@ -37,17 +49,28 @@ pub struct DaemonOptions {
     /// `run` uses it to retarget the log filter; tests leave it unset because
     /// they must not touch the global subscriber.
     pub on_config: Option<ConfigHook>,
+    /// The core the terminal and session ops use. Unset: the pinned core,
+    /// connected on first use. Tests put a fake here.
+    pub terminals: Option<Arc<dyn Terminals>>,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None }
     }
 }
 
 pub struct State {
     pub tasks: TaskStore,
     pub hub: EventHub,
+    pub sessions: SessionStore,
+    pub(crate) live: agent_sessions::LiveSessions,
+}
+
+impl State {
+    pub fn new(tasks: TaskStore, sessions: SessionStore) -> Self {
+        State { tasks, hub: EventHub::default(), sessions, live: Default::default() }
+    }
 }
 
 #[derive(Clone)]
@@ -59,6 +82,11 @@ struct Inner {
     state: Mutex<State>,
     router: Router,
     options: DaemonOptions,
+    terminals: Arc<dyn Terminals>,
+    /// Where the daemon clones session checkouts.
+    repos_dir: PathBuf,
+    /// The session watcher runs.
+    watching: AtomicBool,
     started_at: Timestamp,
     stopping: AtomicBool,
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
@@ -84,6 +112,7 @@ impl Daemon {
     pub fn open(options: DaemonOptions) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&options.paths.data_home)?;
         let tasks = TaskStore::open(&options.paths.database())?;
+        let sessions = SessionStore::open(&options.paths.data_home.join("sessions.db"))?;
         let initial = config::load(&options.paths.config_home, &Config::default());
         let on_config = options.on_config.clone();
         if let Some(on_config) = &on_config {
@@ -95,10 +124,16 @@ impl Daemon {
             }
         })?;
         let mut router = Router::default();
-        task_handlers(&mut router);
+        all_handlers(&mut router);
+        let terminals = options.terminals.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned()));
+        let state = State::new(tasks, sessions);
+        let resume = agent_sessions::has_active(&state);
         let inner = Inner {
-            state: Mutex::new(State { tasks, hub: EventHub::default() }),
+            state: Mutex::new(state),
             router,
+            terminals,
+            repos_dir: options.paths.data_home.join("repos"),
+            watching: AtomicBool::new(false),
             options,
             started_at: Timestamp::now(),
             stopping: AtomicBool::new(false),
@@ -107,7 +142,12 @@ impl Daemon {
             connections: Mutex::default(),
             _config_watcher: config_watcher,
         };
-        Ok(Daemon { inner: Arc::new(inner) })
+        let inner = Arc::new(inner);
+        // Sessions from before a restart keep their status current without waiting for a call.
+        if resume {
+            agent_sessions::ensure_watching(&inner);
+        }
+        Ok(Daemon { inner })
     }
 }
 
@@ -115,4 +155,14 @@ impl Daemon {
 /// a stale socket, bind and serve until `daemon.stop`.
 pub fn run(paths: Paths) -> anyhow::Result<()> {
     platform::run(paths)
+}
+
+/// Runs one op: a free handler takes the state lock itself, any other runs under it.
+pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+    if inner.router.is_free(method) {
+        return inner.router.call_free(inner, caller, method, params);
+    }
+    let mut state = inner.state();
+    let mut ctx = Ctx { caller, state: &mut state };
+    inner.router.call(&mut ctx, method, params)
 }

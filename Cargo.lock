@@ -4286,6 +4286,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ktrlr-client",
+ "ktrlr-core-client",
  "ktrlr-daemon",
  "ktrlr-ops",
  "ktrlr-proto",
@@ -4362,8 +4363,10 @@ name = "ktrlr-daemon"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "ktrlr-core-client",
  "ktrlr-ops",
  "ktrlr-proto",
+ "ktrlr-sessions",
  "ktrlr-tasks",
  "libc",
  "notify",
@@ -4380,6 +4383,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ktrlr-proto",
+ "ktrlr-sessions",
  "ktrlr-tasks",
  "schemars",
  "serde",

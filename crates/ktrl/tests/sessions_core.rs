@@ -1,0 +1,111 @@
+//! A session through `ktrl` on a real herdr-core: create, live status, read,
+//! send, recycle. The agent is a script that reports status with OSC 7501 the
+//! way Claude Code and Codex do. Without the pinned core the test prints why
+//! and passes; `KTRLR_REQUIRE_CORE=1` makes that a failure.
+
+#![cfg(unix)]
+
+mod common;
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use common::Scratch;
+use serde_json::Value;
+
+const AGENT: &str = r#"#!/bin/sh
+st() { printf '\033]7501;state=%s:app=fake\033\\' "$1"; }
+st idle
+while IFS= read -r line; do
+  st working
+  echo "got: $line"
+  if [ "$line" = block ]; then st blocked; else st idle; fi
+done
+"#;
+
+fn pinned_hc() -> Option<PathBuf> {
+    let hc = match std::env::var_os("KTRLR_TEST_HC") {
+        Some(hc) => PathBuf::from(hc),
+        None => core_client::pin::pinned_dir(&PathBuf::from(std::env::var_os("HOME")?)).join("hc"),
+    };
+    let version = Command::new(&hc).arg("--version").output().ok()?;
+    String::from_utf8_lossy(&version.stdout).contains(core_client::pin::pinned_version()).then_some(hc)
+}
+
+/// Stops the test's own core session, also when the test panics.
+struct CoreSession {
+    hc: PathBuf,
+    name: String,
+}
+
+impl Drop for CoreSession {
+    fn drop(&mut self) {
+        let _ = Command::new(&self.hc).args(["server", "stop"]).env("HC_SESSION", &self.name).output();
+    }
+}
+
+struct Run<'a> {
+    scratch: &'a Scratch,
+    core: &'a CoreSession,
+}
+
+impl Run<'_> {
+    fn json(&self, args: &[&str]) -> Value {
+        let mut command = self.scratch.command(args);
+        command.env("KTRLR_HC", &self.core.hc).env("KTRLR_HC_SESSION", &self.core.name).env("SHELL", "/bin/sh");
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn agent_status(&self) -> Value {
+        self.json(&["session", "list"])["sessions"][0]["terminals"][0]["status"].clone()
+    }
+
+    fn wait_for(&self, what: &str, mut probe: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !probe() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+#[test]
+fn a_session_runs_its_agent_in_core_and_reports_its_status() {
+    let Some(hc) = pinned_hc() else {
+        assert!(std::env::var("KTRLR_REQUIRE_CORE").as_deref() != Ok("1"), "KTRLR_REQUIRE_CORE=1 but there is no pinned core");
+        eprintln!("skipping: no pinned herdr-core");
+        return;
+    };
+    let scratch = Scratch::new();
+    let core = CoreSession { hc, name: format!("tks{}", std::process::id()) };
+    let run = Run { scratch: &scratch, core: &core };
+
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+    let agent = scratch.dir.path().join("agent.sh");
+    std::fs::write(&agent, AGENT).unwrap();
+    let agent_command = format!("sh {}", agent.display());
+
+    let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", &agent_command]);
+    let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["sh", "shell"]);
+
+    run.wait_for("the agent's first report", || run.agent_status() == "idle");
+    let sent = run.json(&["session", "send", "demo", "hello", "--wait", "--timeout", "15"]);
+    assert_eq!(sent["address"], created["terminals"][0]["address"]);
+    run.wait_for("the reply on screen", || run.json(&["session", "read", "demo"])["text"].as_str().unwrap().contains("got: hello"));
+    run.wait_for("an unseen finished turn", || run.agent_status() == "done");
+
+    run.json(&["session", "send", "demo", "block"]);
+    run.wait_for("blocked", || run.agent_status() == "blocked");
+    assert_eq!(run.json(&["session", "show", "demo"])["status"], "blocked");
+
+    let recycled = run.json(&["session", "recycle", "demo"]);
+    assert_eq!(recycled["state"], "recycled");
+    let left = run.json(&["terminal", "list", "--label", &format!("ktrlr.session={}", created["id"].as_str().unwrap())]);
+    assert_eq!(left["terminals"].as_array().unwrap().len(), 0);
+}

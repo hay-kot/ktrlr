@@ -13,7 +13,7 @@ fn invalid(message: &str) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
 }
 
-fn parse_props(text: &str) -> Result<Map<String, Value>, String> {
+pub(crate) fn parse_props(text: &str) -> Result<Map<String, Value>, String> {
     match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(map)) => Ok(map),
         Ok(_) => {
@@ -23,7 +23,7 @@ fn parse_props(text: &str) -> Result<Map<String, Value>, String> {
     }
 }
 
-fn is_false(value: &bool) -> bool {
+pub(crate) fn is_false(value: &bool) -> bool {
     !*value
 }
 

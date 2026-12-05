@@ -1,0 +1,5 @@
+//! Agent ops: the layer for coding agents, built on core. Sessions are repo
+//! checkouts with their agent and shell terminals. Agent code may use core;
+//! core never uses agent code.
+
+pub mod sessions;

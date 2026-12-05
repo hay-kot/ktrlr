@@ -10,6 +10,7 @@ mod model;
 pub mod name;
 pub mod remote;
 mod store;
+pub mod view;
 
-pub use model::{Session, SessionError, State};
+pub use model::{Session, SessionError, State, Timestamp};
 pub use store::{SessionStore, new_id, new_session, random_chars};

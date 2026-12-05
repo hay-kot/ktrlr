@@ -5,3 +5,4 @@
 //! must be able to use every core op, so core help text says "caller session", not "agent".
 
 pub mod tasks;
+pub mod terminals;

@@ -169,7 +169,7 @@ fn validation_errors_are_invalid() {
 fn mcp_tools_follow_protocol_version() {
     let catalog = Catalog::all();
     let old = mcp::tools(&catalog, "2024-11-05");
-    assert_eq!(old.len(), 6);
+    assert_eq!(old.len(), catalog.iter().count());
     for tool in &old {
         assert!(tool.get("outputSchema").is_none() && tool.get("title").is_none());
     }
@@ -207,7 +207,7 @@ fn select_accepts_layer_names() {
             .unwrap()
             .iter()
             .count(),
-        6
+        10
     );
     assert_eq!(
         catalog
@@ -215,10 +215,10 @@ fn select_accepts_layer_names() {
             .unwrap()
             .iter()
             .count(),
-        0
+        6
     );
-    assert_eq!(catalog.layer(Layer::Core).iter().count(), 6);
-    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 0);
+    assert_eq!(catalog.layer(Layer::Core).iter().count(), 10);
+    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 6);
 }
 
 #[test]
@@ -272,4 +272,33 @@ fn describe_is_sorted_and_deterministic() {
         ),
         (Some("core"), Some("write"), Some("tasks"))
     );
+}
+
+#[test]
+fn session_and_terminal_inputs_build_from_the_command_line() {
+    assert_eq!(
+        input(&["session", "create", "fix menu", "--remote", "git@github.com:a/b.git", "--terminal", "api", "--terminal", "ui"]).unwrap(),
+        json!({"name": "fix menu", "remote": "git@github.com:a/b.git", "terminal": ["api", "ui"]})
+    );
+    assert_eq!(
+        input(&["session", "send", "s-1", "go on", "--wait", "--if", "idle"]).unwrap(),
+        json!({"session": "s-1", "text": "go on", "wait": true, "if": "idle"})
+    );
+    assert_eq!(input(&["session", "send", "s-1", "--key", "escape"]).unwrap(), json!({"session": "s-1", "key": ["escape"]}));
+    assert_eq!(input(&["terminal", "keys", "t1", "up", "enter"]).unwrap(), json!({"terminal": "t1", "keys": ["up", "enter"]}));
+    assert_eq!(input(&["terminal", "list", "--label", "ktrlr.session=s-1"]).unwrap(), json!({"label": ["ktrlr.session=s-1"]}));
+}
+
+#[test]
+fn session_and_terminal_inputs_are_checked() {
+    let kind = |args: &[&str]| input(args).unwrap_err().kind();
+    assert_eq!(kind(&["session", "create", "x"]), ktrlr_proto::ErrorKind::Invalid, "remote or path");
+    assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--remote", "r"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--no-agent", "--prompt", "p"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--terminal", "a b"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["session", "send", "s-1"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["session", "send", "s-1", "hi", "--key", "enter"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["session", "send", "s-1", "--key", "enter", "--wait"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["terminal", "send", "t1", "hi", "--if", "blocked"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["terminal", "list", "--label", "nokey"]), ktrlr_proto::ErrorKind::Invalid);
 }

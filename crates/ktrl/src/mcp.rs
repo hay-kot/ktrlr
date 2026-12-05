@@ -11,7 +11,9 @@ const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"]
 const LATEST_VERSION: &str = "2025-06-18";
 
 const INSTRUCTIONS: &str = "These tools are the ktrl daemon's op catalog, one tool per op. \
-Task ids start with t- and comment ids with tc-. Props are free-form client data: the daemon stores them and does not read them.";
+Task ids start with t- and comment ids with tc-; session ids start with s-. \
+To drive coding sessions: session_list for their agents' status, session_read for what an agent shows, session_send to message it (wait to block until its turn ends). \
+Props are free-form client data: the daemon stores them and does not read them.";
 
 struct Server {
     catalog: Catalog,

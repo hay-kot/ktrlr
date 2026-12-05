@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ktrlr_ops::{Op, Validate};
 use ktrlr_proto::{ErrorKind, RpcError};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::State;
+use crate::{Inner, State};
 
 /// What a handler sees: the connection's identity and the daemon state,
 /// which the caller holds locked for the whole call.
@@ -14,10 +17,27 @@ pub struct Ctx<'a> {
 }
 
 type Handler = Box<dyn Fn(&mut Ctx, Value) -> Result<Value, RpcError> + Send + Sync>;
+type FreeHandler = Box<dyn Fn(&Arc<Inner>, Option<&str>, Value) -> Result<Value, RpcError> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Router {
     handlers: BTreeMap<&'static str, Handler>,
+    /// Handlers that take the state lock themselves, around slow work (git,
+    /// core calls) that must not hold up every other connection.
+    free: BTreeMap<&'static str, FreeHandler>,
+}
+
+fn decode<O: Op>(params: Value) -> Result<O::In, RpcError> {
+    let input: O::In = serde_json::from_value(params).map_err(|e| RpcError::new(ErrorKind::InvalidParams, e.to_string()))?;
+    input.validate()?;
+    Ok(input)
+}
+
+fn encode<O: Op>(out: impl Serialize) -> Result<Value, RpcError> {
+    serde_json::to_value(out).map_err(|e| {
+        tracing::error!(op = O::SPEC.name, error = %e, "cannot serialize op output");
+        RpcError::new(ErrorKind::Internal, "internal error")
+    })
 }
 
 impl Router {
@@ -25,16 +45,28 @@ impl Router {
     /// `invalid_params`) and pass `Validate` again, so the RPC path and MCP
     /// get the checks the CLI ran.
     pub fn bind<O: Op>(&mut self, f: impl Fn(&mut Ctx, O::In) -> Result<O::Out, RpcError> + Send + Sync + 'static) {
-        let handler = move |ctx: &mut Ctx, params: Value| {
-            let input: O::In = serde_json::from_value(params).map_err(|e| RpcError::new(ErrorKind::InvalidParams, e.to_string()))?;
-            input.validate()?;
-            let out = f(ctx, input)?;
-            serde_json::to_value(out).map_err(|e| {
-                tracing::error!(op = O::SPEC.name, error = %e, "cannot serialize op output");
-                RpcError::new(ErrorKind::Internal, "internal error")
-            })
-        };
+        let handler = move |ctx: &mut Ctx, params: Value| encode::<O>(f(ctx, decode::<O>(params)?)?);
         self.handlers.insert(O::SPEC.name, Box::new(handler));
+    }
+
+    /// Binds `f` to the op's name without the state lock: `f` takes it when it needs it.
+    pub(crate) fn bind_free<O: Op>(&mut self, f: impl Fn(&Arc<Inner>, Option<&str>, O::In) -> Result<O::Out, RpcError> + Send + Sync + 'static)
+    where
+        O::In: DeserializeOwned,
+    {
+        let handler = move |inner: &Arc<Inner>, caller: Option<&str>, params: Value| encode::<O>(f(inner, caller, decode::<O>(params)?)?);
+        self.free.insert(O::SPEC.name, Box::new(handler));
+    }
+
+    pub(crate) fn is_free(&self, method: &str) -> bool {
+        self.free.contains_key(method)
+    }
+
+    pub(crate) fn call_free(&self, inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Value) -> Result<Value, RpcError> {
+        match self.free.get(method) {
+            Some(handler) => handler(inner, caller, params),
+            None => Err(RpcError::new(ErrorKind::UnknownMethod, format!("unknown method {method}"))),
+        }
     }
 
     pub fn call(&self, ctx: &mut Ctx, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -45,14 +77,16 @@ impl Router {
     }
 
     pub fn methods(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.handlers.keys().copied()
+        let mut methods: Vec<&'static str> = self.handlers.keys().chain(self.free.keys()).copied().collect();
+        methods.sort_unstable();
+        methods.into_iter()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EventHub, task_handlers};
+    use crate::task_handlers;
     use ktrlr_ops::Catalog;
     use ktrlr_tasks::TaskStore;
     use serde_json::json;
@@ -66,7 +100,7 @@ mod tests {
         fn new() -> Self {
             let mut router = Router::default();
             task_handlers(&mut router);
-            Fixture { router, state: State { tasks: TaskStore::open_in_memory().unwrap(), hub: EventHub::default() } }
+            Fixture { router, state: State::new(TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap()) }
         }
 
         fn call_as(&mut self, caller: Option<&str>, method: &str, params: Value) -> Result<Value, RpcError> {
@@ -92,7 +126,7 @@ mod tests {
     #[test]
     fn router_methods_are_the_catalog_op_names() {
         let mut router = Router::default();
-        task_handlers(&mut router);
+        crate::all_handlers(&mut router);
         let handled: Vec<&str> = router.methods().collect();
         let mut named: Vec<&str> = Catalog::all().iter().map(|op| op.spec.name).collect();
         named.sort_unstable();

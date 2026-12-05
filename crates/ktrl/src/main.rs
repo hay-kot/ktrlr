@@ -34,6 +34,17 @@ fn root() -> Command {
                 .about("Print the op catalog as JSON: every op, its layer and its schemas"),
         )
         .subcommand(
+            Command::new("events")
+                .about("Follow the daemon's events: the subscribe reply, then one JSON line per event")
+                .arg(
+                    Arg::new("topic")
+                        .long("topic")
+                        .action(clap::ArgAction::Append)
+                        .value_parser(["tasks", "sessions"])
+                        .help("Only this topic; repeat for more (default: every topic)"),
+                ),
+        )
+        .subcommand(
             Command::new("mcp")
                 .about("Serve the ops as an MCP server on stdio")
                 .arg(
@@ -95,6 +106,10 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     let caller = std::env::var("KTRLR_SESSION")
         .ok()
         .filter(|s| !s.is_empty());
+    if let Some(("events", events)) = matches.subcommand() {
+        let topics = events.get_many::<String>("topic").into_iter().flatten().map(|t| serde_json::from_value(json!(t)).expect("clap checked the topic")).collect();
+        return follow(connect(&paths, caller)?, topics).map(|()| None);
+    }
     if let Some(("mcp", mcp)) = matches.subcommand() {
         let names: Vec<String> = mcp
             .get_many::<String>("tools")
@@ -114,6 +129,25 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     let (op, input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     connect(&paths, caller)?.call(op.spec.name, input).map(Some)
+}
+
+/// Prints the subscribe reply, then each event, `missed` and heartbeat as the
+/// notification line the daemon sent, until the daemon goes away.
+fn follow(client: ktrlr_client::Client, topics: Vec<ktrlr_proto::Topic>) -> Result<(), RpcError> {
+    use std::io::Write;
+    let (reply, mut events) = client.subscribe(topics)?;
+    let mut out = std::io::stdout().lock();
+    let reply = serde_json::to_value(reply).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    let mut print = |line: Value| writeln!(out, "{line}").and_then(|()| out.flush()).map_err(|e| RpcError::new(ErrorKind::Unavailable, e.to_string()));
+    print(reply)?;
+    loop {
+        let line = match events.next()? {
+            ktrlr_client::Notice::Event(event) => json!({"method": "event", "params": event}),
+            ktrlr_client::Notice::Missed(missed) => json!({"method": "missed", "params": missed}),
+            ktrlr_client::Notice::Heartbeat => continue,
+        };
+        print(line)?;
+    }
 }
 
 fn client_name() -> String {

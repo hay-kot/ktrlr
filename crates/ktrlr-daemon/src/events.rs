@@ -88,6 +88,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
             .map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
         snapshot.tasks = Some(items);
     }
+    if topics.is_empty() || topics.contains(&Topic::Sessions) {
+        snapshot.sessions = Some(crate::agent_sessions::snapshot(state)?);
+    }
     Ok(snapshot)
 }
 
@@ -183,7 +186,7 @@ mod tests {
         let resync = |sub: &Subscription| {
             sub.behind.store(false, Ordering::SeqCst);
             while sub.rx.try_recv().is_ok() {}
-            Ok((5, Snapshot { tasks: Some(vec![json!({"id": "t-1"})]) }))
+            Ok((5, Snapshot { tasks: Some(vec![json!({"id": "t-1"})]), ..Snapshot::default() }))
         };
         write_events(&mut out, json!({"reply": true}), sub, resync, Duration::from_secs(5)).unwrap();
         let written = lines(&out);

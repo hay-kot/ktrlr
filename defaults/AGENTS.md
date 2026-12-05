@@ -1585,8 +1585,9 @@ including a small herdr-core skill you can install with the user's permission.
 
 ## The ktrl daemon (`ktrl`)
 
-`ktrl` is the command line of the ktrl daemon, which keeps tasks (and,
-later, more) for any client: this app, agents, scripts, other tools. The
+`ktrl` is the command line of the ktrl daemon, which keeps tasks and
+coding sessions (and, later, more) for any client: this app, agents,
+scripts, other tools. The
 app ships its own `ktrl` and links it at `~/.local/bin/ktrl`. It starts the
 daemon when it opens, replaces one older than itself and keeps one that
 is newer; `ktrlr status` shows the daemon under `daemon`. Every `ktrl` op
@@ -1605,7 +1606,22 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   someone else.
 - `--props '{"acme.key": 1}'` keeps your own data on an item or comment.
   Namespace keys. On update, keys merge and `null` removes one.
-- `ktrl mcp --tools tasks` serves the same ops as MCP tools on stdio.
+- A coding session is a checkout plus its terminals in herdr-core: an
+  agent (default `claude`) and named shells.
+  `ktrl session create fix-login --remote <git url> --prompt "fix it"`
+  clones (or reuses a recycled clone of that repo);
+  `--path <folder>` uses a folder as it is; `--agent "codex"`,
+  `--terminal api --terminal ui`, `--no-agent`. Its terminals get
+  `KTRLR_SESSION=<id>` and the `ktrlr.space` label, so the window shows
+  the session as a space, and the sidebar tree lists it.
+- To drive sessions: `ktrl session list` (each agent's status: blocked,
+  working, done, idle), `ktrl session read <session> [--terminal shell]`,
+  `ktrl session send <session> "text" [--wait]`, `--key escape` to press
+  keys, `ktrl session recycle <session>` (ends the terminals; resets a
+  clone the daemon made to the default branch, dropping local work).
+  `ktrl terminal list|read|send|keys` do the same for any core terminal.
+- `ktrl events [--topic sessions]` prints the event stream as JSON lines.
+- `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
 - `ktrl daemon status`, `ktrl daemon stop`. Its log level is `log` in
   `daemon.json` in this folder (a tracing filter, default `info`); a bad

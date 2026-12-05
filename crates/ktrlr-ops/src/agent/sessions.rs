@@ -1,0 +1,281 @@
+use clap::{Args, ValueEnum};
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sessions::view::SessionView;
+
+use crate::core::tasks::{is_false, parse_props};
+use crate::core::terminals::{SendText, SentOut};
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+const TOOLSET: &str = "sessions";
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// A terminal name inside a session: letters, digits, `-` and `_`.
+pub fn valid_terminal_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionCreateIn {
+    /// The session's name. Unique among active sessions by its slug.
+    #[arg(index = 1)]
+    pub name: String,
+    /// A git remote to clone. A recycled clone of the same repository is reused when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub remote: Option<String>,
+    /// An existing folder on this machine to use as it is. The daemon never resets or removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub path: Option<String>,
+    /// The agent command, run by the login shell in the checkout. Default: claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// Start no agent, only shells.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub no_agent: bool,
+    /// The agent's first message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub prompt: Option<String>,
+    /// A shell terminal to start, by name. Repeat for more. Default: one named shell.
+    #[serde(rename = "terminal", default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "terminal", value_name = "NAME")]
+    pub terminals: Vec<String>,
+    /// Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_props)]
+    pub props: Option<Map<String, Value>>,
+}
+
+impl Validate for SessionCreateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        sessions::name::validate(&self.name).map_err(invalid)?;
+        match (&self.remote, &self.path) {
+            (Some(_), Some(_)) => return Err(invalid("give remote or path, not both")),
+            (None, None) => return Err(invalid("give remote (a repository to clone) or path (a folder to use)")),
+            (Some(r), _) | (_, Some(r)) if r.trim().is_empty() => return Err(invalid("remote and path cannot be empty")),
+            _ => {}
+        }
+        if self.no_agent && (self.agent.is_some() || self.prompt.is_some()) {
+            return Err(invalid("no_agent cannot be combined with agent or prompt"));
+        }
+        if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
+            return Err(invalid("agent cannot be empty"));
+        }
+        if let Some(bad) = self.terminals.iter().find(|t| !valid_terminal_name(t)) {
+            return Err(invalid(format!("terminal name {bad:?}: use letters, digits, - and _, up to 40")));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(twice) = self.terminals.iter().find(|t| !seen.insert(t.as_str())) {
+            return Err(invalid(format!("terminal {twice:?} is named twice")));
+        }
+        Ok(())
+    }
+}
+
+pub struct SessionCreate;
+
+impl Op for SessionCreate {
+    const SPEC: Spec = Spec {
+        name: "session.create",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Start a coding session: a checkout with an agent and shells",
+        guidance: "Clone remote (or reuse a recycled clone of it), or use the folder at path, then start the agent and the shell terminals in it. \
+                   Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. \
+                   It can take minutes for a large clone. Answer with the session and its terminals.",
+    };
+    type In = SessionCreateIn;
+    type Out = SessionView;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum StateFilter {
+    Active,
+    Recycled,
+    Corrupted,
+    All,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionListIn {
+    /// Only sessions in this state, or all. Default: active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_enum)]
+    pub state: Option<StateFilter>,
+    /// Only sessions of this repository, as owner/repo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub repo: Option<String>,
+}
+
+impl Validate for SessionListIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionListOut {
+    /// Oldest first.
+    pub sessions: Vec<SessionView>,
+}
+
+pub struct SessionList;
+
+impl Op for SessionList {
+    const SPEC: Spec = Spec {
+        name: "session.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List coding sessions with their terminals and agent status",
+        guidance: "List active sessions by default. Each carries its terminals with the agent's status: \
+                   blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, \
+                   and the session's status is the most urgent of them.",
+    };
+    type In = SessionListIn;
+    type Out = SessionListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionRef {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for SessionRef {}
+
+pub struct SessionShow;
+
+impl Op for SessionShow {
+    const SPEC: Spec = Spec {
+        name: "session.show",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read one coding session with its terminals and agent status",
+        guidance: "Answer with the session as session.list shows it.",
+    };
+    type In = SessionRef;
+    type Out = SessionView;
+}
+
+pub struct SessionRecycle;
+
+impl Op for SessionRecycle {
+    const SPEC: Spec = Spec {
+        name: "session.recycle",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "End a coding session and keep its clone for the next one",
+        guidance: "End the session's terminals and mark it recycled, which frees its name. \
+                   A clone the daemon made is first reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), \
+                   which drops uncommitted and unpushed work, and the next session of that repository reuses it. \
+                   A folder given by path is never reset. A clone that fails the git check is marked corrupted and is not recycled.",
+    };
+    type In = SessionRef;
+    type Out = SessionView;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionReadIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The terminal's name in the session. Default: its agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    /// Lines of history above the screen. Default: 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub lines: Option<usize>,
+}
+
+impl Validate for SessionReadIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionReadOut {
+    pub session: String,
+    pub terminal: String,
+    pub address: String,
+    pub text: String,
+    pub complete: bool,
+}
+
+pub struct SessionRead;
+
+impl Op for SessionRead {
+    const SPEC: Spec = Spec {
+        name: "session.read",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read what a session's agent or terminal shows",
+        guidance: "Answer with the screen and recent history of the session's agent, or of the named terminal, as text.",
+    };
+    type In = SessionReadIn;
+    type Out = SessionReadOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionSendIn {
+    /// The session's id, or an active session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// The text to type, as one argument: quote it. Enter is pressed after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(index = 2)]
+    pub text: Option<String>,
+    /// A key to press instead of text: enter, escape, ctrl-c, ... Repeat for more, in order.
+    #[serde(rename = "key", default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "key")]
+    pub keys: Vec<String>,
+    /// The terminal's name in the session. Default: its agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub terminal: Option<String>,
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub options: SendText,
+}
+
+impl Validate for SessionSendIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        match (&self.text, self.keys.is_empty()) {
+            (Some(_), false) => return Err(invalid("give text or key, not both")),
+            (None, true) => return Err(invalid("give text, or key to press")),
+            _ => {}
+        }
+        if !self.keys.is_empty() && (self.options.wait || self.options.only_if.is_some() || self.options.force) {
+            return Err(invalid("if, force and wait apply to text only"));
+        }
+        self.options.check()
+    }
+}
+
+pub struct SessionSend;
+
+impl Op for SessionSend {
+    const SPEC: Spec = Spec {
+        name: "session.send",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Send a session's agent a message, or press keys in it",
+        guidance: "Type text into the session's agent (or the named terminal) and press enter, or press keys. \
+                   An agent that is blocked gets no text unless force is set: it is waiting on a person. \
+                   With wait the answer comes when the agent finishes the turn, so an orchestrator can send, wait, then session.read.",
+    };
+    type In = SessionSendIn;
+    type Out = SentOut;
+}

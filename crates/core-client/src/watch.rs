@@ -279,11 +279,22 @@ impl StatusBoard {
                     self.replace(terminal, &mut out);
                 }
                 EventKind::Finished { .. } | EventKind::Removed => self.remove(address, &mut out),
-                EventKind::Turn { .. } | EventKind::Title { .. } | EventKind::Lost | EventKind::Other { .. } => {}
+                // A turn ends after its status event: the record stays current for readers, with no change to report.
+                EventKind::Turn { turn } => {
+                    if let Some(known) = self.terminals.get_mut(address) {
+                        known.turn = *turn;
+                    }
+                }
+                EventKind::Title { .. } | EventKind::Lost | EventKind::Other { .. } => {}
             },
             Change::Closed => {}
         }
         out
+    }
+
+    /// Every terminal on the board.
+    pub fn all(&self) -> impl Iterator<Item = &Terminal> {
+        self.terminals.values()
     }
 
     /// The terminals whose key label has `value`.
@@ -526,6 +537,7 @@ mod tests {
         let other_kind = board.apply(&event("t1", status("blocked", Some("question"), Some("approve more"))));
         assert_eq!(other_kind.len(), 1);
         assert_eq!(board.apply(&event("t1", EventKind::Turn { turn: 4 })), vec![]);
+        assert_eq!(board.terminals("s1").next().unwrap().turn, 4, "the record keeps the turn");
         assert_eq!(board.apply(&event("t9", status("working", None, None))), vec![], "a terminal without the key");
     }
 

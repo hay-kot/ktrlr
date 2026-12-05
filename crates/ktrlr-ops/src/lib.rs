@@ -1,6 +1,7 @@
 //! The op catalog. An op is declared once as a type: its `In` struct drives the
 //! clap CLI, the RPC params and the MCP input schema.
 
+pub mod agent;
 pub mod cli;
 pub mod core;
 pub mod mcp;
@@ -122,6 +123,16 @@ impl Catalog {
                 info::<core::tasks::TaskUpdate>(),
                 info::<core::tasks::TaskComment>(),
                 info::<core::tasks::TaskNext>(),
+                info::<core::terminals::TerminalList>(),
+                info::<core::terminals::TerminalRead>(),
+                info::<core::terminals::TerminalSend>(),
+                info::<core::terminals::TerminalKeys>(),
+                info::<agent::sessions::SessionCreate>(),
+                info::<agent::sessions::SessionList>(),
+                info::<agent::sessions::SessionShow>(),
+                info::<agent::sessions::SessionRecycle>(),
+                info::<agent::sessions::SessionRead>(),
+                info::<agent::sessions::SessionSend>(),
             ],
         }
     }

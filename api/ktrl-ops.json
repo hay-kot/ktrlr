@@ -3,6 +3,1099 @@
   "ops": [
     {
       "effect": "write",
+      "guidance": "Clone remote (or reuse a recycled clone of it), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. It can take minutes for a large clone. Answer with the session and its terminals.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent": {
+            "description": "The agent command, run by the login shell in the checkout. Default: claude.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The session's name. Unique among active sessions by its slug.",
+            "type": "string"
+          },
+          "no_agent": {
+            "description": "Start no agent, only shells.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "An existing folder on this machine to use as it is. The daemon never resets or removes it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "description": "The agent's first message.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "remote": {
+            "description": "A git remote to clone. A recycled clone of the same repository is reused when there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminal": {
+            "description": "A shell terminal to start, by name. Repeat for more. Default: one named shell.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SessionCreateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.create",
+      "output_schema": {
+        "$defs": {
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+        "properties": {
+          "branch": {
+            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The checkout on this machine.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "remote": {
+            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/repo from the remote, empty when there is none.",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The name as a slug: unique among active sessions.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "status": {
+            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminals": {
+            "description": "Agents first, then by name.",
+            "items": {
+              "$ref": "#/$defs/SessionTerminal"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "remote",
+          "repo",
+          "path",
+          "owned",
+          "state",
+          "props",
+          "created_at",
+          "updated_at",
+          "terminals"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "summary": "Start a coding session: a checkout with an agent and shells",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "List active sessions by default. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them.",
+      "input_schema": {
+        "$defs": {
+          "StateFilter": {
+            "enum": [
+              "active",
+              "recycled",
+              "corrupted",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "repo": {
+            "description": "Only sessions of this repository, as owner/repo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StateFilter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only sessions in this state, or all. Default: active."
+          }
+        },
+        "title": "SessionListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.list",
+      "output_schema": {
+        "$defs": {
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "SessionView": {
+            "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+            "properties": {
+              "branch": {
+                "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owned": {
+                "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The checkout on this machine.",
+                "type": "string"
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              },
+              "remote": {
+                "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "owner/repo from the remote, empty when there is none.",
+                "type": "string"
+              },
+              "slug": {
+                "description": "The name as a slug: unique among active sessions.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/State"
+              },
+              "status": {
+                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "Agents first, then by name.",
+                "items": {
+                  "$ref": "#/$defs/SessionTerminal"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "slug",
+              "remote",
+              "repo",
+              "path",
+              "owned",
+              "state",
+              "props",
+              "created_at",
+              "updated_at",
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "sessions": {
+            "description": "Oldest first.",
+            "items": {
+              "$ref": "#/$defs/SessionView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "title": "SessionListOut",
+        "type": "object"
+      },
+      "summary": "List coding sessions with their terminals and agent status",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "lines": {
+            "description": "Lines of history above the screen. Default: 200.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The terminal's name in the session. Default: its agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionReadIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.read",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "session": {
+            "type": "string"
+          },
+          "terminal": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "terminal",
+          "address",
+          "text",
+          "complete"
+        ],
+        "title": "SessionReadOut",
+        "type": "object"
+      },
+      "summary": "Read what a session's agent or terminal shows",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "End the session's terminals and mark it recycled, which frees its name. A clone the daemon made is first reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), which drops uncommitted and unpushed work, and the next session of that repository reuses it. A folder given by path is never reset. A clone that fails the git check is marked corrupted and is not recycled.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.recycle",
+      "output_schema": {
+        "$defs": {
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+        "properties": {
+          "branch": {
+            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The checkout on this machine.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "remote": {
+            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/repo from the remote, empty when there is none.",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The name as a slug: unique among active sessions.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "status": {
+            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminals": {
+            "description": "Agents first, then by name.",
+            "items": {
+              "$ref": "#/$defs/SessionTerminal"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "remote",
+          "repo",
+          "path",
+          "owned",
+          "state",
+          "props",
+          "created_at",
+          "updated_at",
+          "terminals"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "summary": "End a coding session and keep its clone for the next one",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Type text into the session's agent (or the named terminal) and press enter, or press keys. An agent that is blocked gets no text unless force is set: it is waiting on a person. With wait the answer comes when the agent finishes the turn, so an orchestrator can send, wait, then session.read.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "How `terminal.send` and `session.send` type text: shared so both read the same.",
+        "properties": {
+          "force": {
+            "description": "Type even when the program reports blocked.",
+            "type": "boolean"
+          },
+          "if": {
+            "description": "Type only when the program's status is exactly this: idle or working.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "key": {
+            "description": "A key to press instead of text: enter, escape, ctrl-c, ... Repeat for more, in order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The terminal's name in the session. Default: its agent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "The text to type, as one argument: quote it. Enter is pressed after it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeout": {
+            "description": "Seconds to wait with wait. Default: 180.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "wait": {
+            "description": "Wait until the program finishes the turn the text starts, up to timeout.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionSendIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.send",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "status": {
+            "description": "The program's status word after the input, or at the end of the wait.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn": {
+            "description": "The terminal's turn after the input.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "turn"
+        ],
+        "title": "SentOut",
+        "type": "object"
+      },
+      "summary": "Send a session's agent a message, or press keys in it",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the session as session.list shows it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.show",
+      "output_schema": {
+        "$defs": {
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+        "properties": {
+          "branch": {
+            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The checkout on this machine.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "remote": {
+            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/repo from the remote, empty when there is none.",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The name as a slug: unique among active sessions.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "status": {
+            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminals": {
+            "description": "Agents first, then by name.",
+            "items": {
+              "$ref": "#/$defs/SessionTerminal"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "remote",
+          "repo",
+          "path",
+          "owned",
+          "state",
+          "props",
+          "created_at",
+          "updated_at",
+          "terminals"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "summary": "Read one coding session with its terminals and agent status",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Attach a progress note, a decision or a handoff to an item, and answer with the comment.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -975,6 +2068,329 @@
       },
       "summary": "Change a task's status, text, assignment, tags or blockers",
       "toolset": "tasks"
+    },
+    {
+      "effect": "write",
+      "guidance": "Press the keys in order, for example escape to interrupt an agent or up and enter to pick a menu item.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "keys": {
+            "description": "Keys to press in order, in herdr-core's names: enter, escape, tab, up, ctrl-c, ...",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "terminal": {
+            "description": "The terminal's address.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "terminal",
+          "keys"
+        ],
+        "title": "TerminalKeysIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "terminal.keys",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "status": {
+            "description": "The program's status word after the input, or at the end of the wait.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn": {
+            "description": "The terminal's turn after the input.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "turn"
+        ],
+        "title": "SentOut",
+        "type": "object"
+      },
+      "summary": "Press keys in a terminal",
+      "toolset": "terminals"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the live terminals, each with its labels and the status its program reports. label narrows the list to terminals carrying every given key=value.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "all": {
+            "description": "Include terminals whose program ended but that are kept.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "Only terminals with this label, as key=value. Repeat for more; all must match.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "TerminalListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "terminal.list",
+      "output_schema": {
+        "$defs": {
+          "TerminalInfo": {
+            "properties": {
+              "address": {
+                "description": "What the other terminal ops take: `t7`, or `box/t7` on another machine.",
+                "type": "string"
+              },
+              "argv": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cwd": {
+                "type": "string"
+              },
+              "exit_code": {
+                "format": "int32",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "labels": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TerminalReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "state": {
+                "description": "live, or exited for a kept terminal whose program ended.",
+                "type": "string"
+              },
+              "turn": {
+                "description": "Rises each time the program stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "address",
+              "state",
+              "cwd",
+              "argv",
+              "labels",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "TerminalReport": {
+            "description": "What a program reported about itself (OSC 7501), as it sent it.",
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "idle, working, blocked, done or error; other words pass through.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "terminals": {
+            "items": {
+              "$ref": "#/$defs/TerminalInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "terminals"
+        ],
+        "title": "TerminalListOut",
+        "type": "object"
+      },
+      "summary": "List the terminals of this machine's core",
+      "toolset": "terminals"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the visible screen plus lines of history above it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "lines": {
+            "description": "Lines of history above the screen. Default: 200.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "terminal": {
+            "description": "The terminal's address.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "terminal"
+        ],
+        "title": "TerminalReadIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "terminal.read",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "complete": {
+            "description": "False when the core could not give everything asked for.",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "The screen and the history above it, as plain text.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "text",
+          "complete"
+        ],
+        "title": "TerminalReadOut",
+        "type": "object"
+      },
+      "summary": "Read a terminal's screen and recent history as text",
+      "toolset": "terminals"
+    },
+    {
+      "effect": "write",
+      "guidance": "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: it is waiting on a person. if types only when the status matches, else the call is a conflict. wait holds the answer until the turn the text starts has ended.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "How `terminal.send` and `session.send` type text: shared so both read the same.",
+        "properties": {
+          "force": {
+            "description": "Type even when the program reports blocked.",
+            "type": "boolean"
+          },
+          "if": {
+            "description": "Type only when the program's status is exactly this: idle or working.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminal": {
+            "description": "The terminal's address.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The text, as one argument: quote it. It is pasted, then enter is pressed.",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "Seconds to wait with wait. Default: 180.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "wait": {
+            "description": "Wait until the program finishes the turn the text starts, up to timeout.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "terminal",
+          "text"
+        ],
+        "title": "TerminalSendIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "terminal.send",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "status": {
+            "description": "The program's status word after the input, or at the end of the wait.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn": {
+            "description": "The terminal's turn after the input.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "turn"
+        ],
+        "title": "SentOut",
+        "type": "object"
+      },
+      "summary": "Type text into a terminal and press enter",
+      "toolset": "terminals"
     }
   ]
 }

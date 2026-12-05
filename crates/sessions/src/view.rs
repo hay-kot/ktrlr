@@ -1,0 +1,152 @@
+//! A session as clients see it: the record, its checkout's branch, and its
+//! live terminals with their agent status.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::Session;
+
+/// The label that ties a core terminal to its session: the session id.
+pub const SESSION_LABEL: &str = "ktrlr.session";
+/// The terminal's name inside its session (`claude`, `shell`).
+pub const TERMINAL_LABEL: &str = "ktrlr.terminal";
+/// `agent` or `shell`.
+pub const ROLE_LABEL: &str = "ktrlr.role";
+/// The last turn a person looked at (docs/labels.md).
+pub const SEEN_LABEL: &str = "ktrlr.seen";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Agent,
+    Shell,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Agent => "agent",
+            Role::Shell => "shell",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionView {
+    #[serde(flatten)]
+    pub session: Session,
+    /// The checkout's branch; None for a detached HEAD or a folder outside git.
+    pub branch: Option<String>,
+    /// What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.
+    pub status: Option<String>,
+    /// Agents first, then by name.
+    pub terminals: Vec<SessionTerminal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionTerminal {
+    pub name: String,
+    pub role: Role,
+    /// The core terminal's address, for the terminal ops.
+    pub address: String,
+    /// blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.
+    pub status: Option<String>,
+    /// The program's own report (OSC 7501), as it sent it.
+    pub report: Option<Report>,
+    /// Core's turn counter: it rises each time the terminal stops working.
+    pub turn: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Report {
+    pub state: String,
+    pub app: Option<String>,
+    /// For blocked: permission or question, as the program says.
+    pub kind: Option<String>,
+    pub msg: Option<String>,
+}
+
+/// A status as a person should see it (docs/labels.md): blocked and error need
+/// them, working is working, and anything else is done until they look at the
+/// turn (`seen`), then idle. With no seen label, an ended turn counts as done.
+pub fn shown_status(word: &str, turn: u64, seen: Option<u64>) -> &'static str {
+    match word {
+        "blocked" | "error" => "blocked",
+        "working" => "working",
+        _ if seen.map_or(turn > 0, |seen| turn > seen) => "done",
+        _ => "idle",
+    }
+}
+
+/// How much a status needs the person, as the app ranks it.
+pub fn priority(status: Option<&str>) -> u8 {
+    match status {
+        Some("blocked") => 4,
+        Some("done") => 3,
+        Some("working") => 2,
+        Some("idle") => 1,
+        _ => 0,
+    }
+}
+
+pub fn rollup<'a>(statuses: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
+    statuses.into_iter().flatten().max_by_key(|s| priority(Some(s))).map(str::to_owned)
+}
+
+impl SessionView {
+    pub fn new(session: Session, branch: Option<String>, mut terminals: Vec<SessionTerminal>) -> Self {
+        terminals.sort_by(|a, b| (a.role != Role::Agent, &a.name, &a.address).cmp(&(b.role != Role::Agent, &b.name, &b.address)));
+        let status = rollup(terminals.iter().map(|t| t.status.as_deref()));
+        SessionView { session, branch, status, terminals }
+    }
+
+    /// The named terminal, else the first agent, else the first terminal.
+    pub fn terminal(&self, name: Option<&str>) -> Option<&SessionTerminal> {
+        match name {
+            Some(name) => self.terminals.iter().find(|t| t.name == name || t.address == name),
+            None => self.terminals.iter().find(|t| t.role == Role::Agent).or_else(|| self.terminals.first()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{State, Timestamp};
+
+    fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
+        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), status: status.map(str::to_owned), report: None, turn: 0 }
+    }
+
+    fn session() -> Session {
+        Session { id: "s-1".into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: "/w".into(), owned: false, state: State::Active, props: Default::default(), created_at: Timestamp(1), updated_at: Timestamp(1) }
+    }
+
+    #[test]
+    fn statuses_follow_the_shared_seen_rules() {
+        assert_eq!(shown_status("error", 0, None), "blocked");
+        assert_eq!(shown_status("working", 3, Some(3)), "working");
+        assert_eq!(shown_status("idle", 3, Some(2)), "done");
+        assert_eq!(shown_status("done", 3, Some(3)), "idle");
+        assert_eq!(shown_status("idle", 0, None), "idle");
+        assert_eq!(shown_status("idle", 1, None), "done");
+    }
+
+    #[test]
+    fn a_view_puts_agents_first_and_rolls_status_up() {
+        let view = SessionView::new(session(), None, vec![term("shell", Role::Shell, None), term("codex", Role::Agent, Some("working")), term("claude", Role::Agent, Some("blocked"))]);
+        let names: Vec<&str> = view.terminals.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["claude", "codex", "shell"]);
+        assert_eq!(view.status.as_deref(), Some("blocked"));
+        assert_eq!(view.terminal(None).unwrap().name, "claude");
+        assert_eq!(view.terminal(Some("shell")).unwrap().name, "shell");
+        assert_eq!(view.terminal(Some("t-codex")).unwrap().name, "codex");
+        assert!(view.terminal(Some("nope")).is_none());
+    }
+
+    #[test]
+    fn the_view_flattens_the_record() {
+        let value = serde_json::to_value(SessionView::new(session(), Some("main".into()), Vec::new())).unwrap();
+        assert_eq!((value["id"].as_str(), value["branch"].as_str(), value["status"].is_null()), (Some("s-1"), Some("main"), true));
+    }
+}

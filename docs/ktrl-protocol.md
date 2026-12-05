@@ -1,6 +1,6 @@
 # The ktrl daemon protocol
 
-The ktrl daemon is a backend for any client, not only the ktrlr app. It keeps tasks today, and Drive and machines later. It serves them in three ways:
+The ktrl daemon is a backend for any client, not only the ktrlr app. It keeps tasks and coding sessions and reaches this machine's terminals today, and Drive and machines later. It serves them in three ways:
 
 - A JSON-RPC wire protocol on a local socket, described here.
 - The `ktrl` command line: one subcommand per op.
@@ -72,7 +72,7 @@ The first call on every connection. Any other call before it fails with `invalid
 // params, all optional
 { "generation": 1, "client": "acme-board 0.3", "caller": "sess-42" }
 // result
-{ "generation": 1, "version": "0.1.0", "features": ["events", "tasks"],
+{ "generation": 1, "version": "0.1.0", "features": ["events", "sessions", "tasks", "terminals"],
   "methods": ["daemon.status", "daemon.stop", "events.subscribe", "hello", "task.comment", "task.create", "..."] }
 ```
 
@@ -84,7 +84,7 @@ The first call on every connection. Any other call before it fails with `invalid
 
 Each op in the catalog is a method with the same name, for example `task.create`. Its params are the op's input object and its result is the op's output, both described by the JSON Schemas in `api/ktrl-ops.json`. Each op also has:
 
-- **layer.** `core` ops are domain-agnostic: tasks today, Drive and machines later. `agent` ops, still to come, are specific to coding agents: sessions as checkouts, agent workspaces and status. Core never depends on the agent layer, so a client can use core alone.
+- **layer.** `core` ops are domain-agnostic: tasks and terminals today, Drive and machines later. `agent` ops are specific to coding agents: sessions as checkouts with their agents, later agent workspaces and chats. Core never depends on the agent layer, so a client can use core alone. The test for a core op: a client that has nothing to do with coding agents would want it.
 - **toolset.** A group such as `tasks`. `ktrl mcp --tools` selects toolsets or whole layers.
 - **effect.** `read` or `write`.
 
@@ -123,15 +123,59 @@ Items and comments carry `props`, a JSON object for your own data. The daemon st
 - `task.update` merges top-level keys: a key with a value replaces the stored value, and a key set to `null` is removed. Nested objects are replaced whole.
 - There is no filtering on props yet.
 
+### Terminals
+
+Core ops over this machine's [herdr-core](https://github.com/herdrdev/herdr-core). The daemon runs the core the ktrlr app installs (`~/.local/share/ktrlr/bin/hc`, or `$KTRLR_HC`) in the app's core session (`$KTRLR_HC_SESSION`, else `ktrlr`), so it sees the same terminals as the app. It connects on first use; a core that is not there is `unavailable`.
+
+| Method | What it does |
+| --- | --- |
+| `terminal.list` | Live terminals with their labels and status report. `label: ["k=v", ...]` narrows; `all` includes kept terminals whose program ended |
+| `terminal.read` | The screen plus `lines` (default 200) of history, as text |
+| `terminal.send` | Paste text and press enter. A program that reports `blocked` gets nothing unless `force`; `if: "idle"` or `"working"` types only on that status; `wait` answers when the turn ends (up to `timeout`, default 180 s) |
+| `terminal.keys` | Press keys in order, in core's names (`enter`, `escape`, `ctrl-c`) |
+
+`report` is the program's own OSC 7501 record (`state`, `app`, `kind`, `msg`), as it sent it. `turn` rises each time the program stops working.
+
+### Sessions
+
+Agent ops. A session is a folder on this machine plus the core terminals labeled `ktrlr.session=<id>`: an agent (default `claude`) and named shells. The daemon stores the record; terminals and status are read live from core.
+
+| Method | What it does |
+| --- | --- |
+| `session.create` | Clone `remote` into the daemon's data folder (reusing a recycled clone of the same repository after a pull), or use the folder at `path` as it is. Then start the agent (`agent`, `prompt`, or `no_agent`) and the shells (`terminal: [names]`, default `["shell"]`) |
+| `session.list` | Sessions with their terminals and status. `state` (default `active`, or `recycled`, `corrupted`, `all`) and `repo` narrow it |
+| `session.show` | One session |
+| `session.recycle` | End its terminals and mark it `recycled`. A clone the daemon made is first reset to the remote's default branch (`fetch`, `checkout -f`, `reset --hard`, `clean -fd`), and the next session of that repository reuses it. A `path` folder is never reset |
+| `session.read` | `terminal.read` on the session's agent, or on `terminal` by name |
+| `session.send` | `text` (with the `terminal.send` options) or `key: [...]` to the session's agent, or to `terminal` |
+
+Sessions take an id (`s-` and eight characters) or an active session's name or slug. A session:
+
+```json
+{ "id": "s-k3j9x0ab", "name": "fix login", "slug": "fix-login", "remote": "git@github.com:acme/app.git",
+  "repo": "acme/app", "path": "/home/u/.local/share/ktrlr/repos/app-x81kd0", "owned": true, "state": "active",
+  "props": {}, "created_at": "...", "updated_at": "...", "branch": "main", "status": "blocked",
+  "terminals": [
+    { "name": "claude", "role": "agent", "address": "t4", "status": "blocked", "turn": 3,
+      "report": { "state": "blocked", "app": "claude", "kind": "permission", "msg": "Run rm?" } },
+    { "name": "shell", "role": "shell", "address": "t5", "status": null, "turn": 0, "report": null } ] }
+```
+
+- **Status.** A terminal's `status` is what a person should see, by the rules in `docs/labels.md`: `blocked` (also `error`) needs a person, `working` is working, and any other report is `done` until someone has looked at that turn (`ktrlr.seen`), then `idle`. `null` means the program has not reported. The session's `status` is the most urgent of its terminals: blocked, then done, working, idle.
+- **Names.** Unique among active sessions by slug. A name is at most 60 characters of letters, digits, spaces and `- _ : . /`.
+- **Terminals.** Each gets `KTRLR_SESSION=<id>` in its environment, so `ktrl` inside it acts for the session, and the labels `ktrlr.session`, `ktrlr.terminal` (its name), `ktrlr.role` (`agent` or `shell`), `ktrlr.space=<id>` and `ktrlr.tab=<id>:<name>`. The last two make the ktrlr app show the session as a space with one tab per terminal. The agent runs in the login shell, which stays open when it exits.
+- **Props** work as on tasks; they are set at create.
+
 ## Events
 
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic
+// params: empty or missing topics means every topic: tasks, sessions
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "tasks": [ /* every item, all statuses, oldest first */ ] } }
+// with "sessions": "snapshot": { "sessions": [ /* every active session, as session.show has it */ ] }
 ```
 
 After the reply, the connection carries only notifications. Lines you send are read and ignored. Close the connection to unsubscribe.
@@ -140,11 +184,13 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"event","params":{"seq":42,"type":"task.created","data":{ /* item */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":43,"type":"task.updated","data":{ /* item */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"task.comment.created","data":{ /* comment */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"session.created","data":{ /* session */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":46,"type":"session.updated","data":{ /* session */ }}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":44}}
 {"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"tasks":[ /* ... */ ]}}}
 ```
 
-- **Applying events.** Each event carries the whole item or comment. Replace the item with that id. One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
+- **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or it is recycled (then its `state` is no longer `active`). One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
 - **seq.** It rises by one for each event across all topics. It starts again when the daemon restarts, so take a fresh snapshot after you reconnect.
 - **heartbeat.** It comes every 15 s while nothing else is sent.
 - **missed.** It replaces events a slow subscriber lost. Each subscriber has a queue of 1024 lines. When it fills, the daemon drops the queue and sends `missed` with a fresh snapshot. Replace your state with it, and drop any event whose `seq` is not above the snapshot's.
@@ -163,7 +209,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 
 ## MCP
 
-`ktrl mcp [--tools tasks,core]` serves the catalog as MCP tools on stdio.
+`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator polls `session_list` and uses `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts.
 
 - **Tools.** Each tool is an op with `.` replaced by `_` (`task_create`). It has the op's input schema, and `annotations.readOnlyHint` for read ops. For protocol `2025-06-18` it also has `title`, `outputSchema` and `structuredContent`. Older versions (`2025-03-26`, `2024-11-05`) get the text result only.
 - **Errors.** A daemon error comes back as a tool result with `isError: true` and the text `<kind>: <message>`, so the model can read it and correct its call.
