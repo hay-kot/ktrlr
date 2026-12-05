@@ -200,7 +200,6 @@ impl AppWindow {
                 cx.notify();
             }))
             .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), chats, cx)))
-            .when(!narrow && !chats, |d| d.child(div().flex_none().mx(z(12.0)).mb(z(4.0)).child(self.code_filter.clone())))
             .when(rows.is_empty() && !narrow, |d| {
                 let empty = if chats {
                     crate::sessions::CHATS_EMPTY
@@ -215,11 +214,91 @@ impl AppWindow {
             .into_any_element()
     }
 
+    /// Whether the Code tab's search field shows: opened by the person, or holding a filter.
+    pub(super) fn code_search_shown(&self, cx: &App) -> bool {
+        self.code_search_open || !self.code_filter.read(cx).text(cx).is_empty()
+    }
+
+    /// Shows the search field in the Sessions header and gives it the keyboard.
+    pub(super) fn open_code_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_search_open = true;
+        self.code_filter.update(cx, |q, cx| q.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Esc in the search clears a filter first; on an empty one it folds the field back to its icon.
+    pub(super) fn code_search_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code_filter.read(cx).text(cx).is_empty() {
+            self.code_search_open = false;
+            window.focus(&self.session_tree_focus, cx);
+            cx.notify();
+        } else {
+            self.run("page.filter", json!({ "filter": "" }), window, cx);
+            self.code_filter.update(cx, |q, cx| q.focus(window, cx));
+        }
+    }
+
+    /// An empty search folds back once the keyboard has left it and its Filter dropdown. Checked each
+    /// frame, after the events that moved the keyboard, so the dropdown taking it on the way open counts as typing.
+    pub(super) fn fold_left_code_search(&mut self, window: &Window, cx: &App) {
+        let field = self.code_filter.read(cx);
+        if self.code_search_open && field.text(cx).is_empty() && !field.typing(window, cx) {
+            self.code_search_open = false;
+        }
+    }
+
+    fn search_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let filtered = !self.code_filter.read(cx).text(cx).is_empty();
+        let shown = self.code_search_shown(cx);
+        let tip = if filtered { "Search sessions (a filter is on)" } else { "Search sessions" };
+        div()
+            .id("sessions-search")
+            .relative()
+            .size(z(22.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(6.0))
+            .when(shown, |d| d.bg(c("hover")))
+            .hover(|s| s.bg(c("hover")))
+            .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.code_search_shown(cx) && this.code_filter.read(cx).text(cx).is_empty() {
+                    this.code_search_open = false;
+                    window.focus(&this.session_tree_focus, cx);
+                    cx.notify();
+                } else {
+                    this.open_code_search(window, cx);
+                }
+            }))
+            .child(icon(Icon::Search, 14.0, if filtered { c("accent") } else { c("dim") }))
+            .when(filtered, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
+    }
+
     /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
+    /// The Code tab's search takes the title's place in the same row, so opening it moves no row below.
     fn tree_heading(&self, block: &str, count: usize, chats: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
         let menu_section = section.clone();
+        let searching = !chats && self.code_search_shown(cx);
+        let title = div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(if chats { crate::sessions::CHATS_LABEL } else { "Sessions" }).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string())));
+        let leading = if searching {
+            div()
+                .id("sessions-search-field")
+                .flex_1()
+                .min_w_0()
+                .mr(z(4.0))
+                .font_weight(FontWeight::NORMAL)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(self.code_filter.clone())
+                .into_any_element()
+        } else {
+            title.into_any_element()
+        };
         div()
             .id("sessions-heading")
             .h(z(30.0))
@@ -240,8 +319,8 @@ impl AppWindow {
             .cursor_pointer()
             .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
-            .child(div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(if chats { crate::sessions::CHATS_LABEL } else { "Sessions" }).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string()))))
-            .child(div().flex().items_center().gap(z(2.0)).when(!chats, |d| d.child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).child(
+            .child(leading)
+            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(!chats, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).child(
                 div()
                     .id("sessions-new")
                     .size(z(22.0))
@@ -888,7 +967,16 @@ impl AppWindow {
     }
 
     fn session_tree_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The search field sits inside the tree: its typing is not the tree's keys.
+        if self.code_filter.read(cx).typing(window, cx) {
+            return;
+        }
         let k = &ev.keystroke;
+        let search = (k.key == "/" && !k.modifiers.modified()) || (k.key == "f" && k.modifiers.secondary(cx) && !k.modifiers.alt && !k.modifiers.shift);
+        if search && !self.chats_page() {
+            cx.stop_propagation();
+            return self.open_code_search(window, cx);
+        }
         if k.modifiers.modified() {
             return;
         }

@@ -163,6 +163,8 @@ pub enum QueryEvent {
     Change(String),
     /// The dropdown closed while it had the keyboard: the owner says where it goes.
     MenuClosed,
+    /// Esc in the field with no dropdown or completions open: the owner decides what it ends.
+    Escape,
 }
 
 pub struct QueryField {
@@ -225,9 +227,17 @@ impl QueryField {
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let handled = weak
                 .update(cx, |this, cx| {
-                    this.menu
+                    let handled = this
+                        .menu
                         .update(cx, |menu, cx| menu.handle_key(&event.keystroke, window, cx))
-                        || this.completion_key(&event.keystroke, window, cx)
+                        || this.completion_key(&event.keystroke, window, cx);
+                    let plain_escape = event.keystroke.key == "escape"
+                        && !event.keystroke.modifiers.modified()
+                        && this.input.read(cx).focus_handle(cx).is_focused(window);
+                    if !handled && plain_escape {
+                        cx.emit(QueryEvent::Escape);
+                    }
+                    handled
                 })
                 .unwrap_or(false);
             if handled {

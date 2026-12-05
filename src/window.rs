@@ -718,6 +718,8 @@ pub struct AppWindow {
     /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
     code_filter: Entity<crate::ui::QueryField>,
     code_filter_events: Option<Subscription>,
+    /// The person opened the Code tab's search from its icon or a key. A non-empty filter shows the field either way.
+    code_search_open: bool,
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
     session_tree_keys: bool,
     /// The keyboard, not a click, put the tree's focus where it is: only then
@@ -872,6 +874,7 @@ impl AppWindow {
             session_tree_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
             code_filter_events: None,
+            code_search_open: false,
             session_tree_keys: false,
             session_tree_by_keyboard: false,
             tree_rename: None,
@@ -1928,6 +1931,7 @@ impl AppWindow {
             self.code_filter_events = Some(cx.subscribe_in(&self.code_filter, window, |this, _, event: &crate::ui::QueryEvent, window, cx| match event {
                 crate::ui::QueryEvent::Change(text) => this.run("page.filter", json!({ "filter": text }), window, cx),
                 crate::ui::QueryEvent::MenuClosed => window.focus(&this.session_tree_focus, cx),
+                crate::ui::QueryEvent::Escape => this.code_search_escape(window, cx),
             }));
         }
         let want = tabs.active_tab().and_then(|t| t.filter.clone()).unwrap_or_default();
@@ -5462,7 +5466,7 @@ impl AppWindow {
                 let Some(filter) = Self::arg(a, "filter") else {
                     // A person asked from the tab's menu: the field takes the keyboard.
                     if person && tabs.active.as_deref() == Some(id.as_str()) {
-                        self.code_filter.update(cx, |q, cx| q.focus(window, cx));
+                        self.open_code_search(window, cx);
                         return;
                     }
                     return self.fail("page.filter needs filter (empty: everything)");
@@ -8175,6 +8179,7 @@ impl Render for AppWindow {
         let _timed = crate::bench::timed(&crate::bench::WINDOW_US);
         crate::bench::frame_start();
         crate::terminal::next_frame();
+        self.fold_left_code_search(window, cx);
         window.set_rem_size(px(settings::ui_font_size()));
         self.note_location(cx);
         // A terminal the person clicked into becomes the focused pane.
@@ -9433,6 +9438,60 @@ mod tests {
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
         });
+    }
+
+    #[test]
+    fn the_sessions_search_folds_behind_its_icon() {
+        in_own_process("sessions_search");
+    }
+
+    /// hc-yjd9giq7: the search hides behind an icon; / opens it, Esc clears and then folds it.
+    #[gpui::test]
+    fn sessions_search(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("sessions_search") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            assert!(!this.code_search_shown(cx), "hidden by default");
+            window.focus(&this.session_tree_focus, cx);
+        });
+        cx.simulate_keystrokes("/");
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.code_search_shown(cx) && this.code_filter.read(cx).typing(window, cx), "/ opens the field with the keyboard in it");
+        });
+        cx.simulate_input("repo:a/app");
+        view.update(cx, |this, cx| assert_eq!(this.code_filter.read(cx).text(cx), "repo:a/app"));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.code_filter.read(cx).text(cx), "", "the first Esc clears the filter");
+            assert!(this.code_search_shown(cx) && this.code_filter.read(cx).typing(window, cx), "and keeps the field");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            assert!(!this.code_search_shown(cx), "Esc on an empty field folds it");
+            assert!(this.session_tree_focus.is_focused(window), "the keyboard goes back to the tree");
+            this.run_as("page.filter", json!({ "filter": "repo:a/app" }), false, window, cx);
+            assert!(this.code_search_shown(cx), "a filter keeps the field showing");
+            this.run_as("page.filter", json!({ "filter": "" }), false, window, cx);
+            assert!(!this.code_search_shown(cx));
+            window.focus(&this.session_tree_focus, cx);
+        });
+        cx.simulate_keystrokes("cmd-f");
+        view.update_in(cx, |this, window, cx| assert!(this.code_search_shown(cx) && this.code_filter.read(cx).typing(window, cx), "Cmd+F opens it too"));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |this, window, cx| window.focus(&this.session_tree_focus, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.update(cx, |this, cx| assert!(!this.code_search_shown(cx), "an empty field folds when the keyboard leaves"));
     }
 
     #[test]

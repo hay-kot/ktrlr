@@ -280,6 +280,7 @@ impl TasksView {
         cx.subscribe_in(&query, window, |this, _, event: &QueryEvent, window, cx| match event {
             QueryEvent::Change(_) => cx.notify(),
             QueryEvent::MenuClosed => window.focus(&this.focus, cx),
+            QueryEvent::Escape => {}
         })
         .detach();
         let new_title = cx.new(|cx| InputState::new(window, cx).placeholder("New task"));
