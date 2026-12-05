@@ -2502,6 +2502,9 @@ impl Paragraph {
     }
 }
 
+// HERDR: B33 the group a code block's hover-only actions follow.
+const CODE_BLOCK_GROUP: &str = "text-code-block";
+
 #[derive(Debug, Clone)]
 pub struct CodeBlock {
     lang: Option<SharedString>,
@@ -2767,6 +2770,8 @@ impl CodeBlock {
                 .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
                 .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
             );
+        // HERDR: B33 the actions show only while the pointer is over the block, so they
+        // cover no code otherwise. Group hover takes the innermost block of this name.
         let actions = node_cx.code_block_actions.clone().map(|actions| {
             div()
                 .id("actions")
@@ -2775,6 +2780,8 @@ impl CodeBlock {
                 .right_2()
                 .bg(style.code_background())
                 .rounded(cx.theme().tokens.radius.md)
+                .opacity(0.)
+                .group_hover(CODE_BLOCK_GROUP, |s| s.opacity(1.))
                 .child(actions(&self, window, cx))
         });
         // The id scopes the caller's action ids per code block, so plain ids
@@ -2797,6 +2804,7 @@ impl CodeBlock {
             // pinned to the viewport instead of moving with the code.
             div()
                 .id(id.clone())
+                .group(CODE_BLOCK_GROUP)
                 .w_full()
                 .min_w_0()
                 .relative()
@@ -2814,7 +2822,7 @@ impl CodeBlock {
         } else {
             // Without actions nothing under the block needs element state.
             match actions {
-                Some(actions) => block.id(id).child(actions).into_any_element(),
+                Some(actions) => block.id(id).group(CODE_BLOCK_GROUP).child(actions).into_any_element(),
                 None => block.children(lang_label).into_any_element(),
             }
         };
