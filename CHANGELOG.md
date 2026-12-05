@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.24] - 2026-12-05
+
+- fix: refresh third-party notices for the daemon's workspaces dependency
+- fix: stop machine.list from waiting behind a stalled core machine list
+- feat: serve agent workspaces from the daemon on every machine
+- feat: show tasks from every machine in the tasks view
+- fix: refresh third-party notices for the workspaces crate
+- fix: refresh third-party notices for the ktrl dev-dependency
+- feat: read and write hive's version 6 agent workspaces
+- feat: route task ops to the machine that owns the task
+
 ## [0.1.23] - 2026-12-05
 
 - fix: set offline on the sort menu's group headings
