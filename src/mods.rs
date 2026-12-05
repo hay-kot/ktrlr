@@ -729,6 +729,8 @@ pub struct Snapshot {
     features: Value,
     pub spaces: Value,
     pub machines: Value,
+    /// The machines the daemon links to, each as `machine.list` has it.
+    pub daemon_machines: Value,
     pub agents: Value,
     /// Every pane: { pane, terminal, tab, title, cwd, branch, status, app, focused, zoomed }.
     pub panes: Value,
@@ -744,7 +746,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
@@ -786,6 +788,9 @@ pub fn publish_features(v: Value) -> bool {
 }
 pub fn publish_machines(v: Value) -> bool {
     publish("machines", |s| (std::mem::replace(&mut s.machines, v.clone()), v))
+}
+pub fn publish_daemon_machines(v: Value) -> bool {
+    publish("daemonMachines", |s| (std::mem::replace(&mut s.daemon_machines, v.clone()), v))
 }
 pub fn publish_spaces(v: Value) -> bool {
     publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))
@@ -1365,6 +1370,28 @@ fn exec_future(command: String, args: Vec<String>, cwd: Option<String>, on: Opti
     }
 }
 
+/// One daemon op for a mod: `{ ok: true, result }`, or `{ ok: false, error: { kind, message, hint, reason } }`. It never rejects, so a mod reads the daemon's own error kinds. `reason` is core's own word for a machine failure (`host_key`, `login_needed`, ...) when the daemon names one.
+fn daemon_call_future(method: String, input: Value) -> impl std::future::Future<Output = Result<HostValue, HostError>> + Send {
+    let (tx, rx) = async_channel::bounded(1);
+    let run = move || {
+        let _ = tx.send_blocking(crate::daemon::call(&method, input));
+    };
+    #[cfg(not(test))]
+    std::thread::spawn(run);
+    #[cfg(test)]
+    run();
+    async move {
+        let answer = rx.recv().await.map_err(|_| HostError::new("the daemon call was lost"))?;
+        Ok(to_host(&match answer {
+            Ok(result) => json!({ "ok": true, "result": result }),
+            Err(e) => json!({ "ok": false, "error": {
+                "kind": e.kind().as_str(), "message": e.message, "hint": e.data.hint,
+                "reason": e.data.detail.as_ref().and_then(|d| d["reason"].as_str()),
+            } }),
+        }))
+    }
+}
+
 fn settings_frame_declarations() -> String {
     format!("{DECLARATIONS}\nexport function unavailableLayoutOptions(): unknown;")
 }
@@ -1486,6 +1513,13 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("spaces", reader(reads.clone(), "spaces", |s| &s.spaces))
         .function("machines", reader(reads.clone(), "machines", |s| &s.machines))
+        .function("daemonMachines", reader(reads.clone(), "daemonMachines", |s| &s.daemon_machines))
+        .async_function("daemonCall", |a| {
+            let method = a.string(0)?.to_owned();
+            let input = a.get(1).map(from_host).unwrap_or_else(|| json!({}));
+            if checking() { tracing::warn!("check: mod called the daemon's `{method}`; it runs for real"); }
+            Ok(daemon_call_future(method, input))
+        })
         .function("agents", reader(reads.clone(), "agents", |s| &s.agents))
         .function("panes", reader(reads.clone(), "panes", |s| &s.panes))
         .function("setAgentOrder", |a| {

@@ -1,6 +1,6 @@
 // Add a machine: the hosts in ~/.ssh/config to pick from (or type one),
-// each added with one click (`hc machine add`). When the machine needs
-// something first (herdr-core installed there, a password, a new host
+// each added with one click (the daemon's `machine.add`, a run whose steps
+// show here). When the machine needs something first (herdr-core installed there, a password, a new host
 // key), the picker explains what to run in a terminal. Machines that need
 // no answers are added quietly. Opened as a dialog
 // (`mod.open machine-add`); the sidebars' Add machine and the welcome
@@ -8,9 +8,14 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
-import { hc, exec, home, readTextFile, theme, props, closeOverlay } from "ktrlr";
+import { daemonMachines, daemonCall, hc, exec, run, home, readTextFile, theme, props, closeOverlay } from "ktrlr";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
+// What a failed add leaves a person to answer in a terminal: core's own words
+// (`reason` from the daemon), or the text when only a run's error is left.
+const ASK_REASONS = ["hc_missing", "incompatible", "login_needed", "auth_failed", "host_key"];
+const ASK_TEXT = /password|passphrase|host key|permission denied|login|herdr-core.*(not installed|missing|not found)/i;
+const REASON_OF_LINK = { needs_login: "login_needed", host_key: "host_key" };
 const shellArg = (target) => /^[a-z0-9_@%+=:,./-]+$/i.test(target) ? target : "'" + target.replace(/'/g, "'\\''") + "'";
 
 // An Include's files, as ssh finds them: ~ is home, a relative path is
@@ -59,9 +64,11 @@ async function parseConfig(text, hosts = [], depth = 0) {
 export default class MachineAdd extends View {
   init(_props, cx) {
     this.hosts = null;
-    this.added = [];
     this.state = {}; // target -> "adding" | error text
     this.pending = new Set();
+    this.runs = {}; // target -> { id, step } while its machine.add run goes
+    this.runIds = {}; // target -> the id of its last machine.add run
+    this.linger = {}; // machine -> core's facts for a machine whose agents stop at logout
     this.refreshing = false;
     this.typed = "";
     this.input = InputState.new({ placeholder: "user@host" });
@@ -80,6 +87,13 @@ export default class MachineAdd extends View {
       await this.refresh();
       cx.notify();
     });
+    cx.timer.every(1000, (cx) => {
+      if (!Object.keys(this.runs).length) return;
+      cx.spawn(async (cx) => {
+        await this.followRuns();
+        cx.notify();
+      });
+    });
     cx.timer.every(3000, (cx) => {
       if ((!this.pending.size && !this.added.length) || this.refreshing) return;
       this.refreshing = true;
@@ -94,15 +108,23 @@ export default class MachineAdd extends View {
     });
   }
 
+  // The machines the daemon links to, live.
+  get added() {
+    return daemonMachines().filter((m) => m.target);
+  }
+
+  // Looks for a machine a person finished adding in a terminal, and reads core's logout facts.
   async refresh() {
+    if (this.pending.size) await daemonCall("machine.list");
+    // `machine.list` has no linger facts, so this one read of core's list stays.
     const r = await hc(["machine", "ls", "--json"]).catch(() => null);
     try {
-      this.added = r?.code === 0 ? (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary) : [];
-    } catch {
-      this.added = [];
-    }
+      if (r?.code === 0) this.linger = Object.fromEntries((JSON.parse(r.stdout).machines ?? []).filter((m) => m.keeps_running_after_logout === false).map((m) => [m.name, m]));
+    } catch {}
     for (const target of this.pending) {
-      if (!this.isAdded(target)) continue;
+      const machine = this.added.find((m) => m.target === target || m.name === target);
+      // Core lists a machine whose login or host key still waits for the person: the guidance stays until the link is past that.
+      if (!machine || machine.link in REASON_OF_LINK) continue;
       this.pending.delete(target);
       delete this.state[target];
       if (this.typed.trim() === target) {
@@ -114,7 +136,7 @@ export default class MachineAdd extends View {
   }
 
   isAdded(target) {
-    return this.added.some((m) => m.target === target || m.name === target || m.host === target);
+    return this.added.some((m) => m.target === target || m.name === target);
   }
 
   add(target, cx) {
@@ -122,29 +144,52 @@ export default class MachineAdd extends View {
     if (!target || this.state[target] === "adding") return;
     this.pending.delete(target);
     this.state[target] = "adding";
+    delete this.runs[target];
+    delete this.runIds[target];
     cx.notify();
     cx.spawn(async (cx) => {
-      const r = await hc(["machine", "add", target, "--json"]).catch((e) => ({ code: 1, stderr: String(e), stdout: "" }));
-      let why = null;
-      try {
-        why = r.code === 0 ? null : (JSON.parse(r.stdout || r.stderr).error ?? { message: (r.stderr || r.stdout).trim() });
-      } catch {
-        why = { message: (r.stderr || r.stdout || "it didn't answer").trim() };
-      }
-      if (!why) {
-        delete this.state[target];
-        this.input.set_value("");
-        this.typed = "";
-        await this.refresh();
-        await this.checkMac(target);
-      } else if (["hc_missing", "incompatible", "login_needed", "auth_failed", "host_key"].includes(why.kind) || /password|passphrase|host key|permission denied|login/i.test(why.message ?? "")) {
-        const quoted = shellArg(target);
-        this.pending.add(target);
-        this.state[target] = `Couldn't add ${target} here: it needs you to answer something (a password, a new host key, or installing herdr-core there). Run \`hc machine add ${quoted}\` in a terminal. \`hc machine --help\` shows the options.`;
-      } else this.state[target] = why.message || "it didn't work";
-      await this.refresh();
+      const answer = await daemonCall("machine.add", { target });
+      if (answer.ok) {
+        this.runs[target] = { id: answer.result.run_id, step: null };
+        this.runIds[target] = answer.result.run_id;
+      } else this.failed(target, answer.error);
       cx.notify();
     });
+  }
+
+  // The add is a run: show its step while it goes, then settle on its outcome.
+  async followRuns() {
+    for (const [target, held] of Object.entries(this.runs)) {
+      const answer = await daemonCall("run.show", { run: held.id });
+      if (!answer.ok) {
+        delete this.runs[target];
+        this.failed(target, answer.error);
+        continue;
+      }
+      const { run: r, steps } = answer.result;
+      held.step = steps.findLast((x) => x.status === "running")?.title ?? held.step;
+      if (!["succeeded", "failed", "cancelled"].includes(r.status)) continue;
+      delete this.runs[target];
+      if (r.status === "succeeded") {
+        delete this.state[target];
+        if (this.typed.trim() === target) {
+          this.input.set_value("");
+          this.typed = "";
+        }
+        await this.refresh();
+        await this.checkMac(target);
+      } else this.failed(target, { kind: "unavailable", message: r.error || `The add ${r.status}.`, reason: null });
+    }
+  }
+
+  failed(target, error) {
+    const machine = this.added.find((m) => m.target === target || m.name === target);
+    const reason = error.reason ?? REASON_OF_LINK[machine?.link] ?? error.kind;
+    if (ASK_REASONS.includes(reason) || ASK_TEXT.test(error.message ?? "")) {
+      const quoted = shellArg(target);
+      this.pending.add(target);
+      this.state[target] = `Couldn't add ${target} here: it needs you to answer something (a password, a new host key, or installing herdr-core there). Run \`hc machine add ${quoted}\` in a terminal. \`hc machine --help\` shows the options.`;
+    } else this.state[target] = error.message || "it didn't work";
   }
 
   // macOS asks on its own screen before anything reads Desktop, Documents
@@ -159,7 +204,7 @@ export default class MachineAdd extends View {
   }
 
   logoutCard(t, m) {
-    const command = `sudo loginctl enable-linger -- ${shellArg(m.logout_linger_user ?? "<user>")}`;
+    const command = `sudo loginctl enable-linger -- ${shellArg(this.linger[m.name]?.logout_linger_user ?? "<user>")}`;
     return v_flex().id(`ma-logout-${m.name}`).mx(10).mb(8).p(12).gap(8).rounded(10)
       .bg(t.blocked + "14").border_1().border_color(t.blocked + "40")
       .child(div().text_size(12.8).font_semibold().text_color(t.foreground).child(`Agents on ${m.name} stop when you disconnect`))
@@ -231,6 +276,12 @@ export default class MachineAdd extends View {
     if (e.key === "escape") { this.close(); cx.stop_propagation(); }
   }
 
+  logButton(t, target) {
+    return div().id(`ma-log-${target}`).px(8).py(3).rounded(6).bg(t.raised).text_color(t.foreground)
+      .text_size(12).cursor_pointer().hover(s => s.bg(t.hover))
+      .on_click(() => run("run.open", { id: this.runIds[target] })).child("Log");
+  }
+
   message(t, target) {
     const text = String(this.state[target]).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const command = `hc machine add ${shellArg(target)}`;
@@ -240,17 +291,19 @@ export default class MachineAdd extends View {
         .id(`ma-copy-${target}`).px(10).py(4).rounded(6).bg(t.raised).text_color(t.foreground)
         .text_size(12).cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => { cx.write_to_clipboard(command); this.copiedCommand = command; cx.notify(); })
-        .child(this.copiedCommand === command ? "Copied" : "Copy"))));
+        .child(this.copiedCommand === command ? "Copied" : "Copy"))))
+      .when(Boolean(this.runIds[target]) && !this.pending.has(target), (el) => el.child(h_flex().child(this.logButton(t, target))));
   }
 
   row(t, target, label, sub) {
     const st = this.state[target];
     const done = this.isAdded(target);
-    const machine = this.added.find(m => m.target === target || m.name === target || m.host === target);
+    const machine = this.added.find(m => m.target === target || m.name === target);
     const right = done
       ? h_flex().gap(5).items_center().text_size(12).text_color(t.ansi2).child(svg(I("circle-check")).size(13)).child("Added")
       : st === "adding"
-        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child("Connecting")
+        ? h_flex().gap(6).items_center().text_size(12).text_color(t.muted).child(svg(I("spinner")).size(12).text_color(t.working).spin(900)).child(this.runs[target]?.step ?? "Connecting")
+          .when(Boolean(this.runIds[target]), (el) => el.child(this.logButton(t, target)))
         : div()
               .id(`ma-add-${target}`)
               .px(10)
@@ -287,7 +340,7 @@ export default class MachineAdd extends View {
       )
       .when(typeof st === "string" && st !== "adding", (el) => el.child(div().px(35).pb(6).child(this.message(t, target))))
       .when(Boolean(this.macs[target]), (el) => el.child(this.macCard(t, target)))
-      .when(machine?.keeps_running_after_logout === false, el => el.child(this.logoutCard(t, machine)));
+      .when(machine && this.linger[machine.name] !== undefined, el => el.child(this.logoutCard(t, machine)));
   }
 
   render() {

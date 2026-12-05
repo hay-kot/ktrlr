@@ -85,6 +85,9 @@ let otherLayouts: Record<string, { title?: string }> = {};
 let pageList: { layout: string }[] = [];
 const makeElement = () => record ? recordElement() : element;
 let unavailable: Record<string, unknown> = {};
+let daemonList: any[] = [];
+const daemonCalls: [string, any][] = [];
+let daemonAnswers: Record<string, any> = {};
 const values: Record<string, any> = {
   View: class {},
   div: makeElement,
@@ -95,6 +98,11 @@ const values: Record<string, any> = {
   window: () => ({ platform }),
   updates: () => ({ core: { version: "0.1.22" } }),
   hc: async () => ({ code: 0, stdout: '{"machines":[]}', stderr: "" }),
+  daemonMachines: () => daemonList,
+  daemonCall: async (method: string, input: any) => {
+    daemonCalls.push([method, input]);
+    return daemonAnswers[method] ?? { ok: true, result: {} };
+  },
   exec: async () => {
     if (wslList instanceof Error) throw wslList;
     return wslList;
@@ -320,14 +328,14 @@ test("Settings surfaces distro list failures and recovers without losing the sel
   platform = "windows";
   try {
     wslList = new Error("wsl.exe unavailable");
-    await view.loadMachines();
+    await view.loadWsl();
     expect(view.wslListError).toContain("Couldn't list WSL distros: Error: wsl.exe unavailable");
     expect(view.person.wsl).toBe("Ubuntu");
     wslList = { code: 1, stdout: "", stderr: "WSL is starting" };
-    await view.loadMachines();
+    await view.loadWsl();
     expect(view.wslListError).toContain("WSL is starting");
     wslList = { code: 0, stdout: "Ubuntu\r\n日本語\r\nubuntu\r\ndocker-desktop\r\n", stderr: "" };
-    await view.loadMachines();
+    await view.loadWsl();
     expect(view.wslListError).toBeNull();
     expect(view.wslDistros).toEqual(["Ubuntu", "日本語"]);
   } finally {
@@ -339,7 +347,7 @@ test("Settings WSL Restart runs app.restart without requesting an update", () =>
   const view = new Settings();
   view.person = { wsl: "Ubuntu" };
   view.wslDistros = ["Ubuntu"];
-  view.machineList = [];
+  daemonList = [];
   commands.length = 0;
   record = true;
   platform = "windows";
@@ -373,4 +381,128 @@ test("Settings saves Windows as no distro", async () => {
   await settled((cx) => view.selectWsl(null, cx));
   expect(view.person).toEqual({ font: "Geist" });
   expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
+});
+
+// A cx that also notifies outside spawn, as machineAction does before it spawns.
+function settledAction(invoke: (cx: unknown) => void) {
+  return new Promise<void>((done) => {
+    invoke({ notify() {}, spawn: (task: (cx: unknown) => Promise<void>) => task({ notify: done }) });
+  });
+}
+
+const machine = (name: string, link: string, more: Record<string, unknown> = {}) => ({ name, target: `me@${name}`, link, core_version: "0.1.22", version: "0.1.22", ...more });
+
+// A rendered machines card, as strings and controls: what a person sees and can click.
+function machineCard(list: any[]) {
+  daemonList = list;
+  record = true;
+  try {
+    const view = new Settings();
+    Object.assign(view, { person: {}, handle: { focus() {} }, machineBusy: {}, machineResults: {}, machineRuns: {}, linger: {}, machineEdit: null, machineNotice: null, wslDistros: [] });
+    return { view, tree: view.machines({}) };
+  } finally {
+    record = false;
+  }
+}
+
+const textOf = (tree: Rendered | string) => Array.from(renderedItems(tree)).filter((i): i is string => typeof i === "string").join("\n");
+const isFaded = (tree: Rendered, id: string) => control(tree, id)?.click === undefined;
+
+test("Settings lists the daemon's machines with each link state and the facts beside it", () => {
+  const { tree } = machineCard([
+    machine("box", "connected"),
+    machine("vps", "offline", { error: "ssh: connect timed out", core_version: undefined }),
+    machine("nas", "incompatible", { version: "0.1.0" }),
+  ]);
+  const text = textOf(tree);
+  expect(text).toContain("me@box · connected · ktrl 0.1.22 · hc 0.1.22");
+  expect(text).toContain("me@vps · offline · ktrl 0.1.22 · hc version unknown");
+  expect(text).toContain("ssh: connect timed out");
+  expect(text).toContain("me@nas · needs an update · ktrl 0.1.0 · hc 0.1.22");
+  expect(text.indexOf("This computer")).toBeLessThan(text.indexOf("me@box"));
+});
+
+test("a row keeps every control and fades the ones that cannot act", () => {
+  const { tree } = machineCard([machine("box", "connected"), machine("vps", "offline"), machine("nas", "incompatible")]);
+  for (const name of ["box", "vps", "nas"]) {
+    for (const action of ["connect", "update", "rename", "rm"]) expect(control(tree, `st-m-${action}-${name}`)).toBeDefined();
+  }
+  expect(isFaded(tree, "st-m-connect-box")).toBe(true);
+  expect(isFaded(tree, "st-m-update-box")).toBe(true);
+  expect(isFaded(tree, "st-m-connect-vps")).toBe(false);
+  expect(isFaded(tree, "st-m-update-vps")).toBe(true);
+  expect(isFaded(tree, "st-m-update-nas")).toBe(false);
+  expect(isFaded(tree, "st-m-rm-box")).toBe(false);
+});
+
+test("Update is offered for an older herdr-core too", () => {
+  const { tree } = machineCard([machine("old", "connected", { core_version: "0.1.1" })]);
+  expect(isFaded(tree, "st-m-update-old")).toBe(false);
+});
+
+test("needs_login and host_key show the fix with a Copy", () => {
+  const { tree } = machineCard([machine("pi", "needs_login"), machine("lab", "host_key", { target: "me@lab:2222" })]);
+  const text = textOf(tree);
+  expect(text).toContain("hc machine login pi");
+  expect(text).toContain("ssh -p 2222 me@lab");
+  expect(control(tree, "st-m-fix-copy-pi")?.click).toBeFunction();
+  expect(control(tree, "st-m-fix-copy-lab")?.click).toBeFunction();
+});
+
+test("Remove asks the app, which confirms on the shared dialog", () => {
+  const { tree } = machineCard([machine("box", "connected")]);
+  commands.length = 0;
+  control(tree, "st-m-rm-box")!.click!(null, {});
+  expect(commands).toEqual(["machine.remove"]);
+});
+
+test("Retry calls machine.connect, and Accept and connect takes a new identity", async () => {
+  const { view, tree } = machineCard([machine("vps", "offline"), machine("rebuilt", "identity_changed")]);
+  daemonCalls.length = 0;
+  await settledAction((cx) => view.machineAction("vps", "connect", cx));
+  await settledAction((cx) => view.machineAction("rebuilt", "connect", cx));
+  expect(daemonCalls).toEqual([["machine.connect", { machine: "vps", accept: false }], ["machine.connect", { machine: "rebuilt", accept: true }]]);
+  expect(control(tree, "st-m-connect-rebuilt")).toBeDefined();
+});
+
+test("a refused call shows the daemon's message on the row", async () => {
+  const { view } = machineCard([machine("vps", "offline")]);
+  daemonAnswers = { "machine.connect": { ok: false, error: { kind: "unavailable", message: "vps is busy", hint: "", reason: null } } };
+  try {
+    await settledAction((cx) => view.machineAction("vps", "connect", cx));
+    expect(view.machineResults.vps).toEqual({ message: "vps is busy", ok: false });
+    expect(view.machineBusy.vps).toBeUndefined();
+  } finally {
+    daemonAnswers = {};
+  }
+});
+
+test("Update follows its run to the end", async () => {
+  const { view } = machineCard([machine("nas", "incompatible")]);
+  daemonAnswers = {
+    "machine.update": { ok: true, result: { machine: "nas", run_id: "r-9" } },
+    "run.show": { ok: true, result: { run: { id: "r-9", status: "running" }, steps: [{ title: "Install ktrl", status: "running" }] } },
+  };
+  try {
+    await settledAction((cx) => view.machineAction("nas", "update", cx));
+    expect(view.machineBusy.nas).toBe("update");
+    await view.followUpdates();
+    expect(view.machineRuns.nas.step).toBe("Install ktrl");
+    expect(view.machineBusy.nas).toBe("update");
+    daemonAnswers["run.show"] = { ok: true, result: { run: { id: "r-9", status: "failed", error: "ssh: refused" }, steps: [] } };
+    await view.followUpdates();
+    expect(view.machineBusy.nas).toBeUndefined();
+    expect(view.machineResults.nas).toEqual({ message: "ssh: refused", ok: false, run: "r-9" });
+    expect(daemonCalls.some(([m, i]) => m === "machine.update" && i.machine === "nas")).toBe(true);
+  } finally {
+    daemonAnswers = {};
+  }
+});
+
+test("Rename calls machine.rename", async () => {
+  const { view } = machineCard([machine("box", "connected")]);
+  daemonCalls.length = 0;
+  await settledAction((cx) => view.machineAction("box", "rename", cx, " home "));
+  expect(daemonCalls).toEqual([["machine.rename", { machine: "box", name: "home" }]]);
+  expect(view.machineNotice).toBe("Renamed box to home.");
 });

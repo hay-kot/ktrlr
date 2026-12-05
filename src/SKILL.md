@@ -132,7 +132,7 @@ including when `--argv` supplies a program. Without `--folder`, it follows the
 focused terminal's folder. If an inherited local folder was deleted, new spaces,
 tabs and splits retry in that machine's home. An explicit invalid folder
 still fails.
-`hc machine ls` lists machines. Use `hc run --on vps ...`, `hc exec --on vps ...`
+`hc machine ls` lists machines (`ktrl machine list` adds the state of the ktrl daemon's link to each, the same Settings > Machines shows). Use `hc run --on vps ...`, `hc exec --on vps ...`
 and `hc file ... --on vps ...` for remote work, not your local file tools.
 
 `do` accepts `--key value` arguments (JSON for arrays/objects) or one JSON

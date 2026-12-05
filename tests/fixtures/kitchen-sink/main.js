@@ -106,6 +106,8 @@ import {
   playSound,
   run,
   machines,
+  daemonMachines,
+  daemonCall,
   spaces,
   agents,
   panes,
@@ -435,6 +437,7 @@ export default class KitchenSink extends View {
     playSound("done");
     run("space.next");
     void machines();
+    void daemonMachines();
     void spaces();
     void agents();
     void panes();
@@ -491,6 +494,7 @@ export default class KitchenSink extends View {
       await readTextFile("/fixture/app/settings.json");
       await writeTextFile("/fixture/app/ks.txt", "ok", null);
       await knownAgents();
+      await daemonCall("machine.list");
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });
       await nextCommand();

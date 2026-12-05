@@ -985,7 +985,8 @@ The main ones:
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette {scope?}` (again: closes it; `scope`: `all`, `goto`, `actions`, `mods` or `keys`), `app.settings {section?}`
-  (sections: `look`, `features`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
+  (sections: `look`, `features`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists the daemon's ssh machines with the state of its link to each, and retries, updates, renames and removes them; settings edit the same files you do).
+  `machine.remove {machine, confirmed?}` removes a machine the daemon links to: it closes the link and herdr-core forgets the machine, and its terminals and data stay there. A person confirms first unless `confirmed` is true. Adding, retrying, updating and renaming are the daemon's `machine.add|connect|update|rename` ops (`ktrl machine ...`).
 - Tasks (the tasks feature): `tasks.open {id?, view?, query?}` shows the tasks view, switching to the `tasks` layout when no block shows it, selects the task, picks `list` or `board`, and puts `query` in the search box. A layout shows the view anywhere with a block `{ "view": "tasks" }`. The view has a list (epics with their tasks under them) and a board (a column per status); its search box takes `repo:owner/name` (`repo:a/b,c/d` for any of several), `status:open,in_progress`, `type:epic|task`, `tag:a,b` (any) or `tag:a+b` (all), `is:blocked`, `is:assigned|unassigned`, a leading `-` to negate, and plain words for the title or id. The Filter button (or `F` in the view) opens a two-level menu that edits the same text: pick a field, tick values, and the query text changes with it (the text is the only place filters show; the X in the box clears it). The box colors known keys and underlines unknown ones, and completes keys and values as you type (Tab or Enter takes one, Esc closes the list). `tasks.open` with a query leaves the caret after it. `tasks.filter {field?, open?}` opens that menu (at `status`, `type`, `assignee`, `blocked`, `repo` or `tag` when given; `open: false` closes it). `tasks.delete {id, confirmed?}` deletes a task with its comments and blocker links; a person confirms first unless `confirmed` is true, and a task with tasks under it is refused. `tasks.detail {open?}` closes the detail panel or reopens it on the task it closed on (no `open` flips it); in the view, Esc, the panel's X, a second click on the selected task or a click on empty list space close it too.
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (herdr-core to the version this Ktrlr pins, terminals kept;
@@ -994,7 +995,9 @@ The main ones:
   `app.update` (restart into a downloaded update),
   `app.restart` (save layout documents and restart without requiring an update;
   terminals keep running).
-  Add machine lists all named ssh-config hosts in a scrollable list. Machines
+  Add machine lists all named ssh-config hosts in a scrollable list. An add is
+  the daemon's `machine.add` run: the row shows its current step with a Log
+  button that opens the run (`run.open`). Machines
   that need a password, a new host key or herdr-core installed show what to run
   in your own terminal; the picker updates once it is added. Other machines are
   added quietly. Update remote cores older than 0.1.13 from Settings → Machines so children started there end with their parent by default.
@@ -1003,9 +1006,15 @@ The main ones:
   `sudo loginctl enable-linger -- <user>` command with Copy. A warning mark in
   Settings > Machines and the sidebar opens that card; it clears automatically
   after the administrator enables lingering. Older cores show no warning.
-  Login guidance includes Copy. A machine that needs a login shows
-  `hc machine login <name>` with Copy in Settings > Machines, its sidebar group,
-  the welcome screen and the failed New terminal toast. If a remote machine was rebuilt
+  Login guidance includes Copy. Settings > Machines shows each machine's link
+  state (`connecting`, `connected`, `offline`, `incompatible`, `identity_changed`,
+  `needs_login`, `host_key`, `not_installed`) from the daemon, with Retry (`machine.connect`;
+  an `identity_changed` link offers Accept and connect), Update (`machine.update`, for an
+  `incompatible` or `not_installed` link or an older herdr-core; it follows its run),
+  Rename and Remove. The buttons stay and fade when they can't act. A machine that needs a
+  login shows `hc machine login <name>` with Copy, and one with an untrusted host key shows
+  the `ssh` command that asks about it, in Settings > Machines; the login command also shows
+  in its sidebar group, the welcome screen and the failed New terminal toast. If a remote machine was rebuilt
   or replaced and a different core answers there, its sidebar offers Connect:
   explicitly forget the old identity and pair again with the same name and target.
   Other unreachable machines don't offer this.
@@ -1643,7 +1652,12 @@ The full surface is in `gpui-kit.d.ts` next to this file.
 
 All of it is in `ktrlr.d.ts`. In short:
 
-- Live data: `spaces()` (each with its tabs, status, name, named, folder,
+- Live data: `daemonMachines()` (the machines the ktrl daemon links to, by name,
+  without this computer: `link`, `target`, `core_state`, `version`, `core_version`,
+  `last_seen`, `error`, `warning`, live from the daemon's `machines` topic) and
+  `daemonCall(method, input)` (one daemon op, answered as `{ ok, result }` or
+  `{ ok: false, error: { kind, message, hint, reason } }`, never a rejection),
+  `spaces()` (each with its tabs, status, name, named, folder,
   machine, branch, and `title` and `repo`: show `title`, the session's name,
   where people read it, never the id), `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on

@@ -16,6 +16,35 @@ export function exec(command: string, args?: string[], options?: { cwd?: string;
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
 
+/** The machines the ktrl daemon links to, by name (this computer is not in it), live as the daemon
+ *  sends them. `link` is the state of the daemon's link to that machine's daemon: connecting,
+ *  connected, offline, incompatible (another protocol generation: update it), identity_changed
+ *  (the name now reaches another daemon: connect with `accept`), needs_login, host_key or
+ *  not_installed. `core_state`, `target` and `core_version` are herdr-core's facts; `version` is
+ *  the machine's ktrl. `error` says why a link is not connected. */
+export function daemonMachines(): {
+  name: string;
+  target?: string;
+  link: "connecting" | "connected" | "offline" | "incompatible" | "identity_changed" | "needs_login" | "host_key" | "not_installed";
+  core_state?: string;
+  version?: string;
+  core_version?: string;
+  machine_id?: string;
+  last_seen?: string;
+  error?: string;
+  warning?: string;
+}[];
+
+/** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
+ *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
+ *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own
+ *  word for a machine failure (`host_key`, `login_needed`, `auth_failed`, `hc_missing`, ...) when
+ *  there is one. */
+export function daemonCall(method: string, input?: object): Promise<
+  | { ok: true; result: any }
+  | { ok: false; error: { kind: string; message: string; hint: string; reason: string | null } }
+>;
+
 /** The user's home directory. */
 export function home(): string;
 /** The app's folder (`~/.config/ktrlr`, or `$KTRLR_APP_HOME`): settings.json, keys.json, layouts/. */

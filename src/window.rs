@@ -876,6 +876,9 @@ impl AppWindow {
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while daemon_changes.recv().await.is_ok() {
                 if this.update_in(cx, |this, window, cx| {
+                    if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) {
+                        this.refresh_snapshot_mods(cx);
+                    }
                     this.settle_sessions(cx);
                     this.toast_failed_creates(window, cx);
                     cx.notify();
@@ -2725,6 +2728,7 @@ impl AppWindow {
             "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
         })).collect();
         let mut changed = mods::publish_machines(Value::Array(machines));
+        changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
@@ -4389,6 +4393,23 @@ impl AppWindow {
                 cx.spawn_in(window, async move |this, cx| {
                     if let Err(e) = call.await {
                         this.update_in(cx, |this, window, cx| this.error_notice("Task not deleted", &e.message, window, cx)).ok();
+                    }
+                })
+                .detach();
+            }
+            "machine.remove" => {
+                let Some(machine) = Self::owned(a, "machine") else { return self.fail("machine.remove needs machine") };
+                if !crate::daemon::with_machines(|m| m.items.contains_key(&machine)) {
+                    return self.fail(format!("no machine {machine:?}"));
+                }
+                if person && a.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                    let detail = format!("The daemon closes its link to {machine} and herdr-core forgets it. Terminals and data on {machine} stay where they are.");
+                    return self.ask("Remove machine?", &detail, "Remove", "machine.remove", json!({ "machine": machine, "confirmed": true }), window, cx);
+                }
+                let call = cx.background_executor().spawn(async move { crate::daemon::call("machine.remove", json!({ "machine": machine })) });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Err(e) = call.await {
+                        this.update_in(cx, |this, window, cx| this.error_notice("Machine not removed", &e.message, window, cx)).ok();
                     }
                 })
                 .detach();

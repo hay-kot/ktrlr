@@ -150,6 +150,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("props".into(), props),
         ("checking".into(), json!(false)),
         ("machines".into(), json!([{ "name": null, "layout": "ready" }])),
+        ("daemonMachines".into(), json!([])),
         ("spaces".into(), json!([])), ("agents".into(), json!([])), ("terminals".into(), json!([])), ("terminalRows".into(), Value::Null), ("panes".into(), json!([])), ("focused".into(), Value::Null),
         ("layout".into(), serde_json::from_str(include_str!("../../defaults/layouts/main.json")).unwrap()),
         ("layoutOptions".into(), json!({})),
@@ -223,6 +224,16 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
             })
         });
     }
+    module = module.async_function("daemonCall", |a| {
+        let method = a.string(0)?.to_owned();
+        let input = a.get(1).map(from_host).unwrap_or(Value::Null);
+        let reply = match (method.as_str(), input["target"].as_str()) {
+            ("machine.add", Some("host")) => json!({"ok":false,"error":{"kind":"unavailable","message":"hc: unknown host key","hint":"","reason":"host_key"}}),
+            ("machine.list", _) => json!({"ok":true,"result":{"machines":[]}}),
+            _ => json!({"ok":false,"error":{"kind":"internal","message":format!("unexpected daemonCall {method}"),"hint":"","reason":null}}),
+        };
+        Ok(std::future::ready(Ok(to_host(&reply))))
+    });
     module = module.async_function("knownAgents", |_| Ok(async { Ok(HostValue::Array(vec![])) }));
     module = module.async_function("pickFolder", |_| Ok(async { Ok(HostValue::Null) }));
     module = module.async_function("pickFiles", |_| Ok(async { Ok(HostValue::Null) }));
@@ -1291,7 +1302,8 @@ fn machine_logout_warning_tracks_current_remote_state(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     for state in ["false", "true", "null", "undefined"] {
-        let setup = format!("this.hosts = []; this.added = [{{name:'cloud', target:'host', keeps_running_after_logout:{state}, logout_linger_user:'-alice'}}];");
+        let linger = if state == "false" { "{cloud:{logout_linger_user:'-alice'}}" } else { "{}" };
+        let setup = format!("this.hosts = []; Object.defineProperty(this, 'added', {{value: [{{name:'cloud', target:'host', link:'connected'}}]}}); this.linger = {linger};");
         let tree = describe(cx, &staged, "mods/machine-add", false, props(), updates("current", "current"), Some(&setup)).unwrap();
         assert_eq!(tree.contains("Agents on cloud stop when you disconnect"), state == "false", "{tree}");
         assert_eq!(tree.contains("ma-logout-copy-cloud"), state == "false", "{tree}");
@@ -1795,7 +1807,7 @@ fn settings_machines_shows_wsl_distros_on_windows(cx: &mut TestAppContext) {
     let policy = Policy::new().with_host_module(module(values, calls.clone())).unwrap();
     let root = staged.wrapper(
         "frame/settings",
-        "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadMachines(); this.selectWsl('Debian', cx); });",
+        "this.picking = 'wsl'; cx.spawn(async (cx) => { await this.loadWsl(); this.selectWsl('Debian', cx); });",
     );
     let window = cx.add_window(|_, _| Empty);
     let mut session = window

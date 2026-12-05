@@ -2,7 +2,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, playSound, props, closeOverlay, notify, window } from "ktrlr";
 
 const I = (name) => `frame/settings/${name}.svg`;
 
@@ -20,6 +20,17 @@ const SECTIONS = [
 const shownSections = () => {
   const off = features().filter((f) => !f.enabled).flatMap((f) => f.adds.settings);
   return SECTIONS.filter((s) => !off.includes(s.id));
+};
+
+const LINK_LABELS = {
+  connecting: "connecting",
+  connected: "connected",
+  offline: "offline",
+  incompatible: "needs an update",
+  identity_changed: "a different machine answered",
+  needs_login: "needs a login",
+  host_key: "host key not trusted",
+  not_installed: "ktrl not installed",
 };
 
 const APPEARANCES = [
@@ -51,10 +62,10 @@ export default class Settings extends View {
     this.person = {};
     this.raw = null;
     this.showData = false;
-    this.machineList = null;
-    this.machineLoading = false;
-    this.machineError = null;
+    this.wslLoading = false;
+    this.linger = {}; // machine -> core's facts for a machine whose agents stop at logout
     this.machineBusy = {};
+    this.machineRuns = {}; // machine -> { id, step } while its update run goes
     this.machineResults = {};
     this.machineEdit = null;
     this.machineNotice = null;
@@ -64,7 +75,7 @@ export default class Settings extends View {
     this.handle.focus();
     cx.spawn(async (cx) => {
       await this.load();
-      if (this.section === "machines") await this.loadMachines();
+      if (this.section === "machines") await this.loadHostFacts();
       cx.notify();
     });
     // After "Check now": follow the look (the answer comes from the app), then
@@ -78,7 +89,14 @@ export default class Settings extends View {
     cx.timer.every(3000, (cx) => {
       if (this.section !== "machines") return;
       cx.spawn(async (cx) => {
-        await this.loadMachines();
+        await this.loadHostFacts();
+        cx.notify();
+      });
+    });
+    cx.timer.every(1000, (cx) => {
+      if (!Object.keys(this.machineRuns).length) return;
+      cx.spawn(async (cx) => {
+        await this.followUpdates();
         cx.notify();
       });
     });
@@ -190,7 +208,8 @@ export default class Settings extends View {
       .child(div().flex_none().max_w_full().child(control));
   }
 
-  button(t, id, label, onClick) {
+  // `disabled` fades the button and ignores clicks; it keeps its place.
+  button(t, id, label, onClick, disabled = false) {
     return div()
       .id(id)
       .px(12)
@@ -199,11 +218,10 @@ export default class Settings extends View {
       .border_1()
       .border_color(t.border)
       .bg(t.raised)
-      .cursor_pointer()
       .text_size(13)
       .text_color(t.foreground)
-      .hover((s) => s.bg(t.hover))
-      .on_click(onClick)
+      .when(disabled, (el) => el.opacity(0.4))
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(label);
   }
 
@@ -604,10 +622,18 @@ export default class Settings extends View {
 
   // Machines -------------------------------------------------------------
 
-  async loadMachines() {
-    if (this.machineLoading) return;
-    this.machineLoading = true;
-    if (window()?.platform === "windows") {
+  // The daemon owns the machine list and each link's state (`daemonMachines()`).
+  // What it doesn't carry yet is read here: the WSL distros, and core's note
+  // that a machine ends its programs at logout.
+  async loadHostFacts() {
+    await Promise.all([this.loadWsl(), this.loadLinger()]);
+  }
+
+  async loadWsl() {
+    if (this.wslLoading) return;
+    this.wslLoading = true;
+    try {
+      if (window()?.platform !== "windows") return;
       try {
         const w = await exec("wsl.exe", ["--list", "--quiet"]);
         if (w.code !== 0) throw new Error(w.stderr || w.stdout || `wsl.exe exited with ${w.code}`);
@@ -617,19 +643,18 @@ export default class Settings extends View {
           .map((s) => s.replace(/\0/g, "").trim())
           .filter((s, i, all) => s && !["docker-desktop", "docker-desktop-data"].includes(s.toLowerCase()) && all.findIndex((d) => d.toLowerCase() === s.toLowerCase()) === i);
       } catch (e) { this.wslListError = `Couldn't list WSL distros: ${String(e)}`; }
-    }
-    try {
-      const r = await hc(["machine", "ls", "--json"]);
-      if (r.code !== 0) throw new Error(r.stderr || r.stdout || "Couldn't read machines.");
-      const list = JSON.parse(r.stdout).machines;
-      if (!Array.isArray(list)) throw new Error("Couldn't read machines.");
-      this.machineList = list.filter((m) => !m.temporary);
-      this.machineError = null;
-    } catch (e) {
-      this.machineError = String(e);
     } finally {
-      this.machineLoading = false;
+      this.wslLoading = false;
     }
+  }
+
+  // `machine.list` has no linger facts, so this one read of core's list stays.
+  async loadLinger() {
+    const r = await hc(["machine", "ls", "--json"]).catch(() => null);
+    try {
+      if (r?.code !== 0) return;
+      this.linger = Object.fromEntries((JSON.parse(r.stdout).machines ?? []).filter((m) => m.keeps_running_after_logout === false).map((m) => [m.name, m]));
+    } catch {}
   }
 
   machineAction(machine, action, cx, name) {
@@ -641,26 +666,47 @@ export default class Settings extends View {
     this.handle.focus();
     cx.notify();
     cx.spawn(async (cx) => {
+      let keepBusy = false;
       try {
-        const args = ["machine", action, machine];
-        if (action === "rename") args.push(name.trim());
-        const r = await hc(args);
-        let payload = null;
-        try { payload = JSON.parse(r.stdout || r.stderr); } catch {}
-        if (r.code !== 0) throw new Error(payload?.error?.message || (r.stderr || r.stdout || "It didn't work.").trim());
-        const message = action === "update"
-          ? `Updated ${machine}${payload?.version ? ` to hc ${payload.version}` : ""}; its terminals kept running.`
-          : action === "rename" ? `Renamed ${machine} to ${name.trim()}.` : `Removed ${machine}; its terminals keep running there.`;
-        if (action === "update") this.machineResults[machine] = { message, ok: true };
-        else this.machineNotice = message;
+        const [op, input] = {
+          connect: ["machine.connect", { machine, accept: daemonMachines().find((m) => m.name === machine)?.link === "identity_changed" }],
+          update: ["machine.update", { machine }],
+          rename: ["machine.rename", { machine, name: name?.trim() }],
+        }[action];
+        const answer = await daemonCall(op, input);
+        if (!answer.ok) throw new Error(answer.error.message || "It didn't work.");
+        if (action === "update") {
+          this.machineRuns[machine] = { id: answer.result.run_id, step: null };
+          keepBusy = true;
+        } else if (action === "rename") this.machineNotice = `Renamed ${machine} to ${name.trim()}.`;
       } catch (e) {
-        this.machineResults[machine] = { message: String(e), ok: false };
+        this.machineResults[machine] = { message: String(e.message ?? e), ok: false };
       } finally {
-        delete this.machineBusy[machine];
+        if (!keepBusy) delete this.machineBusy[machine];
       }
-      await this.loadMachines();
       cx.notify();
     });
+  }
+
+  // An update is a run: show its step until it ends, then its outcome.
+  async followUpdates() {
+    for (const [machine, held] of Object.entries(this.machineRuns)) {
+      const answer = await daemonCall("run.show", { run: held.id });
+      if (!answer.ok) {
+        delete this.machineRuns[machine];
+        delete this.machineBusy[machine];
+        this.machineResults[machine] = { message: answer.error.message, ok: false, run: held.id };
+        continue;
+      }
+      const { run: r, steps } = answer.result;
+      held.step = steps.findLast((x) => x.status === "running")?.title ?? held.step;
+      if (!["succeeded", "failed", "cancelled"].includes(r.status)) continue;
+      delete this.machineRuns[machine];
+      delete this.machineBusy[machine];
+      this.machineResults[machine] = r.status === "succeeded"
+        ? { message: `Updated ${machine}; its terminals kept running.`, ok: true, run: held.id }
+        : { message: r.error || `The update ${r.status}.`, ok: false, run: held.id };
+    }
   }
 
   olderCore(remote, local) {
@@ -681,64 +727,80 @@ export default class Settings extends View {
     return false;
   }
 
+  // `ssh` as the daemon's link runs it, for a person to answer a host key prompt.
+  sshCommand(target) {
+    const m = /^(.*):(\d+)$/.exec(target ?? "");
+    const quote = (v) => /^[a-z0-9_@%+=:,./-]+$/i.test(v) ? v : "'" + v.replace(/'/g, "'\\''") + "'";
+    return m ? `ssh -p ${m[2]} ${quote(m[1])}` : `ssh ${quote(target ?? "")}`;
+  }
+
+  // What a person runs in a terminal to fix a link: core's own steps.
+  fixFor(m) {
+    if (m.link === "needs_login") return { note: "needs a login: run", command: `hc machine login ${m.name}` };
+    if (m.link === "host_key") return { note: "ssh doesn't trust this host key: run", command: this.sshCommand(m.target) };
+    return null;
+  }
+
   machineRow(t, m, localVersion) {
     const busy = this.machineBusy[m.name];
     const edit = this.machineEdit?.machine === m.name ? this.machineEdit : null;
-    const state = String(m.state ?? "unknown").replace(/[_-]/g, " ");
-    const color = ["connected", "online"].includes(m.state) ? t.ansi2 : ["connecting", "reconnecting"].includes(m.state) ? t.working : t.blocked;
+    const color = m.link === "connected" ? t.ansi2 : m.link === "connecting" ? t.working : m.link === "offline" ? t.dim : t.blocked;
     const result = this.machineResults[m.name];
-    const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center();
-    if (busy) controls.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child(busy === "update" ? "Updating…" : busy === "rename" ? "Renaming…" : "Removing…"));
-    else {
-      if (this.olderCore(m.version, localVersion)) controls.child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx)));
-      for (const [action, label] of [["rename", "Rename"], ["rm", "Remove"]]) {
-        controls.child(this.button(t, `st-m-${action}-${m.name}`, label, (_e, cx) => {
-          this.machineEdit = { machine: m.name, action, name: m.name };
-          if (action === "rename") {
-            this.renameInput.set_value(m.name);
-            this.renameInput.set_selected_range({ start: 0, end: encodeURIComponent(m.name).replace(/%[0-9A-F]{2}/g, "_").length });
-            this.renameFocused = true;
-            this.renameInput.focus();
-          }
-          cx.notify();
-        }));
-      }
-    }
+    const fix = this.fixFor(m);
+    const facts = [m.target, LINK_LABELS[m.link] ?? m.link, m.version ? `ktrl ${m.version}` : null, m.core_version ? `hc ${m.core_version}` : "hc version unknown"].filter(Boolean).join(" · ");
+    const canConnect = !busy && !["connected", "connecting"].includes(m.link);
+    const canUpdate = !busy && (["incompatible", "not_installed"].includes(m.link) || this.olderCore(m.core_version, localVersion));
+    const progress = busy === "update" ? (this.machineRuns[m.name]?.step ?? "Starting") : busy === "connect" ? "Connecting" : busy === "rename" ? "Renaming" : null;
+    // Every control stays, faded when it can't act: the row never changes size.
+    const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center()
+      .child(this.button(t, `st-m-connect-${m.name}`, m.link === "identity_changed" ? "Accept and connect" : "Retry", (_e, cx) => this.machineAction(m.name, "connect", cx), !canConnect))
+      .child(this.button(t, `st-m-update-${m.name}`, "Update", (_e, cx) => this.machineAction(m.name, "update", cx), !canUpdate))
+      .child(this.button(t, `st-m-rename-${m.name}`, "Rename", (_e, cx) => {
+        this.machineEdit = { machine: m.name, action: "rename", name: m.name };
+        this.renameInput.set_value(m.name);
+        this.renameInput.set_selected_range({ start: 0, end: encodeURIComponent(m.name).replace(/%[0-9A-F]{2}/g, "_").length });
+        this.renameFocused = true;
+        this.renameInput.focus();
+        cx.notify();
+      }, Boolean(busy)))
+      .child(this.button(t, `st-m-rm-${m.name}`, "Remove", () => run("machine.remove", { machine: m.name }), Boolean(busy)));
     const row = v_flex().w_full().min_h(52).px(16).py(12).gap(8)
       .child(h_flex().gap(10).items_center().flex_wrap()
         .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
           .child(div().text_size(13.5).text_color(t.foreground).child(m.name))
-          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(`${m.target ?? ""} · ${state} · ${m.version ? `hc ${m.version}` : "hc version unknown"}`)))
-        .when(m.keeps_running_after_logout === false, el => el.child(div().id(`st-m-logout-${m.name}`)
+          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(facts)))
+        .when(this.linger[m.name] !== undefined, el => el.child(div().id(`st-m-logout-${m.name}`)
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
-    if (m.state === "needs_login") {
-      const command = `hc machine login ${m.name}`;
+    if (m.link !== "connected" && m.error) row.child(div().text_size(12.5).line_height("17px").text_color(t.blocked).child(m.error));
+    if (m.warning) row.child(div().text_size(12.5).line_height("17px").text_color(t.dim).child(m.warning));
+    if (fix) {
       row.child(v_flex().gap(5)
-        .child(div().text_size(12.5).text_color(t.blocked).child("needs a login: run"))
+        .child(div().text_size(12.5).text_color(t.blocked).child(fix.note))
         .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(command))
-          .child(this.button(t, `st-m-login-copy-${m.name}`, this.copiedLogin === command ? "Copied" : "Copy", (_e, cx) => {
-            cx.write_to_clipboard(command);
-            this.copiedLogin = command;
+          .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(fix.command))
+          .child(this.button(t, `st-m-fix-copy-${m.name}`, this.copiedLogin === fix.command ? "Copied" : "Copy", (_e, cx) => {
+            cx.write_to_clipboard(fix.command);
+            this.copiedLogin = fix.command;
             cx.notify();
           }))));
     }
-    if (busy === "update") row.child(div().text_size(12.5).text_color(t.dim).child("Copying this computer's herdr-core. Its terminals keep running."));
+    if (progress) row.child(h_flex().gap(8).items_center()
+      .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))
+      .child(div().text_size(12.5).text_color(t.dim).child(busy === "update" ? `Updating: ${progress}` : `${progress}...`)));
     if (edit && !busy) {
       const cancel = this.button(t, `st-m-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
-      if (edit.action === "rm") row.child(v_flex().gap(8)
-        .child(div().text_size(12.5).text_color(t.muted).child(`Remove ${m.name}? Its terminals keep running there.`))
-        .child(h_flex().gap(6).child(cancel).child(this.button(t, `st-m-confirm-${m.name}`, "Remove machine", (_e, cx) => this.machineAction(m.name, "rm", cx)))));
-      else row.child(v_flex().gap(6)
+      row.child(v_flex().gap(6)
         .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
           .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
-    if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
+    if (result) row.child(h_flex().gap(8).items_center()
+      .child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message))
+      .when(Boolean(result.run), (el) => el.child(this.button(t, `st-m-log-${m.name}`, "Open log", () => run("run.open", { id: result.run })))));
     return row;
   }
 
@@ -822,6 +884,7 @@ export default class Settings extends View {
 
   machines(t) {
     const version = updates().core.version;
+    const machines = daemonMachines();
     const activeWsl = settings()?.wsl ?? null;
     const selectedWsl = this.person.wsl ?? null;
     const hasWsl = window()?.platform === "windows" && (this.wslDistros.length > 0 || Boolean(selectedWsl) || Boolean(activeWsl));
@@ -853,12 +916,12 @@ export default class Settings extends View {
     const rows = [
       this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
       ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
-      ...(this.machineList ?? []).map((m) => this.machineRow(t, m, version)),
+      ...machines.map((m) => this.machineRow(t, m, version)),
     ];
+    const daemonState = updates().daemon?.state;
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
-      .when(this.machineList === null && !this.machineError, (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Reading machines…"))))
-      .when(this.machineList?.length === 0, (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
-      .when(Boolean(this.machineError), (el) => el.child(div().text_size(12).text_color(t.blocked).child(this.machineError)))
+      .when(Boolean(daemonState) && daemonState !== "connected", (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Waiting for the ktrl daemon..."))))
+      .when(machines.length === 0 && (!daemonState || daemonState === "connected"), (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
       .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)))
       .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
     return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
@@ -1054,7 +1117,7 @@ export default class Settings extends View {
               this.picking = null;
               this.machineEdit = null;
               this.handle.focus();
-              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
+              if (s.id === "machines") cx.spawn(async (cx) => { await this.loadHostFacts(); cx.notify(); });
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))

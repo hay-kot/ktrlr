@@ -123,6 +123,47 @@ impl Sessions {
     }
 }
 
+/// The other machines the daemon links to, as its `machines` topic sends them: each as `machine.list` has it, keyed by name. `local` is not in it.
+#[derive(Debug, Default)]
+pub struct Machines {
+    pub loaded: bool,
+    pub seq: u64,
+    pub items: BTreeMap<String, Value>,
+}
+
+impl Machines {
+    fn replace(&mut self, seq: u64, items: Vec<Value>) {
+        self.loaded = true;
+        self.seq = seq;
+        self.items = items.into_iter().filter_map(|item| Some((item["name"].as_str()?.to_owned(), item))).collect();
+    }
+
+    fn apply(&mut self, seq: u64, kind: &str, data: Value) {
+        if seq <= self.seq {
+            return;
+        }
+        self.seq = seq;
+        match kind {
+            "machine.updated" => {
+                if let Some(name) = data["name"].as_str() {
+                    self.items.insert(name.to_owned(), data);
+                }
+            }
+            "machine.removed" => {
+                if let Some(name) = data["name"].as_str() {
+                    self.items.remove(name);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Every machine by name, as mods read it.
+    pub fn list(&self) -> Vec<Value> {
+        self.items.values().cloned().collect()
+    }
+}
+
 /// The daemon's runs that matter to the window, as its `runs` topic sends them:
 /// the active ones at the snapshot, then every run an event names. A run is
 /// `{run, steps}` as `run.show` answers, and carries its machine.
@@ -254,10 +295,11 @@ struct Shared {
     tasks: Tasks,
     sessions: Sessions,
     runs: Runs,
+    machines: Machines,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), watchers: Vec::new() }));
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), machines: Machines::default(), watchers: Vec::new() }));
 
 /// The connection `call` uses; none until the first call.
 static CALLS: Mutex<Option<Client>> = Mutex::new(None);
@@ -298,6 +340,11 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
     f(&shared.sessions, &shared.runs)
 }
 
+/// Reads the machine state under the lock.
+pub fn with_machines<T>(f: impl FnOnce(&Machines) -> T) -> T {
+    f(&shared().machines)
+}
+
 /// Reads the run state under the lock.
 pub fn with_runs<T>(f: impl FnOnce(&Runs) -> T) -> T {
     f(&shared().runs)
@@ -324,6 +371,18 @@ pub fn apply_run_event_for_test(seq: u64, kind: &str, data: Value) {
 #[cfg(test)]
 pub fn apply_session_event_for_test(seq: u64, data: Value) {
     change(|s| s.sessions.apply(seq, data));
+}
+
+/// Machines as a running daemon would send them, for window tests.
+#[cfg(test)]
+pub fn set_machines_for_test(items: Vec<Value>) {
+    change(|s| s.machines.replace(1, items));
+}
+
+/// One machine event, for window tests.
+#[cfg(test)]
+pub fn apply_machine_event_for_test(seq: u64, kind: &str, data: Value) {
+    change(|s| s.machines.apply(seq, kind, data));
 }
 
 /// Sessions as a running daemon would send them, for window tests.
@@ -412,22 +471,25 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         s.tasks.replace(reply.seq, reply.snapshot.tasks.unwrap_or_default());
         s.sessions.replace(reply.seq, reply.snapshot.sessions.unwrap_or_default());
         s.runs.replace(reply.seq, reply.snapshot.runs.unwrap_or_default());
+        s.machines.replace(reply.seq, reply.snapshot.machines.unwrap_or_default());
     });
     loop {
         match events.next() {
             Ok(Notice::Event(event)) if event.kind.starts_with("session.") => change(|s| s.sessions.apply(event.seq, event.data)),
+            Ok(Notice::Event(event)) if event.kind.starts_with("machine.") => change(|s| s.machines.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Event(event)) if event.kind.starts_with("run.") => change(|s| s.runs.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Event(event)) => change(|s| s.tasks.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Missed(missed)) => change(|s| {
                 s.tasks.replace(missed.seq, missed.snapshot.tasks.unwrap_or_default());
                 s.sessions.replace(missed.seq, missed.snapshot.sessions.unwrap_or_default());
                 s.runs.replace(missed.seq, missed.snapshot.runs.unwrap_or_default());
+                s.machines.replace(missed.seq, missed.snapshot.machines.unwrap_or_default());
             }),
             Ok(Notice::Heartbeat) => {}
             Err(e) => {
@@ -458,7 +520,7 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
 /// For `ktrlr status`.
 pub fn report() -> Value {
     let s = shared();
-    json!({ "daemon": s.status, "tasks": s.tasks.loaded.then_some(s.tasks.items.len()), "sessions": s.sessions.loaded.then_some(s.sessions.items.len()) })
+    json!({ "daemon": s.status, "tasks": s.tasks.loaded.then_some(s.tasks.items.len()), "sessions": s.sessions.loaded.then_some(s.sessions.items.len()), "machines": s.machines.loaded.then_some(s.machines.items.len()) })
 }
 
 #[cfg(test)]
@@ -544,6 +606,24 @@ mod tests {
         runs.apply(2, "run.updated", detail("r-a", "failed"));
         runs.replace(9, vec![detail("r-c", "running")]);
         assert_eq!(runs.items.keys().collect::<Vec<_>>(), ["r-a", "r-c"], "r-b may have ended unseen, so it goes");
+    }
+
+    #[test]
+    fn machines_follow_the_snapshot_and_the_events() {
+        let mut machines = Machines::default();
+        machines.replace(4, vec![json!({"name": "box", "link": "connecting"}), json!({"name": "vps", "link": "offline"})]);
+        assert!(machines.loaded);
+        machines.apply(4, "machine.updated", json!({"name": "box", "link": "connected"}));
+        assert_eq!(machines.items["box"]["link"], "connecting", "seq 4 is in the snapshot");
+        machines.apply(5, "machine.updated", json!({"name": "box", "link": "connected"}));
+        machines.apply(6, "machine.updated", json!({"name": "pi", "link": "needs_login"}));
+        assert_eq!(machines.items["box"]["link"], "connected");
+        assert_eq!(machines.list().iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), ["box", "pi", "vps"]);
+        machines.apply(7, "machine.removed", json!({"name": "vps"}));
+        assert!(!machines.items.contains_key("vps"));
+        machines.replace(12, vec![json!({"name": "vps", "link": "connected"})]);
+        assert_eq!(machines.items.keys().collect::<Vec<_>>(), ["vps"], "a missed snapshot replaces the list");
+        assert_eq!(machines.seq, 12);
     }
 
     #[test]
