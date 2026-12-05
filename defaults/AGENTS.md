@@ -1343,7 +1343,12 @@ when the feature is on again; only closing a tab removes it.
 - `view.open {"kind": "tasks", "id": "orch"}` opens a saved view (settings.json
   `views`, `view.list`) as a new tab; the + menu lists them under their page.
   `pages()[].view` is `{id, name, edited}` for a tab that came from one:
-  `edited` when its query or board differs from the view's.
+  `edited` when its query or board differs from the view's. Each Code and
+  Tasks tab also has a switcher (`view.menu`): the button before the tasks
+  search, and the filter button in the Sessions heading, which shows the
+  view's name. A dot marks an edited tab. Its menu puts a view in the tab
+  (`view.apply {id?, view}`, no view: everything), saves an edited tab to its
+  view or reverts it, and saves the tab as a new view.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
 - `page.rename {"id": ..., "name": "Review"}` names a tab (a double-click on
   it, or Rename in its right-click menu, edits it in place); an empty name

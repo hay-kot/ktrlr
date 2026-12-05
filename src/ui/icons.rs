@@ -13,6 +13,7 @@ pub enum Icon {
     Layers,
     Search,
     Filter,
+    Bookmark,
     Check,
     More,
     MoreVertical,
@@ -46,6 +47,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Layers => r#"<path d="M8 2 14 5 8 8 2 5Z"/><path d="M2 8l6 3 6-3"/><path d="M2 11l6 3 6-3"/>"#,
         Icon::Search => r#"<circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/>"#,
         Icon::Filter => r#"<path d="M2.5 4h11M4.5 8h7M6.5 12h3"/>"#,
+        Icon::Bookmark => r#"<path d="M4.5 2.5h7v11L8 11l-3.5 2.5Z"/>"#,
         Icon::Check => r#"<path d="M3 8.5l3.2 3L13 4.5"/>"#,
         Icon::More => r#"<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.2"/>"#,
         Icon::MoreVertical => r#"<path d="M8 3.5v.01M8 8v.01M8 12.5v.01" stroke-width="2.2"/>"#,
@@ -71,12 +73,13 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 27] = [
+const ALL: [Icon; 28] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
     Icon::Search,
     Icon::Filter,
+    Icon::Bookmark,
     Icon::Check,
     Icon::More,
     Icon::MoreVertical,

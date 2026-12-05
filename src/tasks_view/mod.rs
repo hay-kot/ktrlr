@@ -70,6 +70,8 @@ pub enum TasksEvent {
 impl EventEmitter<TasksEvent> for TasksView {}
 
 pub struct TasksView {
+    /// The page tab it belongs to, for its view switcher. None: a tasks pane in a session.
+    page: Option<String>,
     mode: Mode,
     segment: Segment,
     query: Entity<QueryField>,
@@ -331,6 +333,7 @@ impl TasksView {
             }
         });
         TasksView {
+            page: None,
             mode: Mode::List,
             segment: Segment::Open,
             query,
@@ -374,6 +377,10 @@ impl TasksView {
     #[cfg(test)]
     pub fn machine_picker(&self) -> Option<(Vec<(String, bool)>, String, bool)> {
         self.machine_shown.as_ref().map(|m| (m.items.iter().map(|i| (i.value.to_string(), !i.disabled)).collect(), m.selected.value.to_string(), m.locked.is_some()))
+    }
+
+    pub fn set_page(&mut self, page: String) {
+        self.page = Some(page);
     }
 
     #[cfg(test)]
@@ -712,6 +719,12 @@ impl TasksView {
                     .child(ui::icon_button("tasks-mode-list", Icon::List, self.mode == Mode::List).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::List, cx))))
                     .child(ui::icon_button("tasks-mode-board", Icon::Board, self.mode == Mode::Board).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Board, cx)))),
             )
+            .when_some(self.page.clone(), |d, page| {
+                let (label, edited) = crate::views::switch_label(&page, "All tasks");
+                d.child(ui::view_switch("tasks-view-switch", label.into(), edited).on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(TasksEvent::Run("view.menu", json!({ "id": page })));
+                })))
+            })
             .child(
                 // The field grows to 640 px; the Filter button sits after it.
                 div().flex_1().min_w_0().max_w(z(740.0)).child(self.query.clone()),

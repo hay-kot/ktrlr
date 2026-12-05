@@ -435,6 +435,33 @@ impl AppWindow {
         }
     }
 
+    /// The shown Code tab, when the window shows one: its views live in the Sessions heading.
+    fn code_page(&self) -> Option<String> {
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        tabs.active_tab().filter(|t| t.kind == self.layout_name && t.kind == "code").map(|t| t.id.clone())
+    }
+
+    /// The Code tab's view switcher: its menu lists the views and saves the tab's filter as one.
+    /// A dot says the tab's filter differs from its view.
+    fn views_button(&self, page: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let (_, edited) = crate::views::switch_label(&page, "Sessions");
+        div()
+            .id("sessions-views")
+            .relative()
+            .size(z(22.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(6.0))
+            .hover(|s| s.bg(c("hover")))
+            .cursor_pointer()
+            .tooltip(|_, cx| cx.new(|_| Tip("Views".into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| this.run("view.menu", json!({ "id": page }), window, cx)))
+            .child(icon(Icon::Bookmark, 14.0, c("dim")))
+            .when(edited, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
+    }
+
     fn search_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filtered = !self.code_filter.read(cx).text(cx).is_empty();
         let shown = self.code_search_shown(cx);
@@ -474,12 +501,13 @@ impl AppWindow {
         let (chats, pinned) = (kind == Section::Chats, kind == Section::Pinned);
         let searching = kind == Section::Sessions && self.code_search_shown(cx);
         let heading_id = if pinned { "pinned-heading" } else { "sessions-heading" };
+        let page = if kind == Section::Sessions { self.code_page() } else { None };
         let label = match kind {
-            Section::Sessions => "Sessions",
-            Section::Chats => crate::sessions::CHATS_LABEL,
-            Section::Pinned => "Pinned",
+            Section::Sessions => page.as_deref().map_or_else(|| "Sessions".to_owned(), |p| crate::views::switch_label(p, "Sessions").0),
+            Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
+            Section::Pinned => "Pinned".to_owned(),
         };
-        let title = div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(label).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string())));
+        let title = div().flex().min_w_0().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(div().min_w_0().truncate().child(label)).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string())));
         let leading = if searching {
             div()
                 .id("sessions-search-field")
@@ -515,7 +543,7 @@ impl AppWindow {
             .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
             .child(leading)
-            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(kind == Section::Sessions, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
+            .child(div().flex_none().flex().items_center().gap(z(2.0)).when_some(page, |d, page| d.child(self.views_button(page, cx))).when(kind == Section::Sessions, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
                 div()
                     .id("sessions-new")
                     .size(z(22.0))

@@ -663,6 +663,25 @@ fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
     assert!(tree.contains("page-menu-view-tasks-orch") && tree.contains("tag:orchestrator"), "{tree}");
 }
 
+/// The view switcher's menu: each view (the tab's checked), then Save and Revert when the tab
+/// differs from its view, and Save as.
+#[gpui::test]
+fn the_view_menu_lists_the_views_and_saves_an_edited_tab(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (edited, save) in [(true, true), (false, false)] {
+        let mut values = fixture(true, json!({ "tab": "view", "target": { "id": "tasks-1" } }), updates("current", "current"));
+        values.insert("pages".into(), json!([{ "id": "tasks-1", "layout": "tasks", "title": "Backlog", "icon": "tasks", "active": true, "query": "tag:x", "view": { "id": "orch", "name": "Backlog", "edited": edited } }]));
+        values.insert("views".into(), json!({ "code": [], "tasks": [{ "id": "orch", "name": "Backlog", "query": "tag:orchestrator" }, { "id": "mine", "name": "Mine", "query": "is:assigned" }] }));
+        let tree = describe_with_values(cx, &staged, "mods/menu", values, None).unwrap();
+        for item in ["All tasks", "Backlog", "Mine", "Save as view…"] {
+            assert!(tree.contains(&format!("\"{item}\"")), "{item} missing: {tree}");
+        }
+        assert_eq!(tree.contains("\"Save to Backlog\"") && tree.contains("\"Revert\""), save, "edited={edited}: {tree}");
+        assert_eq!(tree.matches("check.svg").count(), 1, "the tab's view is checked: {tree}");
+    }
+}
+
 /// hc-nkvw2nl6: a daemon session's or chat's menu has one Edit... for its name and
 /// tags, in place of Rename and Tags...; a plain space only has a name to rename.
 #[gpui::test]

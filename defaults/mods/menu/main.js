@@ -1,10 +1,10 @@
 // Context menus (Ktrlr's items). Opened as a popup with
-// props { tab: "pane" | "tab" | "space" | "page" | "global", target }.
-// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args].
+// props { tab: "pane" | "tab" | "space" | "page" | "view" | "global", target }.
+// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args, checked?].
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared } from "ktrlr";
+import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, pages, views } from "ktrlr";
 
 // The space a pane is in.
 function spaceOf(pane) {
@@ -64,6 +64,21 @@ function items(p) {
         ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }],
       ];
+    case "view": {
+      // A Code or Tasks tab's switcher: put a saved view in the tab, or save the tab's query.
+      const page = pages().find((pg) => pg.id === tg.id);
+      if (!page) return [];
+      const on = page.view?.id;
+      const all = page.layout === "tasks" ? "All tasks" : "All sessions";
+      return [
+        [all, "view.apply", { id: tg.id, view: null }, !on && !page.query],
+        ...(views()[page.layout] ?? []).map((v) => [v.name, "view.apply", { id: tg.id, view: v.id }, on === v.id]),
+        ...(on && page.view.edited
+          ? [[`Save to ${page.view.name}`, "view.save", { id: tg.id }], ["Revert", "view.revert", { id: tg.id, view: on }]]
+          : []),
+        ["Save as view…", "view.save", { id: tg.id, new: true }],
+      ];
+    }
     case "tab": {
       // A tab holding one terminal pins that terminal; a split tab has no single one to name.
       const held = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
@@ -93,7 +108,7 @@ function items(p) {
 }
 
 function menuIcon(command, args) {
-  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : "terminal";
+  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : command === "view.apply" ? "search" : command === "view.save" ? (args?.new ? "plus" : "square-pen") : command === "view.revert" ? "rotate-ccw" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -167,6 +182,7 @@ export default class Menu extends View {
     if (it[1] === "page-bar.rename") { setShared("page-bar.rename", it[2].id); run("page-bar.rename"); }
     // The filter field is the shown tab's: show the tab, then give the field the keyboard.
     else if (it[1] === "page.filter") { run("page.select", it[2]); run("page.filter", it[2]); }
+    else if (it[1] === "view.revert") run("view.apply", it[2]);
     else run(it[1], it[2]);
   }
 
@@ -192,7 +208,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme") || (it[1].startsWith("view.") && list[i - 1][1] === "view.apply" && it[1] !== "view.apply")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
             .child(h_flex()
             .id(`mi-${i}`)
             .h(31)
@@ -206,7 +222,8 @@ export default class Menu extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().child(it[0]))
+            .child(div().flex_1().min_w(0).truncate().child(it[0]))
+            .when(it[3] === true, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(13).flex_none().text_color(t.accent)))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       );

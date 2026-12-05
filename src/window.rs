@@ -1929,7 +1929,10 @@ impl AppWindow {
                 let view = Self::new_tasks_view("page", window, cx);
                 if tab.kind == crate::tasks_view::PAGE {
                     let (mode, query) = (tab.mode.clone(), tab.query.clone());
-                    view.update(cx, |view, cx| view.show(mode.as_deref(), query, false, window, cx));
+                    view.update(cx, |view, cx| {
+                        view.set_page(id.clone());
+                        view.show(mode.as_deref(), query, false, window, cx);
+                    });
                 }
                 self.tasks_views.insert(id, view);
             }
@@ -5731,6 +5734,34 @@ impl AppWindow {
                 self.answer(reply);
                 return;
             }
+            "view.menu" => {
+                let tabs = crate::pages::load(&crate::pages::kinds());
+                let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
+                if tabs.get(&page).is_none_or(|t| !crate::views::KINDS.contains(&t.kind.as_str())) {
+                    return self.fail(format!("page {page:?} has no views: views are for Code and Tasks tabs"));
+                }
+                self.open_menu("view", json!({ "id": page }), None, window, cx);
+                return;
+            }
+            "view.apply" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let Some(page) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else { return self.fail("no page") };
+                let Some(kind) = tabs.get(&page).map(|t| t.kind.clone()) else { return self.fail(format!("no page {page:?}")) };
+                let view = match a.get("view") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(id)) => match self.person.views.get(&kind, id) {
+                        Some(v) => Some(v.clone()),
+                        None => return self.fail(format!("no {kind} view {id:?} (see views())")),
+                    },
+                    Some(other) => return self.fail(format!("view is a view id or null, not {other}")),
+                };
+                if let Err(e) = tabs.apply_view(&page, view.as_ref()) {
+                    return self.fail(e);
+                }
+                self.put_views(self.person.views.clone(), tabs, window, cx);
+                return;
+            }
             "view.save" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
@@ -5738,6 +5769,13 @@ impl AppWindow {
                 let Some(tab) = tabs.get(&page).cloned() else { return self.fail(format!("no page {page:?}")) };
                 let new = a.get("new").and_then(Value::as_bool).unwrap_or(false) || tab.view.is_none();
                 let name = Self::arg(a, "name");
+                // Save as from a menu: ask for the name first.
+                if person && new && name.is_none() {
+                    let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 380,
+                        "props": { "title": "save view as", "value": "", "hint": "the name in the + menu and the tab", "command": { "name": "view.save", "args": { "id": page, "new": true } } } });
+                    self.open_overlay("rename".into(), spec, window, cx);
+                    return;
+                }
                 let mut views = self.person.views.clone();
                 let saved = views.save(&tab.kind, tab.view.as_deref().filter(|_| !new), name, tab.query.as_deref().unwrap_or_default(), tab.mode.as_deref());
                 let (id, before) = match saved {
@@ -11181,6 +11219,22 @@ mod tests {
         });
         assert_eq!((shown(&two)["view"].clone(), shown(&two)["query"].clone()), (json!(null), json!("tag:other")), "a deleted view's tab keeps its query");
         assert_eq!(saved()["tasks"].as_array().map(Vec::len), Some(1));
+        // Option B: the switcher puts a view in the tab, or shows everything again.
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("page.select", json!({ "id": two }), false, window, cx);
+            assert!(this.run_as("view.apply", json!({ "id": two, "view": "orch" }), false, window, cx).get("error").is_none());
+            assert_eq!(this.shown_tasks_view().read(cx).scope(cx), ("tag:orchestrator is:assigned".to_owned(), true), "the tab shows the view's search and board");
+            assert!(this.run_as("view.apply", json!({ "id": two, "view": "nope" }), false, window, cx)["error"].is_string());
+        });
+        assert_eq!(shown(&two)["view"], json!({ "id": "orch", "name": "Orchestrator Backlog", "edited": false }));
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("view.apply", json!({ "id": two }), false, window, cx);
+            assert_eq!(this.shown_tasks_view().read(cx).scope(cx), (String::new(), false), "no view: everything");
+            let menus = this.overlays.len();
+            assert!(this.run_as("view.menu", json!({ "id": two }), false, window, cx).get("error").is_none());
+            assert_eq!(this.overlays.len(), menus + 1, "view.menu opens the menu");
+        });
+        assert_eq!((shown(&two)["view"].clone(), shown(&two)["query"].clone()), (json!(null), json!(null)));
     }
 
     #[test]

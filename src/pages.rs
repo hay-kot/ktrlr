@@ -263,6 +263,15 @@ impl Tabs {
         }
     }
 
+    /// Puts a view in a tab: its query and board, and its label. None: everything, no view.
+    pub fn apply_view(&mut self, id: &str, view: Option<&crate::views::View>) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        tab.view = view.map(|v| v.id.clone());
+        tab.query = view.map(|v| v.query.clone()).filter(|q| !q.is_empty());
+        tab.mode = view.and_then(|v| v.mode.clone());
+        Ok(())
+    }
+
     /// Marks a tab as showing a view (after Save as).
     pub fn set_view(&mut self, id: &str, view: Option<&str>) -> Result<(), String> {
         let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;

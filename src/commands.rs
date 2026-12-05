@@ -139,6 +139,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("page.duplicate", &[opt("id")], "Open a copy of a page tab (default: the shown one), with its name, view and query, right after it."),
     cmd("view.list", &[opt("kind")], "The saved views (settings.json views): {code, tasks}, or one kind's list. Each is {id, name, query, mode?}."),
     cmd("view.open", &[req("kind"), req("id")], "Open a saved view as a new page tab of its kind (code or tasks), with the view's query (and a tasks view's board), and show it. The tab is titled after the view until someone renames it."),
+    cmd("view.apply", &[opt("id"), opt("view")], "Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again."),
+    cmd("view.menu", &[opt("id")], "Open a Code or Tasks tab's view menu (default: the shown tab): its views, then Save, Revert and Save as for the tab."),
     cmd("view.save", &[opt("id"), opt("name"), opt("new")], "Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}."),
     cmd("view.delete", &[req("kind"), req("id")], "Delete a saved view. Its tabs stay open with their queries and go back to their page's own title."),
     cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),

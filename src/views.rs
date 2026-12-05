@@ -122,6 +122,18 @@ fn new_id(name: &str, views: &[View]) -> String {
     std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(|id| !taken(id)).expect("unbounded")
 }
 
+/// What a page tab's switcher says: its view's name, else `all`, and whether the tab differs
+/// from its view.
+pub fn switch_label(page: &str, all: &str) -> (String, bool) {
+    let tabs = crate::pages::load(&crate::pages::kinds());
+    let views = current();
+    let view = tabs.get(page).and_then(|t| Some((t, views.get(&t.kind, t.view.as_deref()?)?)));
+    match view {
+        Some((tab, view)) => (view.name.clone(), crate::pages::edited(tab, view)),
+        None => (all.to_owned(), false),
+    }
+}
+
 // The window's views, for mods' `views()` and the page titles, which must not read the file on
 // every render.
 static CURRENT: Mutex<Option<Views>> = Mutex::new(None);

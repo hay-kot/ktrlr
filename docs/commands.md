@@ -909,6 +909,23 @@ Open a saved view as a new page tab of its kind (code or tasks), with the view's
 | `kind` | yes |
 | `id` | yes |
 
+## `view.apply`
+
+Put a saved view in a page tab (default: the shown one): its query, board and label. No view (or null) shows everything again.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `view` | no |
+
+## `view.menu`
+
+Open a Code or Tasks tab's view menu (default: the shown tab): its views, then Save, Revert and Save as for the tab.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
 ## `view.save`
 
 Save a page tab's query (default: the shown tab) as a view. A tab that came from a view updates it, and every other tab on that view that still showed the old query follows; name also renames it. A tab with no view, or new: true, makes a new view named name, and the tab shows it. Replies {id}.

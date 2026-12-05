@@ -211,6 +211,16 @@ pub fn control(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
         .hover(|s| s.bg(c("hover")))
 }
 
+/// A Code or Tasks tab's view switcher: the view it shows (or `all`), a dot when the tab's
+/// query differs from the view's, and a chevron. The tab's views and Save sit in its menu.
+pub fn view_switch(id: impl Into<ElementId>, label: SharedString, edited: bool) -> Stateful<Div> {
+    control(id, false)
+        .max_w(z(220.0))
+        .child(div().min_w_0().truncate().child(label))
+        .when(edited, |d| d.child(div().flex_none().size(z(6.0)).rounded_full().bg(c("accent"))))
+        .child(icon(Icon::ChevronDown, 12.0, c("dim")))
+}
+
 /// The colors a text field takes from the theme.
 pub fn input_style() -> InputEditorStyle {
     InputEditorStyle {
