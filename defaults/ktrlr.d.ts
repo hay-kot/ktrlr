@@ -483,6 +483,14 @@ export interface Page extends PageKind {
   id: string;
   /** The tab shown now. */
   active: boolean;
+  /** The name someone gave it (`page.rename`), not the kind's title. */
+  named: boolean;
+  /** What it lists: a Code tab's sidebar filter, a Tasks tab's search (`page.filter`). */
+  query: string | null;
+  /** A Tasks tab's "board"; null: the list. */
+  mode: "board" | null;
+  /** The saved view it opened from, if any. */
+  view: string | null;
 }
 
 /** The kinds of page there are now: each enabled feature's in registry order,

@@ -28,6 +28,8 @@ use query::Field;
 use tree::Segment;
 
 pub const VIEW: &str = "tasks";
+/// The Tasks page's layout. Its tabs keep a tasks search as their query, not a sidebar filter.
+pub const PAGE: &str = "tasks";
 
 const STATUS_LABELS: [(&str, &str); 4] = [("open", "Open"), ("in_progress", "In Progress"), ("done", "Done"), ("cancelled", "Cancelled")];
 
@@ -58,9 +60,11 @@ struct Detail {
     comments: Vec<Value>,
 }
 
-/// Asks the window to run an app command as the person (so it can confirm first).
 pub enum TasksEvent {
+    /// Asks the window to run an app command as the person (so it can confirm first).
     Run(&'static str, Value),
+    /// The search text or the list/board changed, so a page tab can keep them.
+    Scope { query: String, mode: &'static str },
 }
 
 impl EventEmitter<TasksEvent> for TasksView {}
@@ -278,7 +282,7 @@ impl TasksView {
     pub fn new(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| QueryField::new("tasks", "Search or filter: repo:owner/name status:open is:blocked", &query::GRAMMAR, window, cx));
         cx.subscribe_in(&query, window, |this, _, event: &QueryEvent, window, cx| match event {
-            QueryEvent::Change(_) => cx.notify(),
+            QueryEvent::Change(_) => this.scope_changed(cx),
             QueryEvent::MenuClosed => window.focus(&this.focus, cx),
             QueryEvent::Escape => {}
         })
@@ -372,6 +376,11 @@ impl TasksView {
         self.machine_shown.as_ref().map(|m| (m.items.iter().map(|i| (i.value.to_string(), !i.disabled)).collect(), m.selected.value.to_string(), m.locked.is_some()))
     }
 
+    #[cfg(test)]
+    pub fn scope(&self, cx: &App) -> (String, bool) {
+        (self.query_text(cx), self.mode == Mode::Board)
+    }
+
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id.clone());
         self.load_detail(id, cx);
@@ -390,6 +399,20 @@ impl TasksView {
         if let Some(query) = query {
             self.query.update(cx, |q, cx| q.set_text(query, focus, window, cx));
         }
+        // set_text does not report a change: only typing does.
+        self.scope_changed(cx);
+    }
+
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.scope_changed(cx);
+        }
+    }
+
+    fn scope_changed(&mut self, cx: &mut Context<Self>) {
+        let mode = if self.mode == Mode::Board { "board" } else { "list" };
+        cx.emit(TasksEvent::Scope { query: self.query_text(cx), mode });
         cx.notify();
     }
 
@@ -686,14 +709,8 @@ impl TasksView {
             .border_color(c("border"))
             .child(
                 ui::segmented()
-                    .child(ui::icon_button("tasks-mode-list", Icon::List, self.mode == Mode::List).on_click(cx.listener(|this, _, _, cx| {
-                        this.mode = Mode::List;
-                        cx.notify();
-                    })))
-                    .child(ui::icon_button("tasks-mode-board", Icon::Board, self.mode == Mode::Board).on_click(cx.listener(|this, _, _, cx| {
-                        this.mode = Mode::Board;
-                        cx.notify();
-                    }))),
+                    .child(ui::icon_button("tasks-mode-list", Icon::List, self.mode == Mode::List).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::List, cx))))
+                    .child(ui::icon_button("tasks-mode-board", Icon::Board, self.mode == Mode::Board).on_click(cx.listener(|this, _, _, cx| this.set_mode(Mode::Board, cx)))),
             )
             .child(
                 // The field grows to 640 px; the Filter button sits after it.

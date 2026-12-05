@@ -1915,6 +1915,10 @@ impl AppWindow {
             let id = tab.id.clone();
             if !self.tasks_views.contains_key(&id) {
                 let view = Self::new_tasks_view("page", window, cx);
+                if tab.kind == crate::tasks_view::PAGE {
+                    let (mode, query) = (tab.mode.clone(), tab.query.clone());
+                    view.update(cx, |view, cx| view.show(mode.as_deref(), query, false, window, cx));
+                }
                 self.tasks_views.insert(id, view);
             }
         }
@@ -1960,7 +1964,7 @@ impl AppWindow {
                 crate::ui::QueryEvent::Escape => this.code_search_escape(window, cx),
             }));
         }
-        let want = tabs.active_tab().and_then(|t| t.filter.clone()).unwrap_or_default();
+        let want = tabs.active_tab().filter(|t| t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.clone()).unwrap_or_default();
         self.code_filter.update(cx, |q, cx| q.set_text(want, false, window, cx));
         // spaces()[].listed follows the shown tab's filter.
         self.publish(cx);
@@ -1969,7 +1973,7 @@ impl AppWindow {
     /// The shown page tab's sidebar filter.
     pub(super) fn code_filter(&self) -> crate::sessions::filter::Filter {
         let tabs = crate::pages::load(&crate::pages::kinds());
-        crate::sessions::filter::Filter::parse(tabs.active_tab().and_then(|t| t.filter.as_deref()).unwrap_or_default())
+        crate::sessions::filter::Filter::parse(tabs.active_tab().filter(|t| t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.as_deref()).unwrap_or_default())
     }
 
     /// The tasks view of the page tab shown, or the window's own off pages.
@@ -4684,7 +4688,7 @@ impl AppWindow {
                 }
                 // A filtered Code tab's machine and repository are the defaults.
                 let tabs = crate::pages::load(&crate::pages::kinds());
-                let filter = tabs.active_tab().filter(|t| t.kind == self.layout_name).and_then(|t| t.filter.clone()).unwrap_or_default();
+                let filter = tabs.active_tab().filter(|t| t.kind == self.layout_name && t.kind != crate::tasks_view::PAGE).and_then(|t| t.query.clone()).unwrap_or_default();
                 let (machine, repo) = crate::sessions::filter::new_session_defaults(&filter);
                 let want = Self::owned(a, "repo").or(repo);
                 let machine = Self::owned(a, "machine").or(machine);
@@ -5575,11 +5579,15 @@ impl AppWindow {
                     }
                     return self.fail("page.filter needs filter (empty: everything)");
                 };
-                if let Err(e) = tabs.set_filter(&id, filter) {
+                if let Err(e) = tabs.set_query(&id, filter) {
                     return self.fail(e);
                 }
                 crate::pages::save(&tabs);
-                if tabs.active.as_deref() == Some(id.as_str()) {
+                let tasks = tabs.get(&id).is_some_and(|t| t.kind == crate::tasks_view::PAGE);
+                if let Some(view) = self.tasks_views.get(&id).filter(|_| tasks) {
+                    let query = filter.to_owned();
+                    view.update(cx, |view, cx| view.show(None, Some(query), false, window, cx));
+                } else if !tasks && tabs.active.as_deref() == Some(id.as_str()) {
                     self.sync_code_filter(&tabs, window, cx);
                 }
                 cx.notify();
@@ -7100,12 +7108,28 @@ impl AppWindow {
     /// A tasks view whose actions that need the person (a delete) run here, where the confirm lives.
     fn new_tasks_view(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::tasks_view::TasksView> {
         let view = cx.new(|cx| crate::tasks_view::TasksView::new(place, window, cx));
-        cx.subscribe_in(&view, window, |this, _, event: &crate::tasks_view::TasksEvent, window, cx| {
-            let crate::tasks_view::TasksEvent::Run(name, args) = event;
-            this.run_as(name, args.clone(), true, window, cx);
+        cx.subscribe_in(&view, window, |this, view, event: &crate::tasks_view::TasksEvent, window, cx| match event {
+            crate::tasks_view::TasksEvent::Run(name, args) => {
+                this.run_as(name, args.clone(), true, window, cx);
+            }
+            crate::tasks_view::TasksEvent::Scope { query, mode } => this.keep_tasks_scope(view, query, mode),
         })
         .detach();
         view
+    }
+
+    /// A page tab's Tasks view keeps its search and list/board in its tab, so they survive a
+    /// restart. A tasks pane in a session has no tab and keeps nothing.
+    fn keep_tasks_scope(&self, view: &Entity<crate::tasks_view::TasksView>, query: &str, mode: &str) {
+        let Some(id) = self.tasks_views.iter().find(|(_, v)| *v == view).map(|(id, _)| id.clone()) else { return };
+        let mut tabs = crate::pages::load(&crate::pages::kinds());
+        // A Code tab's tasks view (a Tasks pane in its layout) must not overwrite its sidebar filter.
+        if tabs.get(&id).is_none_or(|t| t.kind != crate::tasks_view::PAGE) {
+            return;
+        }
+        if tabs.set_query(&id, query).and_then(|()| tabs.set_mode(&id, mode)).is_ok() {
+            crate::pages::save(&tabs);
+        }
     }
 
     /// A right-click on a view pane, or on its header: the pane menu terminals get.
@@ -10915,6 +10939,46 @@ mod tests {
         draw(cx);
         assert_eq!(widths(cx).0, None, "a double-click goes back to the default width");
         assert_eq!(crate::mods::shared("tasks.detail-width").and_then(|v| v.get("page").cloned()), None, "and forgets the kept one");
+    }
+
+    #[test]
+    fn a_tasks_tab_keeps_its_search_and_board_across_a_restart() {
+        in_own_process("tasks_tab_scope");
+    }
+
+    /// hc-bsqvyci8: a Tasks tab's query lived only in its view, so a restart showed everything.
+    #[gpui::test]
+    fn tasks_tab_scope(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tasks_tab_scope") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let code = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let tasks = json!({ "id":"root", "type":"row", "children":[{"id":"content","type":"block","content":{"view":"tasks"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
+        std::fs::write(crate::window::layout_path("tasks"), tasks.to_string()).unwrap();
+        let tab = |id: &str| crate::pages::load(&crate::pages::kinds()).get(id).cloned().unwrap_or_else(|| panic!("no tab {id}"));
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("tasks.open", json!({ "query": "tag:orchestrator", "view": "board" }), false, window, cx);
+        });
+        cx.run_until_parked();
+        let id = crate::pages::load(&crate::pages::kinds()).active.expect("a Tasks tab");
+        assert_eq!((tab(&id).query.as_deref(), tab(&id).mode.as_deref()), (Some("tag:orchestrator"), Some("board")), "tasks.open writes the tab");
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("page.filter", json!({ "filter": "is:assigned" }), false, window, cx);
+            assert_eq!(this.shown_tasks_view().read(cx).scope(cx), ("is:assigned".to_owned(), true), "page.filter sets a Tasks tab's search");
+            assert_eq!(this.code_filter.read(cx).text(cx), "", "and leaves the Code sidebar's field alone");
+            // A restart: the views are made again from the saved tabs.
+            this.tasks_views.clear();
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            this.run_as("page.select", json!({ "id": id }), false, window, cx);
+            assert_eq!(this.shown_tasks_view().read(cx).scope(cx), ("is:assigned".to_owned(), true), "the tab opens on its own search and board");
+        });
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        assert!(tabs.open.iter().filter(|t| t.kind == "code").all(|t| t.query.is_none()), "a Tasks search never lands on a Code tab: {:?}", tabs.open);
     }
 
     #[test]

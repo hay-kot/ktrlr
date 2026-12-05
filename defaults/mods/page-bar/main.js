@@ -128,7 +128,7 @@ export default class PageBar extends View {
         .child(svg(icon(p.icon)).size(15))
         .child(div().min_w(0).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : p.title))
         // A filtered tab says so: its sidebar lists only part of what there is.
-        .when(Boolean(p.filter), el => el.child(svg("mods/page-bar/filter.svg").size(11).flex_none().text_color(t.accent).tooltip(`Filtered: ${p.filter}`)))
+        .when(Boolean(p.query), el => el.child(svg("mods/page-bar/filter.svg").size(11).flex_none().text_color(t.accent).tooltip(`Filtered: ${p.query}`)))
         .child(close(p));
     };
 

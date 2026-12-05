@@ -1305,8 +1305,9 @@ its × (shown on the shown tab and on hover) or a middle-click; closing the
 last leaves Code. A single kind (Chats, Runs, Inbox) has at most one tab, and
 opening it again shows that tab; the others (Tasks, and layouts of your own)
 open a new tab each time, each with its own state (two Tasks tabs keep their
-own filter). The window keeps the open tabs and their order (shared.json
-`page.tabs`); no layout file changes. A key or command that goes to a page
+own search and list or board, across restarts). The window keeps the open
+tabs, their order and each one's query (shared.json `page.tabs`); no layout
+file changes. A key or command that goes to a page
 (`layout.switch`, `tasks.open`) opens it when it is closed.
 
 A feature adds its kinds of page in Ktrlr's registry (`pages`: layout, title,
@@ -1325,7 +1326,8 @@ when the feature is on again; only closing a tab removes it.
   tab keeps a filter for its sidebar, in the tasks search grammar:
   `page.filter {"id"?: ..., "filter": "machine:box repo:hay-kot/hive tag:watched status:active kind:session"}`
   (`machine:local` is this computer, `-` negates, other words match a
-  session's name, "" shows everything). The field at the top of the sessions
+  session's name, "" shows everything). On a Tasks tab `page.filter` sets its
+  search instead, in the tasks grammar. The field at the top of the sessions
   tree edits the shown tab's filter the way the tasks search box does: its
   Filter button (with a count) ticks machines, repositories, tags, statuses
   and kinds into the text, keys and values complete as you type, and the X

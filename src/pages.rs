@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tab {
     pub id: String,
     /// The page kind: its layout name.
@@ -21,9 +21,17 @@ pub struct Tab {
     /// A name the person gave it; None: the kind's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// What a Code tab's sidebar lists (`sessions::filter`); None: all.
+    /// The saved view it opened from (`views.<kind>[].id` in settings.json). It only labels the
+    /// tab: `query` and `mode` are the tab's own copy, and they are what it shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filter: Option<String>,
+    pub view: Option<String>,
+    /// What it lists: a Code tab's sidebar filter (`sessions::filter`), a Tasks tab's search
+    /// (`tasks_view::query`); None: all. Saved tabs from before views call it `filter`.
+    #[serde(default, alias = "filter", skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// A Tasks tab's "board"; None: the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// The space (session or terminals) it showed when another tab took over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
@@ -97,7 +105,7 @@ impl Tabs {
         if open.is_empty()
             && let Some(first) = kinds.first()
         {
-            open.push(Tab { id: self.new_id_among(&open, first), kind: first.layout.clone(), name: None, filter: None, space: None });
+            open.push(Tab { id: self.new_id_among(&open, first), kind: first.layout.clone(), ..Tab::default() });
         }
         if open != self.open {
             self.open = open;
@@ -134,15 +142,22 @@ impl Tabs {
         Ok(())
     }
 
-    /// Sets a tab's filter; an empty one shows everything.
-    pub fn set_filter(&mut self, id: &str, filter: &str) -> Result<(), String> {
+    /// Sets a tab's query; an empty one shows everything.
+    pub fn set_query(&mut self, id: &str, query: &str) -> Result<(), String> {
         let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
-        let filter = filter.trim();
-        tab.filter = (!filter.is_empty()).then(|| filter.to_owned());
+        let query = query.trim();
+        tab.query = (!query.is_empty()).then(|| query.to_owned());
         Ok(())
     }
 
-    /// A copy of a tab (its name and filter) right after it, shown. A single
+    /// Sets a Tasks tab's list or board.
+    pub fn set_mode(&mut self, id: &str, mode: &str) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        tab.mode = (mode == "board").then(|| mode.to_owned());
+        Ok(())
+    }
+
+    /// A copy of a tab (its name, view, query and mode) right after it, shown. A single
     /// kind has one tab, so it has no copy.
     pub fn duplicate(&mut self, id: &str, kinds: &[Kind]) -> Result<String, String> {
         let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
@@ -179,7 +194,7 @@ impl Tabs {
         let k = kinds.iter().find(|k| k.layout == kind)?;
         let id = self.new_id(k);
         if self.get(&id).is_none() {
-            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), name: None, filter: None, space: None });
+            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), ..Tab::default() });
         }
         self.active = Some(id.clone());
         Some(id)
@@ -226,7 +241,7 @@ impl Tabs {
                 let n = seen.entry(&t.kind).and_modify(|n| *n += 1).or_insert(1);
                 let default = if *n > 1 { format!("{} {n}", k.title) } else { k.title.clone() };
                 Some(json!({
-                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "filter": t.filter, "icon": k.icon,
+                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "query": t.query, "view": t.view, "mode": t.mode, "icon": k.icon,
                     "feature": k.feature, "single": k.single, "active": self.active.as_deref() == Some(&t.id),
                 }))
             })
@@ -289,23 +304,33 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_keeps_its_filter_and_a_duplicate_copies_it() {
+    fn a_tab_keeps_its_query_and_mode_and_a_duplicate_copies_them() {
         let k = kinds();
         let mut t = Tabs::default();
         t.sync(&k);
         t.open("tasks", &k);
-        t.set_filter("tasks-1", " machine:box ").unwrap();
+        t.set_query("tasks-1", " machine:box ").unwrap();
+        t.set_mode("tasks-1", "board").unwrap();
         t.rename("tasks-1", "Box").unwrap();
         let copy = t.duplicate("tasks-1", &k).unwrap();
         assert_eq!(ids(&t), ["code", "tasks-1", copy.as_str()]);
         assert_eq!(t.active.as_deref(), Some(copy.as_str()));
         let shown = t.shown(&k);
-        assert_eq!((shown[2]["title"].as_str(), shown[2]["filter"].as_str()), (Some("Box"), Some("machine:box")));
-        t.set_filter(&copy, "").unwrap();
-        assert!(t.shown(&k)[2]["filter"].is_null());
+        assert_eq!((shown[2]["title"].as_str(), shown[2]["query"].as_str(), shown[2]["mode"].as_str()), (Some("Box"), Some("machine:box"), Some("board")));
+        t.set_query(&copy, "").unwrap();
+        t.set_mode(&copy, "list").unwrap();
+        assert!(t.shown(&k)[2]["query"].is_null() && t.shown(&k)[2]["mode"].is_null(), "empty and list are the defaults, saved as nothing");
         assert!(t.duplicate("code", &k).is_err(), "a single kind has one tab");
         let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
         assert_eq!(back, t);
+    }
+
+    /// Tabs saved before views kept a Code tab's sidebar filter as `filter`.
+    #[test]
+    fn a_tab_saved_with_a_filter_keeps_it_as_its_query() {
+        let old: Tabs = serde_json::from_value(json!({"open": [{"id": "code", "kind": "code", "filter": "tag:watched"}], "active": "code"})).unwrap();
+        assert_eq!(old.open[0].query.as_deref(), Some("tag:watched"));
+        assert!(serde_json::to_value(&old).unwrap()["open"][0].get("filter").is_none());
     }
 
     fn kinds() -> [Kind; 3] {
