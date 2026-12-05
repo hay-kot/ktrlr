@@ -4,7 +4,7 @@
 
 ### Features
 - Edit session (Edit chat for chats) is one dialog for the name and tags, with tag chips and suggestions.
-- For scripts: `ktrl pin add`, `remove`, `move` and `list` keep an ordered list of pinned terminals and sessions on any machine. The app does not show pins yet.
+- [CLI only] Pin any terminal or session, on any machine, in the order you choose. A pin stays while its machine is offline and goes when its terminal or session is deleted. Try it: `ktrl pin add session <id>`, then `ktrl pin list`.
 
 ### Fixes
 - Sessions on a machine you added can open from ktrlr. Adding a machine now puts it in ktrlr's core session, and `ktrl machine update` repairs machines added before.
