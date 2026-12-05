@@ -423,6 +423,12 @@ test("from a split icon, every choice goes into a split beside that pane, and En
   ]);
 });
 
+test("a session row's + opens tabs in that session", async () => {
+  const menu = await newMenu({ space: "s1" });
+  menu.find("terminal").click();
+  expect(menu.runs).toEqual([["tab.new", { space: "s1" }]]);
+});
+
 test("in the plain terminals space the chooser offers only terminals and launchers", async () => {
   const menu = await newMenu({ split: { pane: "p1", direction: "right" } }, true);
   const text = textOf(menu.tree);

@@ -11,7 +11,7 @@ use crate::settings::{self, z};
 use crate::ui::{self, Icon, hover_only, icon};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{InputEvent, InputState};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -234,22 +234,12 @@ impl AppWindow {
             }));
         let el = match &row.id {
             NodeId::Machine(_) | NodeId::Repo { .. } => self.group_row(el, row, cx),
-            NodeId::Session(id) => {
-                let id = id.clone();
-                let el = self.session_row(el, row, cx).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                    let state = crate::daemon::with_sessions(|d| d.items.get(&id).and_then(|s| s["state"].as_str().map(str::to_owned)));
-                    let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state } });
-                    this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
-                }));
+            NodeId::Session(_) => {
+                let el = self.session_row(el, row, cx);
                 self.row_actions(el, row, cx)
             }
             NodeId::Terminal { session, pane } => {
-                let menu_pane = pane.clone();
-                let el = self.terminal_row(el, row, cx).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                    let Some(menu) = this.terminal_menu(&menu_pane) else { return };
-                    let spec = json!({ "mod": "menu", "kind": "popup", "width": 200, "props": menu });
-                    this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
-                }));
+                let el = self.terminal_row(el, row, cx);
                 let el = self.row_reorder(el, session, pane, row, cx);
                 self.row_actions(el, row, cx)
             }
@@ -262,7 +252,65 @@ impl AppWindow {
     /// X on hover closes it.
     fn row_actions(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let renamed = row.clone();
-        let close = self.tree_close_command(&row.id).is_some();
+        let menu = row.id.clone();
+        let renaming = self.tree_rename.as_ref().is_some_and(|r| r.node == row.id);
+        let key = row.id.key();
+        let button = |name: &str, glyph: Icon| {
+            let id = format!("sessions-{name}-{key}");
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id.clone())
+                .relative()
+                .size(z(18.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(z(4.0))
+                .text_color(c("dim"))
+                .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(icon(glyph, 11.0, c("dim")))
+        };
+        let actions = div()
+            .absolute()
+            .right(z(8.0))
+            .top_0()
+            .bottom_0()
+            .my_auto()
+            .h(z(18.0))
+            .flex()
+            .gap(z(2.0))
+            // Hive's session row: + adds a terminal or agent to it.
+            .when(matches!(row.id, NodeId::Session(_)), |d| {
+                let NodeId::Session(space) = &row.id else { return d };
+                let space = space.clone();
+                d.child(button("add", Icon::Plus).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    let spec = json!({ "mod": "new-menu", "kind": "popup", "width": 250, "height": 420, "props": { "space": space } });
+                    this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+                })))
+            })
+            // The right-click menu, hung from the button.
+            .when(self.row_menu(&row.id).is_some(), |d| {
+                let (rows, anchor, id) = (self.tree_rows.clone(), format!("more-{key}"), row.id.clone());
+                d.child(button("more", Icon::MoreVertical).child(self.tree_rows.track(anchor.clone())).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(bounds) = rows.bounds(&anchor) {
+                        ktrlr_shell::clicked::set(bounds);
+                    }
+                    this.open_row_menu(&id, window, cx);
+                })))
+            })
+            // A session's Recycle lives in its menu; a terminal row closes from its X, as its tab does.
+            .when(matches!(row.id, NodeId::Terminal { .. }) && self.tree_close_command(&row.id).is_some(), |d| {
+                let id = row.id.clone();
+                d.child(button("close", Icon::Close).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if let Some((name, args)) = this.tree_close_command(&id) {
+                        this.run(name, args, window, cx);
+                    }
+                })))
+            });
         el.group(ROW)
             .relative()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -272,42 +320,34 @@ impl AppWindow {
                     this.start_tree_rename(&renamed, window, cx);
                 }
             }))
-            .when(close && self.tree_rename.as_ref().is_none_or(|r| r.node != row.id), |el| {
-                el.child(hover_only(
-                    div()
-                        .id(SharedString::from(format!("sessions-close-{}", row.id.key())))
-                        .debug_selector({
-                            let key = row.id.key();
-                            move || format!("sessions-close-{key}")
-                        })
-                        .absolute()
-                        .right(z(8.0))
-                        .top_0()
-                        .bottom_0()
-                        .my_auto()
-                        .size(z(18.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(z(4.0))
-                        // Over the row's status and branch while hovered, so nothing moves.
-                        .bg(c("hover"))
-                        .text_color(c("dim"))
-                        .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener({
-                            let id = row.id.clone();
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                if let Some((name, args)) = this.tree_close_command(&id) {
-                                    this.run(name, args, window, cx);
-                                }
-                            }
-                        }))
-                        .child(icon(Icon::Close, 11.0, c("dim"))),
-                    ROW,
-                ))
-            })
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_row_menu(&menu, window, cx);
+            }))
+            .when(!renaming, |el| el.child(hover_only(actions, ROW)))
+    }
+
+    /// The menu a row's right-click and its ⋮ open: one definition for both.
+    fn row_menu(&self, node: &NodeId) -> Option<Value> {
+        match node {
+            NodeId::Session(id) => {
+                let state = crate::daemon::with_sessions(|d| d.items.get(id).and_then(|s| s["state"].as_str().map(str::to_owned)));
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state } }))
+            }
+            NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
+            _ => None,
+        }
+    }
+
+    fn open_row_menu(&mut self, node: &NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(spec) = self.row_menu(node) {
+            self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+        }
+    }
+
+    /// Whether a row has hover actions: its trailing status and branch give them their place.
+    fn has_actions(&self, node: &NodeId) -> bool {
+        self.row_menu(node).is_some()
     }
 
     /// The row's label, or the field that renames it.
@@ -513,7 +553,7 @@ impl AppWindow {
 
     fn session_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
-        let closes = self.tree_close_command(&row.id).is_some();
+        let closes = self.has_actions(&row.id);
         el.h(z(30.0))
             .mt(z(4.0))
             .pl(z(14.0 + INDENT * row.depth.saturating_sub(1) as f32))
@@ -526,7 +566,11 @@ impl AppWindow {
             .child(self.row_label(row, false, cx))
             .child(glyph(TAG, 13.0, c("dim")))
             .child(div().flex_1())
-            .when_some(row.detail.clone(), |d, branch| d.child(div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch)))
+            // The branch gives its place to the hover X, as the status does.
+            .when_some(row.detail.clone(), |d, branch| {
+                let branch = div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch);
+                d.child(if closes { ui::hidden_on_hover(branch, ROW) } else { branch })
+            })
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
             .when(row.stopped, |d| d.child(self.start_button(&row.id, cx)))
     }
@@ -540,7 +584,8 @@ impl AppWindow {
             .id(SharedString::from(format!("sessions-start-{id}")))
             .flex_none()
             .size(z(18.0))
-            .mr(z(14.0))
+            // Clear of the hover + and ⋮ (two 18 px buttons, 8 px from the edge).
+            .mr(z(36.0))
             .flex()
             .items_center()
             .justify_center()
@@ -560,7 +605,7 @@ impl AppWindow {
     /// A terminal under its session, on a connector line: an agent with its
     /// program's icon, a shell as `>_`, and the agent's status on the right.
     fn terminal_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
-        let closes = self.tree_close_command(&row.id).is_some();
+        let closes = self.has_actions(&row.id);
         terminal_row_body(el, row, self.row_label(row, true, cx), closes)
             .text_color(if row.active { c("foreground") } else { c("muted") })
             .hover(|s| s.bg(c("hover")))

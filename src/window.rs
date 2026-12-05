@@ -8005,6 +8005,16 @@ mod tests {
         assert!(view.update(cx, |this, _| this.tree_rename.is_none()));
 
         draw(cx);
+        assert!(cx.debug_bounds("sessions-add-s\0s-1").is_some() && cx.debug_bounds("sessions-more-s\0s-1").is_some(), "a session row has + and ⋮");
+        assert!(cx.debug_bounds("sessions-close-s\0s-1").is_none(), "a session's Recycle lives in its ⋮ menu, not an X");
+        assert!(cx.debug_bounds("sessions-more-t\0pb").is_some(), "every row with a menu has ⋮");
+        let more = cx.debug_bounds("sessions-more-s\0s-1").unwrap();
+        cx.simulate_click(more.center(), Default::default());
+        cx.run_until_parked();
+        let menu = view.update(cx, |this, _| this.overlays.last().map(|o| (o.anchor, o.slot.clone())));
+        assert_eq!(menu.as_ref().map(|m| m.0), Some(Some(more)), "⋮ hangs its menu from the button: {menu:?}");
+        view.update_in(cx, |this, window, cx| this.run_as("overlay.close", json!({}), false, window, cx));
+        draw(cx);
         let close = cx.debug_bounds("sessions-close-t\0pb").expect("the row has an X").center();
         cx.simulate_click(close, Default::default());
         cx.run_until_parked();

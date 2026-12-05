@@ -14,7 +14,9 @@ thread_local! {
 /// scripts open overlays through the host, a frame or two later.
 const FRESH: Duration = Duration::from_millis(750);
 
-pub(crate) fn set(bounds: Bounds<Pixels>) {
+/// Records `bounds` as what was just clicked. Scripts' clicks set it here;
+/// the app's own buttons (the session tree's ⋮) call it before opening a menu.
+pub fn set(bounds: Bounds<Pixels>) {
     LAST.with(|last| last.set(Some((bounds, Instant::now()))));
 }
 

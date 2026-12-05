@@ -15,6 +15,7 @@ pub enum Icon {
     Filter,
     Check,
     More,
+    MoreVertical,
     ChevronDown,
     ChevronRight,
     ChevronLeft,
@@ -45,6 +46,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Filter => r#"<path d="M2.5 4h11M4.5 8h7M6.5 12h3"/>"#,
         Icon::Check => r#"<path d="M3 8.5l3.2 3L13 4.5"/>"#,
         Icon::More => r#"<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.2"/>"#,
+        Icon::MoreVertical => r#"<path d="M8 3.5v.01M8 8v.01M8 12.5v.01" stroke-width="2.2"/>"#,
         Icon::ChevronDown => r#"<path d="M4 6l4 4 4-4"/>"#,
         Icon::ChevronRight => r#"<path d="M6 4l4 4-4 4"/>"#,
         Icon::ChevronLeft => r#"<path d="M10 4 6 8l4 4"/>"#,
@@ -65,7 +67,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 24] = [
+const ALL: [Icon; 25] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -73,6 +75,7 @@ const ALL: [Icon; 24] = [
     Icon::Filter,
     Icon::Check,
     Icon::More,
+    Icon::MoreVertical,
     Icon::ChevronDown,
     Icon::ChevronRight,
     Icon::ChevronLeft,

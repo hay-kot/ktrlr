@@ -138,7 +138,9 @@ the highlighted line shows where it will land.
   session or terminal in the sessions tree or the Terminals section, to rename it in place (Enter
   or a click elsewhere saves, Esc keeps the old name); a terminal alone in its tab renames the
   tab, so the tree and the tab bar show one name. The X on a tab or a
-  terminal row closes it. The tree lists a session's terminals in its tab
+  terminal row closes it. Hovering a session row in the tree shows + (a
+  terminal, agent, view or launcher in that session) and ⋮ (its right-click
+  menu, where Recycle is); a terminal row shows ⋮ and its X. The tree lists a session's terminals in its tab
   order: `tab.move` moves both, and dragging a terminal row within its
   session (or within its space in the Terminals section) runs it.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
