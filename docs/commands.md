@@ -155,6 +155,32 @@ Open a run (a background command the daemon ran, such as a session's create) as 
 |---|---|
 | `id` | yes |
 
+## `workspace.open`
+
+Open an agent workspace (an id from `ktrl workspace list`, like `local/workspace/homelab`) in an editor tab: name, command, MCP servers, skill packages, context and problems, saved with Save through the daemon. A tab that shows it already is shown instead. An external workspace shows read-only.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `workspace.new`
+
+Open a tab that makes an agent workspace on a machine (default: local; the form's Machine picker changes it): a folder name, name, command, MCP servers, skill packages and context. With existing true the tab registers a folder that already has an agent-workspace.yaml (its path on that machine) instead. Both end in the editor on the new workspace.
+
+| Argument | Required |
+|---|---|
+| `machine` | no |
+| `existing` | no |
+
+## `workspace.delete`
+
+Delete an agent workspace and its chats: the folder moves to the Trash of its machine. An external workspace is only unregistered. A person confirms first unless confirmed is true; without it an agent's call fails and says what it would delete. Its editor tabs close.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `confirmed` | no |
+
 ## `run.retry`
 
 Start an ended run again (a failed session create repeats itself on the same session) and open the run it starts. It is a new run, linked to this one.
