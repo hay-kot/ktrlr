@@ -27,9 +27,33 @@ pub struct Launcher {
     /// fresh each time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub persist: Option<bool>,
+    /// The machines it runs on, by name (`local` is this computer). Absent: any.
+    /// On a machine it does not list, it runs on this computer when it lists `local`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<String>>,
 }
 
 impl Launcher {
+    /// Where it runs when the work is on `on` (None: this computer): there, this
+    /// computer instead (`Ok(None)`), or nowhere, with why.
+    pub fn machine_for(&self, on: Option<&str>) -> Result<Option<String>, String> {
+        let Some(listed) = &self.machines else { return Ok(on.map(str::to_owned)) };
+        let name = on.unwrap_or("local");
+        if listed.iter().any(|m| m == name) {
+            Ok(on.map(str::to_owned))
+        } else if listed.iter().any(|m| m == "local") {
+            Ok(None)
+        } else {
+            Err(format!("it runs only on {}", listed.join(", ")))
+        }
+    }
+
+    /// The program its command line starts, to look for before it runs: the
+    /// first word that is not an `A=b` setting.
+    pub fn program(&self) -> Option<&str> {
+        self.command.split_whitespace().find(|w| !w.contains('='))
+    }
+
     pub fn persists(&self) -> bool {
         self.persist.unwrap_or(true)
     }
@@ -93,6 +117,8 @@ fn remote_dir(dir: &str) -> String {
 pub struct Popup {
     pub address: String,
     pub hidden: bool,
+    /// The machine it runs on; None is this computer. Work on another machine starts another popup.
+    pub machine: Option<String>,
     /// The terminal block that had the keyboard when it showed, to give it back.
     pub opener: Option<String>,
 }
@@ -151,6 +177,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_launcher_names_its_program_and_the_machines_it_runs_on() {
+        let l = |command: &str, machines: Option<&[&str]>| Launcher { command: command.into(), machines: machines.map(|m| m.iter().map(|s| s.to_string()).collect()), ..Default::default() };
+        assert_eq!(l("lazygit", None).program(), Some("lazygit"));
+        assert_eq!(l("GIT_PAGER=cat  tig --all", None).program(), Some("tig"));
+        assert_eq!(l("  ", None).program(), None);
+
+        assert_eq!(l("x", None).machine_for(Some("box")), Ok(Some("box".into())), "any machine by default");
+        assert_eq!(l("x", Some(&["local", "box"])).machine_for(Some("box")), Ok(Some("box".into())));
+        assert_eq!(l("x", Some(&["local"])).machine_for(Some("box")), Ok(None), "a local-only launcher runs here");
+        assert_eq!(l("x", Some(&["box"])).machine_for(None), Err("it runs only on box".into()));
+    }
+
+    #[test]
     fn a_launcher_starts_in_its_own_folder_then_the_terminals_then_the_spaces_then_home() {
         let home = "/Users/me";
         assert_eq!(cwd(Some("~/.config/dtop/local"), Some("/src/app"), None, home, false), "/Users/me/.config/dtop/local");
@@ -180,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_launcher_key_toggles_its_one_popup_instead_of_stacking() {
-        let shown = Popup { address: "t1".into(), hidden: false, opener: Some("pane-1".into()) };
+        let shown = Popup { address: "t1".into(), hidden: false, opener: Some("pane-1".into()), machine: None };
         let hidden = Popup { hidden: true, ..shown.clone() };
         assert_eq!(press(None, true), Press::Start);
         assert_eq!(press(Some(&shown), true), Press::Hide, "a second press hides, it doesn't stack");

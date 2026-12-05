@@ -143,6 +143,7 @@ impl Catalog {
                 info::<core::machines::MachineRemove>(),
                 info::<core::machines::MachineConnect>(),
                 info::<core::machines::MachineRename>(),
+                info::<core::machines::MachineWhich>(),
                 info::<agent::sessions::SessionCreate>(),
                 info::<agent::sessions::SessionList>(),
                 info::<agent::sessions::SessionShow>(),

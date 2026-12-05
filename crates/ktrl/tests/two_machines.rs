@@ -576,6 +576,26 @@ fn two_machines_rules_resolve() {
 }
 
 #[test]
+fn two_machines_machine_which() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let here = machines.local.json(&["machine", "which", "sh"]);
+    assert!(here["machine"] == "local" && here["found"].as_str().is_some_and(|f| f.ends_with("/sh")), "{here}");
+    let missing = machines.local.json(&["machine", "which", "ktrlr-no-such-program"]);
+    assert!(missing["found"].is_null(), "{missing}");
+    let there = machines.local.json(&["machine", "which", "sh", "--machine", REMOTE]);
+    assert!(there["machine"] == REMOTE && there["found"].as_str().is_some(), "the hub names the machine that answered: {there}");
+
+    let nowhere = machines.local.run(&["machine", "which", "sh", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["machine", "which", "two words"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn two_machines_repo_list() {
     let machines = Machines::new();
     let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();

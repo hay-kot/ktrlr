@@ -342,6 +342,57 @@ impl Op for MachineConnect {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineWhichIn {
+    /// The program, as a command line starts it (`lazygit`).
+    #[arg(index = 1)]
+    pub command: String,
+    /// The machine to look on. Default: local, the daemon's own machine.
+    #[serde(default = "local_name")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+fn local_name() -> String {
+    LOCAL.to_owned()
+}
+
+impl Validate for MachineWhichIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        let command = self.command.trim();
+        if command.is_empty() || command.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') {
+            return Err(invalid("give one program name, such as lazygit"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineWhichOut {
+    pub machine: String,
+    pub command: String,
+    /// What `command -v` printed in the person's login shell there: a path, or a builtin's or alias's name. None: not found.
+    #[serde(default)]
+    pub found: Option<String>,
+}
+
+pub struct MachineWhich;
+
+impl Op for MachineWhich {
+    const SPEC: Spec = Spec {
+        name: "machine.which",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Find whether a program is installed on a machine",
+        guidance: "Runs `command -v` in the person's login shell on that machine, as a launcher or terminal there would find the program. \
+                   found is None when the program is not there. Use it before starting a program on another machine, to say what is missing instead of opening a terminal that ends at once.",
+    };
+    type In = MachineWhichIn;
+    type Out = MachineWhichOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct MachineRenameIn {
     /// The machine's name now.
     #[arg(index = 1)]

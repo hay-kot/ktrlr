@@ -234,7 +234,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if method == "rules.resolve" {
+    } else if method == "rules.resolve" || method == "machine.which" {
         if let Some(slot) = reply.get_mut("machine") {
             *slot = Value::String(machine.to_owned());
         }

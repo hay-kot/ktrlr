@@ -197,6 +197,12 @@ fn machine_add_over_real_ssh_refuses_an_unknown_host_key_then_links_once_it_is_k
     assert!(got.status.success(), "hc get {terminal} from the hub: {}", String::from_utf8_lossy(&got.stderr));
     hub.json(&["session", "delete", created["id"].as_str().unwrap(), "--force"]);
 
+    // hc-cye1162f: a launcher looks for its program on the box, in the login shell there.
+    let top = hub.json(&["machine", "which", "top", "--machine", BOX]);
+    assert_eq!((top["machine"].as_str(), top["found"].as_str()), (Some(BOX), Some("/usr/bin/top")), "{top}");
+    let lazygit = hub.json(&["machine", "which", "lazygit", "--machine", BOX]);
+    assert!(lazygit["found"].is_null(), "the box has no lazygit: {lazygit}");
+
     let status = the_box.exec(&[&the_box.remote_ktrl(), "daemon", "status"]);
     let remote: Value = serde_json::from_slice(&status.stdout).unwrap_or_else(|_| panic!("ktrl on the box: {}", String::from_utf8_lossy(&status.stderr)));
     assert_eq!(hub.machine()["machine_id"], remote["machine_id"], "the hub links to the box's own daemon");

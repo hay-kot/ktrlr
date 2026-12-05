@@ -1128,6 +1128,58 @@
       "toolset": "machines"
     },
     {
+      "effect": "read",
+      "guidance": "Runs `command -v` in the person's login shell on that machine, as a launcher or terminal there would find the program. found is None when the program is not there. Use it before starting a program on another machine, to say what is missing instead of opening a terminal that ends at once.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "command": {
+            "description": "The program, as a command line starts it (`lazygit`).",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine to look on. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "title": "MachineWhichIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.which",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "found": {
+            "default": null,
+            "description": "What `command -v` printed in the person's login shell there: a path, or a builtin's or alias's name. None: not found.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "command"
+        ],
+        "title": "MachineWhichOut",
+        "type": "object"
+      },
+      "summary": "Find whether a program is installed on a machine",
+      "toolset": "machines"
+    },
+    {
       "effect": "write",
       "guidance": "Answer with every pin after the change. Pinning a pinned target changes nothing and does not move it; use pin.move for that. A pin of a terminal on this machine ends when core removes the terminal, because core reuses addresses; a terminal that exits and stays (kept) keeps its pin. A pin of a terminal on another machine stays until it is unpinned. A session pin stays until the session is deleted or recycled; a stopped session keeps it. A machine that is offline loses no pin.",
       "input_schema": {

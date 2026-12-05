@@ -1120,13 +1120,21 @@ What's about the user, never a look:
     "lazygit": { "label": "Lazygit", "icon": "git-branch", "command": "lazygit" },
     "dtop-local": { "cwd": "~/.config/dtop/local", "command": "dtop" },
     "shell": { "command": "exec $SHELL -l" },
-    "lazygit-fresh": { "command": "lazygit", "persist": false }
+    "lazygit-fresh": { "command": "lazygit", "persist": false },
+    "dtop": { "command": "dtop", "machines": ["local"] }
   }
   ```
   `command` is a command line for the person's shell (loaded as for agents),
   `cwd` (optional, `~` is that machine's home) replaces the folder, and `env`
-  (optional) adds variables. It runs on the focused terminal's machine, in that
-  terminal's live folder, else its space's folder, else home. It opens in a
+  (optional) adds variables. It runs on the focused terminal's machine (a
+  session on another machine: there), in that terminal's live folder, else its
+  space's folder, else home. `machines` (optional, `local` is this computer)
+  lists where it may run: on a machine it does not list it runs on this computer
+  when it lists `local`, in its `cwd` or home, else it does not start. Before the
+  first start on a machine, Ktrlr looks for its program there (`machine.which`,
+  the login shell's `command -v`): a missing one shows one notice naming the
+  program and the machine instead of a popup, and `launcher.open` answers
+  `checking` while it looks. It opens in a
   popup over 90% of the window that keeps every key, Esc included, and closes
   when the program ends. Each launcher has one popup: its key again hides it and
   keeps the program, and the next press shows the same one. `"persist": false`

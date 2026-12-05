@@ -673,6 +673,8 @@ pub struct AppWindow {
     window_terminal: Option<String>,
     /// Running launcher popups by launcher id: one each, shown or hidden.
     launcher_popups: BTreeMap<String, crate::launchers::Popup>,
+    /// Programs a launcher found on a machine, by (machine, program): it is not looked for again.
+    launcher_found: std::collections::HashSet<(String, String)>,
     /// Whether the last sync showed the tab, to hand it the keyboard back when a stack shows it again.
     tab_shown: bool,
     pane_history: Vec<String>,
@@ -870,6 +872,7 @@ impl AppWindow {
             synced_model_pane: None,
             window_terminal: None,
             launcher_popups: BTreeMap::new(),
+            launcher_found: Default::default(),
             tab_shown: true,
             pane_history: Vec::new(),
             window_active: true,
@@ -6343,6 +6346,13 @@ impl AppWindow {
         // A hidden program that ended has nothing to show again.
         let live = &self.live;
         self.launcher_popups.retain(|_, p| !p.hidden || live.contains_key(&p.address));
+        let (focused, work_on) = self.launcher_work(window, cx);
+        let on = launcher.machine_for(work_on.as_deref()).map_err(|why| format!("cannot start {} on {}: {why}", launcher.label(id), work_on.as_deref().unwrap_or("this computer")))?;
+        // Its popup from work on another machine ends: the key starts it where the work is now.
+        if let Some(old) = self.launcher_popups.get(id).filter(|p| p.machine != on).map(|p| p.address.clone()) {
+            self.close_overlay(&format!("{LAUNCHER_OVERLAY}{old}"), window, cx);
+            self.launcher_popups.remove(id);
+        }
         match crate::launchers::press(self.launcher_popups.get(id), launcher.persists()) {
             Press::Hide => {
                 self.hide_launcher(id, window, cx);
@@ -6366,15 +6376,11 @@ impl AppWindow {
             Press::Start => {}
         }
         let opener = self.launcher_opener(window, cx);
-        let focused = self.focused_terminal(window, cx).map(|t| t.address.clone()).filter(|a| !self.launcher_popups.values().any(|p| &p.address == a));
         let space = focused.as_deref().and_then(|a| self.model.pane_of(a)).and_then(|p| self.model.space_of(&p)).or_else(|| self.model.active_space());
-        // The focused terminal's machine, else the shown space's: launchers follow the work.
-        let on = match focused.as_deref() {
-            Some(a) => a.split_once('/').map(|(m, _)| m.to_owned()),
-            None => space.and_then(|s| s.machine.clone()),
-        };
-        let folder = space.map(|s| s.folder.clone());
-        let live = focused.as_deref().and_then(|a| self.cwds.get(a).cloned());
+        // A launcher that moved to this computer starts in its own folder or home, not in the other machine's.
+        let here_instead = on.is_none() && work_on.is_some();
+        let folder = space.map(|s| s.folder.clone()).filter(|_| !here_instead);
+        let live = focused.as_deref().and_then(|a| self.cwds.get(a).cloned()).filter(|_| !here_instead);
         self.require_document(on.as_deref())?;
         let remote = on.is_some();
         let own = launcher.cwd.as_deref();
@@ -6388,14 +6394,59 @@ impl AppWindow {
         let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
         let mut spec = core_client::types::RunSpec::new(crate::launchers::argv(&launcher.command, &shell(), login, cd.as_deref()));
         spec.cwd = Some(cwd.clone()).filter(|c| !c.is_empty());
-        spec.on = on;
+        spec.on = on.clone();
         spec.env.extend(launcher.env.clone());
         spec.labels.insert("ktrlr.launcher".into(), id.to_owned());
         spec.keep = false;
         spec.display = crate::terminal::initial_display(window);
-        let address = self.core.run(&spec).map_err(|e| format!("cannot start {}: {e:#}", launcher.label(id)))?;
+        let machine = on.unwrap_or_else(|| "local".to_owned());
+        let Some(program) = launcher.program().map(str::to_owned).filter(|p| !self.launcher_found.contains(&(machine.clone(), p.clone()))) else {
+            return self.start_launcher(id, spec, opener, window, cx);
+        };
+        // A missing program would open a popup that ends at once: look for it on that machine first.
+        let (id, label) = (id.to_owned(), launcher.label(id).to_owned());
+        let ask = json!({ "command": program, "machine": machine });
+        let reply = ask.clone();
+        let call = cx.background_executor().spawn(async move { crate::daemon::call("machine.which", ask) });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = call.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // An answer that cannot say (an older daemon, no link) does not stop the launcher: its terminal shows what happens.
+                if let Ok(found) = &answer {
+                    if found["found"].is_null() {
+                        let place = if machine == "local" { "this computer".to_owned() } else { machine.clone() };
+                        return this.error_notice(&format!("{program} is not installed on {place}"), &format!("{label} runs `{program}` there. Install it on {place}, or list the machines it runs on in its settings.json launcher (\"machines\")."), window, cx);
+                    }
+                    this.launcher_found.insert((machine.clone(), program.clone()));
+                }
+                if let Err(e) = this.start_launcher(&id, spec, opener, window, cx) {
+                    this.error_notice(&format!("{label} did not start"), &e, window, cx);
+                }
+            });
+        })
+        .detach();
+        Ok(json!({ "checking": reply["command"], "machine": reply["machine"] }))
+    }
+
+    /// The terminal a launcher works from (the focused one that is not a
+    /// launcher's) and the machine of the work: that terminal's, else the shown
+    /// space's. None is this computer.
+    fn launcher_work(&self, window: &Window, cx: &App) -> (Option<String>, Option<String>) {
+        let focused = self.focused_terminal(window, cx).map(|t| t.address.clone()).filter(|a| !self.launcher_popups.values().any(|p| &p.address == a));
+        let machine = match focused.as_deref() {
+            Some(a) => a.split_once('/').map(|(m, _)| m.to_owned()),
+            None => self.model.active_space().and_then(|s| s.machine.clone()),
+        };
+        (focused, machine)
+    }
+
+    /// Starts a launcher's program in its popup and shows it.
+    fn start_launcher(&mut self, id: &str, spec: core_client::types::RunSpec, opener: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let label = self.person.launchers.get(id).map_or(id, |l| l.label(id)).to_owned();
+        let cwd = spec.cwd.clone().unwrap_or_default();
+        let address = self.core.run(&spec).map_err(|e| format!("cannot start {label}: {e:#}"))?;
         self.put_away_launchers(id, window, cx);
-        self.launcher_popups.insert(id.to_owned(), crate::launchers::Popup { address: address.clone(), hidden: false, opener });
+        self.launcher_popups.insert(id.to_owned(), crate::launchers::Popup { address: address.clone(), hidden: false, opener, machine: spec.on.clone() });
         let overlay = self.show_launcher_overlay(&address, window, cx);
         Ok(json!({ "terminal": address, "cwd": cwd, "overlay": overlay, "shown": true }))
     }

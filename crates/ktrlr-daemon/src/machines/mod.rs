@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView};
+use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView, MachineWhich, MachineWhichIn, MachineWhichOut};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use runs::Links;
@@ -739,6 +739,30 @@ fn list(inner: &Arc<Inner>) -> MachineListOut {
     MachineListOut { machines, core_error: state.links.core_error.clone() }
 }
 
+/// Finds a program as the person's login shell here does: a launcher's popup
+/// runs its command in that shell, so PATH comes from their profile.
+const WHICH: &str = r#"shell=${SHELL:-/bin/sh}
+case "${shell##*/}" in
+  fish) exec "$shell" -lic 'command -v $argv[1]' "$1" ;;
+  sh|bash|zsh|dash|ksh) exec "$shell" -lic 'command -v "$1"' "$shell" "$1" ;;
+  *) exec sh -c 'command -v "$1"' sh "$1" ;;
+esac"#;
+
+fn which(input: MachineWhichIn) -> Result<MachineWhichOut, RpcError> {
+    let found = if cfg!(windows) {
+        // No POSIX shell to ask: the launcher's own error says what is missing.
+        Some(input.command.clone())
+    } else {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", WHICH, "sh", &input.command]);
+        let output = catalog::capture_command(command, None, Duration::from_secs(15)).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run a shell to look for {}: {e}", input.command)))?;
+        // Profiles may print; command -v prints last.
+        let last = String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).last().map(str::to_owned);
+        last.filter(|_| output.code == 0)
+    };
+    Ok(MachineWhichOut { machine: LOCAL.to_owned(), command: input.command, found })
+}
+
 pub fn machine_handlers(router: &mut Router) {
     router.bind_free::<MachineList>(|inner, _, _| Ok(list(inner)));
     router.bind_free::<MachineAdd>(|inner, _, input| add(inner, input));
@@ -746,4 +770,5 @@ pub fn machine_handlers(router: &mut Router) {
     router.bind_free::<MachineRemove>(|inner, _, input| remove(inner, input));
     router.bind_free::<MachineConnect>(|inner, _, input| connect(inner, input));
     router.bind_free::<MachineRename>(|inner, _, input| rename(inner, input));
+    router.bind_free::<MachineWhich>(|_, _, input| which(input));
 }
