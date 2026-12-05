@@ -9,6 +9,7 @@
 mod data;
 pub mod strings;
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -16,7 +17,7 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
-pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon};
+pub use data::{Backend, DaemonBackend, Detail, Form, Library, NoDaemon, Schedule};
 
 use crate::new_session::{Failure, LOCAL, machine_items, slugify};
 use crate::settings::{self, color as c, z};
@@ -119,6 +120,12 @@ pub struct WorkspaceView {
     context: Entity<TextareaState>,
     busy: bool,
     failure: Option<Failure>,
+    schedules: Vec<Schedule>,
+    schedules_load: Load,
+    /// Schedules with an action in flight: their buttons wait.
+    schedules_acting: BTreeSet<String>,
+    /// The daemon's change count for this workspace's schedules at the last fetch.
+    schedule_changes_seen: u64,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -188,11 +195,16 @@ impl WorkspaceView {
             context,
             busy: false,
             failure: None,
+            schedules: Vec::new(),
+            schedules_load: Load::Loading,
+            schedules_acting: BTreeSet::new(),
+            schedule_changes_seen: 0,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         };
         if mode == Mode::Edit {
             view.load_detail(window, cx);
+            view.watch_schedules(cx);
         } else {
             view.sync_machines(cx);
             // A machine that cannot take a workspace is no default: the form opens on this computer.
@@ -225,6 +237,7 @@ impl WorkspaceView {
                     this.machine = detail.machine.clone();
                     this.apply_detail(detail, window, cx);
                     this.load = Load::Ready;
+                    this.load_schedules(window, cx);
                     if first || this.library_load != Load::Ready {
                         this.load_library(window, cx);
                     }
@@ -233,6 +246,142 @@ impl WorkspaceView {
             }
             cx.notify();
         });
+    }
+
+    /// Wakes on every daemon change and refetches when this workspace's schedules changed, so a pause, a resume or a fire from the CLI or the scheduler shows at once.
+    // Window tests run on parallel threads against one daemon store: a store change would wake the watch loops of other tests' views from the wrong thread. The tests call `schedules_moved` themselves.
+    #[cfg(not(test))]
+    fn watch_schedules(&mut self, cx: &mut Context<Self>) {
+        let changes = crate::daemon::watch();
+        cx.spawn(async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this.update_in(cx, |this, window, cx| this.schedules_moved(window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    fn watch_schedules(&mut self, _: &mut Context<Self>) {}
+
+    fn schedules_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let moved = self.id.as_deref().is_some_and(|id| crate::daemon::schedule_changes(id) != self.schedule_changes_seen);
+        if moved && self.detail.is_some() {
+            self.load_schedules(window, cx);
+        }
+    }
+
+    /// The machine's schedule rows, kept for this workspace. A refetch keeps the rows on screen until the answer comes.
+    fn load_schedules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.id.clone() else { return };
+        self.schedule_changes_seen = crate::daemon::schedule_changes(&id);
+        let machine = self.machine.clone();
+        self.load(window, cx, move |b| b.schedules(&machine), move |this, result, _, cx| {
+            if this.id.as_deref() != Some(id.as_str()) {
+                return;
+            }
+            match result {
+                Ok(mut rows) => {
+                    rows.retain(|r| r.workspace == id);
+                    rows.sort_by_key(|r| r.name.to_lowercase());
+                    this.schedules = rows;
+                    this.schedules_load = Load::Ready;
+                }
+                Err(failure) => this.schedules_load = Load::Failed(failure.message),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Whether the Pause and Run now buttons of a schedule take clicks: not for one the manifest disables, and not while one of its actions runs.
+    fn schedule_actionable(&self, schedule: &Schedule) -> bool {
+        !schedule.disabled && !self.schedules_acting.contains(&schedule.id)
+    }
+
+    fn schedule_action(&mut self, op: &'static str, schedule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(schedule)) = (self.id.clone(), self.schedules.iter().find(|s| s.id == schedule_id).cloned()) else { return };
+        if !self.schedule_actionable(&schedule) {
+            return;
+        }
+        self.schedules_acting.insert(schedule.id.clone());
+        self.failure = None;
+        cx.notify();
+        let sid = schedule.id.clone();
+        self.load(window, cx, move |b| b.schedule_action(op, &workspace, &sid), move |this, result, window, cx| {
+            this.schedules_acting.remove(&schedule.id);
+            if let Err(failure) = result {
+                this.failure = Some(failure);
+            }
+            this.load_schedules(window, cx);
+            cx.notify();
+        });
+    }
+
+    fn schedule_row(&self, index: usize, schedule: &Schedule, cx: &mut Context<Self>) -> Div {
+        let actionable = self.schedule_actionable(schedule);
+        let state = if schedule.disabled {
+            Some(strings::STATE_DISABLED)
+        } else if !schedule.enabled_here {
+            Some(strings::STATE_OFF_HERE)
+        } else if schedule.paused {
+            Some(strings::STATE_PAUSED)
+        } else {
+            None
+        };
+        let next = schedule.next.as_deref().map_or_else(|| strings::NO_NEXT.to_owned(), |at| format!("Next: {}", ui::time::local_date_time(at)));
+        let last = match &schedule.last {
+            None => strings::NEVER_RUN.to_owned(),
+            Some(last) => match last.error.as_deref().filter(|_| last.status == "failed") {
+                Some(error) => format!("Last: {} failed, {error}", ui::ago_long(&last.at)),
+                None => format!("Last: {} {}", ui::ago_long(&last.at), last.status),
+            },
+        };
+        let (pause_op, pause_label) = if schedule.paused { ("schedule.resume", strings::RESUME) } else { ("schedule.pause", strings::PAUSE) };
+        let (pause_id, run_id) = (schedule.id.clone(), schedule.id.clone());
+        let dim = |text: String| div().min_w_0().truncate().text_size(z(11.5)).text_color(c("dim")).child(text);
+        div()
+            .flex()
+            .items_center()
+            .gap(z(10.0))
+            .px(z(8.0))
+            .py(z(6.0))
+            .rounded(z(8.0))
+            .when(schedule.disabled, |d| d.opacity(0.55))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(z(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(z(8.0))
+                            .child(div().min_w_0().truncate().text_size(z(13.0)).text_color(c("foreground")).child(schedule.name.clone()))
+                            .child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).font_family(settings::get().font_family.clone()).child(schedule.cron.clone()))
+                            .when_some(state, |d, state| d.child(div().flex_none().text_size(z(11.0)).text_color(c("muted")).child(state))),
+                    )
+                    .child(dim(next))
+                    .child(dim(last)),
+            )
+            // Pause and Resume differ in width: a fixed slot keeps Run now in place when the label flips.
+            .child(div().flex().flex_none().w(z(104.0)).child(Button::new(("ws-schedule-pause", index), pause_label, ButtonKind::Secondary).grow().disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action(pause_op, &pause_id, window, cx)))))
+            .child(Button::new(("ws-schedule-run", index), strings::RUN_NOW, ButtonKind::Secondary).disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action("schedule.run", &run_id, window, cx))))
+    }
+
+    fn schedule_section(&self, cx: &mut Context<Self>) -> Div {
+        let quiet = |text: String| div().px(z(4.0)).text_size(z(12.0)).text_color(c("dim")).child(text).into_any_element();
+        let body = match &self.schedules_load {
+            Load::Failed(message) => quiet(format!("Could not list them: {message}")),
+            Load::Loading => quiet(strings::SCHEDULES_LOADING.to_owned()),
+            Load::Ready if self.schedules.is_empty() => quiet(strings::NO_SCHEDULES.to_owned()),
+            Load::Ready => div().flex().flex_col().gap(z(2.0)).children(self.schedules.iter().enumerate().map(|(i, s)| self.schedule_row(i, s, cx))).into_any_element(),
+        };
+        form_field(strings::SCHEDULES, false, body)
     }
 
     fn apply_detail(&mut self, detail: Detail, window: &mut Window, cx: &mut Context<Self>) {
@@ -630,6 +779,7 @@ impl Render for WorkspaceView {
         };
         let keys = if cfg!(target_os = "macos") { "\u{2318}\u{21b5}" } else { "Ctrl\u{21b5}" };
         let ready = self.ready(cx);
+        let schedules = (self.mode == Mode::Edit).then(|| self.schedule_section(cx));
         let delete_id = self.id.clone().filter(|_| self.mode == Mode::Edit);
         let form = div()
             .flex()
@@ -651,6 +801,7 @@ impl Render for WorkspaceView {
                     .child(form_field(strings::SKILLS, true, skills))
                     .child(div().id("ws-context").child(text_area_field(strings::CONTEXT, true, &self.context, context_focused, 200.0)))
             })
+            .children(schedules)
             .when(!problems.is_empty(), |d| {
                 d.child(form_field(
                     strings::PROBLEMS,
@@ -706,7 +857,7 @@ fn preset_item(preset: &data::Preset) -> SelectItem {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::data::{McpOption, PackageOption, Preset};
-    use super::{Backend, Check, Detail, Failure, Library, Mode, Target, preset_item, WorkspaceView, checks};
+    use super::{Backend, Check, Detail, Failure, Library, Mode, Schedule, Target, preset_item, WorkspaceView, checks};
     use crate::ui::Icon;
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -747,6 +898,16 @@ mod tests {
         libraries: Arc<Mutex<Vec<String>>>,
         external: bool,
         fail_update: bool,
+        /// Every schedule the fake machine lists, across workspaces.
+        schedules: Vec<Schedule>,
+        /// `(op, workspace, schedule)` of each schedule action.
+        actions: Arc<Mutex<Vec<(String, String, String)>>>,
+        /// How many times `schedule.list` was asked.
+        listed: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn schedule(workspace: &str, id: &str, name: &str) -> Schedule {
+        Schedule { workspace: workspace.into(), id: id.into(), name: name.into(), cron: "0 3 * * *".into(), paused: false, disabled: false, enabled_here: true, next: None, last: None }
     }
 
     impl Backend for Fake {
@@ -771,6 +932,14 @@ mod tests {
         fn add(&self, input: Value) -> Result<Value, Failure> {
             self.added.lock().unwrap().push(input);
             Ok(json!({ "id": "box/workspace//srv/gtm", "name": "gtm" }))
+        }
+        fn schedules(&self, machine: &str) -> Result<Vec<Schedule>, Failure> {
+            self.listed.lock().unwrap().push(machine.to_owned());
+            Ok(self.schedules.clone())
+        }
+        fn schedule_action(&self, op: &str, workspace: &str, schedule: &str) -> Result<Value, Failure> {
+            self.actions.lock().unwrap().push((op.into(), workspace.into(), schedule.into()));
+            Ok(json!({}))
         }
     }
 
@@ -931,6 +1100,68 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*added.lock().unwrap(), vec![json!({ "machine": "box", "path": "/srv/gtm" })]);
         assert_eq!(cx.read(|cx| view.read(cx).mode), Mode::Edit);
+    }
+
+    #[gpui::test]
+    fn the_editor_lists_its_own_workspaces_schedules_by_name_from_its_machine(cx: &mut TestAppContext) {
+        let backend = Fake { schedules: vec![schedule("box/workspace/ops", "z", "Zebra"), schedule("box/workspace/other", "o", "Other"), schedule("box/workspace/ops", "a", "alpha")], ..Fake::default() };
+        let listed = backend.listed.clone();
+        let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
+        assert_eq!(*listed.lock().unwrap(), ["box"], "the schedules are the workspace's machine's");
+        assert_eq!(cx.read(|cx| view.read(cx).schedules.iter().map(|s| s.name.clone()).collect::<Vec<_>>()), ["alpha", "Zebra"]);
+        assert_eq!(cx.read(|cx| view.read(cx).schedules_load.clone()), super::Load::Ready);
+    }
+
+    #[gpui::test]
+    fn pause_and_resume_call_the_op_for_the_schedule_and_then_the_list_reloads(cx: &mut TestAppContext) {
+        let mut paused = schedule("local/workspace/ops", "nightly", "Nightly");
+        paused.paused = true;
+        let backend = Fake { schedules: vec![schedule("local/workspace/ops", "a", "A"), paused], ..Fake::default() };
+        let (actions, listed) = (backend.actions.clone(), backend.listed.clone());
+        let (view, cx) = open(cx, backend, edit("local/workspace/ops"));
+        view.update_in(cx, |v, window, cx| {
+            v.schedule_action("schedule.pause", "a", window, cx);
+            assert!(!v.schedule_actionable(&v.schedules[0]), "its buttons wait while the action runs");
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.schedule_action("schedule.resume", "nightly", window, cx));
+        cx.run_until_parked();
+        assert_eq!(*actions.lock().unwrap(), [("schedule.pause".to_owned(), "local/workspace/ops".to_owned(), "a".to_owned()), ("schedule.resume".to_owned(), "local/workspace/ops".to_owned(), "nightly".to_owned())]);
+        assert_eq!(listed.lock().unwrap().len(), 3, "the load, then one reload per action");
+        assert!(cx.read(|cx| view.read(cx).schedules_acting.is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_schedule_the_manifest_disables_takes_no_action_and_run_now_calls_schedule_run(cx: &mut TestAppContext) {
+        let mut off = schedule("local/workspace/ops", "off", "Off");
+        off.disabled = true;
+        let backend = Fake { schedules: vec![schedule("local/workspace/ops", "on", "On"), off], ..Fake::default() };
+        let actions = backend.actions.clone();
+        let (view, cx) = open(cx, backend, edit("local/workspace/ops"));
+        assert_eq!(cx.read(|cx| view.read(cx).schedules.iter().map(|s| view.read(cx).schedule_actionable(s)).collect::<Vec<_>>()), [false, true]);
+        view.update_in(cx, |v, window, cx| {
+            v.schedule_action("schedule.run", "off", window, cx);
+            v.schedule_action("schedule.run", "on", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*actions.lock().unwrap(), [("schedule.run".to_owned(), "local/workspace/ops".to_owned(), "on".to_owned())]);
+    }
+
+    #[gpui::test]
+    fn a_schedule_changed_event_for_this_workspace_reloads_the_list(cx: &mut TestAppContext) {
+        let backend = Fake { schedules: vec![schedule("box/workspace/ops", "a", "A")], ..Fake::default() };
+        let listed = backend.listed.clone();
+        let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
+        assert_eq!(listed.lock().unwrap().len(), 1);
+        let event = |workspace: &str, seq: u64| json!({ "seq": seq, "machine": "box", "type": "schedule.changed", "data": { "machine": "local", "workspace": workspace, "schedule": "a" } });
+        crate::daemon::apply_event_for_test(event("local/workspace/elsewhere", 1));
+        view.update_in(cx, |v, window, cx| v.schedules_moved(window, cx));
+        cx.run_until_parked();
+        assert_eq!(listed.lock().unwrap().len(), 1, "another workspace's change is not ours");
+        crate::daemon::apply_event_for_test(event("local/workspace/ops", 2));
+        view.update_in(cx, |v, window, cx| v.schedules_moved(window, cx));
+        cx.run_until_parked();
+        assert_eq!(listed.lock().unwrap().len(), 2);
     }
 
     #[test]

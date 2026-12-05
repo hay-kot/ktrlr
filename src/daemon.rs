@@ -470,12 +470,14 @@ struct Shared {
     workspaces: Workspaces,
     machines: Machines,
     pins: Pins,
+    /// How many `schedule.changed` events each workspace (by its id on the machine that owns it) has had: a view refetches its schedules when its count moves.
+    schedule_changes: HashMap<String, u64>,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), schedule_changes: HashMap::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -506,6 +508,8 @@ impl Shared {
             self.tasks.apply(&machine, seq, &kind, data);
         } else if kind.starts_with("workspace.") {
             self.workspaces.apply(&machine, seq, &data);
+        } else if kind == "schedule.changed" {
+            self.apply_schedule_changed(&machine, &data);
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
         } else if kind == "pins" {
@@ -522,6 +526,12 @@ impl Shared {
             return left;
         }
         false
+    }
+
+    /// The event names the workspace by the owning daemon's own machine name ("local"); the key is rebuilt under the machine the event came from, which is how the app names it.
+    fn apply_schedule_changed(&mut self, machine: &str, data: &Value) {
+        let Some(key) = data["workspace"].as_str().and_then(|id| id.split_once("/workspace/")).map(|(_, key)| key) else { return };
+        *self.schedule_changes.entry(format!("{machine}/workspace/{key}")).or_default() += 1;
     }
 
     /// Applies the machines of a `task.list` reply that are listed from the hub's copy, under the same rule as `apply_listed`.
@@ -632,6 +642,11 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// Reads the workspace state under the lock.
 pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
     f(&shared().workspaces)
+}
+
+/// How many times a workspace's schedules changed (a pause, a resume, a fire) since the app started.
+pub fn schedule_changes(workspace: &str) -> u64 {
+    shared().schedule_changes.get(workspace).copied().unwrap_or(0)
 }
 
 /// Reads the machine state under the lock.
@@ -937,6 +952,16 @@ mod tests {
         assert_eq!(tasks.seqs[LOCAL_MACHINE], 7);
         tasks.apply(LOCAL_MACHINE, 8, "task.deleted", json!({"id": "t-2"}));
         assert!(!tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"), "a deleted task leaves the list");
+    }
+
+    #[test]
+    fn a_schedule_changed_event_counts_under_the_workspace_of_the_machine_it_came_from() {
+        let mut shared = Shared::new();
+        let event = |seq, machine: &str| Event { seq, machine: machine.into(), kind: "schedule.changed".into(), data: json!({ "machine": "local", "workspace": "local/workspace/ops", "schedule": "nightly" }) };
+        shared.apply_event(event(1, "local"));
+        shared.apply_event(event(2, "box"));
+        shared.apply_event(event(3, "box"));
+        assert_eq!((shared.schedule_changes["local/workspace/ops"], shared.schedule_changes["box/workspace/ops"]), (1, 2));
     }
 
     #[test]

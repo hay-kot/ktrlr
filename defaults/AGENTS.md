@@ -1278,6 +1278,11 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   and Delete in its ⋮ and right-click menu, and the Chats heading's folder
   button offers New workspace and Add existing folder. The per-machine overrides
   of an external workspace live in daemon.json; the editor does not write them.
+  The editor also lists the workspace's schedules (`schedule.list` on its
+  machine): name, cron, next time, last fire and a state when it does not fire.
+  Each row has Pause or Resume (`schedule.pause`, `schedule.resume`) and Run now
+  (`schedule.run`); a schedule disabled in the manifest keeps them faded. The
+  list refetches on `schedule.changed`. Schedules are edited in agent-workspace.yaml.
 - The words "Chats" and "Workspace" are working names.
 
 ### Pages

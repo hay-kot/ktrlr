@@ -70,3 +70,15 @@ pub const RETRY: &str = "Try again";
 
 pub const NEW_FOLDER: &str = "New folder";
 pub const EXISTING_FOLDER: &str = "Existing folder";
+
+pub const SCHEDULES: &str = "Schedules";
+pub const NO_SCHEDULES: &str = "No schedules. Add them to agent-workspace.yaml.";
+pub const SCHEDULES_LOADING: &str = "Loading\u{2026}";
+pub const PAUSE: &str = "Pause";
+pub const RESUME: &str = "Resume";
+pub const RUN_NOW: &str = "Run now";
+pub const NEVER_RUN: &str = "Never run";
+pub const NO_NEXT: &str = "Next: none";
+pub const STATE_DISABLED: &str = "Disabled in the manifest";
+pub const STATE_OFF_HERE: &str = "Off on this machine";
+pub const STATE_PAUSED: &str = "Paused";
