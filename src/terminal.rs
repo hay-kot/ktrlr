@@ -2859,13 +2859,13 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let cell = g.cell;
     let metrics = cell_metrics(window);
     let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
+    // Rows rarely fill the height exactly. What's left goes below the last
+    // row: above the first it reads as a blank line over the prompt.
     let scale = window.scale_factor();
     let frame = frame.unwrap_or_else(|| g.vt.frame());
     let padding = g.padding.as_ref().filter(|_| frame.alt_screen).map(|padding| padding.choice.flatten());
     let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    let origin = bounds.origin + point(px(pad_x), px(pad_y));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
     let placements = g.vt.placements();
