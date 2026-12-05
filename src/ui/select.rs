@@ -21,13 +21,16 @@ const ROOM_MIN: f32 = 180.0;
 const WINDOW_MARGIN: f32 = 12.0;
 
 /// One choice. `value` identifies it to the owner; `detail` is a quiet second
-/// line in the popover; `keywords` are matched by the search but not shown. A
+/// line in the popover; `hint` is a quiet caption at the row's right end;
+/// `tip` shows on hover; `keywords` are matched by the search but not shown. A
 /// disabled item shows its `note` and cannot be picked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectItem {
     pub value: SharedString,
     pub label: SharedString,
     pub detail: Option<SharedString>,
+    pub hint: Option<SharedString>,
+    pub tip: Option<SharedString>,
     pub keywords: Vec<SharedString>,
     pub icon: Option<Icon>,
     /// A program's mark from the programs table (`path`, `tint`). It takes the place of `icon`.
@@ -38,11 +41,21 @@ pub struct SelectItem {
 
 impl SelectItem {
     pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        SelectItem { value: value.into(), label: label.into(), detail: None, keywords: Vec::new(), icon: None, program_icon: None, note: None, disabled: false }
+        SelectItem { value: value.into(), label: label.into(), detail: None, hint: None, tip: None, keywords: Vec::new(), icon: None, program_icon: None, note: None, disabled: false }
     }
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 
@@ -385,6 +398,8 @@ impl Select {
                                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(13.0)).line_height(z(17.0)).text_color(c("foreground")).child(item.label.clone()))
                                 .when_some(item.detail.clone(), |d, detail| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.0)).line_height(z(14.0)).text_color(c("dim")).opacity(0.8).child(detail))),
                         )
+                        .when_some(item.hint.clone(), |d, hint| d.child(div().flex_none().max_w(relative(0.4)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.5)).text_color(c("dim")).child(hint)))
+                        .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
                         .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(note)))
                         .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
                 }))
@@ -497,7 +512,7 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<f32> {
 }
 
 /// The default search: every item for an empty query, else the ones whose
-/// label, detail or keywords match, best first. A match in the label beats one
+/// label, detail, hint or keywords match, best first. A match in the label beats one
 /// in the other fields.
 pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
     if query.is_empty() {
@@ -507,7 +522,7 @@ pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
         .iter()
         .filter_map(|item| {
             let label = fuzzy_score(query, &item.label);
-            let others = item.detail.iter().chain(&item.keywords).filter_map(|text| fuzzy_score(query, text)).map(|s| s - 1000.0).reduce(f32::max);
+            let others = item.detail.iter().chain(&item.hint).chain(&item.keywords).filter_map(|text| fuzzy_score(query, text)).map(|s| s - 1000.0).reduce(f32::max);
             label.into_iter().chain(others).reduce(f32::max).map(|score| (score, item))
         })
         .collect();

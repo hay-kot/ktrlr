@@ -306,13 +306,31 @@ pub fn looks_like_remote(text: &str) -> bool {
     text.contains(['/', ':', '.']) && !text.contains(char::is_whitespace)
 }
 
+/// One single-line repository row, as in Hive's picker: owner/repo, a hint
+/// only when it tells this row apart (a checkout named unlike its repo, or a
+/// path when two listed checkouts share a label), and the path on hover.
+fn repo_item(repo: &Repo, shared_label: bool) -> SelectItem {
+    let label = repo.label();
+    let mut item = SelectItem::new(repo.key(), label.clone()).keywords([repo.name.clone(), repo.remote.clone(), repo.path.clone().unwrap_or_default()].into_iter().filter(|k| !k.is_empty()));
+    let place = repo.path.clone().or_else(|| Some(repo.remote.clone()).filter(|r| !r.is_empty())).filter(|p| *p != label);
+    let base = repo.base_name();
+    let hint = if shared_label { place.clone() } else { Some(base).filter(|b| !b.is_empty() && label.rsplit('/').next() != Some(b.as_str())) };
+    if let Some(hint) = hint {
+        item = item.hint(hint);
+    }
+    if let Some(place) = place {
+        item = item.tip(place);
+    }
+    item
+}
+
 /// The rows for a repository search: the fuzzy matches, then a "Use <text>"
 /// row for what looks like a remote no listed repository already is.
 pub fn repo_rows(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
     let mut rows = ui::select::fuzzy_filter(query, items);
     let listed = items.iter().any(|i| i.label == query || i.keywords.iter().any(|k| k == query));
     if looks_like_remote(query) && !listed {
-        rows.push(SelectItem::new(format!("{PASTED}{query}"), format!("Use {query}")).icon(Icon::GitBranch));
+        rows.push(SelectItem::new(format!("{PASTED}{query}"), format!("Use {query}")));
     }
     rows
 }
@@ -809,11 +827,9 @@ impl NewSession {
     }
 
     fn repo_item(&self, repo: &Repo) -> SelectItem {
-        let mut item = SelectItem::new(repo.key(), repo.label()).icon(Icon::GitBranch).keywords([repo.name.clone(), repo.remote.clone(), repo.path.clone().unwrap_or_default()].into_iter().filter(|k| !k.is_empty()));
-        if let Some(detail) = repo.path.clone().or_else(|| Some(repo.remote.clone()).filter(|r| !r.is_empty())).filter(|d| *d != repo.label()) {
-            item = item.detail(detail);
-        }
-        item
+        let label = repo.label();
+        let shared_label = self.repos.iter().filter(|r| r.label() == label).count() > 1;
+        repo_item(repo, shared_label)
     }
 
     /// Pushes the repositories and the chosen one into the select, and the
@@ -1113,7 +1129,7 @@ impl Render for NewSession {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items, name_taken, preselect, repo_rows, slugify};
+    use super::{Agent, Backend, Check, Failure, Mode, NewSession, Preselect, Repo, SessionRef, WorkspaceChoice, check, create_input, default_name, direct_chat_name, looks_like_remote, machine_items, name_taken, preselect, repo_item, repo_rows, slugify};
     use crate::ui::SelectItem;
     use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
@@ -1198,6 +1214,17 @@ mod tests {
         assert_eq!(repo("x", "git@github.com:hay-kot/ktrlr.git", None, "local").label(), "hay-kot/ktrlr");
         assert_eq!(repo("x", "https://github.com/hay-kot/ktrlr", None, "local").label(), "hay-kot/ktrlr");
         assert_eq!(repo("app", "/var/origins/app.git", None, "local").label(), "app");
+    }
+
+    #[test]
+    fn repo_rows_are_one_line_with_a_hint_only_when_it_tells_them_apart() {
+        let plain = repo_item(&repo("ktrlr", "git@github.com:hay-kot/ktrlr.git", Some("/code/ktrlr"), "local"), false);
+        assert_eq!((plain.label.as_ref(), plain.detail.clone(), plain.hint.clone()), ("hay-kot/ktrlr", None, None));
+        assert_eq!(plain.tip.as_deref(), Some("/code/ktrlr"), "the path shows on hover");
+        let renamed = repo_item(&repo("ktrlr-hvn9fb", "git@github.com:hay-kot/ktrlr.git", Some("/hive/ktrlr-hvn9fb"), "local"), false);
+        assert_eq!(renamed.hint.as_deref(), Some("ktrlr-hvn9fb"), "a checkout named unlike its repo");
+        let twin = repo_item(&repo("ktrlr", "git@github.com:hay-kot/ktrlr.git", Some("/other/ktrlr"), "local"), true);
+        assert_eq!(twin.hint.as_deref(), Some("/other/ktrlr"), "two checkouts share the label: the path tells them apart");
     }
 
     #[test]
@@ -1378,7 +1405,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*asked.lock().unwrap(), ["local", "box"]);
         assert_eq!(repo_labels(&dialog, cx), ["box:/srv/app", "box:/srv/api"], "only box's own paths");
-        assert_eq!(cx.read(|cx| dialog.read(cx).repo.read(cx).selected().map(|i| i.detail.clone())).flatten().as_deref(), Some("/srv/app"));
+        assert_eq!(cx.read(|cx| dialog.read(cx).repo.read(cx).selected().map(|i| i.tip.clone())).flatten().as_deref(), Some("/srv/app"));
         assert_eq!(cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.value.to_string())).as_deref(), Some("codex"));
         assert_eq!(cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.program_icon.clone())), Some(None), "an agent without a mark has none");
     }
