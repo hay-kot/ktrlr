@@ -1,0 +1,256 @@
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value};
+
+use crate::model::{Session, SessionError, State, Timestamp};
+use crate::name;
+
+const ID_PREFIX: &str = "s-";
+const ID_LENGTH: usize = 8;
+const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+
+/// Each entry upgrades the schema by one `user_version`.
+const MIGRATIONS: &[&str] = &["
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
+  remote TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
+  owned INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL CHECK (state IN ('active','recycled','corrupted')),
+  props TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX sessions_state ON sessions(state);
+"];
+
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at";
+
+/// The session records of one machine.
+pub struct SessionStore {
+    conn: Connection,
+}
+
+impl SessionStore {
+    pub fn open(path: &Path) -> Result<Self, SessionError> {
+        let conn = Connection::open(path)?;
+        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if found as usize > MIGRATIONS.len() {
+            return Err(SessionError::TooNew);
+        }
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get::<_, String>(0))?;
+        Self::configure(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, SessionError> {
+        Self::configure(Connection::open_in_memory()?)
+    }
+
+    fn configure(mut conn: Connection) -> Result<Self, SessionError> {
+        conn.busy_timeout(Duration::from_millis(5000))?;
+        let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", index as u32 + 1)?;
+            tx.commit()?;
+        }
+        Ok(SessionStore { conn })
+    }
+
+    /// Inserts or replaces the record with this id.
+    pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
+        self.conn.execute(
+            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0],
+        )?;
+        Ok(())
+    }
+
+    /// Takes the record's id over for `next`: Hive's `ReplaceRecycled`, where a
+    /// reused clone gets a new session and the old record goes.
+    pub fn replace(&mut self, old_id: &str, next: &Session) -> Result<(), SessionError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
+        tx.execute(
+            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get(&self, id: &str) -> Result<Session, SessionError> {
+        self.conn
+            .query_row(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?"), params![id], row_to_session)
+            .optional()?
+            .ok_or_else(|| SessionError::NotFound(format!("no session {id}")))
+    }
+
+    /// Every record, oldest first.
+    pub fn list(&self) -> Result<Vec<Session>, SessionError> {
+        let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM sessions ORDER BY created_at ASC, id ASC"))?;
+        let rows = stmt.query_map([], row_to_session)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// A session by id first, then an active one by name or slug, so a name
+    /// that looks like another session's id still means the id.
+    pub fn resolve(&self, reference: &str) -> Result<Session, SessionError> {
+        match self.get(reference) {
+            Err(SessionError::NotFound(_)) => {}
+            other => return other,
+        }
+        let slug = name::slugify(reference);
+        self.list()?
+            .into_iter()
+            .find(|s| s.state == State::Active && (s.name == reference || s.slug == slug))
+            .ok_or_else(|| SessionError::NotFound(format!("no session {reference}")))
+    }
+
+    /// The name to use for a new active session: `name` when its slug is free,
+    /// else `name-<suffix>` when a suffix is given and that is free.
+    pub fn claim_name(&self, wanted: &str, suffix: Option<&str>) -> Result<String, SessionError> {
+        name::validate(wanted).map_err(SessionError::Invalid)?;
+        let wanted = wanted.trim();
+        let active: Vec<Session> = self.list()?.into_iter().filter(|s| s.state == State::Active).collect();
+        let holder = |slug: &str| active.iter().find(|s| s.slug == slug).map(|s| s.name.clone());
+        let Some(taken_by) = holder(&name::slugify(wanted)) else { return Ok(wanted.to_owned()) };
+        let Some(suffix) = suffix else {
+            return Err(SessionError::Conflict(format!("{wanted:?} matches active session {taken_by:?}")));
+        };
+        let suffixed = name::with_suffix(wanted, suffix);
+        match holder(&name::slugify(&suffixed)) {
+            Some(taken_by) => Err(SessionError::Conflict(format!("{wanted:?} and {suffixed:?} match active session {taken_by:?}"))),
+            None => Ok(suffixed),
+        }
+    }
+}
+
+/// A new session id: `s-` and eight base-36 characters.
+pub fn new_id() -> String {
+    format!("{ID_PREFIX}{}", random_chars(ID_LENGTH))
+}
+
+/// Random lowercase letters and digits, for ids and folder names.
+pub fn random_chars(len: usize) -> String {
+    // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
+    let mut out = String::with_capacity(len);
+    while out.len() < len {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("the OS random source is available");
+        for byte in bytes.into_iter().filter(|b| *b < 252).take(len - out.len()) {
+            out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
+        }
+    }
+    out
+}
+
+/// A new record, active from `now`.
+pub fn new_session(id: String, name: String, path: String, remote: String, owned: bool, props: Map<String, Value>, now: Timestamp) -> Session {
+    Session {
+        id,
+        slug: name::slugify(&name),
+        name,
+        repo: crate::remote::owner_repo(&remote),
+        remote,
+        path,
+        owned,
+        state: State::Active,
+        props,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+fn encode_props(props: &Map<String, Value>) -> String {
+    serde_json::to_string(props).expect("a JSON object serializes")
+}
+
+fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    let bad = |column: usize, what: String| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into());
+    let state: String = row.get(7)?;
+    let props: String = row.get(8)?;
+    Ok(Session {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        slug: row.get(2)?,
+        remote: row.get(3)?,
+        repo: row.get(4)?,
+        path: row.get(5)?,
+        owned: row.get(6)?,
+        state: State::parse(&state).ok_or_else(|| bad(7, format!("unknown state {state:?}")))?,
+        props: serde_json::from_str(&props).map_err(|e| bad(8, e.to_string()))?,
+        created_at: Timestamp(row.get(9)?),
+        updated_at: Timestamp(row.get(10)?),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, name: &str, state: State, at: i64) -> Session {
+        let mut s = new_session(id.into(), name.into(), format!("/r/{id}"), "git@github.com:a/b.git".into(), true, Map::new(), Timestamp(at));
+        s.state = state;
+        s
+    }
+
+    #[test]
+    fn records_round_trip_in_creation_order() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let mut a = session("s-a", "Alpha", State::Active, 2);
+        a.props.insert("x.y".into(), 1.into());
+        store.save(&a).unwrap();
+        store.save(&session("s-b", "Beta", State::Recycled, 1)).unwrap();
+        assert_eq!(store.get("s-a").unwrap(), a);
+        assert_eq!(a.repo, "a/b");
+        let ids: Vec<String> = store.list().unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["s-b", "s-a"]);
+        assert!(matches!(store.get("s-c"), Err(SessionError::NotFound(_))));
+    }
+
+    #[test]
+    fn resolve_prefers_ids_then_active_names_and_slugs() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "Fix menu", State::Active, 1)).unwrap();
+        store.save(&session("s-b", "old one", State::Recycled, 2)).unwrap();
+        assert_eq!(store.resolve("s-a").unwrap().id, "s-a");
+        assert_eq!(store.resolve("fix-menu").unwrap().id, "s-a");
+        assert_eq!(store.resolve("Fix menu").unwrap().id, "s-a");
+        assert!(store.resolve("old one").is_err(), "names only find active sessions");
+        assert_eq!(store.resolve("s-b").unwrap().id, "s-b");
+    }
+
+    #[test]
+    fn names_are_unique_among_active_sessions() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "Fix menu", State::Active, 1)).unwrap();
+        store.save(&session("s-b", "recycled", State::Recycled, 1)).unwrap();
+        assert!(matches!(store.claim_name("fix MENU", None), Err(SessionError::Conflict(_))));
+        assert_eq!(store.claim_name("fix menu", Some("2")).unwrap(), "fix menu-2");
+        assert_eq!(store.claim_name("recycled", None).unwrap(), "recycled");
+        assert!(matches!(store.claim_name("", None), Err(SessionError::Invalid(_))));
+    }
+
+    #[test]
+    fn replace_hands_a_reused_clone_to_the_new_session() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-old", "old", State::Recycled, 1)).unwrap();
+        store.replace("s-old", &session("s-new", "new", State::Active, 2)).unwrap();
+        let ids: Vec<String> = store.list().unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["s-new"]);
+    }
+
+    #[test]
+    fn ids_have_the_prefix_and_length() {
+        let id = new_id();
+        assert!(id.starts_with("s-") && id.len() == 10, "{id}");
+    }
+
+    #[test]
+    fn a_database_on_disk_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        SessionStore::open(&path).unwrap().save(&session("s-a", "a", State::Active, 1)).unwrap();
+        assert_eq!(SessionStore::open(&path).unwrap().list().unwrap().len(), 1);
+    }
+}

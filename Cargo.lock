@@ -4396,6 +4396,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ktrlr-sessions"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "ktrlr-tasks",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "ktrlr-shell"
 version = "0.7.1"
 dependencies = [
