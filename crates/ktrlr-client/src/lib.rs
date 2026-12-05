@@ -23,11 +23,19 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launcher {
     pub exe: PathBuf,
+    /// A daemon this launcher starts stops once that process is gone
+    /// (`KTRLR_DAEMON_EXIT_WITH`).
+    pub exit_with: Option<u32>,
 }
 
 impl Launcher {
     pub fn new(exe: impl Into<PathBuf>) -> Self {
-        Launcher { exe: exe.into() }
+        Launcher { exe: exe.into(), exit_with: None }
+    }
+
+    pub fn exit_with(mut self, pid: u32) -> Self {
+        self.exit_with = Some(pid);
+        self
     }
 }
 

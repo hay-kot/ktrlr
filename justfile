@@ -69,6 +69,11 @@ build:
 shot out="ktrlr-shot.png":
     "{{justfile_directory()}}/scripts/capture" shot "{{out}}"
 
+# Stop every dev Ktrlr, ktrl daemon and scratch core this checkout started.
+[unix]
+dev-stop:
+    scripts/dev-stop
+
 # A video of the running window (ffmpeg) plus a poster PNG beside it.
 [unix]
 [no-cd]

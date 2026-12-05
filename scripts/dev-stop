@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Stops every dev Ktrlr this checkout started: the scratch app of
+# scripts/capture, any app or ktrl daemon run from this checkout's target/,
+# and the core sessions those apps used.
+#
+#   scripts/dev-stop        (or: just dev-stop)
+#
+# It matches processes by their executable path under this checkout, so it
+# never touches an installed Ktrlr (/Applications/Ktrlr.app), its daemon, or
+# other checkouts. A dev app that runs on the real core session ("ktrlr")
+# keeps that session: other clients use it.
+set -euo pipefail
+
+checkout=$(cd "$(dirname "$0")/.." && pwd -P)
+say() { printf 'dev-stop: %s\n' "$*" >&2; }
+
+"$checkout/scripts/capture" down || true
+
+# The executable a process runs, resolved: its command line may hold a
+# relative path or another argv[0].
+exe_of() {
+  if [[ -e /proc/$1/exe ]]; then
+    readlink -f /proc/"$1"/exe 2>/dev/null || true
+  else
+    lsof -a -p "$1" -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -1
+  fi
+}
+
+# Pids of every process named $1 (ktrlr or ktrl) whose executable is in this
+# checkout's target/. Test binaries and build scripts there are left alone.
+ours() {
+  local pid
+  for pid in $(pgrep -x "$1" || true); do
+    [[ $(exe_of "$pid") == "$checkout"/target/* ]] && echo "$pid"
+  done
+  return 0
+}
+
+# Stops pids with TERM, then KILL whatever is left after 5s.
+stop() {
+  kill "$@" 2>/dev/null || true
+  local pid left
+  for _ in $(seq 50); do
+    left=()
+    for pid in "$@"; do kill -0 "$pid" 2>/dev/null && left+=("$pid"); done
+    ((${#left[@]})) || return 0
+    sleep 0.1
+  done
+  say "still running after 5s, killing: ${left[*]}"
+  kill -9 "${left[@]}" 2>/dev/null || true
+}
+
+# One environment variable of a process, empty when unset.
+env_of() {
+  local env
+  if [[ -r /proc/$1/environ ]]; then
+    env=$(tr '\0' '\n' </proc/"$1"/environ)
+  else
+    # macOS: ps -E appends the environment of the user's own processes.
+    env=$(ps -E -ww -o command= -p "$1" 2>/dev/null | tr ' ' '\n')
+  fi
+  grep -m1 "^$2=" <<<"$env" | cut -d= -f2- || true
+}
+
+sessions=()
+states=()
+stopped=0
+# Apps first: a live app's supervisor starts its daemon again. A dev app's
+# daemon stops with it; any daemon left over goes next.
+apps=$(ours ktrlr)
+for pid in $apps; do
+  say "stopping app $pid ($(exe_of "$pid"))"
+  session=$(env_of "$pid" KTRLR_HC_SESSION)
+  [[ -n $session ]] || session=$(env_of "$pid" HC_SESSION)
+  if [[ -n $session && $session != ktrlr ]]; then
+    sessions+=("$session")
+    states+=("$(env_of "$pid" XDG_STATE_HOME)")
+  fi
+done
+if [[ -n $apps ]]; then
+  stop $apps
+  stopped=1
+fi
+daemons=$(ours ktrl)
+for pid in $daemons; do say "stopping ktrl $pid"; done
+if [[ -n $daemons ]]; then
+  stop $daemons
+  stopped=1
+fi
+
+hc=$HOME/.local/share/ktrlr/bin/hc
+if [[ -x $hc ]]; then
+  for i in "${!sessions[@]}"; do
+    say "stopping core session ${sessions[$i]}"
+    if [[ -n ${states[$i]} ]]; then
+      HC_SESSION=${sessions[$i]} XDG_STATE_HOME=${states[$i]} "$hc" server stop >/dev/null 2>&1 || true
+    else
+      HC_SESSION=${sessions[$i]} "$hc" server stop >/dev/null 2>&1 || true
+    fi
+  done
+fi
+((stopped)) || say "no dev app or daemon from $checkout is running"

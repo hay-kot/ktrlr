@@ -160,6 +160,14 @@ fn client_name() -> String {
 
 /// The `ktrl` that ships beside this executable: in the app bundle, the
 /// release folder, or `target/<profile>` for a build from source.
+/// A dev build's daemon stops with the app, so a dev copy that is killed or
+/// crashes does not leave a daemon behind. A release daemon outlives the app
+/// on purpose: it keeps serving `ktrl` and agents.
+fn launcher(ktrl: PathBuf) -> Launcher {
+    let launcher = Launcher::new(ktrl);
+    if cfg!(debug_assertions) { launcher.exit_with(std::process::id()) } else { launcher }
+}
+
 pub fn ktrl_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     Some(exe.with_file_name(format!("ktrl{}", std::env::consts::EXE_SUFFIX)))
@@ -184,7 +192,7 @@ fn supervise() {
     let paths = Paths::from_env();
     let mut backoff = Duration::from_secs(1);
     loop {
-        let launcher = ktrl_path().filter(|p| p.is_file()).map(Launcher::new);
+        let launcher = ktrl_path().filter(|p| p.is_file()).map(launcher);
         match follow(&paths, launcher.as_ref()) {
             // It ran and then went away (daemon.stop, a crash, a replacement
             // by a newer client): try again soon.

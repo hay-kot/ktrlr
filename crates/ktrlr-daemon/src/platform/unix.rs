@@ -27,6 +27,7 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     let mut options = DaemonOptions::new(paths.clone());
     options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));
     let daemon = Daemon::open(options)?;
+    stop_when_gone(&daemon);
     // The lock proves no daemon of ours is running, so a file that does not
     // answer is left over from a crash.
     match fs::remove_file(&paths.socket) {
@@ -37,6 +38,29 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     let served = daemon.serve(listener);
     let _ = fs::remove_file(&paths.socket);
     served
+}
+
+/// `KTRLR_DAEMON_EXIT_WITH=<pid>`: stop once that process is gone. Dev builds
+/// of the app, `scripts/capture` and tests set it, because the daemon runs in
+/// its own session and would otherwise outlive a killed app or test run.
+fn stop_when_gone(daemon: &Daemon) {
+    let Some(pid) = std::env::var("KTRLR_DAEMON_EXIT_WITH").ok().and_then(|v| v.parse::<libc::pid_t>().ok()).filter(|pid| *pid > 0) else {
+        return;
+    };
+    let daemon = daemon.clone();
+    std::thread::spawn(move || {
+        while alive(pid) {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        tracing::info!(pid, "the process this daemon exits with is gone; stopping");
+        daemon.stop();
+    });
+}
+
+fn alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    let exists = unsafe { libc::kill(pid, 0) } == 0;
+    exists || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn check_socket_path(socket: &Path) -> Result<(), RpcError> {

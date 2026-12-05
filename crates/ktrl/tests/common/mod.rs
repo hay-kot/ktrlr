@@ -34,6 +34,8 @@ impl Scratch {
             .env("KTRLR_DATA_HOME", root.join("data"))
             .env("KTRLR_APP_HOME", root.join("config"))
             .env("KTRLR_SOCKET", root.join("s.sock"))
+            // A test run that is killed skips Drop; the daemon then stops on its own.
+            .env("KTRLR_DAEMON_EXIT_WITH", std::process::id().to_string())
             .env_remove("XDG_RUNTIME_DIR")
             .env_remove("KTRLR_SESSION");
         command

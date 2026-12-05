@@ -308,6 +308,9 @@ fn spawn_daemon(paths: &Paths, launcher: &Launcher) -> Result<Child, RpcError> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
+    if let Some(pid) = launcher.exit_with {
+        command.env("KTRLR_DAEMON_EXIT_WITH", pid.to_string());
+    }
     // SAFETY: setsid is async-signal-safe and the closure does nothing else.
     // A new session keeps the daemon alive when the client's terminal closes.
     unsafe {

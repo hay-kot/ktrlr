@@ -5,17 +5,26 @@
 #
 #   scripts/capture shot [file.png]                    one frame
 #   scripts/capture record <secs> [file.mp4] [fps]     a video plus a poster .png (needs ffmpeg)
-#   scripts/capture down                               stop the scratch app this script started
+#   scripts/capture up                                 start the scratch app and keep it; prints its home
+#   scripts/capture down                               stop the scratch app, its daemon and its core
 #
-# It asks the window on $KTRLR_APP_HOME. Without it, it uses a scratch home
-# under /var/tmp/ktrlr-capture and starts this build there when nothing
-# answers, so a capture never shows your real window by accident.
+# It asks the window on $KTRLR_APP_HOME. Without it, it uses this checkout's
+# scratch home under /var/tmp/ktrlr-<id> and starts this build there
+# when nothing answers, so a capture never shows your real window by accident.
+# shot and record stop a scratch app they started when they end, also on
+# Ctrl-C or failure; one started with up runs until down.
 # KTRLR_APP_BIN runs another ktrlr instead of target/debug/ktrlr.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=/var/tmp/ktrlr-capture
-bin=${KTRLR_APP_BIN:-$here/../target/debug/ktrlr}
+checkout=$(cd "$here/.." && pwd -P)
+# One scratch app per checkout, so sessions in other checkouts never share it
+# and just dev-stop can find this one. Both names stay short: the core's
+# socket path under $root/state must fit sun_path (103 bytes on macOS).
+id=$(printf %s "$checkout" | shasum | cut -c1-8)
+root=/var/tmp/ktrlr-$id
+session=kc-$id
+bin=${KTRLR_APP_BIN:-$checkout/target/debug/ktrlr}
 if [[ -z ${KTRLR_APP_HOME:-} ]]; then
   export KTRLR_APP_HOME=$root/home
   scratch=1
@@ -30,13 +39,14 @@ ours() {
 start_scratch() {
   mkdir -p "$KTRLR_APP_HOME"
   # ktrl too: the app starts the daemon with the ktrl beside it.
-  (cd "$here/.." && cargo build --locked -q -p ktrlr -p ktrl 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
+  (cd "$checkout" && cargo build --locked -q -p ktrlr -p ktrl 2>"$root/build.log") || { cat "$root/build.log" >&2; return 1; }
   # Only the app gets these: a changed XDG_STATE_HOME makes cargo rerun build scripts.
   # The scratch core's state (machines, terminals) stays with the scratch home.
-  KTRLR_HC_SESSION=ktrlr-capture HC_SESSION=ktrlr-capture XDG_STATE_HOME=$root/state KTRLR_APP_NO_SOUND=1 \
+  # A release KTRLR_APP_BIN does not tie its daemon to itself; down stops it.
+  KTRLR_HC_SESSION=$session HC_SESSION=$session XDG_STATE_HOME=$root/state KTRLR_APP_NO_SOUND=1 \
     nohup "$bin" >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"
-  echo "no Ktrlr answered on $KTRLR_APP_HOME: started this build there (pid $!, log $root/app.log; stop it with scripts/capture down)" >&2
+  echo "no Ktrlr answered on $KTRLR_APP_HOME: started this build there (pid $!, log $root/app.log)" >&2
   for _ in $(seq 150); do
     # Ready once the window has drawn a frame it can read back.
     "$bin" shot "$root/ready.png" >/dev/null 2>&1 && return 0
@@ -47,36 +57,45 @@ start_scratch() {
   return 1
 }
 
+down() {
+  if ours; then
+    kill "$(cat "$root/pid")"
+    echo "stopped the scratch Ktrlr" >&2
+  fi
+  rm -f "$root/pid"
+  [[ -n ${scratch:-} ]] || return 0
+  # The scratch home has its own daemon (data under $KTRLR_APP_HOME/data) and core session.
+  ktrl=$(dirname "$bin")/ktrl
+  if [[ -x $ktrl ]]; then "$ktrl" daemon stop >/dev/null 2>&1 || true; fi
+  hc=$HOME/.local/share/ktrlr/bin/hc
+  if [[ -x $hc ]]; then HC_SESSION=$session XDG_STATE_HOME=$root/state "$hc" server stop >/dev/null 2>&1 || true; fi
+}
+
 ensure() {
   running && return 0
   if [[ -z ${scratch:-} ]]; then
     echo "no Ktrlr answers on KTRLR_APP_HOME=$KTRLR_APP_HOME" >&2
     return 1
   fi
+  mkdir -p "$root"
+  [[ ${1:-} == keep ]] || trap down EXIT
   start_scratch
 }
 
 case ${1:-} in
   shot)
     ensure
-    exec "$bin" shot "${2:-ktrlr-shot.png}"
+    "$bin" shot "${2:-ktrlr-shot.png}"
     ;;
   record)
     [[ -n ${2:-} ]] || { echo "usage: scripts/capture record <secs> [file.mp4] [fps]" >&2; exit 2; }
     ensure
-    exec "$bin" record "$2" "${3:-ktrlr-record.mp4}" --fps "${4:-10}"
+    "$bin" record "$2" "${3:-ktrlr-record.mp4}" --fps "${4:-10}"
     ;;
-  down)
-    if ours; then
-      kill "$(cat "$root/pid")"
-      echo "stopped the scratch Ktrlr" >&2
-    fi
-    rm -f "$root/pid"
-    # The scratch home has its own daemon (data under $KTRLR_APP_HOME/data).
-    ktrl=$(dirname "$bin")/ktrl
-    if [[ -n ${scratch:-} && -x $ktrl ]]; then "$ktrl" daemon stop >/dev/null 2>&1 || true; fi
-    hc=$HOME/.local/share/ktrlr/bin/hc
-    if [[ -n ${scratch:-} && -x $hc ]]; then HC_SESSION=ktrlr-capture XDG_STATE_HOME=$root/state "$hc" server stop >/dev/null 2>&1 || true; fi
+  up)
+    ensure keep
+    echo "KTRLR_APP_HOME=$KTRLR_APP_HOME"
     ;;
-  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  down) down ;;
+  *) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
