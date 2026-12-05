@@ -178,8 +178,8 @@ impl AppWindow {
             .pr(z(12.0))
             .gap(z(8.0))
             .text_color(c("foreground"))
-            .when(row.active, |d| d.bg(c("selected")))
             .hover(|s| s.bg(c("hover")))
+            .when(row.active, quiet_selection)
             .child(div().min_w_0().truncate().child(row.label.clone()))
             .child(glyph(TAG, 13.0, c("dim")))
             .child(div().flex_1())
@@ -209,8 +209,8 @@ impl AppWindow {
             .pr(z(12.0))
             .gap(z(6.0))
             .text_color(if row.active { c("foreground") } else { c("muted") })
-            .when(row.active, |d| d.bg(c("selected")))
             .hover(|s| s.bg(c("hover")))
+            .when(row.active, quiet_selection)
             .child(stem)
             .child(mark)
             .child(div().flex_1().min_w_0().truncate().font_family(mono).text_size(z(12.5)).child(row.label.clone()))
@@ -331,4 +331,12 @@ fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
         "done" => glyph(CHECK, 15.0, c("accent")).into_any_element(),
         _ => glyph(CHECK, 15.0, c("dim")).into_any_element(),
     })
+}
+
+/// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
+/// and at most a faint tint, so the tree's guide lines stay visible under it.
+fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
+    row.relative()
+        .bg(c("accent").opacity(0.08))
+        .child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(c("accent")))
 }
