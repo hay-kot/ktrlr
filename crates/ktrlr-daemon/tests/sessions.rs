@@ -18,7 +18,9 @@ use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// Generous on purpose: this file starts 66 daemons at once, and on macOS each one waits seconds (9 s seen) for its FSEvents
+/// streams to start. The workspace tests wait on events that only come once their watcher is live.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Core {

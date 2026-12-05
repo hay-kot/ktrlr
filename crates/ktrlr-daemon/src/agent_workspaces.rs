@@ -71,6 +71,7 @@ struct Service {
     store: Option<Store>,
     rows: Vec<WorkspaceRow>,
     watched: Vec<PathBuf>,
+    watched_root: Option<PathBuf>,
     watcher: Option<RecommendedWatcher>,
 }
 
@@ -78,6 +79,8 @@ pub(crate) struct Workspaces {
     /// Makes a write (read the manifest, change it, write it back) run alone, so two edits never lose each other's change. Taken before `reload_guard`.
     write_guard: Mutex<()>,
     reload_guard: Mutex<()>,
+    /// Makes watch setups run one after the other. Taken before `reload_guard`, and never held by a reload.
+    watch_guard: Mutex<()>,
     service: Mutex<Service>,
     /// Rendered from the op catalog. `Store::open` installs them into a workspace whose packages select them.
     shipped: Vec<RenderedSkill>,
@@ -90,7 +93,8 @@ impl Workspaces {
         Workspaces {
             write_guard: Mutex::new(()),
             reload_guard: Mutex::new(()),
-            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watcher: None }),
+            watch_guard: Mutex::new(()),
+            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watched_root: None, watcher: None }),
             shipped: crate::skills::shipped_skills(&Catalog::all()),
             ktrl: std::env::current_exe().ok(),
         }
@@ -152,11 +156,17 @@ fn prepare_root(settings: &Settings) -> Vec<PathBuf> {
     })
 }
 
+/// FSEvents watches a tree natively, but notify rebuilds the whole stream on every `watch` call (seconds under load). One recursive
+/// watch on the root replaces a call per workspace folder, so a new folder needs no new watch.
+const WATCH_ROOT_RECURSIVELY: bool = cfg!(target_os = "macos");
+
 /// The root, every folder in it (a folder with no manifest yet becomes a workspace when one is written there) and each external folder.
 fn watch_set(settings: &Settings, external: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths = vec![settings.root.clone()];
-    let children = std::fs::read_dir(&settings.root).into_iter().flatten().flatten();
-    paths.extend(children.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
+    if !WATCH_ROOT_RECURSIVELY {
+        let children = std::fs::read_dir(&settings.root).into_iter().flatten().flatten();
+        paths.extend(children.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
+    }
     paths.extend(external.iter().cloned());
     paths.sort();
     paths.dedup();
@@ -164,21 +174,90 @@ fn watch_set(settings: &Settings, external: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// Loads the root again. With `publish`, a change goes out as `workspace.changed`.
+///
+/// Changing a watch is slow: on macOS each `watch` call rebuilds the FSEvents stream and waits for its run loop (seconds under
+/// load). So the read never waits for it: a changed watch is set up on its own thread (`settle_watch`), which reads again once
+/// the watch is live, so a file written in between is not lost. Holding the service lock or blocking `Daemon::open` on the
+/// watch made the daemon miss its callers' deadlines.
 fn reload_with(inner: &Arc<Inner>, publish: bool) {
-    let ws = &inner.workspaces;
-    let _serial = lock(&ws.reload_guard);
+    let _serial = lock(&inner.workspaces.reload_guard);
+    let (settings, external, wanted) = wanted_watch(inner);
+    let current = watch_is_current(inner, &settings.root, &wanted);
+    read_root(inner, &settings, &external, publish);
+    if !current {
+        let inner = Arc::downgrade(inner);
+        let spawned = std::thread::Builder::new().name("workspaces-watch-setup".into()).spawn(move || {
+            if let Some(inner) = inner.upgrade() {
+                settle_watch(&inner);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "cannot start the agent workspace watcher");
+        }
+    }
+}
+
+fn wanted_watch(inner: &Arc<Inner>) -> (Settings, Vec<PathBuf>, Vec<PathBuf>) {
     let settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home);
     let external = prepare_root(&settings);
+    let wanted = watch_set(&settings, &external);
+    (settings, external, wanted)
+}
+
+fn watch_is_current(inner: &Arc<Inner>, root: &Path, wanted: &[PathBuf]) -> bool {
+    let service = lock(&inner.workspaces.service);
+    service.watcher.is_some() && service.watched_root.as_deref() == Some(root) && service.watched == wanted
+}
+
+/// Points the watcher at what the config wants, then reads the root again. The config is read again after each watch change: it
+/// can change while a slow watch starts, and a read with the old root would overwrite the newer one.
+fn settle_watch(inner: &Arc<Inner>) {
+    let _one_watch_at_a_time = lock(&inner.workspaces.watch_guard);
+    loop {
+        let (settings, _, wanted) = wanted_watch(inner);
+        if watch_is_current(inner, &settings.root, &wanted) {
+            // Only the read takes `reload_guard`: it must not wait behind a slow watch, or `workspace.add` and the like would.
+            let _serial = lock(&inner.workspaces.reload_guard);
+            let (settings, external, _) = wanted_watch(inner);
+            read_root(inner, &settings, &external, true);
+            return;
+        }
+        update_watch(inner, &settings.root, wanted);
+    }
+}
+
+/// Points the watcher at `wanted`. The same root keeps its watcher and only adds and drops paths. A new root gets a new watcher, because the watcher's event filter names the root.
+fn update_watch(inner: &Arc<Inner>, root: &Path, wanted: Vec<PathBuf>) {
+    let ws = &inner.workspaces;
+    let (watcher, watched, same_root) = {
+        let mut service = lock(&ws.service);
+        let same_root = service.watched_root.as_deref() == Some(root);
+        (service.watcher.take(), std::mem::take(&mut service.watched), same_root)
+    };
+    let watcher = match watcher {
+        Some(mut watcher) if same_root => {
+            for path in watched.iter().filter(|path| !wanted.contains(path)) {
+                let _ = watcher.unwatch(path);
+            }
+            for path in wanted.iter().filter(|path| !watched.contains(path)) {
+                watch_path(&mut watcher, root, path);
+            }
+            Some(watcher)
+        }
+        _ => start_watcher(root, &wanted, Arc::downgrade(inner)),
+    };
+    let mut service = lock(&ws.service);
+    service.watcher = watcher;
+    service.watched = wanted;
+    service.watched_root = Some(root.to_owned());
+}
+
+fn read_root(inner: &Arc<Inner>, settings: &Settings, external: &[PathBuf], publish: bool) {
+    let ws = &inner.workspaces;
     let (all, changed) = {
         let mut service = lock(&ws.service);
-        // The watch starts before the read, so a file written in between is seen by the next event, not lost.
-        let wanted = watch_set(&settings, &external);
-        if service.watcher.is_none() || service.watched != wanted {
-            service.watcher = start_watcher(&settings.root, &wanted, Arc::downgrade(inner));
-            service.watched = wanted;
-        }
         let same_root = service.settings.as_ref().is_some_and(|s| s.root == settings.root);
-        match Store::load(&settings.root, &external) {
+        match Store::load(&settings.root, external) {
             Ok(store) => service.store = Some(store.with_ktrl(ws.ktrl.clone())),
             // A read that failed halfway keeps the last good snapshot of the same root.
             Err(e) if same_root => tracing::warn!(root = %settings.root.display(), error = %e, "cannot read the agent workspace root; keeping the last good copy"),
@@ -187,9 +266,9 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
                 service.store = None;
             }
         }
-        let all = service.store.as_ref().map(|store| rows(store, &settings)).unwrap_or_default();
+        let all = service.store.as_ref().map(|store| rows(store, settings)).unwrap_or_default();
         let changed = changed_ids(&service.rows, &all);
-        service.settings = Some(settings);
+        service.settings = Some(settings.clone());
         service.rows.clone_from(&all);
         (all, changed)
     };
@@ -281,6 +360,13 @@ fn relevant(roots: &[PathBuf], event: &notify::Event) -> bool {
     })
 }
 
+fn watch_path(watcher: &mut RecommendedWatcher, root: &Path, path: &Path) {
+    let mode = if WATCH_ROOT_RECURSIVELY && path == root { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+    if let Err(e) = watcher.watch(path, mode) {
+        tracing::debug!(path = %path.display(), error = %e, "cannot watch a workspace folder");
+    }
+}
+
 /// Watches the root and each workspace folder (not recursively: a manifest is one level down). The thread reloads after a quiet moment and ends when the watcher is dropped.
 fn start_watcher(root: &Path, paths: &[PathBuf], inner: Weak<Inner>) -> Option<RecommendedWatcher> {
     let (tx, rx) = mpsc::channel::<()>();
@@ -300,9 +386,7 @@ fn start_watcher(root: &Path, paths: &[PathBuf], inner: Weak<Inner>) -> Option<R
         }
     };
     for path in paths {
-        if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
-            tracing::debug!(path = %path.display(), error = %e, "cannot watch a workspace folder");
-        }
+        watch_path(&mut watcher, root, path);
     }
     let spawned = std::thread::Builder::new().name("workspaces-watch".into()).spawn(move || {
         while rx.recv().is_ok() {
