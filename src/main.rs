@@ -4,6 +4,7 @@
 mod badge;
 mod bench;
 mod build_info;
+mod dev_icon;
 mod commands;
 mod control;
 mod launchers;
