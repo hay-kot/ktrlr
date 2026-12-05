@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.19] - 2026-12-05
+
+- feat: resize the task detail panel and reset dividers on double-click
+- feat: rename page tabs in place, and keep the first letter in view
+- feat: show create runs on session rows and open a run's log in a tab
+- fix: start every terminal in a session's space through session.open
+- feat: add first-class session tags
+
 ## [0.1.18] - 2026-12-05
 
 - fix: regenerate the op catalog lock after two schema changes crossed
