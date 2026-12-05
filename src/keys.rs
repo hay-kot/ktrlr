@@ -186,11 +186,20 @@ fn tab(section: &str) -> Result<KeyBindingContextPredicate, String> {
     }
 }
 
-/// 0.1.0's words in a keys.json from then (installed once, so still theirs):
-/// projects became spaces, contexts tabs, the start popup the new tab.
+/// Shipped mods that went away, and the command that took over what a key
+/// bound to them did. A keys.json is installed once and then is the person's,
+/// so an old binding keeps working instead of failing on every press.
+const RENAMED: &[(&str, &str)] = &[
+    ("mod.open:start", "tab.new"),
+    // 57ebc3a folded the picker mod's Go to into the command palette.
+    ("mod.open:picker", "app.palette:goto"),
+];
+
+/// Old words in a keys.json (installed once, so still theirs): projects
+/// became spaces, contexts tabs, and dropped mods' keys moved (`RENAMED`).
 pub(crate) fn current(action: &str) -> String {
-    if action == "mod.open:start" {
-        return "tab.new".into();
+    if let Some((_, new)) = RENAMED.iter().find(|(old, _)| *old == action) {
+        return (*new).into();
     }
     let command = |a: &str| crate::commands::find(a.split_once(':').map_or(a, |(n, _)| n)).is_some();
     for (old, new) in [("project.", "space."), ("context.", "tab.")] {
@@ -389,6 +398,8 @@ mod tests {
         assert_eq!(super::current("project.select:2"), "space.select:2");
         assert_eq!(super::current("context.new"), "tab.new");
         assert_eq!(super::current("mod.open:start"), "tab.new");
+        assert_eq!(super::current("mod.open:picker"), "app.palette:goto");
+        assert_eq!(super::current("mod.open:files"), "mod.open:files");
         assert_eq!(super::current("pane.zoom"), "pane.zoom");
     }
 

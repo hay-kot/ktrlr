@@ -488,6 +488,16 @@ impl OverlayKind {
     }
 }
 
+const ERROR_TOAST_TIME: Duration = Duration::from_millis(8000);
+
+/// One overlay id per error text, so a repeat finds the toast already up.
+fn error_toast_id(title: &str, body: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    (title, body).hash(&mut hash);
+    format!("error-{:016x}", hash.finish())
+}
+
 struct Overlay {
     id: String,
     kind: OverlayKind,
@@ -4319,9 +4329,16 @@ impl AppWindow {
         self.notice_error("Couldn't do that", error, window, cx);
     }
 
+    /// The same error again (a key held down or pressed over and over) keeps one toast up for longer instead of stacking another.
     fn notice_error(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = json!({"kind":"toast", "notification":{"title":title,"body":body,"level":"error"}});
-        self.open_overlay(mods::new_overlay_id(), spec, window, cx);
+        let id = error_toast_id(title, body);
+        if let Some(open) = self.overlays.iter_mut().find(|o| o.id == id) {
+            open.expires = Some(Instant::now() + ERROR_TOAST_TIME);
+            cx.notify();
+            return;
+        }
+        let spec = json!({"kind":"toast", "notification":{"title":title,"body":body,"level":"error","timeout":ERROR_TOAST_TIME.as_millis() as u64}});
+        self.open_overlay(id, spec, window, cx);
     }
 
     /// Runs a command and says what it made or why not. Scripts and agents
@@ -13427,6 +13444,37 @@ export default class SystemToast extends View {
         let (id, name) = notify(cx);
         assert_eq!(name, "toast");
         assert!(shown(&id, cx), "an unknown mod falls back to the shipped toast, which stays");
+    }
+
+    /// A key bound to something that fails, pressed again and again, keeps one
+    /// toast up rather than stacking one per press (cmd-p on a removed mod).
+    #[test]
+    fn a_repeated_failure_shows_one_toast() {
+        in_own_process("repeated_failure_toast");
+    }
+
+    #[gpui::test]
+    fn repeated_failure_toast(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("repeated_failure_toast") {
+            return;
+        }
+        let probe = "import { View, div } from \"gpui-kit\";\nexport default class P extends View { render() { return div(); } }";
+        let (view, cx) = open_window(cx, "probe", probe, json!({ "id": "root", "type": "block", "content": { "mod": "probe" } }));
+        cx.run_until_parked();
+        let errors = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast && o.id.starts_with("error-")).map(|o| (o.id.clone(), o.expires)).collect::<Vec<_>>());
+        let press = |cx: &mut gpui::VisualTestContext| view.update_in(cx, |this, window, cx| this.run("mod.open", json!({ "name": "no-such-mod" }), window, cx));
+        press(cx);
+        cx.run_until_parked();
+        let first = errors(cx);
+        assert_eq!(first.len(), 1, "the failure shows a toast");
+        press(cx);
+        press(cx);
+        cx.run_until_parked();
+        let again = errors(cx);
+        assert_eq!(again.len(), 1, "repeats keep the one toast");
+        assert_eq!(again[0].0, first[0].0);
+        assert!(again[0].1 >= first[0].1, "a repeat keeps it up at least as long");
     }
 
     #[test]
