@@ -1766,3 +1766,17 @@ fn two_machines_task_prune() {
     assert_ne!(machines.remote.run(&["task", "show", "t-same0001"]).status.code(), Some(0), "gone on box");
     assert_eq!(machines.local.json(&["task", "show", "t-same0001"])["task"]["status"], "done", "the local task with the same id stays");
 }
+
+#[test]
+fn a_wait_on_a_machine_that_goes_offline_answers_at_once_and_says_so() {
+    let f = Fixture::new(State::Active, State::Active);
+    let started = Instant::now();
+    let waited = std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| f.machines.local.json(&["session", "wait", &Fixture::qualified(), "--until", "done", "--timeout", "60"]));
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(f.machines.remote.json(&["daemon", "stop"])["stopped"], true);
+        waiter.join().unwrap()
+    });
+    assert!(started.elapsed() < Duration::from_secs(30), "the wait must not run to its timeout: {:?}", started.elapsed());
+    assert_eq!((waited["offline"].clone(), waited["timed_out"].as_bool(), waited["matched"].clone()), (json!([REMOTE]), Some(false), json!([])), "{waited}");
+}

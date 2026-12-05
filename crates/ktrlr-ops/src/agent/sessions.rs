@@ -838,7 +838,7 @@ impl Op for SessionSend {
 /// The agent statuses `session.wait` can wait for, and `ready` for idle or done.
 pub const WAIT_STATUSES: [&str; 5] = ["blocked", "working", "done", "idle", "ready"];
 /// Seconds `session.wait` waits when it gives no timeout.
-pub const DEFAULT_WAIT_TIMEOUT: f64 = 300.0;
+pub const DEFAULT_WAIT_TIMEOUT: f64 = ktrlr_proto::SESSION_WAIT_DEFAULT_S;
 /// The most sessions one `session.wait` watches.
 pub const MAX_WAIT_SESSIONS: usize = 100;
 
@@ -883,6 +883,9 @@ pub struct SessionWaitOut {
     pub sessions: Vec<SessionView>,
     /// True when the timeout passed with nothing matched.
     pub timed_out: bool,
+    /// Machines of watched sessions whose link went down during the wait: their sessions' views are the hub's last copy, so the wait answers at once.
+    #[serde(default)]
+    pub offline: Vec<String>,
 }
 
 pub struct SessionWait;
@@ -898,7 +901,7 @@ impl Op for SessionWait {
                    or, without until, until any of their statuses changes from what it was at the call. \
                    A session that already matches answers at once. A session that is not active or creating (stopped, recycled, deleted) counts as matched, since it will not change. \
                    The sessions may be on different machines. The answer lists the matched ids and every session's current view; \
-                   timed_out is true when timeout seconds (default 300) passed first. Use it instead of polling session.list.",
+                   timed_out is true when timeout seconds (default 300) passed first. When the link to a machine of a watched session goes down, the wait answers at once with that machine in offline. Use it instead of polling session.list.",
     };
     type In = SessionWaitIn;
     type Out = SessionWaitOut;

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use ktrlr_proto::{
     ErrorKind, GENERATION, HelloParams, HelloResult, Message, Paths, RpcError, SubscribeParams,
-    SubscribeResult, Topic, read_line, request, write_line,
+    SubscribeResult, Topic, held_reply, read_line, request, write_line,
 };
 use serde_json::{Value, json};
 
@@ -81,17 +81,22 @@ impl Client {
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
         let id = self.next_id;
         self.next_id += 1;
-        write_line(&mut self.writer, &request(json!(id), method, params)).map_err(io_error)?;
-        loop {
-            if let Message::Response {
-                id: reply_id,
-                result,
-            } = self.read()?
-                && reply_id == json!(id)
-            {
-                return result;
-            }
+        let held = held_reply(method, &params);
+        if let Some(held) = held {
+            self.reader.get_ref().set_read_timeout(Some(READ_TIMEOUT + held)).map_err(io_error)?;
         }
+        write_line(&mut self.writer, &request(json!(id), method, params)).map_err(io_error)?;
+        let answer = loop {
+            match self.read() {
+                Ok(Message::Response { id: reply_id, result }) if reply_id == json!(id) => break result,
+                Ok(_) => {}
+                Err(e) => break Err(e),
+            }
+        };
+        if held.is_some() {
+            self.reader.get_ref().set_read_timeout(Some(READ_TIMEOUT)).map_err(io_error)?;
+        }
+        answer
     }
 
     fn read(&mut self) -> Result<Message, RpcError> {

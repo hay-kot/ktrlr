@@ -36,7 +36,7 @@ const READS: &[&str] = &["session.show", "session.read", "session.risk", "sessio
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
-const DEFAULT_SEND_WAIT: f64 = 180.0;
+const DEFAULT_SEND_WAIT: f64 = ktrlr_proto::SEND_WAIT_DEFAULT_S;
 /// How long a call waits for a daemon that has just started to read core's machine list.
 const FIRST_SYNC_WAIT: Duration = Duration::from_secs(3);
 

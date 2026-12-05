@@ -11,6 +11,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use ktrlr_ops::agent::sessions::{DEFAULT_WAIT_TIMEOUT, SessionWaitIn, SessionWaitOut};
+use ktrlr_ops::core::machines::LinkState;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::view::SessionView;
@@ -113,22 +114,24 @@ pub(crate) fn wait(inner: &Arc<Inner>, input: SessionWaitIn) -> Result<SessionWa
         for w in &mut watched {
             w.start_status = w.status().map(str::to_owned);
         }
-        state.hub.subscribe(vec![Topic::Sessions], QUEUE)
+        state.hub.subscribe(vec![Topic::Sessions, Topic::Machines], QUEUE)
     };
 
     let deadline = Instant::now() + timeout;
+    let mut offline = Vec::new();
     loop {
         let matched: Vec<String> = watched.iter().filter(|w| w.matches(&input.until)).map(Watched::qualified_id).collect();
         let left = deadline.saturating_duration_since(Instant::now());
-        if !matched.is_empty() || left.is_zero() {
-            let timed_out = matched.is_empty();
-            return Ok(SessionWaitOut { matched, sessions: views(&watched), timed_out });
+        if !matched.is_empty() || !offline.is_empty() || left.is_zero() {
+            let timed_out = matched.is_empty() && offline.is_empty();
+            return Ok(SessionWaitOut { matched, sessions: views(&watched), timed_out, offline });
         }
         match subscription.rx.recv_timeout(left) {
             Ok(_) => {
                 while subscription.rx.try_recv().is_ok() {}
                 let state = inner.state();
                 watched.iter_mut().for_each(|w| w.refresh(&state));
+                offline = down(&state, &watched);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(RpcError::new(ErrorKind::Unavailable, "the daemon is stopping")),
@@ -138,4 +141,17 @@ pub(crate) fn wait(inner: &Arc<Inner>, input: SessionWaitIn) -> Result<SessionWa
 
 fn views(watched: &[Watched]) -> Vec<SessionView> {
     watched.iter().filter_map(|w| w.last.clone()).filter_map(|v| serde_json::from_value(v).ok()).collect()
+}
+
+
+/// The machines of watched sessions whose link is not connected: their events stopped, so the copy can no longer change.
+fn down(state: &State, watched: &[Watched]) -> Vec<String> {
+    let mut machines: Vec<String> = watched
+        .iter()
+        .filter_map(|w| w.machine.clone())
+        .filter(|m| state.links.entries.get(m).is_none_or(|entry| super::view(m, entry).link != LinkState::Connected))
+        .collect();
+    machines.sort();
+    machines.dedup();
+    machines
 }

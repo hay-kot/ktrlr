@@ -19,6 +19,22 @@ pub const GENERATION: u32 = 1;
 /// The longest line either side accepts, in bytes.
 pub const MAX_LINE: usize = 16 << 20;
 
+/// Seconds `session.wait` waits when the call gives no timeout.
+pub const SESSION_WAIT_DEFAULT_S: f64 = 300.0;
+/// Seconds a `session.send` or `terminal.send` with `wait` waits when the call gives no timeout: herdr-core's default.
+pub const SEND_WAIT_DEFAULT_S: f64 = 180.0;
+
+/// How long the daemon holds its reply to this call on purpose, because the call waits for something: `session.wait`, or a send with `wait`.
+/// A client reads with this much more patience, since the daemon writes nothing on the connection until the reply.
+pub fn held_reply(method: &str, params: &Value) -> Option<std::time::Duration> {
+    let seconds = match method {
+        "session.wait" => params["timeout"].as_f64().unwrap_or(SESSION_WAIT_DEFAULT_S),
+        "session.send" | "terminal.send" if params["wait"].as_bool() == Some(true) => params["timeout"].as_f64().unwrap_or(SEND_WAIT_DEFAULT_S),
+        _ => return None,
+    };
+    Some(std::time::Duration::from_secs_f64(seconds.clamp(0.0, 86_400.0)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     Request { id: Value, method: String, params: Value },
@@ -394,5 +410,24 @@ mod tests {
         let mut buf = Vec::new();
         let error = read_line(&mut &long[..], &mut buf).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[cfg(test)]
+mod held_reply_tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use super::held_reply;
+
+    #[test]
+    fn only_calls_that_wait_hold_their_reply_for_their_timeout_or_its_default() {
+        assert_eq!(held_reply("session.wait", &json!({"sessions": ["s"]})), Some(Duration::from_secs(300)));
+        assert_eq!(held_reply("session.wait", &json!({"timeout": 900})), Some(Duration::from_secs(900)));
+        assert_eq!(held_reply("session.send", &json!({"wait": true})), Some(Duration::from_secs(180)));
+        assert_eq!(held_reply("terminal.send", &json!({"wait": true, "timeout": 5})), Some(Duration::from_secs(5)));
+        assert_eq!(held_reply("session.send", &json!({"text": "hi"})), None);
+        assert_eq!(held_reply("session.list", &json!({})), None);
     }
 }
