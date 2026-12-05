@@ -359,7 +359,7 @@ fn window_name(m: &Model, pane: &str) -> Option<String> {
 }
 
 /// A daemon status word as the tree's `&'static str`.
-fn static_status(word: Option<&str>) -> Option<&'static str> {
+pub(crate) fn static_status(word: Option<&str>) -> Option<&'static str> {
     match word? {
         "blocked" => Some("blocked"),
         "done" => Some("done"),

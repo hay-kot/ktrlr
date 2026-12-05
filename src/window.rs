@@ -3059,6 +3059,42 @@ impl AppWindow {
     }
 
     /// How a terminal shows (`program` for mods): its agent, else what it runs.
+    /// The agents of daemon sessions and chats whose terminals the window has no pane for (a chat
+    /// nobody opened here, a space without its agent's tab, another machine), so the agent lists
+    /// cover every session the daemon runs. They carry no pane or tab: a row for one opens its session by address.
+    fn unplaced_agents(&self, listed: &[Value]) -> Vec<Value> {
+        let m = &self.model;
+        let known: HashSet<&str> = listed.iter().filter_map(|a| a["address"].as_str()).collect();
+        let pins = crate::daemon::with_pins(|p| p.clone());
+        let candidates: Vec<(String, String, String, Option<String>)> = crate::daemon::with_sessions(|d| {
+            d.items.iter().filter(|(id, item)| item["state"] == "active" && !self.space_hidden(id))
+                .flat_map(|(id, item)| {
+                    let name = item["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned();
+                    item["terminals"].as_array().into_iter().flatten().filter(|t| t["role"] == "agent").filter_map(move |t| {
+                        Some((id.clone(), name.clone(), t["address"].as_str()?.to_owned(), t["status"].as_str().map(str::to_owned)))
+                    })
+                })
+                .collect()
+        });
+        let mut out = Vec::new();
+        for (id, name, addr, daemon_status) in candidates.into_iter().filter(|c| !known.contains(c.2.as_str())) {
+            // The window's word knows who looked; the daemon's is the fallback until it has one.
+            let Some(status) = m.status(&addr).or_else(|| crate::sessions::static_status(daemon_status.as_deref())) else { continue };
+            let a = m.agents.get(&addr);
+            out.push(json!({
+                "address": addr, "pane": "", "space": id, "space_name": name,
+                "tab": "", "tab_index": 0, "tab_name": "", "pane_name": null,
+                "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(&addr), "title": name,
+                "seq": a.map(|a| a.seq).unwrap_or(0),
+                "since": self.live.get(&addr).and_then(crate::events::agent_since),
+                "notify": self.agent_notifies(&addr),
+                "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, &addr),
+                "focused": false,
+            }));
+        }
+        out
+    }
+
     fn program(&self, addr: &str) -> Value {
         let rec = self.live.get(addr).and_then(Value::as_object);
         program_of(rec.and_then(|r| r.get("report")).unwrap_or(&Value::Null), rec.and_then(running_argv))
@@ -3180,6 +3216,7 @@ impl AppWindow {
                 }
             }
         }
+        agents.extend(self.unplaced_agents(&agents));
         let focused = m.active_space().and_then(|p| {
             let ctx = p.active_tab()?;
             if let Some(block) = block {
@@ -5229,7 +5266,14 @@ impl AppWindow {
                     return;
                 }
                 let pane = Self::owned(a, "pane").or_else(|| Self::arg(a, "terminal").and_then(|t| self.model.pane_of(t)));
-                let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else { return self.fail("no such pane") };
+                let Some(p) = pane.filter(|p| self.model.tab_of(p).is_some()) else {
+                    // An agent of a daemon session the window has no pane for: show its session as the sessions tree does.
+                    let session = Self::arg(a, "terminal").and_then(|t| crate::daemon::with_sessions(|d| {
+                        d.items.iter().find(|(_, s)| s["terminals"].as_array().is_some_and(|ts| ts.iter().any(|x| x["address"] == t))).map(|(id, _)| id.clone())
+                    }));
+                    let Some(id) = session else { return self.fail("no such pane") };
+                    return self.session_tree_open(Some(crate::sessions::tree::Action::Open(crate::sessions::tree::NodeId::Session(id))), window, cx);
+                };
                 self.focused_block = None;
                 self.model.focus_pane(&p);
                 self.focused_pane = None;
@@ -10777,6 +10821,52 @@ mod tests {
         crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
         let rows = chat_rows(&view, cx);
         assert!(rows.contains(&(NodeId::Machine(Some("box".into())), 0)) && rows.contains(&(NodeId::Workspace("box/workspace/gtm".into()), 1)) && rows.contains(&(NodeId::Session("box/s-9".into()), 2)), "{rows:?}");
+    }
+
+    #[test]
+    fn agents_list_covers_sessions_and_chats_the_window_has_no_pane_for() {
+        in_own_process("unplaced_agents");
+    }
+
+    /// A finished, unseen chat agent is in `agents()` although the window placed no pane for it
+    /// (it was never opened here), and leaves once the person has seen it. A coding session's agent
+    /// in a pane stays listed from its pane, with its pane and tab.
+    #[gpui::test]
+    fn unplaced_agents(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("unplaced_agents") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let session = |id: &str, machine: &str, kind: &str, agent: &str, status: &str| json!({
+            "id": id, "machine": machine, "name": format!("name {id}"), "kind": kind, "state": "active", "path": "/ws",
+            "terminals": [{"name": "claude", "role": "agent", "address": agent, "status": status}, {"name": "sh", "role": "shell", "address": format!("{agent}-sh"), "status": null}]});
+        crate::daemon::set_sessions_for_test(vec![session("s-chat", "local", "chat", "t4r", "done"), session("s-code", "local", "code", "t5c", "done")]);
+        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [session("box/s-9", "box", "chat", "box/t7", "working")], "workspaces": [], "runs": []}));
+        let published = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, _, cx| this.publish_model(cx));
+            crate::mods::agents_for_test().as_array().unwrap().iter().map(|a| (a["address"].as_str().unwrap().to_owned(), a["status"].as_str().unwrap().to_owned(), a["pane"] != "")).collect::<Vec<_>>()
+        };
+
+        view.update(cx, |this, _| {
+            this.model.add_space("s-code", "name s-code", "/ws", crate::model::Tab::new("a", "a", "pc", "t5c"));
+            for addr in ["t4r", "t5c", "box/t7"] {
+                this.model.set_word(addr, Some("working".into()), None, false);
+                this.model.set_word(addr, Some("idle".into()), None, false);
+            }
+            this.model.set_word("box/t7", Some("working".into()), None, false);
+        });
+        let all = published(&view, cx);
+        assert!(all.contains(&("t5c".into(), "done".into(), true)), "a session agent in a pane keeps its pane: {all:?}");
+        assert!(all.contains(&("t4r".into(), "done".into(), false)), "a finished chat agent with no pane is listed: {all:?}");
+        assert!(all.contains(&("box/t7".into(), "working".into(), false)), "another machine's chat agent is listed by its qualified address: {all:?}");
+        assert!(!all.iter().any(|a| a.0.ends_with("-sh")), "only agents: {all:?}");
+
+        view.update(cx, |this, _| { this.model.mark_seen(&["t4r".to_owned()]); });
+        let all = published(&view, cx);
+        assert!(all.contains(&("t4r".into(), "idle".into(), false)), "seen, it is idle and the Agents filter drops it: {all:?}");
+
+        view.update_in(cx, |this, window, cx| { this.run_as("pane.focus", json!({ "terminal": "t4r" }), true, window, cx); });
+        assert_eq!(view.update(cx, |this, _| this.shown_empty_session()).as_deref(), Some("s-chat"), "a row without a pane shows its session");
     }
 
     #[test]

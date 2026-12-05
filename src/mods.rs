@@ -975,6 +975,11 @@ pub fn spaces_for_test() -> Value {
 }
 
 #[cfg(test)]
+pub fn agents_for_test() -> Value {
+    SNAPSHOT.with(|s| s.borrow().agents.clone())
+}
+
+#[cfg(test)]
 pub fn panes_for_test() -> Value {
     SNAPSHOT.with(|s| s.borrow().panes.clone())
 }

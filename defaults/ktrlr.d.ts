@@ -299,6 +299,7 @@ export interface Program {
 
 export interface AgentInfo {
   address: string;
+  /** Empty (as is `tab`) for an agent of a daemon session or chat this window has no pane for: `pane.focus {terminal}` shows its session. */
   pane: string;
   space: string;
   space_name: string;

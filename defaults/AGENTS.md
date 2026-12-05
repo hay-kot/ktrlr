@@ -949,7 +949,9 @@ The main ones:
   `target`, another pane of the same tab; give `direction` or `target`, not both.
   A swap moves panes, not focus: the focused pane stays focused in its new place.
   `pane.focus {terminal}` prefers the first visible layout terminal block showing that
-  address, then its model pane. Clicking a terminal block focuses it too.
+  address, then its model pane. Clicking a terminal block focuses it too. A `terminal`
+  that is a daemon session's agent with no pane yet shows its session, as a click on its
+  row in the sessions tree does.
   While a layout terminal block is focused, implicit split/close/zoom/go/swap and
   `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down.
   They never act on the terminal's source pane. An explicit `pane` still targets that
@@ -1882,7 +1884,9 @@ All of it is in `ktrlr.d.ts`. In short:
   where people read it, never the id), `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),
-  `agents()` (status, app, space, tab, pinned, focused and `since`, which is
+  `agents()` (every agent of the window's panes, plus each agent of a daemon session
+  or chat the window has no pane for: its `pane` and `tab` are empty; status, app,
+  space, tab, pinned, focused and `since`, which is
   null when the initial time is unknown and stays the same when looking at a
   "done" agent on any Ktrlr client turns it "idle"), `terminals()` (every core
   terminal), `focused()`, `layout()`, `theme()` (every color by
