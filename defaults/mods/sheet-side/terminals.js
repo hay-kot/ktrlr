@@ -140,8 +140,8 @@ export class TerminalRows {
             .when(drop.from > drop.to, line => line.top(0))));
       if (rail) return row.justify_center().child(pic);
       return row.px(8).gap(7).child(pic)
-        .child(editing ? this.rename.field(t, 13)
-          : div().flex_1().min_w(0).truncate().text_color(p.status === "idle" && !p.focused ? t.muted : t.foreground).child(label(p)))
+        .child(div().flex_1().min_w(0).truncate().text_color(p.status === "idle" && !p.focused ? t.muted : t.foreground)
+          .child(editing ? this.rename.field(t) : label(p)))
         .when(Boolean(p.machine), el => el.child(div().text_size(10).text_color(t.dim).child(p.machine)))
         .when(Boolean(p.status), el => el.child(mark(t, p.status, true)))
         .child(this.close(t, p, p.focused || this.hovered === p.pane));

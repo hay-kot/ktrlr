@@ -236,6 +236,23 @@ pub fn list_row(id: impl Into<ElementId>, group: &'static str, selected: bool) -
 
 /// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
 /// and at most a faint tint, so the tree's guide lines stay visible under it.
+/// A label being renamed, edited where it stands (Hive's inline rename): the
+/// same font and spot, the text selected, a cursor, no box. The field is as
+/// wide as its text (drawn once invisibly to take the space) and stops where
+/// the row runs out, so nothing next to the label moves. The owner notifies
+/// on the input's Change so the width follows the typing. The mods'
+/// `rename.js` copies draw the same field.
+pub fn inline_edit(input: &Entity<InputState>, cx: &App) -> Div {
+    let text = input.read(cx).value().to_string();
+    div()
+        .relative()
+        .min_w_0()
+        .overflow_hidden()
+        // Room for the cursor after the last letter, and for an empty name.
+        .child(div().invisible().whitespace_nowrap().pr(px(2.0)).child(if text.is_empty() { " ".to_owned() } else { text }))
+        .child(div().absolute().inset_0().child(gpui_base::input::Input::new(input)))
+}
+
 /// A list row in hand during a drag: the row itself, lifted, with a `drag`
 /// border. Every list drag looks like this; the Terminals section draws its
 /// held row the same way (`defaults/mods/sheet-side/terminals.js`).

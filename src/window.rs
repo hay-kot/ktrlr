@@ -7902,6 +7902,16 @@ mod tests {
         assert_eq!(tab_name(&view, cx, "b").as_deref(), Some(""), "Esc keeps the old name");
         assert!(view.update(cx, |this, _| this.tree_rename.is_none()));
 
+        double_click(cx, "sessions-row-t\0pb");
+        cx.simulate_input("api");
+        draw(cx);
+        let elsewhere = cx.debug_bounds("sessions-row-t\0pa").expect("row pa").center();
+        cx.simulate_click(elsewhere, Default::default());
+        draw(cx);
+        cx.run_until_parked();
+        assert_eq!(tab_name(&view, cx, "b").as_deref(), Some("api"), "a click elsewhere saves, as in Hive");
+        assert!(view.update(cx, |this, _| this.tree_rename.is_none()));
+
         draw(cx);
         let close = cx.debug_bounds("sessions-close-t\0pb").expect("the row has an X").center();
         cx.simulate_click(close, Default::default());

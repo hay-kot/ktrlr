@@ -1,6 +1,8 @@
-// Inline rename: a double-click turns a label into a field in place. Enter
-// saves, Esc or a click elsewhere keeps the old name. Copied in session-tabs
-// and sheet-side: mods don't share files, so keep the copies the same.
+// Inline rename, as in Hive: a double-click makes a label editable where it
+// stands, with the same font and spot, the text selected and no box. Enter or a
+// click elsewhere saves, Esc keeps the old name. Copied in session-tabs and
+// sheet-side (mods don't share files): keep the copies the same, and in step
+// with ui::inline_edit in src/ui/mod.rs.
 import { div } from "gpui-kit";
 import { InputState, Input } from "gpui-base";
 
@@ -12,7 +14,9 @@ export class Rename {
     this.id = null;
     this.save = null;
     this.input.on("submit", (_e, cx) => this.commit(cx));
-    this.input.on("blur", (_e, cx) => this.cancel(cx));
+    this.input.on("blur", (_e, cx) => this.commit(cx));
+    // The field is as wide as its text.
+    this.input.on("change", (_e, cx) => cx.notify());
   }
 
   start(id, value, save, cx) {
@@ -48,12 +52,15 @@ export class Rename {
     cx.notify();
   }
 
-  // The field in the label's place, the same size as the label it replaces.
-  field(t, size) {
-    return div().flex_1().min_w(60).max_w(180)
+  // The label's own text, editable: the text drawn once invisibly gives the
+  // field its width, so nothing beside the label moves, and the input sits on
+  // top in the label's font. It stops where the row runs out.
+  field(t) {
+    const text = this.input.value() || " ";
+    return div().relative().min_w(0).overflow_hidden().text_color(t.foreground)
       .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); this.cancel(cx); } })
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(Input.new(this.input).h(20).px(4).rounded(4).border_1().border_color(t.accent).bg(t.background)
-        .text_size(size).text_color(t.foreground));
+      .child(div().invisible().whitespace_nowrap().pr(2).child(text))
+      .child(div().absolute().inset_0().child(Input.new(this.input)));
   }
 }

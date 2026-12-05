@@ -103,17 +103,31 @@ test("a double-click renames a tab in place and Enter saves it", async () => {
   press(bar.render().findById("stab-tab2")!, "left", 2);
   expect(FakeInput.last.text).toBe("api");
   expect(FakeInput.last.focused).toBe(true);
-  expect(bar.render().findById("stab-tab2")!.nodes.some(n => n?.calls?.on_key_down)).toBe(true);
+  const field = (el: Element): boolean => Boolean(el?.calls?.on_key_down) || (el?.nodes ?? []).some(field);
+  expect(field(bar.render().findById("stab-tab2")!)).toBe(true);
   FakeInput.last.text = "  server  ";
   FakeInput.last.handlers.submit({}, cx);
   expect(bar.ran).toEqual([["tab.rename", { id: "tab2", name: "server" }]]);
 });
 
-test("Esc or a click elsewhere keeps the old name, and the second click doesn't select", async () => {
+test("a click elsewhere saves, as in Hive, and the second click doesn't select", async () => {
   const bar = await tabBar(session);
   const tab = bar.render().findById("stab-tab2")!;
   press(tab, "left", 2);
   (tab.calls.on_click[0] as () => void)();
+  FakeInput.last.text = "web";
+  FakeInput.last.blur();
+  expect(bar.ran).toEqual([["tab.rename", { id: "tab2", name: "web" }]]);
+  expect(bar.view.rename.active).toBe(false);
+});
+
+test("Esc keeps the old name", async () => {
+  const bar = await tabBar(session);
+  press(bar.render().findById("stab-tab2")!, "left", 2);
+  const esc = (el: Element): Element | undefined => el?.calls?.on_key_down ? el : (el?.nodes ?? []).map(esc).find(Boolean);
+  const field = esc(bar.render().findById("stab-tab2")!)!;
+  FakeInput.last.text = "web";
+  (field.calls.on_key_down[0] as (e: unknown, cx: unknown) => void)({ key: "escape" }, cx);
   FakeInput.last.blur();
   expect(bar.ran).toEqual([]);
   expect(bar.view.rename.active).toBe(false);

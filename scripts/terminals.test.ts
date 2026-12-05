@@ -98,16 +98,18 @@ test("a double-click renames the tab of a lone terminal and the pane of a shared
   expect(ran).toEqual([["tab.rename", { id: "tab1", name: "logs" }], ["pane.rename", { pane: "p2", name: "api" }]]);
 });
 
-test("blur keeps the old name and the second click does not focus the pane", async () => {
+test("a click elsewhere saves, as in Hive, and the second click does not focus the pane", async () => {
   const { ran, rows, row } = await list();
   const el = row("p1");
   press(el, "left", { click_count: 2 });
   click(el);
+  FakeInput.last.text = "web";
   FakeInput.last.blur();
-  expect(ran).toEqual([]);
+  expect(ran.length).toBe(1);
+  expect(JSON.stringify(ran[0])).toContain('"name":"web"');
   expect(rows.rename.active).toBe(false);
   click(el);
-  expect(ran).toEqual([["pane.focus", { pane: "p1" }]]);
+  expect(ran.at(-1)).toEqual(["pane.focus", { pane: "p1" }]);
 });
 
 test("the X keeps its place, shows on hover and the focused row, and closes the terminal", async () => {

@@ -136,7 +136,7 @@ the highlighted line shows where it will land.
   belong to sessions. The tab bar follows the
   agent and shows the shell again after exit. Double-click a tab, or a
   session or terminal in the sessions tree or the Terminals section, to rename it in place (Enter
-  saves, Esc keeps the old name); a terminal alone in its tab renames the
+  or a click elsewhere saves, Esc keeps the old name); a terminal alone in its tab renames the
   tab, so the tree and the tab bar show one name. The X on a tab or a
   terminal row closes it. The tree lists a session's terminals in its tab
   order: `tab.move` moves both, and dragging a terminal row within its

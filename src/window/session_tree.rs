@@ -55,8 +55,8 @@ impl Render for TreeDrag {
     }
 }
 
-/// A row being renamed in place: a double-click turns its label into a
-/// field. Enter saves, Esc or a click elsewhere keeps the old name.
+/// A row being renamed in place: a double-click makes its label editable
+/// (`ui::inline_edit`). Enter or a click elsewhere saves, Esc keeps the old name.
 pub(super) struct TreeRename {
     node: NodeId,
     input: Entity<InputState>,
@@ -193,6 +193,16 @@ impl AppWindow {
             .flex()
             .items_center()
             .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener({
+                let id = row.id.clone();
+                // Another row keeps the keyboard where it is, so the field never blurs: save it here.
+                move |this, _, window, cx| {
+                    if let Some(rename) = this.tree_rename.take_if(|r| r.node != id) {
+                        this.save_tree_rename(&rename, window, cx);
+                        cx.notify();
+                    }
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 // The second click of a rename's double-click would open the row and take the keyboard.
                 if this.tree_rename.is_some() {
@@ -282,18 +292,8 @@ impl AppWindow {
     /// The row's label, or the field that renames it.
     fn row_label(&self, row: &Row, mono: bool, cx: &mut Context<Self>) -> AnyElement {
         if let Some(r) = self.tree_rename.as_ref().filter(|r| r.node == row.id) {
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h(z(22.0))
-                .px(z(4.0))
-                .flex()
-                .items_center()
-                .rounded(z(4.0))
-                .border_1()
-                .border_color(c("accent"))
-                .bg(c("background"))
-                .when(mono, |d| d.font_family(settings::get().font_family.clone()).text_size(z(12.5)))
+            return ui::inline_edit(&r.input, cx)
+                .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(12.5)))
                 // Ahead of the input, which takes Esc and Enter as its own actions.
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                     let save = match ev.keystroke.key.as_str() {
@@ -304,7 +304,6 @@ impl AppWindow {
                     cx.stop_propagation();
                     this.finish_tree_rename(save, window, cx);
                 }))
-                .child(Input::new(&r.input))
                 .into_any_element();
         }
         div()
@@ -325,12 +324,17 @@ impl AppWindow {
             input.select_all(window, cx);
             input.focus(window, cx);
         });
-        // A click elsewhere: the keyboard already went where the person clicked.
-        let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
-            if let InputEvent::Blur = event {
-                this.tree_rename = None;
+        let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            // A click elsewhere saves, as in Hive; the keyboard already went where the person clicked.
+            InputEvent::Blur => {
+                if let Some(rename) = this.tree_rename.take() {
+                    this.save_tree_rename(&rename, window, cx);
+                }
                 cx.notify();
             }
+            // The field is as wide as its text.
+            InputEvent::Change => cx.notify(),
+            _ => {}
         });
         self.tree_rename = Some(TreeRename { node: row.id.clone(), input, _events: events });
         cx.notify();
@@ -340,12 +344,16 @@ impl AppWindow {
     fn finish_tree_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rename) = self.tree_rename.take() else { return };
         if save {
-            let name = rename.input.read(cx).value().trim().to_owned();
-            if let Some((command, args)) = self.tree_rename_command(&rename.node, name) {
-                self.run(command, args, window, cx);
-            }
+            self.save_tree_rename(&rename, window, cx);
         }
         self.leave_session_tree(window, cx);
+    }
+
+    fn save_tree_rename(&mut self, rename: &TreeRename, window: &mut Window, cx: &mut Context<Self>) {
+        let name = rename.input.read(cx).value().trim().to_owned();
+        if let Some((command, args)) = self.tree_rename_command(&rename.node, name) {
+            self.run(command, args, window, cx);
+        }
     }
 
     /// A session renames its space (the daemon's session for a daemon one). A
