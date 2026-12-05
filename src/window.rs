@@ -1496,8 +1496,8 @@ impl AppWindow {
     fn load_initial_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<String>)> {
         // The start page and the page tabs depend on which features are on:
         // read features.json before either, or the tabs of features that are
-        // on look gone and are dropped. read_config reads it again and reports
-        // a broken file.
+        // on look gone and are parked off the bar. read_config reads it again
+        // and reports a broken file.
         let _ = crate::features::load();
         let saved = mods::shared("layout").and_then(|v| v.as_str().map(str::to_owned)).filter(|n| layout_path(n).exists());
         let name = start_layout(saved.as_deref());

@@ -33,6 +33,19 @@ pub struct Tab {
 pub struct Tabs {
     pub open: Vec<Tab>,
     pub active: Option<String>,
+    /// Tabs whose kind is not offered right now, each with its place in the bar. A kind comes and
+    /// goes with things the person did not ask to close (a feature switch, a layout file set
+    /// aside during an upgrade, a mod that is missing for a moment), so its tabs wait here,
+    /// saved, and come back where they were. Only `close` drops a tab.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parked: Vec<Parked>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Parked {
+    /// Its index in the bar when it left.
+    pub at: usize,
+    pub tab: Tab,
 }
 
 /// A kind as tabs need it, from a `features::pages` entry.
@@ -58,17 +71,33 @@ impl Kind {
 }
 
 impl Tabs {
-    /// Fits the tabs to the kinds offered now: the tabs whose kind is still
-    /// offered stay in their order (the person's, from dragging). With none
-    /// left, the first kind (Code) opens. A single kind's tab id is its kind,
-    /// so its view state survives closing and opening it again.
+    /// Fits the tabs to the kinds offered now: a tab whose kind is offered shows, in the person's
+    /// order; one whose kind is not waits in `parked` and comes back to its place when the kind
+    /// does. With none shown, the first kind (Code) opens. A single kind's tab id is its kind, so
+    /// its view state survives closing and opening it again.
     pub fn sync(&mut self, kinds: &[Kind]) {
-        let mut open: Vec<Tab> = self.open.iter().filter(|t| kinds.iter().any(|k| k.layout == t.kind)).cloned().collect();
+        let offered = |t: &Tab| kinds.iter().any(|k| k.layout == t.kind);
+        let mut open = self.open.clone();
+        let mut parked = std::mem::take(&mut self.parked);
+        parked.sort_by_key(|p| p.at);
+        for p in parked.extract_if(.., |p| offered(&p.tab)) {
+            open.insert(p.at.min(open.len()), p.tab);
+        }
+        let mut at = 0;
+        open.retain(|t| {
+            let keep = offered(t);
+            if !keep {
+                parked.push(Parked { at, tab: t.clone() });
+            }
+            at += 1;
+            keep
+        });
         open.dedup_by(|a, b| a.id == b.id);
+        self.parked = parked;
         if open.is_empty()
             && let Some(first) = kinds.first()
         {
-            open.push(Tab { id: Self::new_id(&open, first), kind: first.layout.clone(), name: None, filter: None, space: None });
+            open.push(Tab { id: self.new_id_among(&open, first), kind: first.layout.clone(), name: None, filter: None, space: None });
         }
         if open != self.open {
             self.open = open;
@@ -78,11 +107,17 @@ impl Tabs {
         }
     }
 
-    fn new_id(open: &[Tab], kind: &Kind) -> String {
+    fn new_id(&self, kind: &Kind) -> String {
+        self.new_id_among(&self.open, kind)
+    }
+
+    /// An id no open or parked tab has, so a parked tab never comes back beside a namesake.
+    fn new_id_among(&self, open: &[Tab], kind: &Kind) -> String {
         if kind.single {
             return kind.layout.clone();
         }
-        (1..).map(|n| format!("{}-{n}", kind.layout)).find(|id| !open.iter().any(|t| &t.id == id)).expect("unbounded")
+        let taken = |id: &str| open.iter().chain(self.parked.iter().map(|p| &p.tab)).any(|t| t.id == id);
+        (1..).map(|n| format!("{}-{n}", kind.layout)).find(|id| !taken(id)).expect("unbounded")
     }
 
     /// Moves a tab to `index` (0 = first), or `by` places, wrapping.
@@ -115,7 +150,7 @@ impl Tabs {
         if k.single {
             return Err(format!("{} has one tab only", k.title));
         }
-        let copy = Tab { id: Self::new_id(&self.open, k), ..self.open[at].clone() };
+        let copy = Tab { id: self.new_id(k), ..self.open[at].clone() };
         let new = copy.id.clone();
         self.open.insert(at + 1, copy);
         self.active = Some(new.clone());
@@ -142,7 +177,7 @@ impl Tabs {
     /// at the end when closed), else a new tab. None when the kind isn't offered.
     pub fn open(&mut self, kind: &str, kinds: &[Kind]) -> Option<String> {
         let k = kinds.iter().find(|k| k.layout == kind)?;
-        let id = Self::new_id(&self.open, k);
+        let id = self.new_id(k);
         if self.get(&id).is_none() {
             self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), name: None, filter: None, space: None });
         }
@@ -314,14 +349,50 @@ mod tests {
     }
 
     #[test]
-    fn turning_a_feature_off_drops_its_tabs_and_moves_off_them() {
+    fn a_kind_that_goes_away_parks_its_tabs_and_they_come_back_in_place_after_a_save() {
         let all = kinds();
+        let without_tasks: Vec<Kind> = all.iter().filter(|k| k.layout != "tasks").cloned().collect();
         let mut t = Tabs::default();
         t.sync(&all);
         t.open("tasks", &all);
-        t.sync(&all[..1]);
+        t.open("inbox", &all);
+        t.rename("tasks-1", "Watched").unwrap();
+        t.active = Some("tasks-1".into());
+
+        t.sync(&without_tasks);
+        assert_eq!(ids(&t), ["code", "inbox"], "the tab leaves the bar");
+        assert_eq!(t.active.as_deref(), Some("code"), "and is not shown");
+        assert!(t.shown(&without_tasks).iter().all(|p| p["id"] != "tasks-1"));
+        assert_eq!(t.open("tasks", &without_tasks), None, "its kind cannot open meanwhile");
+
+        // Every page command saves; the parked tab must be in what is saved.
+        let mut loaded: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        loaded.sync(&without_tasks);
+        assert_eq!(ids(&loaded), ["code", "inbox"]);
+        loaded.sync(&all);
+        assert_eq!(ids(&loaded), ["code", "tasks-1", "inbox"], "it comes back where it was");
+        assert_eq!(loaded.get("tasks-1").and_then(|t| t.name.as_deref()), Some("Watched"), "with its name");
+        assert!(loaded.parked.is_empty());
+    }
+
+    #[test]
+    fn a_parked_tab_keeps_its_id_from_new_tabs_and_close_alone_drops_a_tab() {
+        let all = kinds();
+        let only_code = &all[..1];
+        let mut t = Tabs::default();
+        t.sync(&all);
+        t.open("tasks", &all);
+        t.sync(only_code);
         assert_eq!(ids(&t), ["code"]);
-        assert_eq!(t.active.as_deref(), Some("code"));
+        t.close("code", only_code).unwrap();
+        assert_eq!(ids(&t), ["code"], "the bar never ends empty");
+        t.sync(&all);
+        assert_eq!(t.open("tasks", &all).as_deref(), Some("tasks-2"), "tasks-1 is back, so a new one takes the next id");
+        assert_eq!(ids(&t), ["code", "tasks-1", "tasks-2"]);
+        t.close("tasks-1", &all).unwrap();
+        t.sync(only_code);
+        t.sync(&all);
+        assert_eq!(ids(&t), ["code", "tasks-2"], "a closed tab does not come back");
     }
 
     #[test]

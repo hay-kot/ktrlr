@@ -1307,7 +1307,8 @@ own filter). The window keeps the open tabs and their order (shared.json
 
 A feature adds its kinds of page in Ktrlr's registry (`pages`: layout, title,
 icon, `single`), so a page whose feature is off has no tab and its layout is
-refused.
+refused. Its open tabs are kept, off the bar, and come back in their place
+when the feature is on again; only closing a tab removes it.
 
 - `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
   kind is single) and shows it.
