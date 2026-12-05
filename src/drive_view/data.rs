@@ -83,12 +83,14 @@ pub struct Document {
     pub title: Option<String>,
     pub front_matter: Option<Value>,
     pub body: String,
+    /// RFC 3339, as the daemon gives it.
+    pub modified: String,
 }
 
 impl Document {
     fn from_json(v: &Value) -> Document {
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
-        Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body") }
+        Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body"), modified: text("modified") }
     }
 }
 

@@ -3,17 +3,22 @@
 //! release notes) use the same text view, so there is one renderer. Highlighting is ktrlr-shell's
 //! syntect code, the one mod editors use (.hive/research/zed-reuse-for-drive.md).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Editor, EditorState, InputEditorStyle};
 use gpui_base::text::CodeBlock;
 use gpui_base::{TextView, TextViewState};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::settings::{Reader, color as c, z};
+use crate::ui::{self, Icon};
 
 // settings.json's `drive.reader`, for every Drive view, which must not read the file on each render.
 static SETTINGS: Mutex<Option<Reader>> = Mutex::new(None);
@@ -93,41 +98,141 @@ pub fn code_view(state: &Entity<EditorState>) -> Div {
     div().size_full().font_family(crate::settings::get().font_family.clone()).text_size(z(reader.text_size - 1.0)).child(Editor::new(state))
 }
 
-/// The document's text column: its size, line spacing and width from `drive.reader`.
-pub fn column(state: &Entity<TextViewState>) -> Div {
-    let reader = settings();
-    div().size_full().max_w(z(reader.width)).text_size(z(reader.text_size)).line_height(relative(reader.line_spacing)).child(view(state).size_full())
+/// The fence language of the reader's header block. The header is part of the document's
+/// Markdown, so it scrolls away with the text and the long view stays virtualized.
+pub const HEADER_LANG: &str = "ktrlr-doc-header";
+
+/// What the header block shows: a Properties row (the front matter rows, folded under it, and
+/// when the file last changed), then the title when the body does not open with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Header {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// When the file last changed, as the reader shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    #[serde(default)]
+    pub rows: Vec<(String, String)>,
 }
 
-/// The front matter's keys and values as text, `title` left out (the header shows it). A list
-/// reads as its items joined by commas, and anything else as compact JSON.
+/// The document's Markdown with the header block in front. The block is one line of JSON, so no
+/// value can close the fence early.
+pub fn with_header(header: &Header, body: &str) -> String {
+    let json = serde_json::to_string(header).expect("a header is JSON");
+    format!("```{HEADER_LANG}\n{json}\n```\n\n{body}")
+}
+
+pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyElement {
+    // One fold for every document, so the choice holds as the person moves between them.
+    let open = window.use_keyed_state("drive-properties-open", cx, |_, _| true);
+    let is_open = *open.read(cx);
+    let has_rows = !header.rows.is_empty();
+    let label = |text: &str| div().text_size(z(10.5)).text_color(c("dim")).child(text.to_uppercase());
+    let properties = div()
+        .id("drive-properties")
+        .flex()
+        .items_center()
+        .gap(z(6.0))
+        .h(z(28.0))
+        .text_size(z(12.5))
+        .text_color(c("muted"))
+        .when(has_rows, |d| {
+            let open = open.clone();
+            d.cursor_pointer().on_click(move |_, _, cx| open.update(cx, |o, cx| {
+                *o = !*o;
+                cx.notify();
+            }))
+        })
+        // The chevron keeps its place without rows, faded, so the label never moves.
+        .child(ui::icon(if is_open && has_rows { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim")).into_any_element())
+        .child(div().when(!has_rows, |d| d.opacity(0.6)).child("Properties"))
+        .child(div().flex_1())
+        .when_some(header.updated.clone(), |d, updated| d.child(label("Updated")).child(div().font_family(crate::settings::get().font_family.clone()).text_size(z(11.5)).text_color(c("muted")).child(updated)));
+    div()
+        .flex()
+        .flex_col()
+        .pt(z(16.0))
+        .pb(z(8.0))
+        .child(properties)
+        .when(is_open, |d| d.children(front_matter(&header.rows).map(|t| t.mt(z(4.0)).mb(z(8.0)))))
+        .when_some(header.title.clone(), |d, title| d.child(div().pt(z(8.0)).text_size(z(24.0)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.25)).child(title)))
+        .into_any_element()
+}
+
+/// The space either side of the text: half of what the pane has beyond the column, at least the
+/// reader's margin.
+pub fn side_padding(pane: Pixels, column: Pixels, margin: Pixels) -> Pixels {
+    ((pane - column) / 2.0).max(margin)
+}
+
+/// The document across the whole pane, its text in a centered column `drive.reader.width` wide, so
+/// the scrollbar sits at the pane's edge. `pane` holds the pane's width from the last frame.
+pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>) -> Div {
+    let reader = settings();
+    let padding = side_padding(pane.get(), z(reader.width), z(28.0));
+    let measure = canvas(
+        move |bounds, window, _| {
+            if pane.replace(bounds.size.width) != bounds.size.width {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+    div()
+        .relative()
+        .size_full()
+        .text_size(z(reader.text_size))
+        .line_height(relative(reader.line_spacing))
+        .child(measure)
+        .child(view(state).size_full().px(padding).pb(z(24.0)))
+}
+
+/// The front matter's keys and values as text, `title` left out (the header shows it). A nested
+/// map reads as dotted keys (`owner.name`), a list of plain values as its items joined by commas,
+/// and anything else as compact JSON. Empty values are left out, and front matter that is not a
+/// map (a list, a bare value) gives no rows.
 pub fn front_matter_rows(front_matter: Option<&Value>) -> Vec<(String, String)> {
     let Some(Value::Object(map)) = front_matter else { return Vec::new() };
-    map.iter()
-        .filter(|(k, _)| k.as_str() != "title")
-        .map(|(k, v)| {
-            let text = match v {
-                Value::String(s) => s.clone(),
-                Value::Array(items) => items.iter().map(|i| i.as_str().map(str::to_owned).unwrap_or_else(|| i.to_string())).collect::<Vec<_>>().join(", "),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
-            (k.clone(), text)
-        })
-        .collect()
+    let mut rows = Vec::new();
+    for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "title") {
+        push_rows(&mut rows, key.clone(), value);
+    }
+    rows
 }
 
-/// The front matter as a small key table above the body.
+fn push_rows(rows: &mut Vec<(String, String)>, key: String, value: &Value) {
+    let text = match value {
+        Value::Null => return,
+        Value::String(s) if s.trim().is_empty() => return,
+        Value::String(s) => s.clone(),
+        Value::Object(map) if !map.is_empty() => {
+            for (k, v) in map {
+                push_rows(rows, format!("{key}.{k}"), v);
+            }
+            return;
+        }
+        Value::Array(items) if items.is_empty() => return,
+        Value::Array(items) if items.iter().all(|i| !i.is_object() && !i.is_array()) => {
+            items.iter().map(|i| i.as_str().map(str::to_owned).unwrap_or_else(|| i.to_string())).collect::<Vec<_>>().join(", ")
+        }
+        other => other.to_string(),
+    };
+    rows.push((key, text));
+}
+
+/// The front matter as a small key table.
 pub fn front_matter(rows: &[(String, String)]) -> Option<Div> {
     if rows.is_empty() {
         return None;
     }
-    let table = div().flex().flex_col().gap(z(4.0)).px(z(12.0)).py(z(8.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(12.0));
+    let table = div().flex().flex_col().gap(z(4.0)).px(z(12.0)).py(z(8.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(12.0)).line_height(relative(1.4));
     Some(table.children(rows.iter().map(|(k, v)| {
         div()
             .flex()
             .gap(z(12.0))
-            .child(div().flex_none().w(z(110.0)).truncate().text_color(c("dim")).child(k.clone()))
+            .child(div().flex_none().w(z(120.0)).truncate().text_color(c("dim")).child(k.clone()))
             .child(div().flex_1().min_w_0().text_color(c("foreground")).child(v.clone()))
     })))
 }
@@ -138,8 +243,8 @@ mod tests {
 
     #[test]
     fn front_matter_reads_as_text_rows_without_the_title() {
-        let rows = super::front_matter_rows(Some(&json!({"title": "T", "status": "draft", "tags": ["drive", "ui"], "hc": null, "n": 3})));
-        let want: Vec<(String, String)> = [("status", "draft"), ("tags", "drive, ui"), ("hc", ""), ("n", "3")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let rows = super::front_matter_rows(Some(&json!({"title": "T", "status": "draft", "tags": ["drive", "ui"], "hc": null, "n": 3, "empty": "", "none": []})));
+        let want: Vec<(String, String)> = [("status", "draft"), ("tags", "drive, ui"), ("n", "3")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let mut got = rows.clone();
         got.sort();
         let mut want = want;
@@ -147,5 +252,26 @@ mod tests {
         assert_eq!(got, want);
         assert!(super::front_matter_rows(Some(&json!("x"))).is_empty());
         assert!(super::front_matter_rows(None).is_empty());
+        assert!(super::front_matter_rows(Some(&json!(["a", "b"]))).is_empty());
+    }
+
+    #[test]
+    fn nested_front_matter_reads_as_dotted_keys() {
+        let rows = super::front_matter_rows(Some(&json!({"owner": {"name": "ops", "team": {"lead": "a"}}, "updates": [{"date": "x"}]})));
+        assert_eq!(rows, vec![("owner.name".to_owned(), "ops".to_owned()), ("owner.team.lead".to_owned(), "a".to_owned()), ("updates".to_owned(), r#"[{"date":"x"}]"#.to_owned())]);
+    }
+
+    #[test]
+    fn the_header_block_round_trips_and_text_centers() {
+        use gpui::px;
+        let header = super::Header { title: Some("A `tick` ```".into()), updated: Some("Dec 5".into()), rows: vec![("k".into(), "v\n```".into())] };
+        let doc = super::with_header(&header, "# Body\n");
+        let (fence, body) = doc.split_once("\n```\n\n").unwrap();
+        assert_eq!(body, "# Body\n");
+        let json = fence.strip_prefix(&format!("```{}\n", super::HEADER_LANG)).unwrap();
+        assert!(!json.contains('\n'));
+        assert_eq!(serde_json::from_str::<super::Header>(json).unwrap(), header);
+        assert_eq!(super::side_padding(px(1000.0), px(760.0), px(28.0)), px(120.0));
+        assert_eq!(super::side_padding(px(500.0), px(760.0), px(28.0)), px(28.0));
     }
 }

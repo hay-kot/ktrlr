@@ -147,6 +147,8 @@ pub enum Fence {
     Forge(Forge),
     /// The body did not fit the fence: the reason and the raw YAML.
     Invalid { lang: String, error: String, source: String },
+    /// The reader's own header, which it puts first in the document (`reader::with_header`).
+    Header(super::reader::Header),
 }
 
 pub fn parse(lang: &str, body: &str) -> Option<Fence> {
@@ -164,6 +166,12 @@ pub fn extensions() -> MarkdownExtensions {
     MarkdownExtensions::default()
         .block_parser(|node, cx| {
             let Md::Code(code) = node else { return None };
+            // Only the reader's own header block, which it puts on line 1; the same fence further down is code.
+            if code.lang.as_deref() == Some(super::reader::HEADER_LANG) {
+                let first = code.position.as_ref().is_some_and(|p| p.start.line == 1);
+                let header = serde_json::from_str::<super::reader::Header>(&code.value).ok().filter(|_| first)?;
+                return Some(MarkdownNode::new(NODE, Fence::Header(header)).text(String::new()).markdown(String::new()));
+            }
             // Column 1: a fence at the top of the document, not inside a list item or a quote.
             if code.position.as_ref().is_some_and(|p| p.start.column != 1) {
                 return None;
@@ -178,6 +186,7 @@ pub fn extensions() -> MarkdownExtensions {
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
                 Some(Fence::Invalid { lang, error, source }) => render_invalid(lang, error, source),
+                Some(Fence::Header(header)) => super::reader::render_header(header, window, cx),
                 None => div().into_any_element(),
             }
         })

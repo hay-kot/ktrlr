@@ -8,7 +8,9 @@ pub mod data;
 pub mod fences;
 pub mod reader;
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -25,6 +27,8 @@ pub const VIEW: &str = "drive";
 
 const TREE_WIDTH: f32 = 260.0;
 const ROW_HEIGHT: f32 = 26.0;
+/// The reader's top bar; the tree's picker row is the same height, so the two lines up.
+const TOP_BAR_HEIGHT: f32 = 44.0;
 
 /// What the view tells the window: the document it shows, so a pane keeps it across a restart.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +59,8 @@ pub struct DriveView {
     picker: Entity<Select>,
     /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
     seen: (u64, u64),
+    /// The reader pane's width on the last frame, which centers the text column.
+    pane_width: Rc<Cell<Pixels>>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     _watch: Task<()>,
@@ -112,6 +118,7 @@ impl DriveView {
             code: None,
             picker,
             seen: (0, 0),
+            pane_width: Rc::new(Cell::new(px(0.0))),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
             _watch: watch,
@@ -232,9 +239,10 @@ impl DriveView {
                     this.document = Some(Load::Ready(doc));
                 }
                 Ok(doc) => {
+                    let text = reader::with_header(&header(&doc), &doc.body);
                     match &this.markdown {
-                        Some(state) => state.update(cx, |s, cx| s.set_text(&doc.body, cx)),
-                        None => this.markdown = Some(reader::state(&doc.body, cx)),
+                        Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
+                        None => this.markdown = Some(reader::state(&text, cx)),
                     }
                     this.document = Some(Load::Ready(doc));
                 }
@@ -265,7 +273,7 @@ impl DriveView {
 
     fn title(&self) -> Option<String> {
         match &self.document {
-            Some(Load::Ready(doc)) => doc.title.clone().or_else(|| doc.path.rsplit('/').next().map(str::to_owned)),
+            Some(Load::Ready(doc)) => title_of(doc),
             _ => None,
         }
     }
@@ -360,27 +368,51 @@ impl DriveView {
             Load::Failed(e) => return note(e.clone()).into_any_element(),
             Load::Ready(doc) => doc,
         };
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap(z(2.0))
-            .pb(z(12.0))
-            .mb(z(12.0))
-            .border_b_1()
-            .border_color(c("border"))
-            .when_some(self.title().filter(|t| !starts_with_heading(&doc.body, t)), |d, title| d.child(div().text_size(z(18.0)).font_weight(FontWeight::SEMIBOLD).child(title)))
-            .child(div().text_size(z(11.0)).text_color(c("dim")).child(doc.path.clone()));
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => note("HTML documents show here once ktrlr has a web view.").into_any_element(),
             (Kind::Other, _) => match &self.code {
                 Some((_, state)) => reader::code_view(state).into_any_element(),
                 None => div().into_any_element(),
             },
-            (_, Some(state)) => reader::column(state).into_any_element(),
-            (_, None) => div().into_any_element(),
+            (Kind::Markdown, Some(state)) => reader::column(state, self.pane_width.clone()).into_any_element(),
+            _ => div().into_any_element(),
         };
-        let front_matter = reader::front_matter(&reader::front_matter_rows(doc.front_matter.as_ref())).map(|t| t.mb(z(14.0)).max_w(z(reader::settings().width)));
-        div().flex().flex_col().size_full().px(z(28.0)).pt(z(20.0)).child(header).children(front_matter).child(div().flex_1().min_h_0().child(body)).into_any_element()
+        div().flex().flex_col().size_full().child(top_bar(doc)).child(div().flex_1().min_h_0().child(body)).into_any_element()
+    }
+}
+
+/// The document's name, its folder and how long ago it changed, in a row that stays put.
+fn top_bar(doc: &Document) -> Div {
+    let (folder, name) = doc.path.rsplit_once('/').unwrap_or(("", doc.path.as_str()));
+    let mono = crate::settings::get().font_family.clone();
+    let age = crate::ui::time::ago(&doc.modified);
+    let quiet = |text: String| div().flex_none().font_family(mono.clone()).text_size(z(11.5)).text_color(c("dim")).child(text);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(8.0))
+        .h(z(TOP_BAR_HEIGHT))
+        .px(z(20.0))
+        .border_b_1()
+        .border_color(c("border"))
+        .child(div().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
+        .when(!folder.is_empty(), |d| d.child(quiet(folder.to_owned())))
+        .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
+        .when(!age.is_empty(), |d| d.child(quiet(age)))
+}
+
+/// The title a document goes by: its own, else its file name.
+fn title_of(doc: &Document) -> Option<String> {
+    doc.title.clone().or_else(|| doc.path.rsplit('/').next().map(str::to_owned))
+}
+
+/// The reader's header block for a Markdown document: the title unless the body's first heading says it.
+fn header(doc: &Document) -> reader::Header {
+    reader::Header {
+        title: title_of(doc).filter(|t| !starts_with_heading(&doc.body, t)),
+        updated: Some(crate::ui::time::local_date_time(&doc.modified)).filter(|t| !t.is_empty()),
+        rows: reader::front_matter_rows(doc.front_matter.as_ref()),
     }
 }
 
@@ -418,7 +450,7 @@ impl Render for DriveView {
             .border_r_1()
             .border_color(c("border"))
             .bg(c("chrome"))
-            .child(div().flex_none().p(z(8.0)).child(self.picker.clone()))
+            .child(div().flex().flex_none().items_center().h(z(TOP_BAR_HEIGHT)).px(z(8.0)).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(self.picker.clone())))
             .children(unreachable.into_iter().map(|line| div().px(z(12.0)).pb(z(6.0)).text_size(z(11.0)).text_color(c("dim")).truncate().child(line)))
             .child(div().flex_1().min_h_0().child(self.render_tree(cx)));
         div().id("drive-view").flex().size_full().bg(c("background")).text_color(c("foreground")).child(side).child(div().flex_1().min_w_0().h_full().child(self.render_reader()))
@@ -454,7 +486,7 @@ mod tests {
 
         fn read(&self, project: &str, path: &str) -> Result<Document, String> {
             let kind = if path.ends_with(".md") { Kind::Markdown } else { Kind::Other };
-            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone() })
+            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: "2026-12-05T12:00:00Z".into() })
         }
     }
 
