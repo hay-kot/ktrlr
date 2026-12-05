@@ -6610,6 +6610,516 @@
       },
       "summary": "Type text into a terminal and press enter",
       "toolset": "terminals"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the options of that machine's workspace root: the MCP servers from the shipped catalogue and its mcps.yaml, the skill packages of its skills.yml with the skills each selects, and the command presets. A workspace's mcps and skills name entries of this list.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose library to read. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "WorkspaceLibraryIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "workspace.library",
+      "output_schema": {
+        "$defs": {
+          "LibraryMcp": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "shipped": {
+                "description": "Built into ktrlr, not from the root's mcps.yaml.",
+                "type": "boolean"
+              },
+              "transport": {
+                "description": "`stdio`, `http` or `sse`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "transport",
+              "shipped"
+            ],
+            "type": "object"
+          },
+          "LibraryPackage": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "skills": {
+                "description": "The skills the package selects.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "skills"
+            ],
+            "type": "object"
+          },
+          "LibraryPreset": {
+            "properties": {
+              "command": {
+                "description": "The agent command template the preset copies into a manifest.",
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "command"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "mcps": {
+            "items": {
+              "$ref": "#/$defs/LibraryMcp"
+            },
+            "type": "array"
+          },
+          "packages": {
+            "items": {
+              "$ref": "#/$defs/LibraryPackage"
+            },
+            "type": "array"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/$defs/LibraryPreset"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "mcps",
+          "packages",
+          "presets"
+        ],
+        "title": "WorkspaceLibraryOut",
+        "type": "object"
+      },
+      "summary": "List the MCP servers, skill packages and command presets a workspace can use on a machine",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the workspaces under each machine's agent_workspaces root (daemon.json), plus the external folders its external-workspaces.yml registers. A folder with a broken manifest is listed with problems that say why. The id is <machine>/workspace/<key>; give it to the other workspace ops. The list merges every linked machine. machines says how each answered: a machine that is offline answers from the hub's last copy with stale true and as_of. machine narrows the list to one machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's workspaces: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "WorkspaceListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "workspace.list",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ScheduleRow": {
+            "properties": {
+              "cron": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "on_missed": {
+                "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "cron",
+              "disabled",
+              "on_missed"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "WorkspaceRow": {
+            "properties": {
+              "chats": {
+                "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "command": {
+                "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
+                "type": "string"
+              },
+              "external": {
+                "description": "Registered from outside the root: its manifest is read-only here.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "`<machine>/workspace/<key>`.",
+                "type": "string"
+              },
+              "key": {
+                "description": "The folder name under the root, or the absolute path of an external workspace.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "mcps": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "description": "The workspace folder, on its machine.",
+                "type": "string"
+              },
+              "problems": {
+                "description": "Why the workspace is broken or only partly usable.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "schedules": {
+                "items": {
+                  "$ref": "#/$defs/ScheduleRow"
+                },
+                "type": "array"
+              },
+              "skills": {
+                "description": "The skill packages the workspace enables.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "key",
+              "name",
+              "external",
+              "path",
+              "command",
+              "mcps",
+              "skills",
+              "schedules",
+              "problems",
+              "chats"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked, so a machine that is missing never looks like no rows.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "workspaces": {
+            "description": "Local workspaces first, then each linked machine's, each sorted by key. A workspace of another machine has a qualified id (`box/workspace/homelab`).",
+            "items": {
+              "$ref": "#/$defs/WorkspaceRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "workspaces"
+        ],
+        "title": "WorkspaceListOut",
+        "type": "object"
+      },
+      "summary": "List agent workspaces with their command, MCP servers, skills and schedules",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the workspace as workspace.list shows it, plus its context and the MCP ids and skill packages it names that the machine cannot resolve. Nothing is written. A workspace with a broken manifest answers with problems that say why, and empty lists.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "workspace": {
+            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "title": "WorkspaceRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "workspace.show",
+      "output_schema": {
+        "$defs": {
+          "ScheduleRow": {
+            "properties": {
+              "cron": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "on_missed": {
+                "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "cron",
+              "disabled",
+              "on_missed"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "chats": {
+            "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
+            "type": "string"
+          },
+          "context": {
+            "description": "The workspace's context text, which becomes its AGENTS.md.",
+            "type": "string"
+          },
+          "external": {
+            "description": "Registered from outside the root: its manifest is read-only here.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`<machine>/workspace/<key>`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mcps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "missing_mcps": {
+            "description": "MCP ids the workspace enables that this machine's catalogue does not have.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "missing_packages": {
+            "description": "Skill packages the workspace enables that this machine's skills.yml does not define.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The workspace folder, on its machine.",
+            "type": "string"
+          },
+          "problems": {
+            "description": "Why the workspace is broken or only partly usable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/$defs/ScheduleRow"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "description": "The skill packages the workspace enables.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "key",
+          "name",
+          "external",
+          "path",
+          "command",
+          "mcps",
+          "skills",
+          "schedules",
+          "problems",
+          "chats",
+          "context",
+          "missing_mcps",
+          "missing_packages"
+        ],
+        "title": "WorkspaceDetail",
+        "type": "object"
+      },
+      "summary": "Read one agent workspace with its context and what it names but the machine lacks",
+      "toolset": "workspaces"
     }
   ]
 }

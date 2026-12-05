@@ -91,12 +91,56 @@ pub(crate) fn run_detail(machine: &str, detail: &mut Value) {
     }
 }
 
+/// A workspace row as `workspace.list` has it: the remote's `local/workspace/<key>` becomes `<machine>/workspace/<key>`.
+pub(crate) fn workspace_row(machine: &str, row: &mut Value) {
+    if let Some(Value::String(id)) = row.get_mut("id") {
+        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
+        *id = qualify(machine, &rest);
+    }
+    if let Some(slot) = row.get_mut("machine") {
+        *slot = Value::String(machine.to_owned());
+    }
+}
+
+/// What a workspace op answered: a row, a list of rows, or a library, which names no id.
+fn workspace_reply(machine: &str, method: &str, reply: &mut Value) {
+    match method {
+        "workspace.show" => workspace_row(machine, reply),
+        "workspace.list" => {
+            if let Some(Value::Array(rows)) = reply.get_mut("workspaces") {
+                rows.iter_mut().for_each(|row| workspace_row(machine, row));
+            }
+        }
+        "workspace.library" => {
+            if let Some(slot) = reply.get_mut("machine") {
+                *slot = Value::String(machine.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The data of an event of `kind`, from the remote's view of its own machine.
 pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     match kind {
         "session.deleted" => qualify_field(machine, data, "id"),
         k if k.starts_with("session.") => session_view(machine, data),
         "run.log" => qualify_field(machine, data, "run_id"),
+        "workspace.changed" => {
+            if let Some(Value::Array(ids)) = data.get_mut("ids") {
+                for id in ids {
+                    if let Some(qualified) = id.as_str().map(|id| qualify(machine, id.strip_prefix("local/").unwrap_or(id))) {
+                        *id = Value::String(qualified);
+                    }
+                }
+            }
+            if let Some(Value::Array(rows)) = data.get_mut("workspaces") {
+                rows.iter_mut().for_each(|row| workspace_row(machine, row));
+            }
+            if let Some(slot) = data.get_mut("machine") {
+                *slot = Value::String(machine.to_owned());
+            }
+        }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -109,6 +153,8 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
 pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
     if method.starts_with("task.") {
         task_reply(machine, method, reply);
+    } else if method.starts_with("workspace.") {
+        workspace_reply(machine, method, reply);
     } else {
         session_reply(machine, method, reply);
     }
@@ -196,6 +242,17 @@ mod tests {
         let mut view = json!({"id": "s-1", "machine": "local", "run_id": "r-1", "terminals": [{"address": "t7", "machine": "local"}, {"address": "x/t9", "machine": "x"}]});
         session_view("box", &mut view);
         assert_eq!(view, json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "x/t9", "machine": "box"}]}));
+    }
+
+    #[test]
+    fn a_workspace_row_swaps_local_for_its_machine_and_keeps_an_external_path() {
+        let mut row = json!({"id": "local/workspace//srv/gtm", "machine": "local", "key": "/srv/gtm"});
+        workspace_row("box", &mut row);
+        assert_eq!(row, json!({"id": "box/workspace//srv/gtm", "machine": "box", "key": "/srv/gtm"}));
+
+        let mut event = json!({"machine": "local", "ids": ["local/workspace/a"], "workspaces": [{"id": "local/workspace/a", "machine": "local"}]});
+        event_data("box", "workspace.changed", &mut event);
+        assert_eq!(event, json!({"machine": "box", "ids": ["box/workspace/a"], "workspaces": [{"id": "box/workspace/a", "machine": "box"}]}));
     }
 
     #[test]

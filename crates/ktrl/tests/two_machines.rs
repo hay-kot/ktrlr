@@ -816,3 +816,75 @@ fn a_task_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
         assert!(stderr(&output).contains("box is offline; nothing changed"), "{}", stderr(&output));
     }
 }
+
+// ---- workspace ops through the hub ------------------------------------------
+//
+// Both machines hold a workspace with the same key and different names and
+// commands. The remote's root also carries an MCP server the local one lacks.
+
+struct Workspaces {
+    machines: Machines,
+}
+
+impl Workspaces {
+    fn new() -> Workspaces {
+        let machines = Machines::new();
+        for (scratch, name, command) in [(&machines.local, "Here", "claude"), (&machines.remote, "There", "codex")] {
+            let dir = scratch.path("config/workspaces/same");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: {name}\ncommand: {command}\ncontext: from {name}\nmcps: [only-box]\n")).unwrap();
+        }
+        std::fs::write(machines.remote.path("config/workspaces/mcps.yaml"), "version: 1\nservers:\n  only-box:\n    command: echo\n").unwrap();
+        machines.link(json!({}));
+        Workspaces { machines }
+    }
+}
+
+#[test]
+fn two_machines_workspace_list() {
+    let f = Workspaces::new();
+    let local = &f.machines.local;
+    let listed = local.json(&["workspace", "list"]);
+    let rows: Vec<(&str, &str, &str)> = listed["workspaces"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap(), r["name"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("local/workspace/same", "local", "Here"), ("box/workspace/same", REMOTE, "There")], "{listed}");
+    let machines: Vec<(&str, &str, bool)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap(), m["stale"].as_bool().unwrap_or(false))).collect();
+    assert_eq!(machines, [("local", "connected", false), (REMOTE, "connected", false)], "{listed}");
+
+    let only_box = local.json(&["workspace", "list", "--machine", REMOTE]);
+    assert_eq!((only_box["workspaces"].as_array().unwrap().len(), only_box["workspaces"][0]["name"].as_str()), (1, Some("There")), "{only_box}");
+    let only_here = local.json(&["workspace", "list", "--machine", "local"]);
+    assert_eq!(only_here["workspaces"][0]["name"], "Here", "{only_here}");
+    assert_eq!(local.run(&["workspace", "list", "--machine", "nowhere"]).status.code(), Some(3));
+
+    let own = f.machines.remote.json(&["workspace", "list"]);
+    assert_eq!(own["workspaces"][0]["id"], "local/workspace/same", "the remote names itself local: {own}");
+}
+
+#[test]
+fn two_machines_workspace_show() {
+    let f = Workspaces::new();
+    let local = &f.machines.local;
+    let there = local.json(&["workspace", "show", "box/workspace/same"]);
+    assert_eq!((there["id"].as_str(), there["machine"].as_str(), there["name"].as_str(), there["command"].as_str(), there["context"].as_str()), (Some("box/workspace/same"), Some(REMOTE), Some("There"), Some("codex"), Some("from There")), "{there}");
+    assert_eq!(there["missing_mcps"], json!([]), "only-box resolves on the machine that has it");
+    let here = local.json(&["workspace", "show", "local/workspace/same"]);
+    assert_eq!((here["name"].as_str(), here["missing_mcps"].clone()), (Some("Here"), json!(["only-box"])), "{here}");
+
+    let bare = local.run(&["workspace", "show", "same"]);
+    assert_eq!(bare.status.code(), Some(2), "a bare key names no machine: {}", stderr(&bare));
+    let unknown = local.run(&["workspace", "show", "nowhere/workspace/same"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
+fn two_machines_workspace_library() {
+    let f = Workspaces::new();
+    let local = &f.machines.local;
+    let ids = |library: &Value| -> Vec<String> { library["mcps"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap().to_owned()).collect() };
+    let there = local.json(&["workspace", "library", "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "{there}");
+    assert!(ids(&there).contains(&"only-box".to_owned()), "{there}");
+    let here = local.json(&["workspace", "library"]);
+    assert!(!ids(&here).contains(&"only-box".to_owned()) && ids(&here).contains(&"playwright".to_owned()), "{here}");
+    assert_eq!(local.run(&["workspace", "library", "--machine", "nowhere"]).status.code(), Some(3));
+}

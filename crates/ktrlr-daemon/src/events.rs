@@ -112,6 +112,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Pins) {
         snapshot.pins = Some(crate::pins::snapshot(state)?);
     }
+    if topics.is_empty() || topics.contains(&Topic::Workspaces) {
+        snapshot.workspaces = Some(crate::agent_workspaces::snapshot(state));
+    }
     Ok(snapshot)
 }
 

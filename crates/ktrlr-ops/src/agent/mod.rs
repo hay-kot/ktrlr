@@ -5,3 +5,4 @@
 pub mod pins;
 pub mod repos;
 pub mod sessions;
+pub mod workspaces;

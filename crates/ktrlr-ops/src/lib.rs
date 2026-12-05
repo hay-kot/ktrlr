@@ -155,6 +155,9 @@ impl Catalog {
                 info::<agent::repos::RepoList>(),
                 info::<agent::pins::AgentPin>(),
                 info::<agent::pins::AgentPins>(),
+                info::<agent::workspaces::WorkspaceList>(),
+                info::<agent::workspaces::WorkspaceShow>(),
+                info::<agent::workspaces::WorkspaceLibrary>(),
             ],
         }
     }

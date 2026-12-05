@@ -1933,8 +1933,22 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   A task's links (blockers, parent, `--assign-session`) stay on one machine,
   and `--assign` is for tasks on this machine. A stale task list is filtered
   like a live one. Runs still act on this machine only.
+- Agent workspaces are folders with an `agent-workspace.yaml` (Hive's version 6
+  format) under a root, plus external folders listed in the root's
+  `external-workspaces.yml`. `ktrl workspace list` merges every machine: each row has
+  an `id` like `box/workspace/homelab` (an external workspace's key is its folder
+  path, so its id is `box/workspace//srv/gtm`), `name`, `external`, `path`, `command`,
+  `mcps`, `skills`, `schedules`, `problems` (why a manifest is broken) and `chats`.
+  `ktrl workspace show <id>` adds `context`, `missing_mcps` and `missing_packages`
+  (names the machine cannot resolve; nothing is written). A bare key is refused: the
+  id names its machine. `ktrl workspace library [--machine box]` lists the MCP servers,
+  skill packages and command presets that machine offers. The root, and this
+  machine's overrides for external workspaces, are `agent_workspaces` in
+  `daemon.json` (see below). Every machine's daemon reads its own root and ships
+  one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
-  (topics `tasks`, `sessions`, `config`, `runs`, `machines`).
+  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`;
+  `workspace.changed` carries `machine`, the changed `ids` and the whole list).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are
@@ -1944,9 +1958,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `path` optional; `clone` is `full` or `worktree`, how its sessions check it out),
   `machines` (`{ "box": { "argv": ["ssh", "-T", "box", "--", "ktrl", "daemon", "stdio"] } }`:
   the command that reaches that machine's `ktrl daemon stdio`, in place of the
-  ssh command ktrl builds from core's target; it also skips the ktrl install)
-  and `link` (`connect_ms`, `read_ms`, `write_ms`, `list_ms`, `change_ms`,
-  `silence_ms`, `backoff_ms`: the deadlines of a link, in milliseconds). Edits apply live; a bad edit keeps the last good
+  ssh command ktrl builds from core's target; it also skips the ktrl install),
+  `link` (`connect_ms`, `read_ms`, `write_ms`, `list_ms`, `change_ms`,
+  `silence_ms`, `backoff_ms`: the deadlines of a link, in milliseconds) and
+  `agent_workspaces` (`{ "root": "~/workspaces", "schedules": true, "external": { "gtm": { "command": "claude ...", "schedules": false } } }`:
+  `root` defaults to `workspaces` in this folder and `~` expands, `schedules`
+  is whether this machine runs schedules, and `external` holds this machine's
+  overrides of an external workspace, keyed by its folder path or folder name). Edits apply live; a bad edit keeps the last good
   config, writes the reason to `daemon.error` and sends a `config.invalid`
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the

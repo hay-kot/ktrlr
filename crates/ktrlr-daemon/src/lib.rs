@@ -3,6 +3,7 @@
 //! `ktrlr-ops` and bound to a handler here.
 
 mod agent_sessions;
+mod agent_workspaces;
 pub mod config;
 mod events;
 mod logging;
@@ -12,6 +13,7 @@ mod platform;
 mod router;
 mod run_service;
 mod session_runs;
+mod skills;
 #[cfg(unix)]
 mod server;
 mod tasks;
@@ -32,6 +34,7 @@ pub use events::{EventHub, Subscription, snapshot};
 pub use logging::{LogHandle, init_logging};
 pub use router::{Ctx, Router};
 pub use agent_sessions::session_handlers;
+pub use agent_workspaces::workspace_handlers;
 pub use pins::pin_handlers;
 pub use machines::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller, machine_handlers};
 pub use run_service::run_handlers;
@@ -46,6 +49,7 @@ pub fn all_handlers(router: &mut Router) {
     run_handlers(router);
     machine_handlers(router);
     pin_handlers(router);
+    workspace_handlers(router);
 }
 
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
@@ -85,11 +89,13 @@ pub struct State {
     pub(crate) links: machines::LinkTable,
     /// Why the newest edit of `daemon.json` was refused; None when it applied.
     pub(crate) config_error: Option<String>,
+    /// The local agent workspaces as `workspace.list` has them, for the events snapshot, which only sees the state.
+    pub(crate) workspace_rows: Vec<serde_json::Value>,
 }
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None }
+        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new() }
     }
 }
 
@@ -106,6 +112,7 @@ struct Inner {
     config: Arc<Mutex<Config>>,
     terminals: Arc<dyn Terminals>,
     machines: machines::Hub,
+    workspaces: agent_workspaces::Workspaces,
     runs: run_service::Runs,
     /// Where the daemon clones session checkouts.
     repos_dir: PathBuf,
@@ -163,6 +170,7 @@ impl Daemon {
                     state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
                 }
                 machines::config_changed(&inner);
+                agent_workspaces::reload(&inner);
             }
         })?;
         let mut router = Router::default();
@@ -178,6 +186,7 @@ impl Daemon {
             config: live_config,
             terminals,
             machines: hub,
+            workspaces: agent_workspaces::Workspaces::new(),
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
@@ -192,6 +201,7 @@ impl Daemon {
         let inner = Arc::new(inner);
         let _ = daemon.set(Arc::downgrade(&inner));
         machines::start_manager(&inner);
+        agent_workspaces::start(&inner);
         // Sessions from before a restart keep their status current without waiting for a call.
         if resume {
             agent_sessions::ensure_watching(&inner);

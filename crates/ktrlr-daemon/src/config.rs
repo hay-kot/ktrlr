@@ -30,6 +30,35 @@ pub struct Config {
     pub machines: BTreeMap<String, MachineEntry>,
     /// Deadlines and backoff of the links to other machines.
     pub link: LinkConfig,
+    /// This machine's agent workspaces: where they live and what this machine does with them.
+    pub agent_workspaces: AgentWorkspacesConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AgentWorkspacesConfig {
+    /// The folder that holds `mcps.yaml`, `skills.yml` and one folder per workspace. Default: `workspaces` in the config home. `~` expands.
+    pub root: Option<String>,
+    /// This machine runs the schedules of its workspaces.
+    pub schedules: bool,
+    /// This machine's overrides for an external workspace, keyed by its folder path (`~` expands) or its folder name.
+    /// They are this machine's facts: the registered list itself lives in the root's `external-workspaces.yml` and syncs with the root.
+    pub external: BTreeMap<String, ExternalOverride>,
+}
+
+impl Default for AgentWorkspacesConfig {
+    fn default() -> Self {
+        AgentWorkspacesConfig { root: None, schedules: true, external: BTreeMap::new() }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalOverride {
+    /// The agent command template to use here instead of the manifest's.
+    pub command: Option<String>,
+    /// Whether this machine runs this workspace's schedules. Default: `agent_workspaces.schedules`.
+    pub schedules: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -110,7 +139,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default() }
     }
 }
 
@@ -165,7 +194,25 @@ fn read(home: &Path) -> Result<Config, String> {
     if [link.connect_ms, link.read_ms, link.write_ms, link.silence_ms].contains(&0) || link.backoff_ms.is_empty() || link.backoff_ms.contains(&0) {
         return Err(format!("{}: link times must be above zero, and backoff_ms needs at least one", path.display()));
     }
+    validate_agent_workspaces(&config.agent_workspaces).map_err(|reason| format!("{}: {reason}", path.display()))?;
     Ok(config)
+}
+
+fn validate_agent_workspaces(settings: &AgentWorkspacesConfig) -> Result<(), String> {
+    if let Some(root) = &settings.root
+        && !crate::agent_workspaces::expand_home(root).is_absolute()
+    {
+        return Err(format!("agent_workspaces.root {root:?} must be an absolute path or start with ~"));
+    }
+    for (key, entry) in &settings.external {
+        if key.trim().is_empty() {
+            return Err("agent_workspaces.external has an empty key".into());
+        }
+        if let Some(command) = &entry.command {
+            ::workspaces::template::parse(command).map_err(|e| format!("agent_workspaces.external.{key}.command: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn remove_if_present(path: &Path) {
@@ -296,6 +343,25 @@ mod tests {
         for text in [r#"{"machines": {"a/b": {}}}"#, r#"{"machines": {"box": {"argv": []}}}"#, r#"{"link": {"read_ms": 0}}"#, r#"{"link": {"backoff_ms": []}}"#, r#"{"link": {"nope": 1}}"#] {
             write(dir.path(), text);
             assert_eq!(load(dir.path(), &Config::default()), Config::default(), "{text}");
+            assert!(error_file(dir.path()).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn agent_workspaces_parse_and_bad_ones_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path(), &Config::default()).agent_workspaces, AgentWorkspacesConfig::default());
+        assert!(AgentWorkspacesConfig::default().schedules);
+
+        write(dir.path(), r#"{"agent_workspaces": {"root": "~/ws", "schedules": false, "external": {"gtm": {"command": "claude {{ .Dir }}", "schedules": true}}}}"#);
+        let config = load(dir.path(), &Config::default());
+        assert_eq!((config.agent_workspaces.root.as_deref(), config.agent_workspaces.schedules), (Some("~/ws"), false));
+        assert_eq!(config.agent_workspaces.external["gtm"].schedules, Some(true));
+        assert_eq!(error_file(dir.path()), None);
+
+        for text in [r#"{"agent_workspaces": {"root": "relative/ws"}}"#, r#"{"agent_workspaces": {"nope": 1}}"#, r#"{"agent_workspaces": {"external": {"gtm": {"nope": 1}}}}"#, r#"{"agent_workspaces": {"external": {" ": {}}}}"#, r#"{"agent_workspaces": {"external": {"gtm": {"command": "{{ range .X }}"}}}}"#] {
+            write(dir.path(), text);
+            assert_eq!(load(dir.path(), &config).agent_workspaces, config.agent_workspaces, "{text}");
             assert!(error_file(dir.path()).is_some(), "{text}");
         }
     }

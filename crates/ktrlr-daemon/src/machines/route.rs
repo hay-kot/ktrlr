@@ -28,7 +28,7 @@ use crate::{Inner, State};
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next"];
+const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "workspace.list", "workspace.show", "workspace.library"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
 const DEFAULT_SEND_WAIT: f64 = 180.0;
 /// How long a call waits for a daemon that has just started to read core's machine list.
@@ -47,6 +47,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&str>, method: &str, para
         "session.update" => by_reference(inner, method, "id", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
+        _ if method.starts_with("workspace.") => super::workspace_route::route(inner, caller, method, params),
         _ => Routed::Here(params),
     }
 }

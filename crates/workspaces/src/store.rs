@@ -5,7 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::catalog::{Server, Transport, catalogue};
+use crate::catalog::{CatalogueEntry, Server, Transport, catalogue};
 use crate::error::Error;
 use crate::fsx::valid_dir_name;
 use crate::generate::{GenerateInput, Outcome, generate};
@@ -28,6 +28,13 @@ pub fn is_watched_file(path: &Path) -> bool {
         name,
         Some(LIBRARY_FILE | crate::skills::SKILLS_LIBRARY_FILE | MANIFEST_FILE)
     )
+}
+
+/// What a workspace names that its root cannot resolve.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Missing {
+    pub mcps: Vec<String>,
+    pub packages: Vec<String>,
 }
 
 /// One workspace directory's load outcome. A valid manifest carries
@@ -196,6 +203,61 @@ impl Store {
         Ok(outcome)
     }
 
+    /// What a workspace names that this root cannot resolve, without writing
+    /// anything: the MCP ids the catalogue lacks and the skill packages
+    /// `skills.yml` does not define. [`Store::open`] reports the same lists
+    /// after it generates; this is for a read-only view of them.
+    pub fn missing(&self, key: &str) -> Result<Missing, Error> {
+        let Some(workspace) = self
+            .statuses
+            .get(key)
+            .and_then(|status| status.workspace.as_ref())
+        else {
+            return Err(Error::NotFound(go_quote(key)));
+        };
+        let servers = self.resolve_servers(workspace);
+        let mut mcps: Vec<String> = workspace
+            .mcps
+            .iter()
+            .filter(|id| !servers.contains_key(*id))
+            .cloned()
+            .collect();
+        mcps.sort();
+        let library = self.skills.as_ref().ok().cloned().unwrap_or_default();
+        let mut packages: Vec<String> = workspace
+            .skills
+            .iter()
+            .filter(|name| !library.packages.contains_key(*name))
+            .cloned()
+            .collect();
+        packages.sort();
+        Ok(Missing { mcps, packages })
+    }
+
+    /// The merged MCP catalogue this root resolves ids against, sorted by id.
+    pub fn catalogue(&self) -> Vec<CatalogueEntry> {
+        let library = self.library.as_ref().ok().cloned().unwrap_or_default();
+        catalogue(&library, self.ktrl.as_deref())
+    }
+
+    /// Each skill package `skills.yml` defines with the skill slugs it
+    /// selects, sorted by package name. A shared-skills directory that cannot
+    /// be read selects from the shipped skills alone: this is a view, and
+    /// [`Store::open`] is what reports that failure.
+    pub fn packages(&self, shipped: &[RenderedSkill]) -> Vec<(String, Vec<String>)> {
+        let shared = load_shared_skills(&shared_skills_dir(&self.root)).unwrap_or_default();
+        let names = skill_names(shipped, &shared);
+        let library = self.skills.as_ref().ok().cloned().unwrap_or_default();
+        library
+            .packages
+            .iter()
+            .map(|(name, package)| {
+                let slugs = package.members(&names).into_iter().map(|n| n.slug).collect();
+                (name.clone(), slugs)
+            })
+            .collect()
+    }
+
     /// Resolves a workspace's declared MCP ids through the catalogue. An id
     /// with no catalogue entry is omitted here; [`generate`] reports it in
     /// `missing_mcps` by comparing the declared ids with this map.
@@ -307,6 +369,25 @@ mod tests {
             &format!("version: 6\nname: {name}\ncommand: claude\n"),
         );
         path
+    }
+
+    #[test]
+    fn missing_names_what_the_root_cannot_resolve_without_writing() {
+        let root = tempfile::tempdir().unwrap();
+        write(
+            &root.path().join("a").join(MANIFEST_FILE),
+            "version: 6\nname: A\ncommand: claude\nmcps: [playwright, nope]\nskills: [gone]\n",
+        );
+        let store = Store::load(root.path(), &[]).unwrap();
+        assert_eq!(
+            store.missing("a").unwrap(),
+            Missing {
+                mcps: vec!["nope".into()],
+                packages: vec!["gone".into()]
+            }
+        );
+        assert!(!root.path().join("a").join("docs").exists());
+        assert!(store.missing("b").is_err());
     }
 
     #[test]

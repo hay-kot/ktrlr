@@ -1432,3 +1432,91 @@ fn core_labels_move_into_pins_once_and_the_label_is_cleared() {
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
     assert_eq!(conn.call("agent.pins", json!({})).unwrap()["pins"][0], first["pins"][0], "the pin keeps its time");
 }
+
+fn workspace_folder(root: &Path, dir: &str, name: &str) {
+    std::fs::create_dir_all(root.join(dir)).unwrap();
+    std::fs::write(root.join(dir).join("agent-workspace.yaml"), format!("version: 6\nname: {name}\ncommand: claude\nmcps: [playwright, nope]\nskills: [gone]\n")).unwrap();
+}
+
+fn workspace_ids(conn: &mut Conn) -> Vec<String> {
+    let listed = conn.call("workspace.list", json!({})).unwrap();
+    listed["workspaces"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn agent_workspaces_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let reply = sub.call("events.subscribe", json!({"topics": ["workspaces", "config"]})).unwrap();
+    assert_eq!(reply["snapshot"]["workspaces"], json!([]), "the default root is empty");
+    assert!(h.paths.config_home.join("workspaces").is_dir(), "the default root is made when its parent exists");
+
+    let first = h.dir.path().join("first");
+    std::fs::create_dir_all(&first).unwrap();
+    workspace_folder(&first, "alpha", "Alpha");
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::write(&file, json!({"agent_workspaces": {"root": first.to_str().unwrap()}}).to_string()).unwrap();
+    let changed = sub.event_until(|kind, _| kind == "workspace.changed");
+    assert_eq!((changed["machine"].as_str(), changed["ids"].clone()), (Some("local"), json!(["local/workspace/alpha"])));
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/alpha"], "a new root applies without a restart");
+    let snapshot = h.conn().call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
+    assert_eq!(snapshot["snapshot"]["workspaces"][0]["id"], "local/workspace/alpha");
+
+    workspace_folder(&first, "beta", "Beta");
+    let added = sub.event_until(|kind, _| kind == "workspace.changed");
+    assert_eq!(added["ids"], json!(["local/workspace/beta"]), "the watcher sees a folder added to the root");
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/alpha", "local/workspace/beta"]);
+
+    std::fs::write(&file, r#"{"agent_workspaces": {"root": "relative/path"}}"#).unwrap();
+    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("agent_workspaces.root"), "{invalid}");
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/alpha", "local/workspace/beta"], "the last good root stays");
+
+    let outside = h.dir.path().join("outside");
+    workspace_folder(&outside, "gtm", "GTM");
+    let external = outside.join("gtm");
+    std::fs::write(first.join("external-workspaces.yml"), format!("workspaces:\n  - {}\n", external.display())).unwrap();
+    sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"].to_string().contains("gtm"));
+    let external_id = format!("local/workspace/{}", external.display());
+    assert!(workspace_ids(&mut conn).contains(&external_id));
+
+    let overrides = json!({"agent_workspaces": {"root": first.to_str().unwrap(), "external": {"gtm": {"command": "codex"}}}});
+    std::fs::write(&file, overrides.to_string()).unwrap();
+    sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"].to_string().contains("gtm"));
+    let shown = conn.call("workspace.show", json!({"workspace": external_id})).unwrap();
+    assert_eq!((shown["command"].as_str(), shown["external"].as_bool()), (Some("codex"), Some(true)), "this machine's override applies live");
+}
+
+#[test]
+fn workspace_ops_read_the_root_and_refuse_a_bare_or_unlinked_id() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    workspace_folder(&h.paths.config_home.join("workspaces"), "alpha", "Alpha");
+    std::fs::create_dir_all(h.paths.config_home.join("workspaces/broken")).unwrap();
+    std::fs::write(h.paths.config_home.join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while workspace_ids(&mut conn).len() < 2 {
+        assert!(Instant::now() < deadline, "the watcher never saw the folders");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let listed = conn.call("workspace.list", json!({})).unwrap();
+    assert_eq!(listed["machines"][0]["name"], "local");
+    let broken = listed["workspaces"].as_array().unwrap().iter().find(|w| w["key"] == "broken").unwrap();
+    assert_eq!(broken["problems"].as_array().unwrap().len(), 1, "{broken}");
+
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/alpha"})).unwrap();
+    assert_eq!((shown["name"].as_str(), shown["machine"].as_str(), shown["chats"].as_u64()), (Some("Alpha"), Some("local"), Some(0)));
+    assert_eq!((shown["missing_mcps"].clone(), shown["missing_packages"].clone()), (json!(["nope"]), json!(["gone"])));
+    assert!(!h.paths.config_home.join("workspaces/alpha/docs").exists(), "show writes nothing");
+
+    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "alpha"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "local/workspace/nope"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("workspace.show", json!({"workspace": "box/workspace/alpha"})).unwrap_err()), "not_found", "box is no linked machine");
+    assert_eq!(kind(&conn.call("workspace.library", json!({"machine": "box"})).unwrap_err()), "not_found");
+
+    let library = conn.call("workspace.library", json!({"machine": "local"})).unwrap();
+    assert!(library["mcps"].as_array().unwrap().iter().any(|m| m["id"] == "playwright" && m["shipped"] == true && m["transport"] == "stdio"), "{library}");
+    assert!(library["presets"].as_array().unwrap().iter().any(|p| p["id"] == "claude-auto"));
+}

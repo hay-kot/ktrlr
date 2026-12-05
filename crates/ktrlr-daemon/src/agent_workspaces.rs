@@ -1,0 +1,363 @@
+//! This machine's agent workspaces: the root folder and the external folders
+//! registered in it, read into a snapshot that a watcher keeps current.
+//!
+//! The service has its own lock, taken for the length of a read and never while
+//! the state lock is held; a reload takes the state lock only after it let go of
+//! the service, to publish. `reload_guard` makes two reloads (the folder watcher
+//! and the config watcher) run one after the other, so the last one to finish is
+//! also the newest.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use ::workspaces::external::{self, EXTERNAL_FILE};
+use ::workspaces::manifest::OnMissed;
+use ::workspaces::seed;
+use ::workspaces::skills::RenderedSkill;
+use ::workspaces::store::{Store, WorkspaceStatus, is_watched_file};
+use ::workspaces::template;
+use ktrlr_ops::Catalog;
+use ktrlr_ops::agent::workspaces::{LibraryMcp, LibraryPackage, LibraryPreset, ScheduleRow, WorkspaceDetail, WorkspaceId, WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow};
+use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde_json::{Value, json};
+
+use crate::config::{AgentWorkspacesConfig, ExternalOverride};
+use crate::{Inner, Router, State, lock};
+
+/// A save is several writes; one reload after the burst is enough.
+const DEBOUNCE: Duration = Duration::from_millis(200);
+
+pub(crate) fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix('~') {
+        Some("") => std::env::home_dir().unwrap_or_else(|| "/".into()),
+        Some(rest) if rest.starts_with('/') => std::env::home_dir().unwrap_or_else(|| "/".into()).join(rest.trim_start_matches('/')),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// `agent_workspaces` of daemon.json with the root and the override keys expanded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Settings {
+    root: PathBuf,
+    /// Keyed by an absolute folder path or a folder name.
+    external: BTreeMap<String, ExternalOverride>,
+}
+
+impl Settings {
+    fn from_config(config: &AgentWorkspacesConfig, config_home: &Path) -> Settings {
+        Settings {
+            root: config.root.as_deref().map_or_else(|| config_home.join("workspaces"), expand_home),
+            external: config.external.iter().map(|(key, entry)| (expand_home(key).to_string_lossy().into_owned(), entry.clone())).collect(),
+        }
+    }
+
+    fn override_for(&self, status: &WorkspaceStatus) -> Option<&ExternalOverride> {
+        if !status.external {
+            return None;
+        }
+        let name = status.path.file_name().and_then(|n| n.to_str());
+        self.external.get(&status.dir).or_else(|| name.and_then(|n| self.external.get(n)))
+    }
+}
+
+struct Service {
+    settings: Option<Settings>,
+    store: Option<Store>,
+    rows: Vec<WorkspaceRow>,
+    watched: Vec<PathBuf>,
+    watcher: Option<RecommendedWatcher>,
+}
+
+pub(crate) struct Workspaces {
+    reload_guard: Mutex<()>,
+    service: Mutex<Service>,
+    /// Rendered from the op catalog. `Store::open` installs them into a workspace whose packages select them.
+    shipped: Vec<RenderedSkill>,
+    /// This machine's `ktrl`, for the `ktrl` MCP server a workspace can enable. Unset: the server is not offered.
+    ktrl: Option<PathBuf>,
+}
+
+impl Workspaces {
+    pub(crate) fn new() -> Workspaces {
+        Workspaces {
+            reload_guard: Mutex::new(()),
+            service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watcher: None }),
+            shipped: crate::skills::shipped_skills(&Catalog::all()),
+            ktrl: std::env::current_exe().ok(),
+        }
+    }
+}
+
+fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleRow> {
+    workspace
+        .schedules
+        .iter()
+        .map(|s| ScheduleRow { id: s.id.clone(), name: s.display_name().to_owned(), cron: s.cron.clone(), disabled: s.disabled, on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned() })
+        .collect()
+}
+
+fn row(status: &WorkspaceStatus, store: &Store, settings: &Settings) -> WorkspaceRow {
+    let id = WorkspaceId::new(LOCAL, &status.dir).to_string();
+    let mut row = WorkspaceRow { id, machine: LOCAL.to_owned(), key: status.dir.clone(), name: status.dir.clone(), external: status.external, path: status.path.to_string_lossy().into_owned(), command: String::new(), mcps: Vec::new(), skills: Vec::new(), schedules: Vec::new(), problems: Vec::new(), chats: 0 };
+    row.problems.extend(status.error.clone());
+    if let Some(workspace) = &status.workspace {
+        if !workspace.name.is_empty() {
+            row.name.clone_from(&workspace.name);
+        }
+        row.command = settings.override_for(status).and_then(|o| o.command.clone()).unwrap_or_else(|| workspace.command.clone());
+        row.mcps.clone_from(&workspace.mcps);
+        row.skills.clone_from(&workspace.skills);
+        row.schedules = schedule_rows(workspace);
+        if !workspace.mcps.is_empty() {
+            row.problems.extend(store.library_error().map(str::to_owned));
+        }
+        if !workspace.skills.is_empty() {
+            row.problems.extend(store.skills_error().map(str::to_owned));
+        }
+    }
+    row
+}
+
+fn rows(store: &Store, settings: &Settings) -> Vec<WorkspaceRow> {
+    store.statuses().map(|status| row(status, store, settings)).collect()
+}
+
+/// Ids whose row is new, gone or different.
+fn changed_ids(before: &[WorkspaceRow], after: &[WorkspaceRow]) -> Vec<String> {
+    let old: BTreeMap<&str, &WorkspaceRow> = before.iter().map(|r| (r.id.as_str(), r)).collect();
+    let new: BTreeMap<&str, &WorkspaceRow> = after.iter().map(|r| (r.id.as_str(), r)).collect();
+    let mut ids: Vec<String> = new.iter().filter(|(id, row)| old.get(*id) != Some(row)).map(|(id, _)| (*id).to_owned()).collect();
+    ids.extend(old.keys().filter(|id| !new.contains_key(*id)).map(|id| (*id).to_owned()));
+    ids.sort();
+    ids
+}
+
+/// The registered external folders. A root whose parent is missing (an unmounted volume) is reported and read as empty, never replaced.
+fn prepare_root(settings: &Settings) -> Vec<PathBuf> {
+    if let Err(e) = seed::ensure_root(&settings.root) {
+        tracing::warn!(root = %settings.root.display(), error = %e, "agent workspace root is not usable");
+    }
+    external::load_external(&settings.root).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "cannot read {EXTERNAL_FILE}");
+        Vec::new()
+    })
+}
+
+/// The root, every folder in it (a folder with no manifest yet becomes a workspace when one is written there) and each external folder.
+fn watch_set(settings: &Settings, external: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths = vec![settings.root.clone()];
+    let children = std::fs::read_dir(&settings.root).into_iter().flatten().flatten();
+    paths.extend(children.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
+    paths.extend(external.iter().cloned());
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// Loads the root again. With `publish`, a change goes out as `workspace.changed`.
+fn reload_with(inner: &Arc<Inner>, publish: bool) {
+    let ws = &inner.workspaces;
+    let _serial = lock(&ws.reload_guard);
+    let settings = Settings::from_config(&lock(&inner.config).agent_workspaces, &inner.options.paths.config_home);
+    let external = prepare_root(&settings);
+    let (all, changed) = {
+        let mut service = lock(&ws.service);
+        // The watch starts before the read, so a file written in between is seen by the next event, not lost.
+        let wanted = watch_set(&settings, &external);
+        if service.watcher.is_none() || service.watched != wanted {
+            service.watcher = start_watcher(&settings.root, &wanted, Arc::downgrade(inner));
+            service.watched = wanted;
+        }
+        let same_root = service.settings.as_ref().is_some_and(|s| s.root == settings.root);
+        match Store::load(&settings.root, &external) {
+            Ok(store) => service.store = Some(store.with_ktrl(ws.ktrl.clone())),
+            // A read that failed halfway keeps the last good snapshot of the same root.
+            Err(e) if same_root => tracing::warn!(root = %settings.root.display(), error = %e, "cannot read the agent workspace root; keeping the last good copy"),
+            Err(e) => {
+                tracing::warn!(root = %settings.root.display(), error = %e, "cannot read the agent workspace root");
+                service.store = None;
+            }
+        }
+        let all = service.store.as_ref().map(|store| rows(store, &settings)).unwrap_or_default();
+        let changed = changed_ids(&service.rows, &all);
+        service.settings = Some(settings);
+        service.rows.clone_from(&all);
+        (all, changed)
+    };
+    let values: Vec<Value> = all.iter().map(|r| serde_json::to_value(r).expect("a row is JSON")).collect();
+    let mut state = inner.state();
+    state.workspace_rows.clone_from(&values);
+    if publish && !changed.is_empty() {
+        state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": changed, "workspaces": values }));
+    }
+}
+
+/// Called when `daemon.json` changed: a new root or external override takes effect at once.
+pub(crate) fn reload(inner: &Arc<Inner>) {
+    reload_with(inner, true);
+}
+
+/// Reads the root once at daemon start and starts the watcher. Nothing is published: nobody is subscribed yet.
+pub(crate) fn start(inner: &Arc<Inner>) {
+    reload_with(inner, false);
+}
+
+pub(crate) fn snapshot(state: &State) -> Vec<Value> {
+    state.workspace_rows.clone()
+}
+
+fn relevant(roots: &[PathBuf], event: &notify::Event) -> bool {
+    let structural = matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_)));
+    event.paths.iter().any(|path| {
+        let name = path.file_name().and_then(|n| n.to_str());
+        is_watched_file(path) || name == Some(EXTERNAL_FILE) || (structural && path.parent().is_some_and(|dir| roots.iter().any(|root| root == dir)))
+    })
+}
+
+/// Watches the root and each workspace folder (not recursively: a manifest is one level down). The thread reloads after a quiet moment and ends when the watcher is dropped.
+fn start_watcher(root: &Path, paths: &[PathBuf], inner: Weak<Inner>) -> Option<RecommendedWatcher> {
+    let (tx, rx) = mpsc::channel::<()>();
+    // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
+    let roots: Vec<PathBuf> = [Some(root.to_owned()), root.canonicalize().ok()].into_iter().flatten().collect();
+    let mut watcher = match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event
+            && relevant(&roots, &event)
+        {
+            let _ = tx.send(());
+        }
+    }) {
+        Ok(watcher) => watcher,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot watch the agent workspaces");
+            return None;
+        }
+    };
+    for path in paths {
+        if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
+            tracing::debug!(path = %path.display(), error = %e, "cannot watch a workspace folder");
+        }
+    }
+    let spawned = std::thread::Builder::new().name("workspaces-watch".into()).spawn(move || {
+        while rx.recv().is_ok() {
+            while rx.recv_timeout(DEBOUNCE).is_ok() {}
+            let Some(inner) = inner.upgrade() else { return };
+            reload(&inner);
+        }
+    });
+    match spawned {
+        Ok(_) => Some(watcher),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot start the agent workspace watcher");
+            None
+        }
+    }
+}
+
+fn local_id(reference: &str) -> Result<WorkspaceId, RpcError> {
+    let id = WorkspaceId::parse(reference)?;
+    if !id.is_local() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves {LOCAL}/workspace/<key>, not {reference:?}")).hint("the hub rewrites an id of another machine before it forwards it"));
+    }
+    Ok(id)
+}
+
+fn not_found(id: &WorkspaceId) -> RpcError {
+    RpcError::new(ErrorKind::NotFound, format!("no workspace {id}")).hint("ktrl workspace list shows them")
+}
+
+fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, RpcError> {
+    let id = local_id(&input.workspace)?;
+    let service = lock(&inner.workspaces.service);
+    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
+    let status = store.status(&id.key).ok_or_else(|| not_found(&id))?;
+    let missing = if status.workspace.is_some() { store.missing(&id.key).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
+    Ok(WorkspaceDetail { row: row(status, store, settings), context: status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default(), missing_mcps: missing.mcps, missing_packages: missing.packages })
+}
+
+fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, RpcError> {
+    if machine != LOCAL {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a library read to its machine"));
+    }
+    let ws = &inner.workspaces;
+    let service = lock(&ws.service);
+    let (mcps, packages) = match &service.store {
+        Some(store) => (
+            store.catalogue().into_iter().map(|entry| LibraryMcp { id: entry.id, transport: entry.server.transport.as_str().to_owned(), shipped: entry.shipped }).collect(),
+            store.packages(&ws.shipped).into_iter().map(|(name, skills)| LibraryPackage { name, skills }).collect(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let presets = template::presets().iter().map(|p| LibraryPreset { id: p.id.to_owned(), label: p.label.to_owned(), command: p.command.to_owned() }).collect();
+    Ok(WorkspaceLibraryOut { machine: LOCAL.to_owned(), mcps, packages, presets })
+}
+
+pub fn workspace_handlers(router: &mut Router) {
+    router.bind_free::<WorkspaceList>(|inner, _, _| {
+        let workspaces = lock(&inner.workspaces.service).rows.clone();
+        Ok(WorkspaceListOut { workspaces, machines: Vec::new() })
+    });
+    router.bind_free::<WorkspaceShow>(|inner, _, input| show(inner, &input));
+    router.bind_free::<WorkspaceLibrary>(|inner, _, input| library(inner, &input.machine));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_workspace(root: &Path, dir: &str, extra: &str) {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("agent-workspace.yaml"), format!("version: 6\nname: {dir} name\ncommand: claude {{{{ if .Prompt }}}}-- {{{{ .Prompt | shq }}}}{{{{ end }}}}\n{extra}")).unwrap();
+    }
+
+    #[test]
+    fn a_row_names_its_machine_and_an_external_one_takes_this_machines_command() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write_workspace(root.path(), "home", "mcps: [nope]\nschedules:\n  - id: daily\n    cron: \"0 9 * * *\"\n    prompt: hi\n    on_missed: skip\n");
+        write_workspace(outside.path(), "gtm", "");
+        let gtm = outside.path().join("gtm");
+        let store = Store::load(root.path(), std::slice::from_ref(&gtm)).unwrap();
+        let config = AgentWorkspacesConfig { external: BTreeMap::from([("gtm".to_owned(), ExternalOverride { command: Some("codex".into()), schedules: None })]), ..Default::default() };
+        let settings = Settings::from_config(&AgentWorkspacesConfig { root: Some(root.path().to_string_lossy().into_owned()), ..config }, Path::new("/unused"));
+
+        let all = rows(&store, &settings);
+        let home = all.iter().find(|r| r.key == "home").unwrap();
+        assert!(home.problems.is_empty(), "{:?}", home.problems);
+        assert_eq!((home.id.as_str(), home.machine.as_str(), home.name.as_str(), home.external, home.command.starts_with("claude")), ("local/workspace/home", "local", "home name", false, true));
+        assert_eq!((home.schedules[0].id.as_str(), home.schedules[0].on_missed.as_str()), ("daily", "skip"));
+        let external = all.iter().find(|r| r.external).unwrap();
+        assert_eq!((external.id.clone(), external.command.as_str()), (format!("local/workspace/{}", gtm.display()), "codex"));
+        assert_eq!(WorkspaceId::parse(&external.id).unwrap().key, external.key);
+    }
+
+    #[test]
+    fn a_broken_manifest_is_a_row_with_its_reason() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("bad")).unwrap();
+        std::fs::write(root.path().join("bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+        let store = Store::load(root.path(), &[]).unwrap();
+        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path());
+        let all = rows(&store, &settings);
+        assert_eq!((all[0].name.as_str(), all[0].command.as_str(), all[0].problems.len()), ("bad", "", 1));
+    }
+
+    #[test]
+    fn changed_ids_lists_new_gone_and_different_rows() {
+        let root = tempfile::tempdir().unwrap();
+        write_workspace(root.path(), "a", "");
+        write_workspace(root.path(), "b", "");
+        let settings = Settings::from_config(&AgentWorkspacesConfig::default(), root.path());
+        let before = rows(&Store::load(root.path(), &[]).unwrap(), &settings);
+        std::fs::remove_dir_all(root.path().join("a")).unwrap();
+        write_workspace(root.path(), "b", "mcps: [x]\n");
+        write_workspace(root.path(), "c", "");
+        let after = rows(&Store::load(root.path(), &[]).unwrap(), &settings);
+        assert_eq!(changed_ids(&before, &after), ["local/workspace/a", "local/workspace/b", "local/workspace/c"]);
+        assert!(changed_ids(&after, &after).is_empty());
+    }
+}

@@ -20,9 +20,10 @@ use crate::{Inner, State};
 /// The cache holds a topic's rows as the remote sent them (bare ids). The topic names are the ones of the events stream.
 const SESSIONS: &str = "sessions";
 const TASKS: &str = "tasks";
+const WORKSPACES: &str = "workspaces";
 
 /// The topics the hub asks every machine for.
-pub(super) const TOPICS: [&str; 3] = ["sessions", "runs", "tasks"];
+pub(super) const TOPICS: [&str; 4] = ["sessions", "runs", "tasks", "workspaces"];
 
 fn cached_rows(state: &State, machine: &str, topic: &str) -> Option<(Timestamp, Vec<Value>)> {
     match state.sessions.snapshot(machine, topic) {
@@ -49,6 +50,11 @@ pub(crate) fn cached_sessions(state: &State, machine: &str) -> Option<(Timestamp
 /// The remote's cached tasks and epics and when they were true.
 pub(crate) fn cached_tasks(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
     cached_rows(state, machine, TASKS)
+}
+
+/// The remote's cached workspaces and when they were true.
+pub(crate) fn cached_workspaces(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
+    cached_rows(state, machine, WORKSPACES)
 }
 
 /// Applies one session event to the cache: the row is replaced, or removed when the session no longer holds its name.
@@ -88,7 +94,10 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.tasks.iter_mut().flatten() {
         qualify::task_item(machine, row);
     }
-    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None }
+    for row in snapshot.workspaces.iter_mut().flatten() {
+        qualify::workspace_row(machine, row);
+    }
+    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces }
 }
 
 /// `method` is `snapshot` for the one a link sends when it comes up, `missed` for one the remote sent after it fell behind.
@@ -104,8 +113,11 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     if let Some(rows) = &snapshot.tasks {
         save_rows(&mut state, machine, TASKS, rows);
     }
+    if let Some(rows) = &snapshot.workspaces {
+        save_rows(&mut state, machine, WORKSPACES, rows);
+    }
     let line = notification(method, serde_json::to_value(Missed { seq, snapshot: qualified(machine, snapshot) }).expect("a snapshot is JSON"));
-    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks], line);
+    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces], line);
 }
 
 /// One line of a machine's events stream.
@@ -134,6 +146,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Runs
     } else if event.kind.starts_with("task.") {
         Topic::Tasks
+    } else if event.kind.starts_with("workspace.") {
+        Topic::Workspaces
     } else {
         return;
     };
@@ -142,6 +156,12 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
     match topic {
         Topic::Sessions => apply_to_cache(&mut state, machine, &event.kind, &event.data),
         Topic::Tasks => apply_task_to_cache(&mut state, machine, &event.kind, &event.data),
+        // The event carries the machine's whole list, so the cache is replaced, not patched.
+        Topic::Workspaces => {
+            if let Some(Value::Array(rows)) = event.data.get("workspaces") {
+                save_rows(&mut state, machine, WORKSPACES, rows);
+            }
+        }
         _ => {}
     }
     qualify::event_data(machine, &event.kind, &mut event.data);
@@ -153,7 +173,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
 /// An offline machine has none: its rows are only in `session.list` and `task.list`, marked stale.
 pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Snapshot)> {
     let wants = |topic: Topic| topics.is_empty() || topics.contains(&topic);
-    if !(wants(Topic::Sessions) || wants(Topic::Tasks)) {
+    if !(wants(Topic::Sessions) || wants(Topic::Tasks) || wants(Topic::Workspaces)) {
         return Vec::new();
     }
     state
@@ -164,11 +184,12 @@ pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Sna
         .filter_map(|(name, _)| {
             let sessions = wants(Topic::Sessions).then(|| cached_sessions(state, name)).flatten().map(|(_, rows)| rows);
             let tasks = wants(Topic::Tasks).then(|| cached_tasks(state, name)).flatten().map(|(_, rows)| rows);
-            if sessions.is_none() && tasks.is_none() {
+            let workspaces = wants(Topic::Workspaces).then(|| cached_workspaces(state, name)).flatten().map(|(_, rows)| rows);
+            if sessions.is_none() && tasks.is_none() && workspaces.is_none() {
                 return None;
             }
             let seq = state.links.seqs.get(name).copied().unwrap_or(0);
-            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, ..Snapshot::default() })))
+            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, workspaces, ..Snapshot::default() })))
         })
         .collect()
 }

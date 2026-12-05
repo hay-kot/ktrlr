@@ -208,10 +208,12 @@ pub enum Topic {
     Machines,
     /// Agent pins: a `pins` event carries the whole list each time it changes.
     Pins,
+    /// Agent workspaces: `workspace.changed {machine, ids, workspaces}` after the root or an external folder changes on disk.
+    Workspaces,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -252,6 +254,9 @@ pub struct Snapshot {
     /// The agent pins, each as `agent.pins` has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pins: Option<Vec<Value>>,
+    /// The agent workspaces, each as `workspace.list` has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspaces: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
