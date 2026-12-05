@@ -4374,6 +4374,12 @@ impl AppWindow {
                 let to = if end == layout_sync::End::Start { layout_sync::End::End } else { layout_sync::End::Start };
                 layout_sync::move_to_end(self.chrome_mut(), id, to);
             }
+            "layout.collapse" => {
+                let id = Self::arg(a, "id").unwrap_or_default();
+                let to = a.get("collapsed").and_then(Value::as_bool);
+                let Some(n) = self.chrome_mut().find_mut(id) else { return self.fail(format!("no node {id:?} in the shown layout")) };
+                n.collapsed = to.unwrap_or(!n.collapsed);
+            }
             "layout.move" => {
                 let id = Self::arg(a, "id").unwrap_or_default();
                 let to = a.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -6761,9 +6767,16 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
     *root = wrapper;
 }
 
+/// A collapsed node keeps its header row: the 30 px header and the 6 px above it.
+const COLLAPSED: f32 = 38.0;
+
 fn sized(slot: Div, n: &Node, axis: Axis, total_weight: f32) -> Div {
     let mut slot = slot;
     let row = axis == Axis::Row;
+    if n.collapsed {
+        slot = slot.flex_none();
+        return if row { slot.w(settings::z(COLLAPSED)).h_full() } else { slot.h(settings::z(COLLAPSED)).w_full() };
+    }
     match n.size {
         Some(Span::Px { px: v }) => {
             slot = slot.flex_none();

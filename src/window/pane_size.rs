@@ -52,7 +52,11 @@ pub(super) fn separator_width(n: &Node, gap: f32) -> f32 {
     gap + n.divider.as_ref().map_or(0.0, |line| line.width)
 }
 
+/// A node's share of what its fixed siblings leave: none when it has a px size or is folded.
 pub(super) fn weight(n: &Node) -> f32 {
+    if n.collapsed {
+        return 0.0;
+    }
     match n.size {
         Some(Span::Px { .. }) => 0.0,
         Some(Span::Weight { weight }) => weight,
@@ -162,6 +166,15 @@ mod tests {
     use gpui::px;
     use serde_json::json;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_folded_section_leaves_its_share_to_the_open_ones() {
+        let mut n = Node::block("agents", Content::Terminal { terminal: "t1".into() });
+        n.size = Some(crate::layout::Size::Weight { weight: 2.0 });
+        assert_eq!(super::weight(&n), 2.0);
+        n.collapsed = true;
+        assert_eq!(super::weight(&n), 0.0);
+    }
 
     #[test]
     fn a_single_pane_uses_the_resting_border_and_keeps_its_header() {

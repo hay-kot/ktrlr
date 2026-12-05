@@ -5,7 +5,7 @@ import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
-import { openSectionsMenu } from "./sections.js";
+import { isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -69,11 +69,16 @@ export default class SheetSide extends View {
   }
 
   // Every section's header: right-click picks which sections the sidebar shows.
+  // A section's header folds it on click (the chevron says which way); Spaces has no section to fold.
   heading(t, title, id = "sheet-heading", section = null) {
+    const folded = section ? isCollapsed(section) : false;
     return h_flex().id(id).h(30).flex_none().px(8).items_center().justify_between()
       .text_size(11.5).font_medium().text_color(t.dim)
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(section); })
-      .child(title);
+      .when(Boolean(section), el => el.cursor_pointer().hover(s => s.text_color(t.foreground)).on_click(() => toggleCollapsed(section)))
+      .child(section
+        ? h_flex().gap(4).items_center().child(icon(folded ? "chevron-right" : "chevron-down", 12).text_color(t.dim)).child(title)
+        : title);
   }
 
   footer(t, narrow) {

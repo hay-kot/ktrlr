@@ -28,6 +28,8 @@ pub struct NodeState {
     pub size: Option<Size>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
     /// A stack's shown child.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
@@ -152,7 +154,7 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none() && self.order.is_none()
+        self.size.is_none() && self.hidden.is_none() && self.collapsed.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none() && self.order.is_none()
     }
 }
 
@@ -198,6 +200,9 @@ impl State {
             }
             if n.hidden != f.hidden {
                 ns.hidden = Some(n.hidden);
+            }
+            if n.collapsed != f.collapsed {
+                ns.collapsed = Some(n.collapsed);
             }
             if active(n) != active(f) {
                 ns.active = active(n).cloned();
@@ -255,6 +260,9 @@ impl State {
             if let Some(h) = ns.hidden {
                 n.hidden = h;
             }
+            if let Some(c) = ns.collapsed {
+                n.collapsed = c;
+            }
             if let Some(background) = &ns.background {
                 n.background = Some(background.clone());
             }
@@ -308,6 +316,9 @@ impl State {
             if o.hidden != n.hidden {
                 ns.hidden = None;
             }
+            if o.collapsed != n.collapsed {
+                ns.collapsed = None;
+            }
             if active(o) != active(n) {
                 ns.active = None;
             }
@@ -358,6 +369,7 @@ pub fn without_clicks(file: &Node, now: &Node) -> Node {
         let (Some(f), Some(n)) = (file.find(&id), out.find_mut(&id)) else { continue };
         n.size = f.size;
         n.hidden = f.hidden;
+        n.collapsed = f.collapsed;
         n.background = f.background.clone();
         n.look.font_size = f.look.font_size;
         if let Some(pane) = PaneClick::of(f) {
@@ -477,6 +489,19 @@ mod tests {
         forgotten.forget_edited(&file, &grown);
         assert!(forgotten.nodes.get("lists").is_none_or(|ns| ns.order.is_none()), "the file changing its children wins");
         assert!(State::between(&file, &file.clone()).nodes.is_empty());
+    }
+
+    #[test]
+    fn a_folded_section_is_a_click() {
+        let file = node(json!({"id":"lists","type":"column","children":[{"id":"terminals","type":"column","children":[]}]}));
+        let mut now = file.clone();
+        now.find_mut("terminals").unwrap().collapsed = true;
+        let clicks = State::between(&file, &now);
+        assert_eq!(clicks.nodes["terminals"].collapsed, Some(true));
+        assert_eq!(without_clicks(&file, &now), file);
+        let mut again = file.clone();
+        clicks.apply(&mut again);
+        assert!(again.find("terminals").unwrap().collapsed);
     }
 
     #[test]

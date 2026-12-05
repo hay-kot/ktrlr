@@ -122,7 +122,7 @@ impl AppWindow {
                 this.session_tree_focus.focus(window, cx);
                 cx.notify();
             }))
-            .when(!narrow, |d| d.child(self.tree_heading(sessions.len(), cx)))
+            .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), cx)))
             .when(sessions.is_empty() && !narrow, |d| {
                 d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal()
                     .child("Sessions show up here: a checkout, its terminals and its agents."))
@@ -132,7 +132,9 @@ impl AppWindow {
     }
 
     /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
-    fn tree_heading(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tree_heading(&self, block: &str, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
+        let section = block.to_owned();
         div()
             .id("sessions-heading")
             .h(z(30.0))
@@ -150,7 +152,10 @@ impl AppWindow {
                 cx.stop_propagation();
                 this.open_sections_menu(Some("sessions"), window, cx);
             }))
-            .child(div().flex().items_center().gap(z(6.0)).child("Sessions").when(count > 0, |d| d.child(div().text_color(c("dim")).opacity(0.8).child(count.to_string()))))
+            .cursor_pointer()
+            .hover(|s| s.text_color(c("foreground")))
+            .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
+            .child(div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child("Sessions").when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string()))))
             .child(
                 div()
                     .id("sessions-new")

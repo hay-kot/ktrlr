@@ -527,6 +527,15 @@ Move a layout node to the other end of its row or column (a sidebar to the other
 |---|---|
 | `id` | yes |
 
+## `layout.collapse`
+
+Fold a layout node to its header row, or unfold it (a sidebar section); without collapsed it flips. Kept per layout, like a resize.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `collapsed` | no |
+
 ## `layout.move`
 
 Put a layout node at index to among its row's or column's children (sidebar sections in another order). Kept per layout, like a resize.

@@ -13,7 +13,7 @@ async function sections(root: unknown, off: string[] = []) {
   const { findNode } = await load("sidebar.js", ["findNode"], {
     layout: () => root, layoutOptions: () => ({}), run() {}, setShared() {}, shared() {}, window: () => null,
   });
-  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection"], {
+  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection", "isCollapsed", "toggleCollapsed"], {
     layout: () => root, nodeEnabled: (id: string) => !off.includes(id), findNode,
     run: (...args: unknown[]) => actions.push(args), openOverlay: (spec: unknown) => overlays.push(spec),
   });
@@ -65,4 +65,16 @@ test("a section moves past the next shown one, and the move is a layout click", 
   expect(s.actions).toEqual([["layout.move", { id: "terminals", to: 0 }]]);
   s.openSectionsMenu("terminals");
   expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * 6 + 9, props: { menu: "sections", section: "terminals" } }]);
+});
+
+test("a folded section reads as folded, and folding is a layout click", async () => {
+  const root = { id: "sidebar-lists", type: "column", children: [
+    { id: "terminals", type: "block", title: "Terminals", collapsed: true },
+    { id: "agents", type: "block", title: "Agents" },
+  ] };
+  const s = await sections(root);
+  expect(s.isCollapsed("terminals")).toBe(true);
+  expect(s.isCollapsed("agents")).toBe(false);
+  s.toggleCollapsed("agents");
+  expect(s.actions).toEqual([["layout.collapse", { id: "agents" }]]);
 });

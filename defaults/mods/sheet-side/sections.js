@@ -23,6 +23,10 @@ export function moveTarget(sections, id, by) {
   return other ? other.index : null;
 }
 
+export const isCollapsed = (id, root = layout()) => Boolean(findNode(root, id)?.collapsed);
+// Folding is a layout click too: the section keeps only its header row.
+export const toggleCollapsed = id => run("layout.collapse", { id });
+
 // Order is a layout click too: per page, across restarts.
 export const moveSection = (id, to) => run("layout.move", { id, to });
 

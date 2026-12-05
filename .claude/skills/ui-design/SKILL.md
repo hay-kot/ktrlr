@@ -92,9 +92,10 @@ Any list that narrows by fields uses `ui::filter` (`src/ui/filter.rs`), not a fl
 The sidebar is a stack of sections: the titled children of the `sidebar-lists` column (Sessions, Terminals, Agents, and later Chats). A new section is a block with a `title` there, from a layout or a mod; nothing else lists them.
 
 - Header: 30 px, the title in 11.5 px medium `dim`, its count beside it (`dim` at 80%), its buttons on the right, inset 16 px like the rows. JS: `heading` in `defaults/mods/sheet-side/main.js`; Rust: `tree_heading` in `src/window/session_tree.rs`.
+- A click on a header folds the section to its header row (`layout.collapse`); the chevron before the title points down when open and right when folded, and always shows.
 - Right-click on a header opens the Sections menu for that section: show or hide each section, then Move up and Move down (only the moves that exist).
 - Drag a header to move the section: the drop line is the `drag` color (`src/window/section_drag.rs`).
-- Visibility and order are layout clicks (`layout.toggle`, `layout.move`), so each page keeps its own across restarts. Never write them to config files.
+- Visibility, folds and order are layout clicks (`layout.toggle`, `layout.collapse`, `layout.move`), so each page keeps its own across restarts. Never write them to config files.
 
 ## Text areas where people write
 

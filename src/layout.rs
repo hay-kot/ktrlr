@@ -545,6 +545,9 @@ pub struct Node {
     pub max: Option<f32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Folded to its header (a sidebar section): its size and `min` don't apply.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collapsed: bool,
     /// A name for people: tab captions use it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -646,6 +649,7 @@ impl Node {
             min: None,
             max: None,
             hidden: false,
+            collapsed: false,
             title: None,
             background: None,
             border: None,

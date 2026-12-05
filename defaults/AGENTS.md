@@ -264,7 +264,7 @@ copies its layout clicks, restores Ktrlr's version and shows a toast.
 No-longer-shipped things go if
 untouched, otherwise they stay.
 
-Clicks (sizes, shown/hidden, stack child, floating spots, theme picks,
+Clicks (sizes, shown/hidden, folded, order, stack child, floating spots, theme picks,
 background, text size, pane header height and border/focus look) live
 in `layouts/.state/` and survive restarts. Don't edit those files.
 A deliberate layout-file edit beats a click on that field.
@@ -291,7 +291,8 @@ A layout is a tree of nodes. Four types:
 
 Properties any node can have:
 - `id` (unique; commands use it), `size`: `{ "px": 240 }` or `{ "weight": 2 }`
-  (shares of what fixed siblings leave), `min` / `max` (px), `hidden`.
+  (shares of what fixed siblings leave), `min` / `max` (px), `hidden`,
+  `collapsed` (folded to its 38 px header row; its size and `min` wait until it unfolds).
 - Paint: `background` (a color; `{ "gradient": ["#2a6cbd", "#0b2a57"], "angle": 165 }`;
   or `{ "image": "backgrounds/sky.jpg", "fit": "cover" | "contain" }`, a path in
   the home folder), `border` (`{ "width": 1, "color": "border" }`), `radius`,
@@ -927,7 +928,8 @@ The main ones:
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
   its row or column), `layout.move {id, to}` (to index `to` among its row's or
-  column's children), `layout.select {stack, child}`, `layout.set {layout}`
+  column's children), `layout.collapse {id, collapsed?}` (fold to the header
+  row or unfold; no `collapsed` flips it), `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
@@ -1181,8 +1183,13 @@ close with their ×. The window keeps the open tabs; no layout file changes.
   Terminals, Agents, ...) show and hide from the Sections menu (the footer's
   layers button, or right-click a section header). Drag a header to put the
   section somewhere else, or use Move up and Move down in its header menu
-  (`layout.move {"id": "terminals", "to": 0}`). Each page keeps its own order
-  and shown sections, as clicks.
+  (`layout.move {"id": "terminals", "to": 0}`). Click a header to fold the
+  section to that row (`layout.collapse {"id": "terminals"}`). Each page keeps
+  its own order, folds and shown sections, as clicks.
+- To add a section, put a block with a `title` into `sidebar-lists` in a
+  layout of your own: it shows in the Sections menu, moves and folds like the
+  others. Its mod draws its own header in the top 36 px (that strip is what a
+  drag picks up); `layout()` tells it whether its block is `collapsed`.
 - `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
   dragging a tab does. The order is yours and stays. Session tabs drag the
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]
