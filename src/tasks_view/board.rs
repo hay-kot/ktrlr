@@ -17,9 +17,9 @@ use crate::ui::{self, Icon, Tone};
 const CARDS_PER_COLUMN: usize = 200;
 
 impl TasksView {
-    pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
         let columns = tree::columns(items, query);
-        div().flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).children(columns.into_iter().map(|column| {
+        div().id("tasks-board").flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).on_click(cx.listener(|this, _, _, cx| this.deselect(cx))).children(columns.into_iter().map(|column| {
             let total = column.ids.len();
             let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, items, progress, cx))).collect();
             div()
@@ -110,7 +110,10 @@ impl TasksView {
             .hover(|s| s.bg(c("raised")))
             .on_click(cx.listener({
                 let id = id.clone();
-                move |this, _, _, cx| this.select(id.clone(), cx)
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.clicked(id.clone(), cx);
+                }
             }))
             .child(
                 div()
@@ -148,6 +151,6 @@ impl TasksView {
                     .bg(Hsla { a: 0.45, ..Hsla::black() })
                     .on_click(cx.listener(|this, _, _, cx| this.deselect(cx))),
             )
-            .child(div().w(relative(0.55)).min_w(z(420.0)).h_full().border_l_1().border_color(c("border")).bg(c("chrome")).shadow_lg().child(self.detail(item, items, progress, true, cx)))
+            .child(div().w(relative(0.55)).min_w(z(420.0)).h_full().border_l_1().border_color(c("border")).bg(c("chrome")).shadow_lg().child(self.detail(item, items, progress, cx)))
     }
 }

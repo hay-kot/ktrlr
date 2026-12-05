@@ -22,7 +22,7 @@ fn markdown(id: String, source: &str) -> TextView {
 }
 
 impl TasksView {
-    pub(super) fn detail(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, closable: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn detail(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = text(item, "id").to_owned();
         let status = text(item, "status").to_owned();
         let epic = text(item, "type") == "epic";
@@ -79,7 +79,7 @@ impl TasksView {
                 let id = id.clone();
                 ui::icon_button("tasks-detail-copy", Icon::Copy, false).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())))
             })
-            .when(closable, |d| d.child(ui::icon_button("tasks-detail-close", Icon::Close, false).on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))));
+            .child(ui::icon_button("tasks-detail-close", Icon::Close, false).on_click(cx.listener(|this, _, _, cx| this.deselect(cx))));
 
         let status_picker = {
             let id = id.clone();

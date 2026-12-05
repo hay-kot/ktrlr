@@ -113,6 +113,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("page.move", &[opt("id"), opt("index"), opt("by")], "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping."),
     cmd("page.close", &[req("id")], "Close a page tab. Pinned pages (Code, Chats, Inbox) don't close: turn their feature off."),
     cmd("tasks.open", &[opt("id"), opt("view"), opt("query")], "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box."),
+    cmd("tasks.detail", &[opt("open")], "Close the shown tasks view's detail panel, or reopen it on the task it closed on. open true or false sets it; without it the panel flips. Esc and the panel's X close it too."),
     cmd("feature.used", &[req("id")], "Say an agent used a feature: when it is off, the person is offered to turn it on (once per run)."),
     cmd("app.check_updates", &[], "Look for a newer Ktrlr release now."),
     cmd("app.update_core", &[], "Bring herdr-core to the version this Ktrlr pins; terminals keep running."),

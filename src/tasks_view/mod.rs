@@ -61,7 +61,10 @@ pub struct TasksView {
     search: Entity<InputState>,
     collapsed: HashSet<String>,
     selected: Option<String>,
+    /// The task the detail showed when it closed, for `tasks.detail` to reopen.
+    last_shown: Option<String>,
     detail: Option<Detail>,
+    focus: FocusHandle,
     menu: Option<OpenMenu>,
     new_title: Entity<InputState>,
     new_comment: Entity<TextareaState>,
@@ -75,6 +78,14 @@ pub struct TasksView {
 
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
+}
+
+/// The task the detail shows after `tasks.detail`.
+fn detail_after(shown: Option<&str>, last: Option<&str>, open: Option<bool>) -> Option<String> {
+    match open.unwrap_or(shown.is_none()) {
+        true => shown.or(last).map(str::to_owned),
+        false => None,
+    }
 }
 
 pub(crate) fn status_label(status: &str) -> &'static str {
@@ -170,7 +181,9 @@ impl TasksView {
             search,
             collapsed: HashSet::new(),
             selected: None,
+            last_shown: None,
             detail: None,
+            focus: cx.focus_handle(),
             menu: None,
             new_title,
             new_comment,
@@ -212,9 +225,44 @@ impl TasksView {
     }
 
     fn deselect(&mut self, cx: &mut Context<Self>) {
-        self.selected = None;
+        if let Some(id) = self.selected.take() {
+            self.last_shown = Some(id);
+        }
         self.detail = None;
         cx.notify();
+    }
+
+    /// A click on a row or card: the selected one closes the detail again.
+    fn clicked(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(id.as_str()) {
+            self.deselect(cx);
+        } else {
+            self.select(id, cx);
+        }
+    }
+
+    /// `tasks.detail`: show or close the detail (`open`), or flip it.
+    /// Reopening shows the task it closed on. Returns whether it is open.
+    pub fn toggle_detail(&mut self, open: Option<bool>, cx: &mut Context<Self>) -> bool {
+        match detail_after(self.selected.as_deref(), self.last_shown.as_deref(), open) {
+            Some(id) if self.selected.as_deref() != Some(id.as_str()) => self.select(id, cx),
+            Some(_) => {}
+            None => self.deselect(cx),
+        }
+        self.selected.is_some()
+    }
+
+    /// Esc closes the open menu first, then the detail.
+    fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        if self.selected.is_some() {
+            self.deselect(cx);
+            return true;
+        }
+        false
     }
 
     fn load_detail(&mut self, id: String, cx: &mut Context<Self>) {
@@ -463,7 +511,23 @@ impl Render for TasksView {
             input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         }
         self.new_comment.update(cx, |s, _| s.set_editor_style(ui::input_style()));
-        let base = div().relative().size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
+        let base = div()
+            .id("tasks-view")
+            .track_focus(&self.focus)
+            // A click anywhere in the view puts focus here so Esc reaches it;
+            // a field the click focused keeps it.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if !this.focus.contains_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.escape(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .relative()
+            .size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
         if !crate::features::enabled("tasks") {
             return base
                 .items_center()
@@ -479,6 +543,9 @@ impl Render for TasksView {
         if self.selected.is_some() && selected.is_none() && loaded {
             self.selected = None;
             self.detail = None;
+        }
+        if self.last_shown.as_ref().is_some_and(|id| !items.contains_key(id)) && loaded {
+            self.last_shown = None;
         }
         let counts = tree::segment_counts(&items, &query);
         let progress = tree::progress(&items);
@@ -498,7 +565,16 @@ impl Render for TasksView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{hard_breaks, without_newline_before};
+    use super::{detail_after, hard_breaks, without_newline_before};
+
+    #[test]
+    fn the_detail_toggle_reopens_the_task_it_closed_on() {
+        assert_eq!(detail_after(Some("t1"), None, None), None, "flip closes");
+        assert_eq!(detail_after(None, Some("t1"), None).as_deref(), Some("t1"), "flip reopens the last");
+        assert_eq!(detail_after(None, None, None), None, "nothing to reopen");
+        assert_eq!(detail_after(Some("t2"), Some("t1"), Some(true)).as_deref(), Some("t2"), "open keeps the shown one");
+        assert_eq!(detail_after(None, Some("t1"), Some(false)), None);
+    }
 
     #[test]
     fn posting_drops_only_the_newline_cmd_enter_typed() {

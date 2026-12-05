@@ -31,6 +31,7 @@ impl TasksView {
                     "No tasks match. Change the search, the filter or the segment."
                 }))
             })
+            .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
             .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, cx))));
         let target = selected.map_or_else(|| "New epic".to_owned(), |s| format!("New task under {}", text(s, "title")));
         let left = div()
@@ -42,7 +43,7 @@ impl TasksView {
             .child(list)
             .child(div().flex().flex_col().gap(z(4.0)).p(z(10.0)).border_t_1().border_color(c("border")).child(div().text_size(z(11.5)).text_color(c("dim")).child(target)).child(ui::field(&self.new_title, Some(Icon::Plus))));
         div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| {
-            d.child(div().w(relative(0.42)).min_w(z(360.0)).h_full().flex_shrink_0().border_l_1().border_color(c("border")).bg(c("chrome")).child(self.detail(item, items, progress, false, cx)))
+            d.child(div().w(relative(0.42)).min_w(z(360.0)).h_full().flex_shrink_0().border_l_1().border_color(c("border")).bg(c("chrome")).child(self.detail(item, items, progress, cx)))
         })
     }
 
@@ -96,7 +97,10 @@ impl TasksView {
             .pl(z(8.0 + 24.0 * row.depth as f32))
             .on_click(cx.listener({
                 let id = id.clone();
-                move |this, _, _, cx| this.select(id.clone(), cx)
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.clicked(id.clone(), cx);
+                }
             }))
             .child(fold)
             .child(div().w(z(96.0)).flex_none().overflow_hidden().whitespace_nowrap().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(id.clone()))

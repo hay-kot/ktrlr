@@ -4460,6 +4460,16 @@ impl AppWindow {
                 });
                 return;
             }
+            "tasks.detail" => {
+                let open = match a.get("open") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(open)) => Some(*open),
+                    Some(other) => return self.fail(format!("open is true or false, not {other}")),
+                };
+                let view = self.shown_session_view().unwrap_or_else(|| self.shown_tasks_view());
+                view.update(cx, |view, cx| view.toggle_detail(open, cx));
+                return;
+            }
             "feature.used" => {
                 let id = Self::arg(a, "id").unwrap_or_default().to_owned();
                 self.feature_used(&id, window, cx);
