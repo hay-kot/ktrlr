@@ -236,6 +236,19 @@ pub fn list_row(id: impl Into<ElementId>, group: &'static str, selected: bool) -
 
 /// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
 /// and at most a faint tint, so the tree's guide lines stay visible under it.
+/// A list row in hand during a drag: the row itself, lifted, with a `drag`
+/// border. Every list drag looks like this; the Terminals section draws its
+/// held row the same way (`defaults/mods/sheet-side/terminals.js`).
+pub fn lifted_row<E: Styled>(row: E) -> E {
+    row.opacity(0.9).border_1().border_color(c(crate::settings::DRAG)).bg(c("chrome"))
+}
+
+/// A row's trailing status, which gives its place to the row's hover X: only
+/// one of them shows at a time.
+pub fn hidden_on_hover(status: Div, group: &'static str) -> Div {
+    status.group_hover(group, |s| s.opacity(0.0))
+}
+
 pub fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
     left_bar(row, c("accent"), c("accent").opacity(0.08))
 }
@@ -279,6 +292,11 @@ impl Anchors {
     pub fn track(&self, key: impl Into<SharedString>) -> impl IntoElement {
         let (map, key) = (self.0.clone(), key.into());
         canvas(move |bounds, _, _| _ = map.borrow_mut().insert(key, bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+    }
+
+    /// Where `key` was last drawn.
+    pub fn bounds(&self, key: &str) -> Option<Bounds<Pixels>> {
+        self.0.borrow().get(key).copied()
     }
 
     /// Below the button `key`, else at `pointer` (it was never drawn).

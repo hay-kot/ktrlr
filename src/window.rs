@@ -650,6 +650,8 @@ pub struct AppWindow {
     session_tree_by_keyboard: bool,
     /// The tree row being renamed in place.
     tree_rename: Option<session_tree::TreeRename>,
+    /// Where each terminal row of the session tree was drawn, so a drag can lift the whole row.
+    tree_rows: crate::ui::Anchors,
 }
 
 impl AppWindow {
@@ -777,6 +779,7 @@ impl AppWindow {
             session_tree_keys: false,
             session_tree_by_keyboard: false,
             tree_rename: None,
+            tree_rows: Default::default(),
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
@@ -7923,6 +7926,9 @@ mod tests {
         cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
         cx.simulate_mouse_move(gpui::point(from.x, from.y - gpui::px(4.0)), MouseButton::Left, Default::default());
         cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (row, held) = (cx.debug_bounds("sessions-row-t\0pb").unwrap(), cx.debug_bounds("sessions-drag").expect("a drag preview"));
+        assert_eq!(held.size, row.size, "the row in hand is the whole row (ui::lifted_row), not a chip");
         cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
         cx.run_until_parked();
         let order = view.update(cx, |this, _| this.model.space("s-1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());

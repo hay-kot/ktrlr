@@ -36,30 +36,22 @@ const SHUT: &[u8] = include_bytes!("../../assets/sessions/chevron-right.svg");
 
 /// A terminal row in hand: dropping it on another row of its session moves
 /// its tab there (`tab.move`), so the tree and the tab bar keep one order.
+/// It is drawn as the row itself, lifted (`ui::lifted_row`).
 #[derive(Clone)]
 pub(super) struct TreeDrag {
     session: String,
     tab: String,
     /// The tab's place among its space's tabs when the drag began.
     from: usize,
-    label: String,
+    row: Row,
+    width: Option<Pixels>,
 }
 
 impl Render for TreeDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(z(10.0))
-            .h(z(26.0))
-            .flex()
-            .items_center()
-            .rounded(z(6.0))
-            .border_1()
-            .border_color(c(settings::DRAG))
-            .bg(c("popover"))
-            .text_size(z(12.5))
-            .font_family(settings::get().font_family.clone())
-            .text_color(c("foreground"))
-            .child(self.label.clone())
+        let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
+        let row = terminal_row_body(div().debug_selector(|| "sessions-drag".into()).flex().items_center(), &self.row, label.into_any_element(), false);
+        ui::lifted_row(row.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(12.5)))
     }
 }
 
@@ -222,7 +214,7 @@ impl AppWindow {
                     let spec = json!({ "mod": "menu", "kind": "popup", "width": 200, "props": menu });
                     this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
                 }));
-                let el = self.row_reorder(el, session, pane, &row.label, cx);
+                let el = self.row_reorder(el, session, pane, row, cx);
                 self.row_actions(el, row, cx)
             }
         };
@@ -389,11 +381,16 @@ impl AppWindow {
     /// Dragging a terminal row reorders its session's tabs. Rows of the
     /// same session draw a drop line, in the drag color, on the side the
     /// dragged one lands; a terminal never moves to another session here.
-    fn row_reorder(&self, el: Stateful<Div>, session: &str, pane: &str, label: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn row_reorder(&self, el: Stateful<Div>, session: &str, pane: &str, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let Some((tab, at)) = self.tab_place(pane) else { return el };
-        let drag = TreeDrag { session: session.to_owned(), tab: tab.clone(), from: at, label: label.to_owned() };
+        let drag = TreeDrag { session: session.to_owned(), tab: tab.clone(), from: at, row: row.clone(), width: None };
         let (over, dropped) = (session.to_owned(), session.to_owned());
-        el.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+        let (rows, key) = (self.tree_rows.clone(), row.id.key());
+        el.child(self.tree_rows.track(key.clone()))
+            .on_drag(drag, move |drag, _, _, cx| {
+                let width = rows.bounds(&key).map(|b| b.size.width);
+                cx.new(|_| TreeDrag { width, ..drag.clone() })
+            })
             .drag_over::<TreeDrag>(move |style, drag, _, _| {
                 let line = c(settings::DRAG);
                 match (drag.session == over).then(|| drag.from.cmp(&at)) {
@@ -476,6 +473,7 @@ impl AppWindow {
 
     fn session_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
+        let closes = self.tree_close_command(&row.id).is_some();
         el.h(z(30.0))
             .mt(z(4.0))
             .pl(z(14.0 + INDENT * row.depth.saturating_sub(1) as f32))
@@ -489,38 +487,17 @@ impl AppWindow {
             .child(glyph(TAG, 13.0, c("dim")))
             .child(div().flex_1())
             .when_some(row.detail.clone(), |d, branch| d.child(div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch)))
-            .when(!open, |d| d.children(status_icon(row.status)))
+            .when(!open, |d| d.children(trailing_status(row.status, closes)))
     }
 
     /// A terminal under its session, on a connector line: an agent with its
     /// program's icon, a shell as `>_`, and the agent's status on the right.
     fn terminal_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
-        let mono = settings::get().font_family.clone();
-        // Hive's guides read at a glance; `border` disappeared on the sidebar.
-        let line = c("dim");
-        let stem = div()
-            .relative()
-            .w(z(STEM))
-            .h_full()
-            .flex_none()
-            .child(div().absolute().left(z(4.0)).top_0().w(px(1.0)).when(row.last, |d| d.h(relative(0.5))).when(!row.last, |d| d.h_full()).bg(line))
-            .child(div().absolute().left(z(4.0)).top(relative(0.5)).w(z(8.0)).h(px(1.0)).bg(line));
-        let mark = match &row.icon {
-            Some((path, true)) => svg().path(SharedString::from(path.clone())).size(z(14.0)).flex_none().text_color(c("foreground")).into_any_element(),
-            Some((path, false)) => img(SharedString::from(path.clone())).size(z(14.0)).flex_none().into_any_element(),
-            None => div().w(z(16.0)).flex_none().font_family(mono.clone()).text_size(z(11.5)).text_color(c("dim")).child(">_").into_any_element(),
-        };
-        el.h(z(28.0))
-            .pl(z(14.0 + INDENT * row.depth.saturating_sub(2) as f32))
-            .pr(z(12.0))
-            .gap(z(6.0))
+        let closes = self.tree_close_command(&row.id).is_some();
+        terminal_row_body(el, row, self.row_label(row, true, cx), closes)
             .text_color(if row.active { c("foreground") } else { c("muted") })
             .hover(|s| s.bg(c("hover")))
             .when(row.active, ui::quiet_selection)
-            .child(stem)
-            .child(mark)
-            .child(self.row_label(row, true, cx))
-            .children(status_icon(row.status))
     }
 
     /// A session on the rail: its first letter, ringed in its status color.
@@ -629,6 +606,41 @@ fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {
 }
 
 /// Working spins; blocked asks; done and idle are a check (brighter while unseen).
+/// A terminal row's stem, icon, label and status, shared by the row and its
+/// drag preview so the row in hand looks like the row.
+fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElement, closes: bool) -> E {
+    let mono = settings::get().font_family.clone();
+    // Hive's guides read at a glance; `border` disappeared on the sidebar.
+    let line = c("dim");
+    let stem = div()
+        .relative()
+        .w(z(STEM))
+        .h_full()
+        .flex_none()
+        .child(div().absolute().left(z(4.0)).top_0().w(px(1.0)).when(row.last, |d| d.h(relative(0.5))).when(!row.last, |d| d.h_full()).bg(line))
+        .child(div().absolute().left(z(4.0)).top(relative(0.5)).w(z(8.0)).h(px(1.0)).bg(line));
+    let mark = match &row.icon {
+        Some((path, true)) => svg().path(SharedString::from(path.clone())).size(z(14.0)).flex_none().text_color(c("foreground")).into_any_element(),
+        Some((path, false)) => img(SharedString::from(path.clone())).size(z(14.0)).flex_none().into_any_element(),
+        None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(11.5)).text_color(c("dim")).child(">_").into_any_element(),
+    };
+    el.h(z(28.0))
+        .pl(z(14.0 + INDENT * row.depth.saturating_sub(2) as f32))
+        .pr(z(12.0))
+        .gap(z(6.0))
+        .child(stem)
+        .child(mark)
+        .child(label)
+        .children(trailing_status(row.status, closes))
+}
+
+/// The status at a row's end. Where the row has a hover X, the X takes its
+/// place while hovered instead of drawing over it.
+fn trailing_status(status: Option<&'static str>, closes: bool) -> Option<AnyElement> {
+    let icon = status_icon(status)?;
+    Some(div().flex_none().flex().items_center().when(closes, |d| ui::hidden_on_hover(d, ROW)).child(icon).into_any_element())
+}
+
 fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
     Some(match status? {
         // Moved in the scene each frame without re-rendering the window.
