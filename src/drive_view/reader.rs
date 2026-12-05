@@ -1,9 +1,15 @@
-//! The Drive reader: a document's Markdown in one text view. Other places that show Markdown to
-//! read (the release notes) use it too, so there is one renderer.
+//! The Drive reader: a document's Markdown in one text view, with its code fences highlighted, and
+//! any other text file in a read-only code editor. Other places that show Markdown to read (the
+//! release notes) use the same text view, so there is one renderer. Highlighting is ktrlr-shell's
+//! syntect code, the one mod editors use (.hive/research/zed-reuse-for-drive.md).
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
 
 use gpui::*;
+use gpui_base::input::{Editor, EditorState, InputEditorStyle};
+use gpui_base::text::CodeBlock;
 use gpui_base::{TextView, TextViewState};
 use serde_json::Value;
 
@@ -27,7 +33,64 @@ pub fn state(markdown: &str, cx: &mut App) -> Entity<TextViewState> {
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
 pub fn view(state: &Entity<TextViewState>) -> TextView {
-    TextView::new(state).scrollable(true).selectable(true).markdown_extensions(super::fences::extensions())
+    TextView::new(state).scrollable(true).selectable(true).markdown_extensions(super::fences::extensions()).shared_code_block_highlighter(fence_highlighter())
+}
+
+/// Syntax colors from the theme, as the shipped `files` mod gives its editor.
+fn syntax_colors() -> HashMap<String, Hsla> {
+    [("keyword", "ansi5"), ("string", "ansi2"), ("comment", "dim"), ("function", "ansi4"), ("type", "ansi3"), ("number", "ansi1"), ("constant", "ansi6")]
+        .into_iter()
+        .map(|(scope, token)| (scope.to_owned(), c(token)))
+        .collect()
+}
+
+type FenceHighlighter = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
+
+// A code block keeps its highlights only while the highlighter is the same Arc, so one is kept
+// and replaced only when the theme's colors change.
+static FENCES: Mutex<Option<(HashMap<String, Hsla>, FenceHighlighter)>> = Mutex::new(None);
+
+fn fence_highlighter() -> FenceHighlighter {
+    let colors = syntax_colors();
+    let mut kept = FENCES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, highlighter)) = kept.as_ref().filter(|(was, _)| *was == colors) {
+        return highlighter.clone();
+    }
+    let styles = ktrlr_shell::SyntaxStyles(colors.clone());
+    let highlighter: FenceHighlighter = Arc::new(move |block: &CodeBlock| match block.lang() {
+        Some(lang) => ktrlr_shell::highlight_code(lang.as_ref(), block.code().as_ref(), &styles),
+        None => Vec::new(),
+    });
+    *kept = Some((colors, highlighter.clone()));
+    highlighter
+}
+
+/// What syntect is asked for: the extension, else the file name (`Makefile`, `Dockerfile`).
+pub fn language_of(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => ext.to_owned(),
+        _ => name.to_owned(),
+    }
+}
+
+/// A text file that is not Markdown, read-only with line numbers, folds and syntax colors.
+pub fn code_state(text: &str, path: &str, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
+    let state = cx.new(|cx| {
+        let mut state = EditorState::new(window, cx).language(language_of(path)).line_number(true).folding(true).soft_wrap(false);
+        state.set_readonly(true, cx);
+        state.set_editor_style(InputEditorStyle { highlight_styles: Arc::new(ktrlr_shell::SyntaxStyles(syntax_colors())), ..Default::default() });
+        state.set_highlighter_factory(ktrlr_shell::code_highlighter_factory(), cx);
+        state
+    });
+    state.update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
+    state
+}
+
+/// The code editor in the reader's place, in the terminal's font.
+pub fn code_view(state: &Entity<EditorState>) -> Div {
+    let reader = settings();
+    div().size_full().font_family(crate::settings::get().font_family.clone()).text_size(z(reader.text_size - 1.0)).child(Editor::new(state))
 }
 
 /// The document's text column: its size, line spacing and width from `drive.reader`.

@@ -50,6 +50,8 @@ pub struct DriveView {
     path: Option<String>,
     document: Option<Load<Document>>,
     markdown: Option<Entity<TextViewState>>,
+    /// A file that is not Markdown, by its path: a new path gets a new editor, for its language.
+    code: Option<(String, Entity<gpui_base::input::EditorState>)>,
     picker: Entity<Select>,
     /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
     seen: (u64, u64),
@@ -107,6 +109,7 @@ impl DriveView {
             path: None,
             document: None,
             markdown: None,
+            code: None,
             picker,
             seen: (0, 0),
             scroll: ScrollHandle::new(),
@@ -177,6 +180,7 @@ impl DriveView {
             self.path = None;
             self.document = None;
             self.markdown = None;
+            self.code = None;
             self.fill_picker(cx);
             self.load_entries(window, cx);
         }
@@ -215,11 +219,18 @@ impl DriveView {
         }
         self.path = Some(path.clone());
         let (asked_project, asked_path) = (project.clone(), path.clone());
-        self.load(window, cx, move |b| b.read(&project, &path), move |this, result, _, cx| {
+        self.load(window, cx, move |b| b.read(&project, &path), move |this, result, window, cx| {
             if this.project.as_deref() != Some(&asked_project) || this.path.as_deref() != Some(&asked_path) {
                 return;
             }
             match result {
+                Ok(doc) if doc.kind == Kind::Other => {
+                    match &this.code {
+                        Some((path, state)) if *path == asked_path => state.update(cx, |s, cx| s.set_value(doc.body.clone(), window, cx)),
+                        _ => this.code = Some((asked_path.clone(), reader::code_state(&doc.body, &asked_path, window, cx))),
+                    }
+                    this.document = Some(Load::Ready(doc));
+                }
                 Ok(doc) => {
                     match &this.markdown {
                         Some(state) => state.update(cx, |s, cx| s.set_text(&doc.body, cx)),
@@ -278,7 +289,7 @@ impl DriveView {
     #[cfg(test)]
     pub fn body(&self) -> Option<&str> {
         match &self.document {
-            Some(Load::Ready(doc)) if self.markdown.is_some() => Some(&doc.body),
+            Some(Load::Ready(doc)) if self.markdown.is_some() || self.code.is_some() => Some(&doc.body),
             _ => None,
         }
     }
@@ -361,6 +372,10 @@ impl DriveView {
             .child(div().text_size(z(11.0)).text_color(c("dim")).child(doc.path.clone()));
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => note("HTML documents show here once ktrlr has a web view.").into_any_element(),
+            (Kind::Other, _) => match &self.code {
+                Some((_, state)) => reader::code_view(state).into_any_element(),
+                None => div().into_any_element(),
+            },
             (_, Some(state)) => reader::column(state).into_any_element(),
             (_, None) => div().into_any_element(),
         };
@@ -438,7 +453,8 @@ mod tests {
         }
 
         fn read(&self, project: &str, path: &str) -> Result<Document, String> {
-            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone() })
+            let kind = if path.ends_with(".md") { Kind::Markdown } else { Kind::Other };
+            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone() })
         }
     }
 
@@ -455,6 +471,47 @@ mod tests {
         assert!(super::starts_with_heading("\n# Runs\nbody", "Runs"));
         assert!(!super::starts_with_heading("intro\n# Runs", "Runs"));
         assert!(!super::starts_with_heading("## Runs", "Runs"));
+    }
+
+    #[test]
+    fn a_code_file_asks_for_its_extension_and_a_bare_name_for_itself() {
+        use super::reader::language_of;
+        assert_eq!(language_of("src/main.rs"), "rs");
+        assert_eq!(language_of("ops/Makefile"), "Makefile");
+        assert_eq!(language_of(".env"), ".env", "a dot file has no extension");
+        assert_eq!(language_of("a/b.test.ts"), "ts");
+    }
+
+    /// hc-urf5w57q: a file that is not Markdown opens in a read-only code editor, which keeps
+    /// its place when the file changes on disk and is replaced for another file.
+    #[gpui::test]
+    fn a_code_file_opens_read_only_in_an_editor(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("src/main.rs", Kind::Other)]), body: Mutex::new("fn main() {}\n".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.read("src/main.rs".into(), window, cx));
+        cx.run_until_parked();
+        let editor = view.update(cx, |v, cx| {
+            assert!(v.markdown.is_none(), "code is not read as Markdown");
+            let (_, editor) = v.code.clone().expect("an editor");
+            editor.update(cx, |e, _| assert!(!e.is_editable() && e.value().as_ref() == "fn main() {}\n"));
+            editor
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        *fake.body.lock().unwrap() = "fn main() { run() }\n".into();
+        view.update_in(cx, |v, window, cx| v.read("src/main.rs".into(), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            let (_, again) = v.code.clone().unwrap();
+            assert_eq!(again.entity_id(), editor.entity_id(), "the same file keeps its editor");
+            assert_eq!(again.read(cx).value().as_ref(), "fn main() { run() }\n");
+        });
+        view.update_in(cx, |v, window, cx| v.read("Makefile".into(), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_ne!(v.code.as_ref().unwrap().1.entity_id(), editor.entity_id(), "another file, another language"));
     }
 
     fn entry(path: &str, kind: Kind) -> Entry {

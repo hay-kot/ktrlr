@@ -280,9 +280,34 @@ fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
     ranges
 }
 
+/// The highlighter every code editor uses, for an `EditorState` the app builds itself
+/// (`set_highlighter_factory`). A language syntect doesn't know stays plain.
+pub fn code_highlighter_factory() -> gpui_base::input::InputHighlighterFactory {
+    std::rc::Rc::new(|language| {
+        SyntectHighlighter::new(language).map(|h| Box::new(h) as Box<dyn InputHighlighter>)
+    })
+}
+
+/// Styles for `code` in `language` (a name or file extension), as byte ranges of `code`:
+/// what a Markdown view's `code_block_highlighter` returns. Empty for an unknown language.
+pub fn highlight_code(
+    language: &str,
+    code: &str,
+    resolver: &dyn HighlightStyleResolver,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(mut highlighter) = SyntectHighlighter::new(language) else {
+        return Vec::new();
+    };
+    highlighter.reparse(code);
+    resolve_styles(&highlighter.highlights, &(0..code.len()), resolver)
+        .into_iter()
+        .filter(|(_, style)| *style != HighlightStyle::default())
+        .collect()
+}
+
 /// HERDR: semantic overrides fall back to readable, dark-editor defaults.
 #[derive(Default)]
-pub(crate) struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>);
+pub struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>);
 
 impl HighlightStyleResolver for SyntaxStyles {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
@@ -323,6 +348,18 @@ impl HighlightStyleResolver for SyntaxStyles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_highlights_as_byte_ranges_of_the_code_and_unknown_languages_stay_plain() {
+        let keyword: gpui::Hsla = gpui::rgb(0x112233).into();
+        let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword)]));
+        let code = "fn main() {}\n";
+        let runs = highlight_code("rust", code, &styles);
+        assert!(runs.iter().any(|(r, s)| &code[r.clone()] == "fn" && s.color == Some(keyword)), "{runs:?}");
+        assert!(runs.iter().all(|(r, _)| r.end <= code.len()));
+        assert_eq!(highlight_code("rs", code, &styles), runs, "a file extension finds the same syntax");
+        assert!(highlight_code("no-such-language", code, &styles).is_empty());
+    }
 
     #[test]
     fn resolved_styles_cover_the_requested_range_without_gaps() {
