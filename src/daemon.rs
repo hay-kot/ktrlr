@@ -80,13 +80,44 @@ impl Tasks {
     }
 }
 
+/// The daemon's active coding sessions, as its `sessions` topic sends them.
+#[derive(Debug, Default)]
+pub struct Sessions {
+    pub loaded: bool,
+    pub seq: u64,
+    /// By id. A session leaves when it stops being active (recycled, corrupted).
+    pub items: BTreeMap<String, Value>,
+}
+
+impl Sessions {
+    fn replace(&mut self, seq: u64, items: Vec<Value>) {
+        self.loaded = true;
+        self.seq = seq;
+        self.items = items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))).collect();
+    }
+
+    fn apply(&mut self, seq: u64, data: Value) {
+        if seq <= self.seq {
+            return;
+        }
+        self.seq = seq;
+        let Some(id) = data["id"].as_str().map(str::to_owned) else { return };
+        if data["state"] == "active" {
+            self.items.insert(id, data);
+        } else {
+            self.items.remove(&id);
+        }
+    }
+}
+
 struct Shared {
     status: Status,
     tasks: Tasks,
+    sessions: Sessions,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), watchers: Vec::new() }));
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), watchers: Vec::new() }));
 
 /// The connection `call` uses; none until the first call.
 static CALLS: Mutex<Option<Client>> = Mutex::new(None);
@@ -111,7 +142,12 @@ pub fn with_tasks<T>(f: impl FnOnce(&Tasks) -> T) -> T {
     f(&shared().tasks)
 }
 
-/// Fires (coalesced) after the status or the tasks change.
+/// Reads the session state under the lock.
+pub fn with_sessions<T>(f: impl FnOnce(&Sessions) -> T) -> T {
+    f(&shared().sessions)
+}
+
+/// Fires (coalesced) after the status, the tasks or the sessions change.
 pub fn watch() -> async_channel::Receiver<()> {
     let (tx, rx) = async_channel::bounded(1);
     shared().watchers.push(tx);
@@ -174,15 +210,20 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         s.tasks.replace(reply.seq, reply.snapshot.tasks.unwrap_or_default());
+        s.sessions.replace(reply.seq, reply.snapshot.sessions.unwrap_or_default());
     });
     loop {
         match events.next() {
+            Ok(Notice::Event(event)) if event.kind.starts_with("session.") => change(|s| s.sessions.apply(event.seq, event.data)),
             Ok(Notice::Event(event)) => change(|s| s.tasks.apply(event.seq, &event.kind, event.data)),
-            Ok(Notice::Missed(missed)) => change(|s| s.tasks.replace(missed.seq, missed.snapshot.tasks.unwrap_or_default())),
+            Ok(Notice::Missed(missed)) => change(|s| {
+                s.tasks.replace(missed.seq, missed.snapshot.tasks.unwrap_or_default());
+                s.sessions.replace(missed.seq, missed.snapshot.sessions.unwrap_or_default());
+            }),
             Ok(Notice::Heartbeat) => {}
             Err(e) => {
                 tracing::info!("ktrl daemon stream ended: {}", e.message);
@@ -212,7 +253,7 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
 /// For `ktrlr status`.
 pub fn report() -> Value {
     let s = shared();
-    json!({ "daemon": s.status, "tasks": s.tasks.loaded.then_some(s.tasks.items.len()) })
+    json!({ "daemon": s.status, "tasks": s.tasks.loaded.then_some(s.tasks.items.len()), "sessions": s.sessions.loaded.then_some(s.sessions.items.len()) })
 }
 
 #[cfg(test)]
@@ -244,6 +285,18 @@ mod tests {
         assert_eq!(tasks.comment_revs["t-1"], 2);
         tasks.apply(9, "task.created", json!({"id": "t-4"}));
         assert!(!tasks.items.contains_key("t-4"));
+    }
+
+    #[test]
+    fn sessions_follow_events_and_leave_when_no_longer_active() {
+        let mut sessions = Sessions::default();
+        sessions.replace(3, vec![json!({"id": "s-1", "state": "active"})]);
+        sessions.apply(3, json!({"id": "s-0", "state": "active"}));
+        assert!(!sessions.items.contains_key("s-0"), "seq 3 is in the snapshot");
+        sessions.apply(4, json!({"id": "s-2", "state": "active", "name": "b"}));
+        sessions.apply(5, json!({"id": "s-1", "state": "recycled"}));
+        assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-2"]);
+        assert_eq!(sessions.items["s-2"]["name"], "b");
     }
 
     #[test]

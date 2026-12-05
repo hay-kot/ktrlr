@@ -61,9 +61,10 @@ ktrlr do agent.select --index 3
 ktrlr do sessions.focus
 ```
 
-The sidebar's sessions tree groups spaces by repo (worktrees under their
-repo), then lists each session's terminals with agent status.
-`sessions.focus` hands it the keyboard.
+The sidebar's sessions tree lists the ktrl daemon's coding sessions
+(`ktrl session create`) and every other space, grouped by repo
+(worktrees under their repo), with each session's terminals and agent
+status. `sessions.focus` hands it the keyboard.
 
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.

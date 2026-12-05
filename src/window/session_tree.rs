@@ -6,7 +6,7 @@
 
 use super::{AppWindow, Kind, Span, c, home};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
-use crate::sessions::{ModelSessions, Session, SessionSource, TerminalFacts};
+use crate::sessions::{DaemonSessions, ModelSessions, Session, SessionSource, TerminalFacts};
 use crate::settings::{self, z};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -42,7 +42,12 @@ impl AppWindow {
         }
         let home = home();
         let focused = m.focused_pane();
-        ModelSessions { model: m, home: &home, facts: &facts, focused_pane: focused.as_deref() }.sessions()
+        let mut sessions = crate::daemon::with_sessions(|d| DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions());
+        // A daemon session's space is the session; any other space still shows as one.
+        let spaces = ModelSessions { model: m, home: &home, facts: &facts, focused_pane: focused.as_deref() }.sessions();
+        let daemon_ids: std::collections::HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
+        sessions.extend(spaces.into_iter().filter(|space| !daemon_ids.contains(&space.id)));
+        sessions
     }
 
     pub(super) fn render_view(&self, block: &str, view: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -269,6 +274,8 @@ impl AppWindow {
         let Some(Action::Open(id)) = action else { return };
         match id {
             NodeId::Session(id) => self.run("space.select", json!({ "id": id }), window, cx),
+            // A daemon session's terminal the window has not placed yet goes by its address.
+            NodeId::Terminal { pane, .. } if self.model.address_of(&pane).is_none() => self.run("pane.focus", json!({ "terminal": pane }), window, cx),
             NodeId::Terminal { pane, .. } => self.run("pane.focus", json!({ "pane": pane }), window, cx),
             _ => return,
         }

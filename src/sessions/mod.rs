@@ -1,7 +1,7 @@
 //! Coding sessions as the sidebar tree shows them: machine > repo > session >
-//! terminal. Until the daemon serves sessions (build order step 5), a session
-//! is a space: a folder on one machine with its tabs and terminals.
-//! `SessionSource` is the seam a daemon-backed source plugs into.
+//! terminal. The ktrl daemon's sessions come first (`DaemonSessions`); a space
+//! that holds no daemon session still shows as one (`ModelSessions`), so plain
+//! terminals keep their place in the tree.
 
 pub mod tree;
 
@@ -64,9 +64,74 @@ pub fn rollup(statuses: impl IntoIterator<Item = Option<&'static str>>) -> Optio
     statuses.into_iter().flatten().max_by_key(|s| priority(Some(s)))
 }
 
-/// Where sessions come from. The window's spaces today, the daemon later.
+/// Where sessions come from: the daemon, or the window's spaces.
 pub trait SessionSource {
     fn sessions(&self) -> Vec<Session>;
+}
+
+/// Sessions from the ktrl daemon (`daemon::Sessions`). The daemon labels their
+/// terminals `ktrlr.space=<session id>`, so the window adopts them into a space
+/// with the session's id: the space is how the tree shows and opens them.
+pub struct DaemonSessions<'a> {
+    /// Session views as the daemon sends them, by id.
+    pub items: &'a std::collections::BTreeMap<String, serde_json::Value>,
+    pub model: &'a Model,
+    pub facts: &'a HashMap<String, TerminalFacts>,
+    pub focused_pane: Option<&'a str>,
+}
+
+impl SessionSource for DaemonSessions<'_> {
+    fn sessions(&self) -> Vec<Session> {
+        let m = self.model;
+        self.items
+            .values()
+            .map(|item| {
+                let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                let id = text(&item["id"]).unwrap_or_default();
+                let active = m.active.as_deref() == Some(id.as_str());
+                let terminals: Vec<SessionTerminal> = item["terminals"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|t| {
+                        let address = text(&t["address"])?;
+                        let pane = m.pane_of(&address);
+                        let program = self.facts.get(&address).and_then(|f| f.program.as_ref());
+                        let agent = t["role"] == "agent";
+                        let tint = program.and_then(|p| p.get("tint")).and_then(serde_json::Value::as_bool).unwrap_or(true);
+                        let icon = program.and_then(|p| p.get("icon")).and_then(serde_json::Value::as_str).filter(|_| agent).map(|i| (i.to_owned(), tint));
+                        // The window's word knows who looked; the daemon's is the fallback until the window has one.
+                        let status = m.status(&address).or_else(|| static_status(t["status"].as_str()));
+                        Some(SessionTerminal {
+                            focused: active && pane.is_some() && self.focused_pane == pane.as_deref(),
+                            pane: pane.unwrap_or_else(|| address.clone()),
+                            label: text(&t["name"]).unwrap_or_else(|| address.clone()),
+                            address,
+                            status,
+                            agent,
+                            icon,
+                        })
+                    })
+                    .collect();
+                let path = text(&item["path"]).unwrap_or_default();
+                let common = terminals.iter().find_map(|t| m.folder_info.get(&t.address)).and_then(|f| f.repo.clone()).unwrap_or_else(|| format!("{}/.git", path.trim_end_matches('/')));
+                let repo = (text(&item["remote"]).is_some() || m.folder_info.values().any(|f| f.repo.as_deref() == Some(common.as_str())))
+                    .then(|| Repo { name: text(&item["repo"]).unwrap_or_else(|| repo_name(&common)), key: common });
+                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, terminals }
+            })
+            .collect()
+    }
+}
+
+/// A daemon status word as the tree's `&'static str`.
+fn static_status(word: Option<&str>) -> Option<&'static str> {
+    match word? {
+        "blocked" => Some("blocked"),
+        "done" => Some("done"),
+        "working" => Some("working"),
+        "idle" => Some("idle"),
+        _ => None,
+    }
 }
 
 /// Sessions from the window's spaces.
@@ -232,6 +297,27 @@ mod tests {
         let sessions = ModelSessions { model: &m, home: "/home/me", facts: &facts, focused_pane: None }.sessions();
         let labels: Vec<_> = sessions[0].terminals.iter().map(|t| t.label.as_str()).collect();
         assert_eq!(labels, ["ui", "zsh"]);
+    }
+
+    #[test]
+    fn daemon_sessions_use_the_window_status_and_panes() {
+        let mut m = Model::default();
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("s-1:claude", "", Node::block("p1", Content::Terminal { terminal: "t1".into() })));
+        m.folder_info.insert("t1".into(), FolderInfo { top: "/r/app".into(), branch: Some("main".into()), repo: Some("/r/app/.git".into()), origin: None });
+        m.agents.insert("t1".into(), Agent { word: Some("idle".into()), app: Some("claude".into()), seen: true, turn: 2, seen_turn: Some(2), seq: 1, since: 0 });
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "fix menu", "state": "active", "remote": "git@github.com:a/app.git", "repo": "a/app", "path": "/r/app", "branch": "feat/x",
+                "terminals": [{"name": "claude", "role": "agent", "address": "t1", "status": "done"}, {"name": "shell", "role": "shell", "address": "t2", "status": null}]})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "scratch", "state": "active", "remote": "", "repo": "", "path": "/tmp/x", "terminals": []})),
+        ]);
+        let facts = HashMap::new();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("p1") }.sessions();
+        let [a, b] = sessions.as_slice() else { panic!("{sessions:?}") };
+        assert_eq!((a.name.as_str(), a.branch.as_deref(), a.active), ("fix menu", Some("feat/x"), true));
+        assert_eq!(a.repo, Some(Repo { key: "/r/app/.git".into(), name: "a/app".into() }));
+        let rows: Vec<_> = a.terminals.iter().map(|t| (t.label.as_str(), t.pane.as_str(), t.status, t.focused, t.agent)).collect();
+        assert_eq!(rows, [("claude", "p1", Some("idle"), true, true), ("shell", "t2", None, false, false)], "the window saw the turn; the shell has no pane yet");
+        assert_eq!(b.repo, None, "a folder with no remote and no known checkout goes under other folders");
     }
 
     #[test]

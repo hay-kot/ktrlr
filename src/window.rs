@@ -800,6 +800,15 @@ impl AppWindow {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
             }
         }));
+        // The sessions tree draws the daemon's sessions: redraw when they move.
+        let daemon_changes = crate::daemon::watch();
+        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while daemon_changes.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
         if let Some(events) = w.file_events.clone() {
             w._tasks.push(cx.spawn_in(window, async move |this, cx| {
                 while let Ok(mut changed) = events.changes.recv().await {
