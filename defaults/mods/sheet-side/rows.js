@@ -8,6 +8,13 @@ export const ROW_INSET = 14;
 export const ROW_RIGHT = 12;
 export const GROUP_HEIGHT = 30;
 
+// A section with nothing in it says so where its first row would be: the row's
+// gap, height and inset, quiet text that wraps. Not a flex row: that would stop
+// the wrap. The padding around one 18 px line makes the row's 30 px. `empty_hint` in
+// src/window/session_tree.rs draws the Rust sections' copy; keep the two in step.
+export const emptyHint = (t, id, text) => div().id(id).mt(ROW_GAP).py(6).pl(ROW_INSET).pr(ROW_RIGHT)
+  .text_size(12).line_height("18px").text_color(t.dim).child(text);
+
 // `ui::quiet_selection`: a 2 px focus bar on the left edge, the row_step surface and focus text.
 export const quietSelection = (el, t) => el.relative().bg(t.row_step).text_color(t.focus)
   .child(div().absolute().left(0).top(0).bottom(0).w(2).bg(t.focus));

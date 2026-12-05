@@ -3,6 +3,7 @@ import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "ktrlr";
 import { AgentList, agents, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon, scopeLabel, scopeOf } from "./menus.js";
+import { emptyHint } from "./rows.js";
 import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
@@ -161,8 +162,7 @@ export default class SheetSide extends View {
       .child(v_flex().id("sheet-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
         .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals", count,
           this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
-        .when(!narrow && count === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
-          .child("Terminals outside any session show up here."))))
+        .when(!narrow && count === 0, el => el.child(emptyHint(t, "sheet-terminals-empty", "Terminals outside any session show up here."))))
       .child(v_flex().id("sheet-terminals").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))
@@ -180,9 +180,8 @@ export default class SheetSide extends View {
     return v_flex().size_full().min_h(0).text_size(13)
       .child(v_flex().id("sheet-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
         .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents", this.agentCount(), sort)))
-        .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
-          .tooltip("Older versions and agents inside tmux may not report it.")
-          .child("Agents show up here once they report their status."))))
+        .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(emptyHint(t, "sheet-agents-empty", "Agents show up here once they report their status.")
+          .tooltip("Older versions and agents inside tmux may not report it."))))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
         .child(v_flex().id("sheet-agents-rows").flex_none().pb(narrow ? 36 : 8).on_size_change(size => this.height.setRows(size)).children(rows)))

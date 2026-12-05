@@ -2186,3 +2186,32 @@ fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx:
         }
     }
 }
+
+/// t-s12wrxrs: an empty sidebar section says so where its first row would be, in the row's own gap,
+/// inset and height, not pressed against the divider under its header.
+#[gpui::test]
+fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let tree = |cx: &mut TestAppContext, part: &str, empty: bool| {
+        let mut values = fixture(true, json!({ "part": part }), updates("current", "current"));
+        if empty {
+            values.insert("agents".into(), json!([]));
+            values.insert("terminals".into(), json!([]));
+            values.insert("panes".into(), json!([]));
+        }
+        describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap()
+    };
+    let line = |tree: &str, id: &str| tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}"))).map(str::to_owned).unwrap_or_else(|| panic!("{id} missing: {tree}"));
+    let attr = |line: &str, name: &str| line.split(&format!(" .{name}[")).nth(1).and_then(|r| r.split(']').next()).map(str::to_owned);
+    let row = line(&tree(cx, "agents", false), "agent-");
+    for (part, id) in [("agents", "sheet-agents-empty"), ("terminals", "sheet-terminals-empty")] {
+        let hint = line(&tree(cx, part, true), id);
+        for name in ["mt", "pl", "pr"] {
+            assert_eq!(attr(&hint, name), attr(&row, name), "{id} .{name} matches a row: {hint} / {row}");
+        }
+        let px = |v: Option<String>| v.and_then(|v| v.trim_start_matches("Number(").trim_end_matches(')').trim_matches(|c| c == '"' || c == 'p' || c == 'x' || c == ')').trim_start_matches("Str(\"").parse::<f32>().ok()).unwrap_or_else(|| panic!("{hint}"));
+        assert_eq!(2.0 * px(attr(&hint, "py")) + px(attr(&hint, "line_height")), px(attr(&row, "h")), "{id}: one line of it is a row tall: {hint} / {row}");
+        assert!(!hint.contains(" .flex"), "{id} wraps, so it is not a flex row: {hint}");
+    }
+}

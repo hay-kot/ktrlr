@@ -277,7 +277,7 @@ impl AppWindow {
                     } else {
                         "No session matches this tab's filter."
                     };
-                    d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(empty))
+                    d.child(empty_hint(empty))
                 }), cx))
             .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
@@ -369,7 +369,7 @@ impl AppWindow {
             }))
             .child(self.measured(format!("{block}#head"), div().flex().flex_col()
                 .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
-                .when(loaded && pins.is_empty() && !narrow, |d| d.child(div().px(z(16.0)).pb(z(8.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(PINNED_EMPTY))), cx))
+                .when(loaded && pins.is_empty() && !narrow, |d| d.child(empty_hint(PINNED_EMPTY))), cx))
             .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
@@ -1456,6 +1456,13 @@ fn age_badge(row: &Row) -> Option<Stateful<Div>> {
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
             .child(format!("{days}d")),
     )
+}
+
+/// What an empty section says, where its first row would be: `session_row`'s gap, height and inset, quiet
+/// text that wraps (so not a flex row: the padding around one 18 px line makes the row's 30 px). `emptyHint` in defaults/mods/sheet-side/rows.js draws the mod sections' copy; keep the two in step.
+fn empty_hint(text: &'static str) -> Div {
+    div().mt(z(4.0)).py(z(6.0)).pl(z(14.0)).pr(z(12.0))
+        .text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(text)
 }
 
 fn machine_label(machine: String) -> Div {
