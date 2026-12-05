@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.42] - 2026-12-05
+
+### Features
+- The workspace editor opens as a tab from a workspace's row in Code. Each schedule shows the machine that runs it, and Run here moves it to this machine.
+- [CLI only] See a folder's changed files and one file's diff, and commit, on any machine, with git running on that machine. Try it: `ktrl repo status <path> --machine <name>`.
+
+### Fixes
+- Terminals that other tools start in a session's space count as that session's terminals, in the sidebar and in `ktrl session show`.
+- The Agents list includes agents of sessions and chats that have no pane open in this window.
+- View panes such as Tasks and Drive have rows under their session in the tree, and the tab on screen can be dragged.
+
 ## [0.1.41] - 2026-12-05
 
 ### Features
