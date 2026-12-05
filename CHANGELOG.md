@@ -1,5 +1,14 @@
 # ktrlr changelog
 
+## [0.1.12] - 2026-12-05
+
+- fix: lift the whole tree row in a drag and hide status under the X
+- feat: stop, start, delete sessions and check risk before recycle
+- feat: open tasks as a pane in a split or a tab
+- fix: restore session_views.rs dropped by da2acb5
+- fix: clear a session's color only from the No color swatch
+- feat: two-level tasks filter and sidebar sections that move
+
 ## [0.1.11] - 2026-12-05
 
 - feat: drag terminals to reorder them in the sidebar
