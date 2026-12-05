@@ -1,5 +1,22 @@
 # ktrlr changelog
 
+## [0.1.5] - 2026-12-05
+
+- build: keep only line tables in dev and test builds
+- docs: add a ui-design skill with Hayden's UI rules
+- fix: mark the selected session row with a left bar, not a full fill
+- feat: give every drag surface the same drag color
+- feat: list plain terminals in a Terminals sidebar section
+- fix: lock the height of the page bar and the terminals tab row
+- feat: open views such as Tasks as tabs inside a coding session
+- fix: send a new tab with no space open to a plain terminals space
+- feat: track repos in daemon.json and list them with repo.list
+- docs: add the multi-machine rule to AGENTS.md
+- feat: remove herdr's feedback feature
+- fix: keep the page bar's sidebar button in place on pages without a sidebar
+- feat: make the task comment box a multi-line text area
+- fix: list only installed agents in the new tab menu and drop Goose
+
 ## [0.1.4] - 2026-12-05
 
 - feat: resize a page's sidebar and move it to the other side
