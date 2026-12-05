@@ -744,6 +744,8 @@ pub struct AppWindow {
     chats_tree: crate::sessions::tree::TreeState,
     /// The Pinned list's own tree: its rows start folded, and its folds and cursor do not follow the Sessions tree's.
     pinned_tree: crate::sessions::tree::TreeState,
+    /// Pin keys in the order a drag just chose, tagged with the pins seq it was made against: rows keep it until the daemon's next `pins` event (a new seq) so they do not snap back while `pin.move` runs.
+    pending_pin_order: Option<(u64, Vec<String>)>,
     /// Back and forward for each page tab (or layout off pages), `nav.back`.
     histories: HashMap<String, crate::history::History>,
     session_tree_focus: FocusHandle,
@@ -907,6 +909,7 @@ impl AppWindow {
             histories: HashMap::new(),
             chats_tree: crate::sessions::tree::TreeState::default(),
             pinned_tree: crate::sessions::tree::TreeState::folded(),
+            pending_pin_order: None,
             session_tree_focus: cx.focus_handle(),
             pinned_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
@@ -5218,11 +5221,15 @@ impl AppWindow {
                     params["before"] = json!(before);
                 }
                 // The daemon's `pins` event redraws the lists.
+                let calls = self.session_calls.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let op = name.clone();
-                    let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call(&op, params) }).await else { return };
+                    let Err(e) = cx.background_executor().spawn(async move { calls.lifecycle(&op, params) }).await else { return };
                     let error = format!("{e:#}");
-                    let _ = this.update_in(cx, |this, window, cx| this.command_error(&name, &error, window, cx));
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.pending_pin_order = None;
+                        this.command_error(&name, &error, window, cx);
+                    });
                 })
                 .detach();
             }

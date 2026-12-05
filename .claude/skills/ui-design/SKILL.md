@@ -25,7 +25,7 @@ Every drag affordance uses the theme's `drag` color: the Agents panel's blue. It
 - Pane grip and drop target: `src/window/pane_drag.rs`.
 - Dragged tabs: `reorder.js` in `page-bar` and `session-tabs` (mods don't share files, so keep the two copies the same). The tab in hand gets a `drag` border. A bar that sets its own border after `tab()` asks `reorder.held(id)`.
 - A row in hand is the whole row, lifted: the row itself at 90% opacity with a 1 px `drag` border, never a small chip. Rust: `ui::lifted_row` (the session tree's `TreeDrag`); mods: the held row in `defaults/mods/sheet-side/terminals.js`.
-- Drop lines in lists: `defaults/mods/sheet-side/spaces.js`. In the session tree: `row_reorder` in `src/window/session_tree.rs` (gpui's `on_drag` / `drag_over` / `on_drop`, a 2 px `drag` border on the side the row lands).
+- Drop lines in lists: `defaults/mods/sheet-side/spaces.js`. In the session tree: `row_reorder` in `src/window/session_tree.rs` (gpui's `on_drag` / `drag_over` / `on_drop`, a 2 px `drag` border on the side the row lands). Top-level Pinned rows reorder the same way (`pin_reorder`, a `PinDrag` that nothing else accepts); the rows keep the new order until the daemon's `pins` event.
 
 ## Quiet selection: a left bar, not a fill
 

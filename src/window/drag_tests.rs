@@ -185,3 +185,75 @@ fn divider_option_sizes(cx: &mut gpui::TestAppContext) {
     drag(cx, "panel");
     assert_eq!(super::read_state("test"), changed);
 }
+
+#[test]
+fn dragging_a_pinned_row_sends_pin_move_with_the_row_it_lands_before() {
+    in_own_process("pin_drag");
+}
+
+#[gpui::test]
+fn pin_drag(cx: &mut gpui::TestAppContext) {
+    use crate::sessions::tree::NodeId;
+    use gpui::MouseButton;
+    use serde_json::json;
+    if !running_alone("pin_drag") { return; }
+    let layout = json!({ "id":"root", "type":"row", "children":[{"id":"pinned","type":"block","content":{"view":"pinned"}}] });
+    let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+    view.update_in(cx, |this, window, cx| {
+        this.model.add_space("s-1", "", "/r/one", crate::model::Tab::new("a", "", "pa", "t1"));
+        this.model.add_space("s-2", "", "/r/two", crate::model::Tab::new("b", "", "pb", "t2"));
+        this.model.add_space("s-3", "", "/r/three", crate::model::Tab::new("c", "", "pc", "t3"));
+        this.documents.entry(String::new()).or_default().available = true;
+        this.sync(window, cx);
+    });
+    let session = |id: &str, name: &str, address: &str| json!({"id": id, "name": name, "state": "active", "path": format!("/r/{name}"),
+        "terminals": [{"name": "sh", "role": "shell", "address": address}]});
+    crate::daemon::set_sessions_for_test(vec![session("s-1", "one", "t1"), session("s-2", "two", "t2"), session("s-3", "three", "t3")]);
+    let pin = |kind: &str, target: &str| json!({"machine": "local", "kind": kind, "target": target, "pinned_at": "2026-12-05T10:00:00Z"});
+    let in_order = [pin("session", "s-1"), pin("session", "s-2"), pin("terminal", "t3")];
+    crate::daemon::set_pins_for_test(in_order.to_vec());
+    let fake = FakeCalls::new();
+    view.update_in(cx, |this, _, cx| {
+        this.session_calls = fake.clone();
+        let rows = this.pinned_snapshot(cx).map(|(_, _, rows)| rows).expect("loaded");
+        this.pinned_tree.toggle(&rows[0]);
+    });
+    let shown = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows.into_iter().filter(|r| r.depth == 0).map(|r| r.id).collect::<Vec<_>>()).unwrap())
+    };
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    let drag = |cx: &mut gpui::VisualTestContext, from: &'static str, to: &'static str| {
+        let (from, to) = (cx.debug_bounds(from).expect("row to drag").center(), cx.debug_bounds(to).expect("row to land on").center());
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(gpui::point(from.x, from.y - gpui::px(4.0)), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        draw(cx);
+        let held = cx.debug_bounds("sessions-drag").is_some();
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        held
+    };
+    let (one, two) = ("sessions-row-pinned\0s\0s-1", "sessions-row-pinned\0s\0s-2");
+    draw(cx);
+    assert!(cx.debug_bounds("sessions-row-pinned\0t\0pa").is_some(), "the unfolded session shows its terminal");
+
+    assert!(!drag(cx, "sessions-row-pinned\0t\0pa", two), "a terminal inside a pinned session is not a pin to drag");
+    assert!(fake.calls.lock().unwrap().is_empty(), "so nothing moves");
+
+    assert!(drag(cx, one, "sessions-row-pinned\0t\0pc"), "a pinned row is lifted in hand");
+    assert_eq!(fake.calls.lock().unwrap().clone(), [("pin.move".to_owned(), json!({"machine": "local", "kind": "session", "target": "s-1"}))], "landing after the last pin names no before");
+    let moved = vec![NodeId::Session("s-2".into()), NodeId::Terminal { session: "s-3".into(), pane: "pc".into() }, NodeId::Session("s-1".into())];
+    assert_eq!(shown(&view, cx), moved, "the rows keep the new order until the daemon answers");
+
+    let seq = crate::daemon::with_pins(|p| p.seq);
+    crate::daemon::apply_event_for_test(json!({"seq": seq + 1, "machine": "local", "type": "pins", "data": {"pins": in_order}}));
+    draw(cx);
+    assert_eq!(shown(&view, cx), [NodeId::Session("s-1".into()), NodeId::Session("s-2".into()), NodeId::Terminal { session: "s-3".into(), pane: "pc".into() }], "the pins event decides, not the drag");
+
+    fake.calls.lock().unwrap().clear();
+    assert!(drag(cx, "sessions-row-pinned\0t\0pc", two));
+    assert_eq!(fake.calls.lock().unwrap().clone(), [("pin.move".to_owned(), json!({"machine": "local", "kind": "terminal", "target": "t3", "before": "session:s-2"}))], "landing on a row above puts it before that pin");
+}

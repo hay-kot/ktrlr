@@ -70,6 +70,37 @@ impl Render for TreeDrag {
     }
 }
 
+/// A top-level pinned row in hand: dropping it on another pinned row sends `pin.move`.
+/// A type of its own, so no pane, tab or session drop target takes it.
+#[derive(Clone)]
+pub(super) struct PinDrag {
+    /// The pin's `kind:target` key, as `pin.move`'s `before` names pins.
+    key: String,
+    /// The pin's place among the pins when the drag began.
+    from: usize,
+    row: Row,
+    width: Option<Pixels>,
+}
+
+impl Render for PinDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
+        let held = div().debug_selector(|| "sessions-drag".into()).flex().items_center();
+        let held = match self.row.id {
+            NodeId::Terminal { .. } => terminal_row_body(held, &self.row, label.into_any_element(), false),
+            _ => held.h(z(30.0)).px(z(14.0)).child(label),
+        };
+        ui::lifted_row(held.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(12.5)))
+    }
+}
+
+/// Where a pinned row's pin sits: its place and every pin's key in the order shown.
+#[derive(Clone)]
+struct PinSlot {
+    at: usize,
+    keys: std::rc::Rc<Vec<String>>,
+}
+
 /// A row being renamed in place: a double-click makes its label editable
 /// (`ui::inline_edit`). Enter or a click elsewhere saves, Esc keeps the old name.
 pub(super) struct TreeRename {
@@ -213,7 +244,7 @@ impl AppWindow {
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
         } else {
-            div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| self.tree_row(row, cursor == Some(i), Place::Tree, cx)))
+            div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| self.tree_row(row, cursor == Some(i), Place::Tree, None, cx)))
         };
         div()
             .id("sessions-tree")
@@ -247,7 +278,10 @@ impl AppWindow {
 
     /// The pins, every session and the Pinned rows. None until the daemon has sent its pins and its sessions: a pin is not "missing" while its target is still loading.
     pub(super) fn pinned_snapshot(&self, cx: &App) -> Option<(Vec<PinEntry>, Vec<Session>, Vec<Row>)> {
-        let pins = crate::daemon::with_pins(|p| p.loaded.then(|| p.ordered().to_vec()))?;
+        let (mut pins, seq) = crate::daemon::with_pins(|p| p.loaded.then(|| (p.ordered().to_vec(), p.seq)))?;
+        if let Some((_, order)) = self.pending_pin_order.as_ref().filter(|(at, _)| *at == seq) {
+            pins.sort_by_key(|p| order.iter().position(|k| *k == p.key()));
+        }
         if !crate::daemon::with_sessions(|d| d.loaded) {
             return None;
         }
@@ -296,7 +330,17 @@ impl AppWindow {
             let marks = pins.iter().filter(|p| p.kind == PinKind::Session).filter_map(|p| sessions.iter().find(|s| s.id == p.app_id()));
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(marks.map(|s| self.session_mark(s, cx)))
         } else {
-            div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| self.tree_row(row, cursor == Some(i), Place::Pinned, cx)))
+            // Each pin makes exactly one depth-0 row; a session's terminals below it are deeper.
+            let keys = std::rc::Rc::new(pins.iter().map(PinEntry::key).collect::<Vec<_>>());
+            let mut heads = 0;
+            let items = rows.iter().enumerate().map(|(i, row)| {
+                let slot = (row.depth == 0).then(|| {
+                    heads += 1;
+                    PinSlot { at: heads - 1, keys: keys.clone() }
+                });
+                self.tree_row(row, cursor == Some(i), Place::Pinned, slot, cx)
+            });
+            div().flex().flex_col().children(items.collect::<Vec<_>>())
         };
         div()
             .id("pinned-tree")
@@ -546,7 +590,7 @@ impl AppWindow {
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn tree_row(&self, row: &Row, cursor: bool, place: Place, cx: &mut Context<Self>) -> AnyElement {
+    fn tree_row(&self, row: &Row, cursor: bool, place: Place, pin: Option<PinSlot>, cx: &mut Context<Self>) -> AnyElement {
         let clicked = row.clone();
         let key = place.key(&row.id);
         let el = div()
@@ -590,6 +634,10 @@ impl AppWindow {
                 self.row_actions(el, row, place, cx)
             }
             NodeId::Pin(_) => self.missing_pin_row(el, row, cx),
+        };
+        let el = match pin {
+            Some(slot) => self.pin_reorder(el, slot, row, cx),
+            None => el,
         };
         el.when(cursor, ui::keyboard_focus).into_any_element()
     }
@@ -874,6 +922,52 @@ impl AppWindow {
                     this.run("tab.move", json!({ "id": drag.tab, "index": at + 1 }), window, cx);
                 }
             }))
+    }
+
+    /// Dragging a top-level pinned row reorders the pins. Rows draw the drop line, in the drag
+    /// color, on the side the dragged pin lands, and a drop sends `pin.move` with the pin it
+    /// lands before (none: after the last).
+    fn pin_reorder(&self, el: Stateful<Div>, slot: PinSlot, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Some(key) = slot.keys.get(slot.at).cloned() else { return el };
+        let drag = PinDrag { key, from: slot.at, row: row.clone(), width: None };
+        let (rows, anchor) = (self.tree_rows.clone(), Place::Pinned.key(&row.id));
+        let at = slot.at;
+        el.child(self.tree_rows.track(anchor.clone()))
+            .on_drag(drag, move |drag, _, _, cx| {
+                let width = rows.bounds(&anchor).map(|b| b.size.width);
+                cx.new(|_| PinDrag { width, ..drag.clone() })
+            })
+            .drag_over::<PinDrag>(move |style, drag, _, _| {
+                let line = c(settings::DRAG);
+                match drag.from.cmp(&at) {
+                    std::cmp::Ordering::Greater => style.border_t_2().border_color(line),
+                    std::cmp::Ordering::Less => style.border_b_2().border_color(line),
+                    std::cmp::Ordering::Equal => style,
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &PinDrag, window, cx| this.move_pin(drag, &slot, window, cx)))
+    }
+
+    /// Sends `pin.move` for a pin dropped on `slot`'s row, and shows the new order until the daemon's `pins` event.
+    fn move_pin(&mut self, drag: &PinDrag, slot: &PinSlot, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, at) = (drag.from, slot.at);
+        let before = match from.cmp(&at) {
+            std::cmp::Ordering::Equal => return,
+            std::cmp::Ordering::Greater => slot.keys.get(at),
+            std::cmp::Ordering::Less => slot.keys.get(at + 1),
+        };
+        let Some((kind, id)) = drag.key.split_once(':') else { return };
+        let mut input = json!({ kind: id });
+        if let Some(before) = before {
+            input["before"] = json!(before);
+        }
+        let mut order = slot.keys.to_vec();
+        let moved = order.remove(from);
+        order.insert(at, moved);
+        let seq = crate::daemon::with_pins(|p| p.seq);
+        self.pending_pin_order = Some((seq, order));
+        self.run("pin.move", input, window, cx);
+        cx.notify();
     }
 
     /// The menu mod's props for a terminal row: its tab's menu when it is
