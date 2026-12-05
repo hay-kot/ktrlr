@@ -356,7 +356,7 @@ mod tests {
         list.push(session("z", None, Some("Zeta"), vec![]));
         list.push(session("k", None, Some("api"), vec![]));
         list.push(session("loose", None, None, vec![]));
-        list[0].note = Some(Note { text: "creating".into(), failed: false, run_id: None });
+        list[0].note = Some(Note { text: "creating".into(), failed: false, run_id: None, ..Note::default() });
         let rows = TreeState::default().rows(&list);
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, ["api", "k", "hive", "alpha", "hive-1", "hive-2", "hive-10", "hive-a", "Hive-b", "Zeta", "z", "Other folders", "loose"]);

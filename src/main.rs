@@ -42,6 +42,7 @@ mod setup;
 mod sound;
 mod spawn;
 mod sprites;
+mod run_view;
 mod tasks_view;
 mod ui;
 mod telemetry;

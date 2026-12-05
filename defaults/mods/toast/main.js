@@ -1,6 +1,9 @@
 // How notifications look. Anything can post one with notify({ title, body,
 // level, icon, action }); replace this mod to restyle them all. Click to
-// run its action (e.g. go to the agent) and dismiss it.
+// run its action (e.g. go to the agent) and dismiss it. A notification with
+// `actions` ([{ label, name, args }]) shows them as buttons instead: each runs
+// its command and dismisses (no `name`: just dismisses), and a click on the
+// body does nothing. With `sticky` it stays until dismissed.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -28,6 +31,7 @@ export default class Toast extends View {
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_click(() => {
+        if (p.actions?.length) return;
         if (p.action?.name) run(p.action.name, p.action.args ?? {});
         closeOverlay(p.overlay);
       })
@@ -38,6 +42,15 @@ export default class Toast extends View {
           .overflow_hidden()
           .child(text(login ? `${login[1]} needs a login: run` : p.title ?? "").font_semibold().text_size(13).text_color(t.foreground))
           .when(!login && Boolean(p.body), (el) => el.child(text(p.body).text_size(12).text_color(t.muted)))
+          .when(Boolean(p.actions?.length), (el) => el.child(h_flex().gap(6).mt(8).children((p.actions ?? []).map((a, i) =>
+            div().id(`toast-action-${i}`).flex_none().px(8).py(3).rounded(4).bg(t.raised)
+              .text_size(12).text_color(a.name ? t.foreground : t.muted).cursor_pointer().hover(s => s.bg(t.hover))
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                if (a.name) run(a.name, a.args ?? {});
+                closeOverlay(p.overlay);
+              })
+              .child(a.label)))))
           .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().tooltip(command).text_size(12).text_color(t.muted).child(command))
             .child(div().id("toast-login-copy").flex_none().px(6).py(3).rounded(4).bg(t.raised)

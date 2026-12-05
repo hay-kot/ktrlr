@@ -129,8 +129,20 @@ export class SidebarMenu {
     return this.options.state ?? spaces().find(s => s.id === this.options.space)?.sessionState ?? null;
   }
 
+  // A session that has no checkout yet shows its run's actions instead of the session menu.
+  runItems() {
+    const { space: id, run: runId } = this.options;
+    const act = (label, icon, name, args, separated = false) => ({ label, icon, separated, action: () => { closeOverlay(props().overlay); run(name, args); } });
+    const open = act("Open log", "file-text", "run.open", { id: runId });
+    if (!runId) return [act("Delete", "x", "session.delete", { id })];
+    return this.sessionState() === "failed"
+      ? [act("Retry", "rotate-ccw", "run.retry", { id: runId }), open, act("Delete", "x", "session.delete", { id }, true)]
+      : [open, act("Cancel", "square", "run.cancel", { id: runId }, true)];
+  }
+
   spaceItems() {
     const { space: id } = this.options;
+    if (["creating", "failed"].includes(this.sessionState())) return this.runItems();
     const command = (label, icon, name) => ({ label, icon, hint: formatShortcut(keys().find(b => b.section === "global"
       && (b.action === name || b.action === `${name}:${id}`))?.keys, window()?.platform === "macos"), action: () => {
       closeOverlay(props().overlay);

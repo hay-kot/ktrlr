@@ -62,6 +62,8 @@ impl Runs {
 /// What the producer's thread and `run.cancel` share.
 struct Control {
     cancelled: AtomicBool,
+    /// The last non-empty stderr line of the newest command that failed. It is the run's error when the run fails: git's own reason, not the producer's wrapped chain.
+    headline: Mutex<Option<String>>,
 }
 
 pub(crate) struct RunSpec {
@@ -167,7 +169,7 @@ pub(crate) fn start(inner: &Arc<Inner>, spec: RunSpec) -> Result<RunHandle, RpcE
         state.runs.insert_run(&run).map_err(run_error)?;
         publish_detail(&mut state, "run.created", &run.id);
     }
-    let control = Arc::new(Control { cancelled: AtomicBool::new(false) });
+    let control = Arc::new(Control { cancelled: AtomicBool::new(false), headline: Mutex::new(None) });
     lock(&inner.runs.active).insert(run.id.clone(), Arc::clone(&control));
     let sink = Arc::new(Sink { inner: Arc::clone(inner), run_id: run.id.clone(), pending: Mutex::default(), last_flush: Mutex::new(Instant::now()) });
     Ok(RunHandle { sink, control, run, next_step: AtomicU32::new(0), last_step: Mutex::new(None), ended: AtomicBool::new(false) })
@@ -198,9 +200,10 @@ impl RunHandle {
     pub(crate) fn step(&self, title: &str) -> StepHandle {
         let idx = self.next_step.fetch_add(1, Ordering::SeqCst);
         *lock(&self.last_step) = Some(idx);
+        *lock(&self.control.headline) = None;
         let step = Step { run_id: self.run.id.clone(), idx, title: title.to_owned(), command: None, cwd: None, env: BTreeMap::new(), status: StepStatus::Running, exit_code: None, started_at: Some(Timestamp::now()), ended_at: None };
         save_step(&self.sink.inner, &step);
-        StepHandle { sink: Arc::clone(&self.sink), control: Arc::clone(&self.control), step: Mutex::new(step), ended: AtomicBool::new(false) }
+        StepHandle { sink: Arc::clone(&self.sink), control: Arc::clone(&self.control), step: Mutex::new(step), ended: AtomicBool::new(false), last_stderr: Mutex::new(None) }
     }
 
     /// Ends the run. A cancelled run ends `cancelled` whatever `outcome` says.
@@ -218,16 +221,20 @@ impl RunHandle {
         if self.ended.swap(true, Ordering::SeqCst) {
             return;
         }
-        let (status, error) = match (self.is_cancelled(), outcome) {
-            (true, _) => (Status::Cancelled, None),
-            (false, Ok(())) => (Status::Succeeded, None),
-            (false, Err(message)) => (Status::Failed, Some(message)),
+        let headline = lock(&self.control.headline).take();
+        let (status, error, chain) = match (self.is_cancelled(), outcome) {
+            (true, _) => (Status::Cancelled, None, None),
+            (false, Ok(())) => (Status::Succeeded, None, None),
+            (false, Err(message)) => match headline {
+                Some(headline) if headline != message => (Status::Failed, Some(headline), Some(message)),
+                _ => (Status::Failed, Some(message), None),
+            },
         };
         // The outcome line goes in before the status, so a reader that sees the status sees the whole log.
         if let Some(step) = *lock(&self.last_step) {
             match (&status, &error) {
                 (Status::Cancelled, _) => self.sink.push(step, Stream::System, "the run was cancelled".to_owned()),
-                (_, Some(message)) => self.sink.push(step, Stream::System, format!("the run failed: {message}")),
+                (_, Some(message)) => self.sink.push(step, Stream::System, format!("the run failed: {}", chain.as_deref().unwrap_or(message))),
                 _ => {}
             }
         }
@@ -299,6 +306,7 @@ pub(crate) struct StepHandle {
     control: Arc<Control>,
     step: Mutex<Step>,
     ended: AtomicBool,
+    last_stderr: Mutex<Option<String>>,
 }
 
 impl StepHandle {
@@ -333,6 +341,7 @@ impl StepHandle {
             step.idx
         };
         save_step(&self.sink.inner, &lock(&self.step));
+        *lock(&self.last_stderr) = None;
 
         let mut command = Command::new(program);
         command.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -369,10 +378,16 @@ impl StepHandle {
             (false, None) => format!("ended by {}", signal_name(&status)),
         };
         self.sink.push(idx, Stream::System, outcome);
+        if !cancelled && code != Some(0) && capture.is_some() {
+            *lock(&self.control.headline) = lock(&self.last_stderr).take();
+        }
         if cancelled { Err(ExecError::Cancelled) } else { Ok(code.unwrap_or(-1)) }
     }
 
     fn record(&self, idx: u32, stream: Stream, text: String, capture: &mut Option<&mut Captured>) {
+        if stream == Stream::Stderr && !text.trim().is_empty() {
+            *lock(&self.last_stderr) = Some(text.trim().to_owned());
+        }
         if let Some(captured) = capture {
             let into = if stream == Stream::Stderr { &mut captured.stderr } else { &mut captured.stdout };
             into.push_str(&text);

@@ -87,6 +87,17 @@ once (it says "Checking for unsaved work..." until the daemon answers) before
 a recycle or delete; a recycle with nothing at risk goes ahead without a
 confirm. A script is never asked.
 
+A session still being made shows a spinner and the step it is on in its row;
+one whose create failed shows "failed", and a toast that stays says why. Clicking
+either opens its run: `run.open {id}` (the session's `run_id`) shows the run as a
+tab with its steps and live log, and `run.retry {id}` and `run.cancel {id}` act
+on it (a retry opens the run it starts).
+
+```sh
+ktrlr do run.open --id r-k3j9x0ab
+ktrlr do run.retry --id r-k3j9x0ab
+```
+
 A recycle or delete a person confirms takes the session out of the tree at once,
 terminals included. A stop dims the row ("stopping..."). If the daemon fails the
 call, the row comes back marked "recycle failed", "delete failed" or "stop

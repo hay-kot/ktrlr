@@ -953,8 +953,11 @@ fn a_bad_remote_fails_the_session_with_the_git_output_and_a_retry_after_the_fix_
     let run_id = failed["run_id"].as_str().unwrap().to_owned();
     let detail = conn.call("run.show", json!({"run": run_id})).unwrap();
     assert_eq!((detail["run"]["status"].as_str(), step_titles(&detail), detail["steps"][0]["status"].as_str()), (Some("failed"), vec!["Clone"], Some("failed")));
-    assert!(detail["run"]["error"].as_str().unwrap().contains("git clone"), "{detail}");
+    let headline = detail["run"]["error"].as_str().unwrap();
+    assert!(headline.starts_with("fatal:") && !headline.contains("git clone") && !headline.contains('\n'), "the headline is git's last stderr line: {detail}");
     let log = log_lines(&mut conn, &run_id);
+    assert!(log.iter().any(|l| l.starts_with("system: the run failed: ") && l.contains("git clone") && l.contains(headline)), "the full chain is in the log: {log:?}");
+    assert_eq!(log.iter().filter(|l| l.contains("Clone")).count(), 0, "the step title is not repeated in the log: {log:?}");
     assert!(log.iter().any(|l| l.starts_with("system: $ git clone")), "{log:?}");
     assert!(log.iter().any(|l| l.starts_with("stderr: ")), "git's own output is in the log: {log:?}");
 
@@ -1144,7 +1147,7 @@ fn a_batch_stops_after_three_failures_and_skips_the_rest() {
     let answer = conn.call("session.create", json!({"sessions": sessions, "wait": true})).unwrap();
     assert_eq!(statuses(&answer), ["failed", "failed", "failed", "skipped", "skipped"], "{answer}");
     let results = answer["results"].as_array().unwrap();
-    assert!(results[0]["error"].as_str().unwrap().contains("git clone"), "{answer}");
+    assert!(results[0]["error"].as_str().unwrap().starts_with("fatal:"), "{answer}");
     assert_eq!(results[3]["error"], "skipped: the batch stopped after 3 failures");
 
     let batch_id = answer["batch_id"].as_str().unwrap();
@@ -1176,7 +1179,7 @@ fn a_batch_keeps_going_past_a_failure_and_reports_each_result() {
     let answer = conn.call("session.create", json!({"sessions": sessions, "wait": true})).unwrap();
     assert_eq!(statuses(&answer), ["active", "failed", "active"], "{answer}");
     let results = answer["results"].as_array().unwrap();
-    assert!(results[1]["error"].as_str().unwrap().contains("git clone"));
+    assert!(results[1]["error"].as_str().unwrap().starts_with("fatal:"));
     assert!(results[0].get("error").is_none());
     assert_eq!(results[0]["session"]["state"], "active");
     assert_eq!(results[1]["session"]["state"], "failed");

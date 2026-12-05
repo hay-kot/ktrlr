@@ -94,6 +94,8 @@ pub struct Sessions {
     /// By id: the sessions that hold their name (active, stopped, creating, failed).
     /// A session leaves when it is recycled, corrupted or deleted.
     pub items: BTreeMap<String, Value>,
+    /// Sessions seen going from creating to failed, until `take_failed_creates` hands them out. Only events count: a snapshot that already holds a failure is not news.
+    failed_creates: Vec<String>,
 }
 
 impl Sessions {
@@ -110,6 +112,10 @@ impl Sessions {
         self.seq = seq;
         let Some(id) = data["id"].as_str().map(str::to_owned) else { return };
         if matches!(data["state"].as_str(), Some("active" | "stopped" | "creating" | "failed")) {
+            let was_creating = self.items.get(&id).is_some_and(|old| old["state"] == "creating");
+            if was_creating && data["state"] == "failed" {
+                self.failed_creates.push(id.clone());
+            }
             self.items.insert(id, data);
         } else {
             self.items.remove(&id);
@@ -117,14 +123,118 @@ impl Sessions {
     }
 }
 
+/// The daemon's runs that matter to the window, as its `runs` topic sends them:
+/// the active ones at the snapshot, then every run an event names. A run is
+/// `{run, steps}` as `run.show` answers, and carries its machine.
+#[derive(Debug, Default)]
+pub struct Runs {
+    pub loaded: bool,
+    pub seq: u64,
+    pub items: BTreeMap<String, Value>,
+    /// Log lines by run, then by line id: events and `run.logs` catch-ups merge here, so a line that arrives twice is held once.
+    pub lines: HashMap<String, BTreeMap<i64, Value>>,
+}
+
+/// Finished runs held at most: older ones go with their lines.
+const KEPT_RUNS: usize = 200;
+/// Lines held per run: the newest.
+const KEPT_LINES: usize = 20_000;
+
+impl Runs {
+    fn replace(&mut self, seq: u64, items: Vec<Value>) {
+        self.loaded = true;
+        self.seq = seq;
+        // A run that ended while the stream was away is not in the snapshot: keep what ended, drop what may be stale.
+        let ended: Vec<(String, Value)> = std::mem::take(&mut self.items).into_iter().filter(|(_, d)| is_final(&d["run"]["status"])).collect();
+        self.items = ended.into_iter().chain(items.into_iter().filter_map(|item| Some((item["run"]["id"].as_str()?.to_owned(), item)))).collect();
+        self.prune();
+    }
+
+    fn apply(&mut self, seq: u64, kind: &str, data: Value) {
+        match kind {
+            // Lines carry their own ids, so the snapshot's seq does not decide them.
+            "run.log" => {
+                if let (Some(run), Some(lines)) = (data["run_id"].as_str(), data["lines"].as_array()) {
+                    self.merge_lines(run, lines.clone());
+                }
+            }
+            "run.created" | "run.updated" if seq > self.seq => {
+                self.seq = seq;
+                self.insert(data);
+            }
+            _ => {}
+        }
+    }
+
+    /// Holds a run as `run.show` answered it (a run the stream has not named).
+    pub fn insert(&mut self, detail: Value) {
+        if let Some(id) = detail["run"]["id"].as_str().map(str::to_owned) {
+            self.items.insert(id, detail);
+            self.prune();
+        }
+    }
+
+    /// Adds lines in any order, once each.
+    pub fn merge_lines(&mut self, run: &str, lines: Vec<Value>) {
+        let held = self.lines.entry(run.to_owned()).or_default();
+        for line in lines {
+            if let Some(id) = line["id"].as_i64() {
+                held.insert(id, line);
+            }
+        }
+        while held.len() > KEPT_LINES {
+            held.pop_first();
+        }
+    }
+
+    fn prune(&mut self) {
+        let mut ended: Vec<(String, String)> = self.items.iter().filter(|(_, d)| is_final(&d["run"]["status"])).map(|(id, d)| (d["run"]["created_at"].as_str().unwrap_or_default().to_owned(), id.clone())).collect();
+        if ended.len() > KEPT_RUNS {
+            ended.sort();
+            for (_, id) in ended.drain(..ended.len() - KEPT_RUNS) {
+                self.items.remove(&id);
+                self.lines.remove(&id);
+            }
+        }
+    }
+
+    pub fn run(&self, id: &str) -> Option<&Value> {
+        self.items.get(id).map(|d| &d["run"])
+    }
+
+    pub fn steps(&self, id: &str) -> &[Value] {
+        self.items.get(id).and_then(|d| d["steps"].as_array()).map_or(&[], Vec::as_slice)
+    }
+
+    /// The title of the step a run is on: the newest one still running.
+    pub fn current_step(&self, id: &str) -> Option<String> {
+        self.steps(id).iter().rev().find(|s| matches!(s["status"].as_str(), Some("running" | "queued"))).and_then(|s| s["title"].as_str()).map(str::to_owned)
+    }
+
+    /// The lines held for a run, oldest first.
+    pub fn lines_of(&self, id: &str) -> Vec<Value> {
+        self.lines.get(id).map(|l| l.values().cloned().collect()).unwrap_or_default()
+    }
+
+    /// The last line id held, to ask `run.logs` for what follows.
+    pub fn last_line(&self, id: &str) -> Option<i64> {
+        self.lines.get(id).and_then(|l| l.keys().next_back().copied())
+    }
+}
+
+fn is_final(status: &Value) -> bool {
+    matches!(status.as_str(), Some("succeeded" | "failed" | "cancelled"))
+}
+
 struct Shared {
     status: Status,
     tasks: Tasks,
     sessions: Sessions,
+    runs: Runs,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), watchers: Vec::new() }));
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), watchers: Vec::new() }));
 
 /// The connection `call` uses; none until the first call.
 static CALLS: Mutex<Option<Client>> = Mutex::new(None);
@@ -152,6 +262,45 @@ pub fn with_tasks<T>(f: impl FnOnce(&Tasks) -> T) -> T {
 /// Reads the session state under the lock.
 pub fn with_sessions<T>(f: impl FnOnce(&Sessions) -> T) -> T {
     f(&shared().sessions)
+}
+
+/// The sessions whose create failed since the last call, each once.
+pub fn take_failed_creates() -> Vec<String> {
+    std::mem::take(&mut shared().sessions.failed_creates)
+}
+
+/// Reads the session and run state together, under one lock.
+pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
+    let shared = shared();
+    f(&shared.sessions, &shared.runs)
+}
+
+/// Reads the run state under the lock.
+pub fn with_runs<T>(f: impl FnOnce(&Runs) -> T) -> T {
+    f(&shared().runs)
+}
+
+/// Changes the run state and wakes the watchers: what a run view does with a `run.show` or `run.logs` answer.
+pub fn update_runs(f: impl FnOnce(&mut Runs)) {
+    change(|s| f(&mut s.runs));
+}
+
+/// Runs as a running daemon would send them, for window tests.
+#[cfg(test)]
+pub fn set_runs_for_test(items: Vec<Value>) {
+    change(|s| s.runs.replace(1, items));
+}
+
+/// One run event, for window tests.
+#[cfg(test)]
+pub fn apply_run_event_for_test(seq: u64, kind: &str, data: Value) {
+    change(|s| s.runs.apply(seq, kind, data));
+}
+
+/// One session event, for window tests.
+#[cfg(test)]
+pub fn apply_session_event_for_test(seq: u64, data: Value) {
+    change(|s| s.sessions.apply(seq, data));
 }
 
 /// Sessions as a running daemon would send them, for window tests.
@@ -240,19 +389,22 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         s.tasks.replace(reply.seq, reply.snapshot.tasks.unwrap_or_default());
         s.sessions.replace(reply.seq, reply.snapshot.sessions.unwrap_or_default());
+        s.runs.replace(reply.seq, reply.snapshot.runs.unwrap_or_default());
     });
     loop {
         match events.next() {
             Ok(Notice::Event(event)) if event.kind.starts_with("session.") => change(|s| s.sessions.apply(event.seq, event.data)),
+            Ok(Notice::Event(event)) if event.kind.starts_with("run.") => change(|s| s.runs.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Event(event)) => change(|s| s.tasks.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Missed(missed)) => change(|s| {
                 s.tasks.replace(missed.seq, missed.snapshot.tasks.unwrap_or_default());
                 s.sessions.replace(missed.seq, missed.snapshot.sessions.unwrap_or_default());
+                s.runs.replace(missed.seq, missed.snapshot.runs.unwrap_or_default());
             }),
             Ok(Notice::Heartbeat) => {}
             Err(e) => {
@@ -335,7 +487,40 @@ mod tests {
         assert!(sessions.items.is_empty(), "session.deleted carries only the id");
         sessions.apply(8, json!({"id": "s-3", "state": "creating"}));
         sessions.apply(9, json!({"id": "s-4", "state": "failed"}));
+        assert!(sessions.failed_creates.is_empty(), "a session first seen failed is not a create that failed");
+        sessions.apply(10, json!({"id": "s-3", "state": "failed"}));
+        assert_eq!(std::mem::take(&mut sessions.failed_creates), ["s-3"]);
         assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-3", "s-4"], "creating and failed sessions hold their names too");
+    }
+
+    #[test]
+    fn runs_follow_events_and_hold_each_log_line_once() {
+        let mut runs = Runs::default();
+        let detail = |status: &str, step: &str| json!({"run": {"id": "r-1", "status": status, "created_at": "2026-12-05T00:00:00Z"}, "steps": [{"idx": 0, "title": step, "status": "running"}]});
+        runs.replace(5, vec![detail("running", "Clone")]);
+        assert_eq!(runs.current_step("r-1").as_deref(), Some("Clone"));
+        runs.apply(5, "run.updated", detail("running", "Add worktree"));
+        assert_eq!(runs.current_step("r-1").as_deref(), Some("Clone"), "seq 5 is in the snapshot");
+        runs.apply(6, "run.updated", detail("running", "Add worktree"));
+        assert_eq!(runs.current_step("r-1").as_deref(), Some("Add worktree"));
+
+        let line = |id: i64| json!({"id": id, "text": format!("l{id}")});
+        runs.apply(7, "run.log", json!({"run_id": "r-1", "lines": [line(3), line(4)]}));
+        runs.merge_lines("r-1", vec![line(1), line(2), line(3)]);
+        runs.apply(7, "run.log", json!({"run_id": "r-1", "lines": [line(4), line(5)]}));
+        let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5], "a catch-up and the events overlap without doubling or reordering");
+        assert_eq!(runs.last_line("r-1"), Some(5));
+    }
+
+    #[test]
+    fn a_missed_snapshot_keeps_the_runs_that_ended_and_drops_the_stale_ones() {
+        let mut runs = Runs::default();
+        let detail = |id: &str, status: &str| json!({"run": {"id": id, "status": status}, "steps": []});
+        runs.replace(1, vec![detail("r-a", "running"), detail("r-b", "running")]);
+        runs.apply(2, "run.updated", detail("r-a", "failed"));
+        runs.replace(9, vec![detail("r-c", "running")]);
+        assert_eq!(runs.items.keys().collect::<Vec<_>>(), ["r-a", "r-c"], "r-b may have ended unseen, so it goes");
     }
 
     #[test]

@@ -265,7 +265,7 @@ pub fn lifted_row<E: Styled>(row: E) -> E {
 
 /// A row's trailing status, which gives its place to the row's hover X: only
 /// one of them shows at a time.
-pub fn hidden_on_hover(status: Div, group: &'static str) -> Div {
+pub fn hidden_on_hover<E: InteractiveElement + Styled>(status: E, group: &'static str) -> E {
     status.group_hover(group, |s| s.opacity(0.0))
 }
 

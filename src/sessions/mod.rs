@@ -34,11 +34,15 @@ pub struct Session {
 }
 
 /// A line in a session row's detail slot while a call runs or after it failed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
     pub text: String,
     pub failed: bool,
-    /// The failed run, for the row to open once runs have a view.
+    /// Work is going on: the row shows a spinner before the text.
+    pub busy: bool,
+    /// What the row's tooltip says: a failed create's headline.
+    pub tip: Option<String>,
+    /// The run behind the note, which a click on it opens.
     pub run_id: Option<String>,
 }
 
@@ -109,13 +113,24 @@ pub struct DaemonSessions<'a> {
     pub focused_pane: Option<&'a str>,
 }
 
-/// What a session without a checkout yet shows in its branch's place, until
-/// the tree draws its run (hc-d84sdud5, slice 3).
-fn phase(item: &serde_json::Value) -> Option<String> {
-    match item["state"].as_str()? {
-        "creating" => Some("creating\u{2026}".into()),
-        "failed" => Some("failed".into()),
-        _ => None,
+/// What a session without a checkout yet shows in its branch's place: the
+/// step its create run is on while it works, "failed" with the run's headline
+/// for a tooltip once it stopped. `runs` are the daemon's, by id.
+pub fn run_notes(sessions: &mut [Session], items: &std::collections::BTreeMap<String, serde_json::Value>, runs: &crate::daemon::Runs) {
+    for session in sessions {
+        let Some(item) = items.get(&session.id) else { continue };
+        let run_id = item["run_id"].as_str().filter(|r| !r.is_empty()).map(str::to_owned);
+        session.note = match item["state"].as_str() {
+            Some("creating") => {
+                let step = run_id.as_deref().and_then(|r| runs.current_step(r));
+                Some(Note { text: step.unwrap_or_else(|| "Creating\u{2026}".into()), busy: true, run_id, ..Note::default() })
+            }
+            Some("failed") => {
+                let headline = run_id.as_deref().and_then(|r| runs.run(r)).and_then(|r| r["error"].as_str()).map(str::to_owned);
+                Some(Note { text: "failed".into(), failed: true, tip: headline, run_id, ..Note::default() })
+            }
+            _ => continue,
+        };
     }
 }
 
@@ -161,7 +176,8 @@ impl SessionSource for DaemonSessions<'_> {
                 }
                 let path = text(&item["path"]).unwrap_or_default();
                 let common = terminals.iter().find_map(|t| m.folder_info.get(&t.address)).and_then(|f| f.repo.clone()).unwrap_or_else(|| format!("{}/.git", path.trim_end_matches('/')));
-                let repo = match text(&item["repo"]) {
+                // The remote names the repo when the daemon gave none: a checkout that does not exist yet has no folder to name it by.
+                let repo = match text(&item["repo"]).or_else(|| text(&item["remote"]).and_then(|r| origin_slug(&r).or_else(|| Some(repo_name(&r))))) {
                     Some(slug) => Some(Repo { key: slug.clone(), name: slug }),
                     None => (text(&item["remote"]).is_some() || m.folder_info.values().any(|f| f.repo.as_deref() == Some(common.as_str())))
                         .then(|| Repo { name: repo_name(&common), key: common }),
@@ -175,7 +191,7 @@ impl SessionSource for DaemonSessions<'_> {
                     Some(m) => Some(m),
                     None => Some("unknown machine".to_owned()),
                 };
-                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, tags, stopped: item["state"] == "stopped", note: None, terminals }
+                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, tags, stopped: item["state"] == "stopped", note: None, terminals }
             })
             .collect()
     }
@@ -364,15 +380,40 @@ mod tests {
     }
 
     #[test]
-    fn a_creating_or_failed_session_shows_its_phase_for_its_branch() {
+    fn a_creating_row_shows_its_step_and_a_failed_row_its_headline() {
         let m = Model::default();
         let items = std::collections::BTreeMap::from([
-            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/w", "terminals": []})),
-            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "bad", "state": "failed", "path": "/w2", "branch": "main", "terminals": []})),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/w", "run_id": "r-1", "terminals": []})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "bad", "state": "failed", "path": "/w2", "run_id": "r-2", "branch": "main", "terminals": []})),
+            ("s-3".to_owned(), serde_json::json!({"id": "s-3", "name": "ok", "state": "active", "path": "/w3", "terminals": []})),
         ]);
         let facts = HashMap::new();
-        let listed: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| (s.id, s.branch, s.stopped)).collect();
-        assert_eq!(listed, [("s-1".to_owned(), Some("creating\u{2026}".to_owned()), false), ("s-2".to_owned(), Some("failed".to_owned()), false)]);
+        let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        let mut runs = crate::daemon::Runs::default();
+        runs.insert(serde_json::json!({"run": {"id": "r-1", "status": "running"}, "steps": [{"idx": 0, "title": "Clone", "status": "succeeded"}, {"idx": 1, "title": "Start terminals", "status": "running"}]}));
+        runs.insert(serde_json::json!({"run": {"id": "r-2", "status": "failed", "error": "fatal: repository not found"}, "steps": [{"idx": 0, "title": "Clone", "status": "failed"}]}));
+        run_notes(&mut sessions, &items, &runs);
+        let notes: Vec<_> = sessions.iter().map(|s| s.note.clone()).collect();
+        assert_eq!(notes[0], Some(Note { text: "Start terminals".into(), busy: true, run_id: Some("r-1".into()), ..Note::default() }));
+        assert_eq!(notes[1], Some(Note { text: "failed".into(), failed: true, tip: Some("fatal: repository not found".into()), run_id: Some("r-2".into()), ..Note::default() }));
+        assert_eq!(notes[2], None);
+        assert_eq!(sessions[1].branch.as_deref(), Some("main"), "the branch is the session's own");
+        let mut runless = sessions.clone();
+        run_notes(&mut runless, &items, &crate::daemon::Runs::default());
+        assert_eq!(runless[0].note.as_ref().map(|n| n.text.as_str()), Some("Creating\u{2026}"), "before the first step the row still says it is working");
+    }
+
+    #[test]
+    fn a_session_without_a_checkout_groups_under_its_repo_from_the_remote() {
+        let m = Model::default();
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/data/repos/app-9i7h05", "remote": "git@github.com:acme/app.git", "repo": "", "terminals": []})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "old", "state": "active", "path": "/data/repos/app-abc123", "remote": "git@github.com:acme/app.git", "repo": "acme/app", "terminals": []})),
+        ]);
+        let facts = HashMap::new();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        let acme = Some(Repo { key: "acme/app".into(), name: "acme/app".into() });
+        assert_eq!(sessions.iter().map(|s| s.repo.clone()).collect::<Vec<_>>(), [acme.clone(), acme], "not the clone folder's name, app-9i7h05");
     }
 
     #[test]

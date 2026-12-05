@@ -628,6 +628,10 @@ pub struct AppWindow {
     tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The tasks view of each tasks pane in a tab, by pane id.
     pane_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
+    /// The run view of each run pane in a tab, by pane id, with the subscription that carries its Cancel and Retry.
+    run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
+    /// Sessions whose create failed, waiting for their run to say why before the toast opens.
+    failed_creates: Vec<(String, Instant)>,
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
     session_risk: Option<(Entity<crate::session_risk::SessionRisk>, Subscription)>,
@@ -784,6 +788,8 @@ impl AppWindow {
             tasks_view: Self::new_tasks_view(window, cx),
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
+            run_views: HashMap::new(),
+            failed_creates: Vec::new(),
             new_session: None,
             session_risk: None,
             session_tags: None,
@@ -860,8 +866,9 @@ impl AppWindow {
         let daemon_changes = crate::daemon::watch();
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while daemon_changes.recv().await.is_ok() {
-                if this.update(cx, |this, cx| {
+                if this.update_in(cx, |this, window, cx| {
                     this.settle_sessions(cx);
+                    this.toast_failed_creates(window, cx);
                     cx.notify();
                 }).is_err() {
                     break;
@@ -1488,6 +1495,120 @@ impl AppWindow {
                 view.update(cx, |v, cx| v.show(None, scope, false, window, cx));
             }
             self.pane_views.insert(pane, view);
+        }
+        let runs: Vec<(String, String)> = self
+            .model
+            .tabs()
+            .flat_map(|t| t.root.panes())
+            .filter_map(|n| match n.content() {
+                Some(Content::View { view, props }) if view == crate::run_view::VIEW => Some((n.id.clone(), props["run"].as_str()?.to_owned())),
+                _ => None,
+            })
+            .collect();
+        self.run_views.retain(|id, _| runs.iter().any(|(p, _)| p == id));
+        for (pane, run) in runs {
+            if self.run_views.contains_key(&pane) {
+                continue;
+            }
+            let view = cx.new(|cx| crate::run_view::RunView::new(run, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::run_view::RunViewEvent, window, cx| {
+                let id = view.read(cx).run_id().to_owned();
+                let name = match event {
+                    crate::run_view::RunViewEvent::Cancel => "run.cancel",
+                    crate::run_view::RunViewEvent::Retry => "run.retry",
+                };
+                this.run(name, json!({ "id": id }), window, cx);
+            });
+            self.run_views.insert(pane, (view, subscription));
+        }
+    }
+
+    /// A run's own tab: the one that shows it already, else a new one in the
+    /// run's session when it has a space, else in the shown space.
+    fn open_run(&mut self, run: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let shown = self.model.tabs().find_map(|t| {
+            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::run_view::VIEW && props["run"] == run))?;
+            Some((t.id.clone(), pane.id.clone()))
+        });
+        if let Some((tab, pane)) = shown {
+            self.model.select_tab(&tab);
+            return Ok(json!({ "tab": tab, "pane": pane }));
+        }
+        let (title, session) = crate::daemon::with_runs(|r| {
+            let record = r.run(run);
+            (record.and_then(|r| r["title"].as_str()).map(str::to_owned), record.and_then(|r| r["links"]["session_id"].as_str()).map(str::to_owned))
+        });
+        let space = match session.filter(|s| self.model.space(s).is_some()) {
+            Some(space) => space,
+            None => self.tab_target(None)?,
+        };
+        let machine = self.machine_of(&space);
+        self.require_document(machine.as_deref())?;
+        let (tab, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
+        let content = Content::View { view: crate::run_view::VIEW.to_owned(), props: json!({ "run": run, "machine": machine }) };
+        let folder = self.folder_for(&space);
+        let name = title.unwrap_or_else(|| format!("Run {run}"));
+        self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true);
+        self.sync_pane_views(window, cx);
+        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
+    /// `run.cancel` or `run.retry` off the UI thread. A retry opens the run it starts.
+    fn run_call(&mut self, name: &'static str, run: String, window: &mut Window, cx: &mut Context<Self>) {
+        let calls = self.session_calls.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { calls.lifecycle(name, json!({ "run": run })) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(answer) if name == "run.retry" => {
+                    if let Some(id) = answer["run"]["id"].as_str() {
+                        this.run("run.open", json!({ "id": id }), window, cx);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    let hint = if e.data.hint.is_empty() { String::new() } else { format!(" ({})", e.data.hint) };
+                    this.command_error(name, &format!("{}{hint}", e.message), window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the failure toast of each session whose create failed, once its
+    /// run has ended and says why. The session event comes before the run's
+    /// own, so the headline is not there yet when the failure is first seen.
+    fn toast_failed_creates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for id in crate::daemon::take_failed_creates() {
+            self.failed_creates.push((id, Instant::now()));
+        }
+        let pending = std::mem::take(&mut self.failed_creates);
+        for (id, since) in pending {
+            let item = crate::daemon::with_sessions(|d| d.items.get(&id).cloned());
+            // Retried, deleted or moved on since.
+            let Some(item) = item.filter(|s| s["state"] == "failed") else { continue };
+            let run = item["run_id"].as_str().unwrap_or_default().to_owned();
+            let (ended, headline) = crate::daemon::with_runs(|r| {
+                let record = r.run(&run);
+                (record.is_some_and(|r| r["status"] != "running" && r["status"] != "queued"), record.and_then(|r| r["error"].as_str()).filter(|e| !e.is_empty()).map(str::to_owned))
+            });
+            if !ended && since.elapsed() < Duration::from_secs(5) {
+                self.failed_creates.push((id, since));
+                continue;
+            }
+            let name = item["name"].as_str().unwrap_or_default();
+            let body = headline.unwrap_or_else(|| "Open the log to see why.".to_owned());
+            let notification = json!({
+                "title": format!("Could not create session \"{name}\""),
+                "body": body,
+                "level": "error",
+                "sticky": true,
+                "actions": [
+                    { "label": "Open log", "name": "run.open", "args": { "id": run } },
+                    { "label": "Retry", "name": "run.retry", "args": { "id": run } },
+                    { "label": "Dismiss" },
+                ],
+            });
+            self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
         }
     }
 
@@ -4231,6 +4352,15 @@ impl AppWindow {
                 })
                 .detach();
             }
+            "run.open" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("run.open needs id") };
+                let r = self.open_run(&id, window, cx);
+                self.answer(r);
+            }
+            "run.cancel" | "run.retry" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail(format!("{name} needs id")) };
+                self.run_call(if name == "run.cancel" { "run.cancel" } else { "run.retry" }, id, window, cx);
+            }
             "agent.notify" => {
                 let Some(terminal) = Self::owned(a, "terminal") else { return self.fail("agent.notify needs terminal") };
                 let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("agent.notify needs on (true or false)") };
@@ -5288,6 +5418,7 @@ impl AppWindow {
             Some("error" | "warning") => 8000.0,
             _ => 5000.0,
         });
+        let sticky = props.get("sticky").and_then(Value::as_bool) == Some(true);
         let slot = format!("overlay:{id}");
         // The frame takes the keyboard first, so a mod that focuses itself while loading wins.
         let focus = cx.focus_handle();
@@ -5312,7 +5443,8 @@ impl AppWindow {
             slot,
             at,
             size,
-            expires: (kind == OverlayKind::Toast).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
+            // A sticky toast (a failed create) stays until it is dismissed.
+            expires: (kind == OverlayKind::Toast && !sticky).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
             focus,
             layout,
             top,
@@ -8938,6 +9070,101 @@ mod tests {
             this.run("session.tags", json!({ "id": "s-nope" }), window, cx);
             assert!(this.session_tags.is_none(), "a session that is not the daemon's has no tags");
         });
+    }
+
+    #[test]
+    fn runs_show_in_the_tree_the_toast_and_a_tab() {
+        in_own_process("runs_slice");
+    }
+
+    /// hc-d84sdud5, slice 3: a creating row shows its step, a failed one its
+    /// state and actions, a failed create toasts once and sticks, and a run
+    /// opens as a tab that holds each live line once.
+    #[gpui::test]
+    fn runs_slice(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("runs_slice") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[
+            {"id":"tree","type":"block","size":{"px":260},"content":{"view":"sessions"}},
+            {"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let detail = |id: &str, status: &str, error: Option<&str>, steps: serde_json::Value| json!({"run": {"id": id, "machine": "local", "kind": "session.create", "title": format!("Create session {id}"), "status": status, "error": error,
+            "created_at": "2026-12-05T10:00:00Z", "started_at": "2026-12-05T10:00:00Z", "links": {"session_id": "s-2"}}, "steps": steps});
+        crate::daemon::set_runs_for_test(vec![
+            detail("r-1", "running", None, json!([{"idx": 0, "title": "Clone", "status": "succeeded"}, {"idx": 1, "title": "Start terminals", "status": "running"}])),
+            detail("r-2", "failed", Some("fatal: repository 'x' not found"), json!([{"idx": 0, "title": "Clone", "status": "failed", "started_at": "2026-12-05T10:00:00Z", "ended_at": "2026-12-05T10:00:02Z"}])),
+        ]);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "slow", "state": "creating", "path": "/d/app-1", "remote": "git@github.com:acme/app.git", "repo": "", "run_id": "r-1", "terminals": []}),
+            json!({"id": "s-2", "name": "broken", "state": "failed", "path": "/d/app-2", "remote": "git@github.com:acme/app.git", "repo": "", "run_id": "r-2", "terminals": []}),
+        ]);
+        let fake = FakeCalls::new();
+        view.update_in(cx, |this, window, cx| {
+            this.session_calls = fake.clone();
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let rows = this.session_tree.rows(&this.sessions(cx));
+            let note = |id: &str| rows.iter().find(|r| r.id == NodeId::Session(id.into())).and_then(|r| r.note.clone()).expect("a note");
+            let (creating, failed) = (note("s-1"), note("s-2"));
+            assert_eq!((creating.text.as_str(), creating.busy, creating.failed), ("Start terminals", true, false), "the row shows the step the run is on");
+            assert_eq!((failed.text.as_str(), failed.failed, failed.tip.as_deref()), ("failed", true, Some("fatal: repository 'x' not found")), "the tooltip is the headline");
+            let groups: Vec<_> = rows.iter().filter(|r| matches!(r.id, NodeId::Repo { .. })).map(|r| r.label.clone()).collect();
+            assert_eq!(groups, ["acme/app"], "both sessions group under the remote's repo, not their folders");
+            let menu = |id: &str| this.row_menu(&NodeId::Session(id.into())).expect("a menu");
+            assert_eq!((menu("s-2")["props"]["state"].clone(), menu("s-2")["props"]["run"].clone()), (json!("failed"), json!("r-2")), "the menu mod gets what it needs for Retry, Open log and Delete");
+            assert_eq!(menu("s-1")["props"]["state"], json!("creating"));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("sessions-retry-s\0s-2").is_some(), "a failed row has Retry on hover");
+        assert!(cx.debug_bounds("sessions-add-s\0s-2").is_none() && cx.debug_bounds("sessions-add-s\0s-1").is_none(), "no terminal can be added before the checkout exists");
+        assert!(cx.debug_bounds("sessions-more-s\0s-1").is_some() && cx.debug_bounds("sessions-more-s\0s-2").is_some());
+
+        // A create that fails while the app runs: one toast, once the run says why, and it stays.
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-3", "name": "late", "state": "creating", "path": "/d/late", "run_id": "r-3", "terminals": []})]);
+        crate::daemon::apply_run_event_for_test(2, "run.created", detail("r-3", "running", None, json!([])));
+        let toasts = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count());
+        let before = toasts(&view, cx);
+        view.update_in(cx, |this, window, cx| this.toast_failed_creates(window, cx));
+        assert_eq!(toasts(&view, cx), before, "nothing failed yet");
+        crate::daemon::apply_session_event_for_test(3, json!({"id": "s-3", "name": "late", "state": "failed", "path": "/d/late", "run_id": "r-3"}));
+        view.update_in(cx, |this, window, cx| this.toast_failed_creates(window, cx));
+        assert_eq!(toasts(&view, cx), before, "the run has not ended, so there is no headline yet");
+        crate::daemon::apply_run_event_for_test(4, "run.updated", detail("r-3", "failed", Some("fatal: no such remote"), json!([])));
+        view.update_in(cx, |this, window, cx| this.toast_failed_creates(window, cx));
+        assert_eq!(toasts(&view, cx), before + 1, "the failure toasts");
+        view.update(cx, |this, _| assert!(this.overlays.iter().rev().find(|o| o.kind == super::OverlayKind::Toast).is_some_and(|o| o.expires.is_none()), "it stays until dismissed"));
+        view.update_in(cx, |this, window, cx| this.toast_failed_creates(window, cx));
+        assert_eq!(toasts(&view, cx), before + 1, "once");
+
+        // The run opens as a tab, once, and holds each live line once.
+        let opened = view.update_in(cx, |this, window, cx| this.run_as("run.open", json!({ "id": "r-2" }), false, window, cx));
+        let tab = opened["tab"].as_str().expect("a tab").to_owned();
+        let again = view.update_in(cx, |this, window, cx| this.run_as("run.open", json!({ "id": "r-2" }), false, window, cx));
+        assert_eq!(again["tab"].as_str(), Some(tab.as_str()), "the same run is not opened twice");
+        view.update(cx, |this, _| {
+            assert_eq!(this.run_views.len(), 1);
+            assert_eq!(this.model.tab(&tab).map(|t| t.name.as_str()), Some("Create session r-2"));
+        });
+        let line = |id: i64, stream: &str, text: &str| json!({"id": id, "run_id": "r-2", "step": 0, "stream": stream, "text": text, "at": "2026-12-05T10:00:01Z"});
+        crate::daemon::apply_run_event_for_test(5, "run.log", json!({"run_id": "r-2", "lines": [line(1, "system", "$ git clone x"), line(2, "stderr", "fatal: repository 'x' not found")]}));
+        crate::daemon::apply_run_event_for_test(6, "run.log", json!({"run_id": "r-2", "lines": [line(2, "stderr", "fatal: repository 'x' not found"), line(3, "system", "exited with code 128")]}));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        assert_eq!(crate::daemon::with_runs(|r| r.lines_of("r-2").len()), 3, "line 2 came twice and is held once");
+        assert!(cx.debug_bounds("run-step-0").is_some(), "the failed step is drawn");
+        for selector in ["run-line-1", "run-line-2", "run-line-3"] {
+            assert!(cx.debug_bounds(selector).is_some(), "failed steps are open: {selector}");
+        }
+        assert!(cx.debug_bounds("run-empty").is_none());
+
+        // Cancel and Retry go to the daemon through the window.
+        view.update_in(cx, |this, window, cx| {
+            this.run("run.retry", json!({ "id": "r-2" }), window, cx);
+            this.run("run.cancel", json!({ "id": "r-1" }), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("run.retry".to_owned(), json!({ "run": "r-2" })), ("run.cancel".to_owned(), json!({ "run": "r-1" }))]);
     }
 
     #[test]

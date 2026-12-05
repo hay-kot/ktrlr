@@ -66,10 +66,10 @@ pub fn apply(sessions: Vec<Session>, pending: &HashMap<String, Pending>, failure
                     return None;
                 }
                 s.terminals.clear();
-                s.note = Some(Note { text: "stopping\u{2026}".into(), failed: false, run_id: None });
+                s.note = Some(Note { text: "stopping\u{2026}".into(), ..Note::default() });
             } else if let Some(f) = failures.get(&s.id) {
                 let run_id = run_id(&s.id).or_else(|| f.run_id.clone());
-                s.note = Some(Note { text: format!("{} failed", f.verb.word()), failed: true, run_id });
+                s.note = Some(Note { text: format!("{} failed", f.verb.word()), failed: true, run_id, ..Note::default() });
             }
             Some(s)
         })
@@ -123,14 +123,14 @@ mod tests {
     fn a_stop_dims_the_row_and_hides_its_terminals() {
         let shown = apply(vec![session("s-1")], &HashMap::from([("s-1".into(), pending(Verb::Stop))]), &HashMap::new(), |_| None);
         assert!(shown[0].terminals.is_empty() && !shown[0].stopped);
-        assert_eq!(shown[0].note, Some(Note { text: "stopping\u{2026}".into(), failed: false, run_id: None }));
+        assert_eq!(shown[0].note, Some(Note { text: "stopping\u{2026}".into(), ..Note::default() }));
     }
 
     #[test]
     fn a_failure_marks_the_row_and_carries_the_run() {
         let failures = HashMap::from([("s-1".into(), Failure { verb: Verb::Recycle, state: "active".into(), run_id: Some("r-old".into()) })]);
         let shown = apply(vec![session("s-1")], &HashMap::new(), &failures, |_| Some("r-9".into()));
-        assert_eq!(shown[0].note, Some(Note { text: "recycle failed".into(), failed: true, run_id: Some("r-9".into()) }));
+        assert_eq!(shown[0].note, Some(Note { text: "recycle failed".into(), failed: true, run_id: Some("r-9".into()), ..Note::default() }));
         assert_eq!(shown[0].terminals.len(), 1, "a failed call gives the terminals back");
         let shown = apply(vec![session("s-1")], &HashMap::new(), &failures, |_| None);
         assert_eq!(shown[0].note.as_ref().unwrap().run_id.as_deref(), Some("r-old"));

@@ -19,6 +19,61 @@ pub fn unix_seconds(stamp: &str) -> Option<i64> {
     Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 
+/// Milliseconds since the Unix epoch, keeping the stamp's fraction.
+pub fn unix_millis(stamp: &str) -> Option<i64> {
+    let fraction = stamp.get(19..).and_then(|rest| rest.strip_prefix('.')).map_or(0, |rest| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).take(3).collect();
+        format!("{digits:0<3}").parse::<i64>().unwrap_or(0)
+    });
+    Some(unix_seconds(stamp)? * 1000 + fraction)
+}
+
+/// `HH:MM:SS` on this computer's clock, for the times a log line and a run's start show.
+pub fn clock(stamp: &str) -> String {
+    let Some(seconds) = unix_seconds(stamp) else { return String::new() };
+    let local = seconds + local_offset(seconds);
+    let day = local.rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", day / 3600, day % 3600 / 60, day % 60)
+}
+
+/// Seconds this computer's zone is ahead of UTC at `at`. Windows has no `localtime_r` here: it shows UTC.
+#[cfg(unix)]
+fn local_offset(at: i64) -> i64 {
+    let when = at as libc::time_t;
+    // SAFETY: both pointers name live values of the right type; localtime_r writes only into `parts`.
+    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&when, &mut parts) }.is_null() {
+        return 0;
+    }
+    parts.tm_gmtoff as i64
+}
+
+#[cfg(not(unix))]
+fn local_offset(_: i64) -> i64 {
+    0
+}
+
+/// `2.2s`, `1m 03s`, `1h 02m`: how long something took.
+pub fn duration(millis: i64) -> String {
+    let ms = millis.max(0);
+    match ms {
+        0..10_000 => format!("{:.1}s", ms as f64 / 1000.0),
+        10_000..60_000 => format!("{}s", ms / 1000),
+        60_000..3_600_000 => format!("{}m {:02}s", ms / 60_000, ms / 1000 % 60),
+        _ => format!("{}h {:02}m", ms / 3_600_000, ms / 60_000 % 60),
+    }
+}
+
+/// How long something ran: start to end, or to `now` while it runs.
+pub fn elapsed(started: &str, ended: Option<&str>) -> Option<String> {
+    let start = unix_millis(started)?;
+    let end = match ended {
+        Some(ended) => unix_millis(ended)?,
+        None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64,
+    };
+    Some(duration(end - start))
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -75,6 +130,24 @@ mod tests {
         assert_eq!(unix_seconds("2026-12-05T02:21:49.170000000Z"), Some(1_796_437_309));
         assert_eq!(unix_seconds("2000-02-29T12:00:00Z"), Some(951_825_600));
         assert_eq!(unix_seconds("garbage"), None);
+    }
+
+    #[test]
+    fn durations_and_fractions() {
+        assert_eq!(unix_millis("2026-12-05T02:21:49.170000000Z"), Some(1_796_437_309_170));
+        assert_eq!(unix_millis("2026-12-05T02:21:49Z"), Some(1_796_437_309_000));
+        assert_eq!(duration(2_240), "2.2s");
+        assert_eq!(duration(42_000), "42s");
+        assert_eq!(duration(63_000), "1m 03s");
+        assert_eq!(duration(3_720_000), "1h 02m");
+        assert_eq!(elapsed("2026-12-05T02:21:49.5Z", Some("2026-12-05T02:21:52Z")).as_deref(), Some("2.5s"));
+    }
+
+    #[test]
+    fn the_clock_is_hours_minutes_seconds() {
+        let shown = clock("2026-12-05T02:21:49Z");
+        assert_eq!(shown.len(), 8);
+        assert_eq!(shown.matches(':').count(), 2);
     }
 
     #[test]

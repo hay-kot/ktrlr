@@ -24,6 +24,7 @@ pub enum Icon {
     Terminal,
     Copy,
     Close,
+    Retry,
     Plus,
     GitBranch,
     Play,
@@ -55,6 +56,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Terminal => r#"<path d="M3 4.5 6.5 8 3 11.5"/><path d="M8 12h5"/>"#,
         Icon::Copy => r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8a1.3 1.3 0 0 0-1.3 1.3v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/>"#,
         Icon::Close => r#"<path d="M4 4l8 8M12 4l-8 8"/>"#,
+        Icon::Retry => r#"<path d="M2.8 8a5.2 5.2 0 1 0 1.6-3.7L2.8 5.9"/><path d="M2.8 2.6v3.3h3.3"/>"#,
         Icon::Plus => r#"<path d="M8 3v10M3 8h10"/>"#,
         Icon::GitBranch => r#"<path d="M4 2v8"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><path d="M12 6a6 6 0 0 1-6 6"/>"#,
         Icon::Play => r#"<path d="M4.5 3 12.5 8 4.5 13Z"/>"#,
@@ -67,7 +69,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 25] = [
+const ALL: [Icon; 26] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -84,6 +86,7 @@ const ALL: [Icon; 25] = [
     Icon::Terminal,
     Icon::Copy,
     Icon::Close,
+    Icon::Retry,
     Icon::Plus,
     Icon::GitBranch,
     Icon::Play,

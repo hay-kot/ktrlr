@@ -98,8 +98,9 @@ impl AppWindow {
         }
         let focused = m.focused_pane();
         // Only the daemon's sessions: terminals of any other space are listed under Terminals.
-        let mut sessions = crate::daemon::with_sessions(|d| {
-            let sessions = DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions();
+        let mut sessions = crate::daemon::with_sessions_and_runs(|d, runs| {
+            let mut sessions = DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions();
+            crate::sessions::run_notes(&mut sessions, &d.items, runs);
             crate::sessions::pending::apply(sessions, &self.pending, &self.failures, |id| d.items.get(id).and_then(|s| s["run_id"].as_str()).map(str::to_owned))
         });
         // A session colored while it was a plain space keeps that color.
@@ -120,6 +121,10 @@ impl AppWindow {
         match view {
             "sessions" => self.render_session_tree(block, cx),
             crate::tasks_view::VIEW => self.shown_tasks_view().into_any_element(),
+            crate::run_view::VIEW => match self.run_views.get(block) {
+                Some((run, _)) => run.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             other => div().size_full().p(z(8.0)).text_color(c("dim")).child(format!("no view {other:?}")).into_any_element(),
         }
     }
@@ -262,6 +267,12 @@ impl AppWindow {
         let menu = row.id.clone();
         let renaming = self.tree_rename.as_ref().is_some_and(|r| r.node == row.id);
         let key = row.id.key();
+        let state = match &row.id {
+            NodeId::Session(id) => self.session_state(id),
+            _ => None,
+        };
+        let making = matches!(state.as_deref(), Some("creating" | "failed"));
+        let failed_create_run = row.note.as_ref().filter(|_| state.as_deref() == Some("failed")).and_then(|n| n.run_id.clone());
         let button = |name: &str, glyph: Icon| {
             let id = format!("sessions-{name}-{key}");
             div()
@@ -288,13 +299,20 @@ impl AppWindow {
             .flex()
             .gap(z(2.0))
             // Hive's session row: + adds a terminal or agent to it.
-            .when(matches!(row.id, NodeId::Session(_)), |d| {
+            .when(matches!(row.id, NodeId::Session(_)) && !making, |d| {
                 let NodeId::Session(space) = &row.id else { return d };
                 let space = space.clone();
                 d.child(button("add", Icon::Plus).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     let spec = json!({ "mod": "new-menu", "kind": "popup", "width": 250, "height": 420, "props": { "space": space, "session": true } });
                     this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+                })))
+            })
+            // A failed create starts over from its row.
+            .when_some(failed_create_run.clone(), |d, run| {
+                d.child(button("retry", Icon::Retry).tooltip(|_, cx| cx.new(|_| Tip("Retry".into())).into()).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.run("run.retry", json!({ "id": run }), window, cx);
                 })))
             })
             // The right-click menu, hung from the button.
@@ -334,12 +352,20 @@ impl AppWindow {
             .when(!renaming, |el| el.child(hover_only(actions, ROW)))
     }
 
+    /// The daemon's word for a session's state.
+    pub(super) fn session_state(&self, id: &str) -> Option<String> {
+        crate::daemon::with_sessions(|d| d.items.get(id).and_then(|s| s["state"].as_str().map(str::to_owned)))
+    }
+
     /// The menu a row's right-click and its ⋮ open: one definition for both.
-    fn row_menu(&self, node: &NodeId) -> Option<Value> {
+    pub(super) fn row_menu(&self, node: &NodeId) -> Option<Value> {
         match node {
             NodeId::Session(id) => {
-                let state = crate::daemon::with_sessions(|d| d.items.get(id).and_then(|s| s["state"].as_str().map(str::to_owned)));
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state } }))
+                let (state, run) = crate::daemon::with_sessions(|d| {
+                    let item = d.items.get(id);
+                    (item.and_then(|s| s["state"].as_str().map(str::to_owned)), item.and_then(|s| s["run_id"].as_str().map(str::to_owned)))
+                });
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             _ => None,
@@ -580,7 +606,27 @@ impl AppWindow {
             .child(div().flex_1())
             .when_some(row.note.clone(), |d, note| {
                 let tone = if note.failed { ui::danger() } else { c("dim") };
-                d.child(div().id(SharedString::from(format!("sessions-note-{}", row.id.key()))).flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(tone).child(note.text))
+                let run = note.run_id.clone();
+                let el = div()
+                    .id(SharedString::from(format!("sessions-note-{}", row.id.key())))
+                    .flex_none()
+                    .max_w(z(124.0))
+                    .flex()
+                    .items_center()
+                    .gap(z(5.0))
+                    .text_size(z(11.5))
+                    .text_color(tone)
+                    .when(note.busy, |d| d.child(spinner(11.0, c("dim"))))
+                    .child(div().min_w_0().truncate().child(note.text.clone()))
+                    .when_some(note.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into()))
+                    // The note opens the run behind it: a failed create, a failed recycle.
+                    .when_some(run, |d, run| {
+                        d.cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.run("run.open", json!({ "id": run }), window, cx);
+                        }))
+                    });
+                d.child(if closes { ui::hidden_on_hover(el, ROW) } else { el })
             })
             // The branch gives its place to the hover X, as the status does.
             .when(row.note.is_none(), |d| d.when_some(row.detail.clone(), |d, branch| {
@@ -686,6 +732,14 @@ impl AppWindow {
     pub(super) fn session_tree_open(&mut self, action: Option<Action>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Action::Open(id)) = action else { return };
         match id {
+            // A session still being made, or that failed, has no terminals: its row shows the run.
+            NodeId::Session(id) if matches!(self.session_state(&id).as_deref(), Some("creating" | "failed")) => {
+                let run = crate::daemon::with_sessions(|d| d.items.get(&id).and_then(|s| s["run_id"].as_str().map(str::to_owned)));
+                match run {
+                    Some(run) => self.run("run.open", json!({ "id": run }), window, cx),
+                    None => return,
+                }
+            }
             // A session with no open tabs has no space to show: its pane area offers what to start.
             NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| matches!(s["state"].as_str(), Some("active" | "stopped")))) => {
                 self.leave_session_tree(window, cx);
@@ -787,12 +841,14 @@ fn trailing_status(status: Option<&'static str>, closes: bool) -> Option<AnyElem
     Some(div().flex_none().flex().items_center().when(closes, |d| ui::hidden_on_hover(d, ROW)).child(icon).into_any_element())
 }
 
+/// Moved in the scene each frame without re-rendering the window.
+fn spinner(size: f32, color: Hsla) -> impl IntoElement {
+    glyph(SPINNER, size, color).with_timed_transformation(TimedTransformation::rotation(Duration::from_millis(900), Transformation::default()).with_max_fps(30.0))
+}
+
 fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
     Some(match status? {
-        // Moved in the scene each frame without re-rendering the window.
-        "working" => glyph(SPINNER, 15.0, c("working"))
-            .with_timed_transformation(TimedTransformation::rotation(Duration::from_millis(900), Transformation::default()).with_max_fps(30.0))
-            .into_any_element(),
+        "working" => spinner(15.0, c("working")).into_any_element(),
         "blocked" => glyph(ALERT, 15.0, c("blocked")).into_any_element(),
         "done" => glyph(CHECK, 15.0, c("accent")).into_any_element(),
         _ => glyph(CHECK, 15.0, c("dim")).into_any_element(),

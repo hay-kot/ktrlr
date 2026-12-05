@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 pub trait SessionCalls: Send + Sync {
     /// What recycling or deleting the session would lose (`session.risk`).
     fn risk(&self, session: &str) -> Result<Risk, String>;
-    /// `session.stop`, `session.start`, `session.open`, `session.recycle` or `session.delete`.
+    /// `session.stop`, `session.start`, `session.open`, `session.recycle`, `session.delete`, or a run's `run.cancel` and `run.retry`.
     #[allow(clippy::result_large_err)]
     fn lifecycle(&self, command: &str, params: Value) -> Result<Value, RpcError>;
 }

@@ -368,7 +368,10 @@ Properties any node can have:
   (Ktrlr's own and every `notify()`), in place of the shipped `toast`; an
   unknown mod logs a warning and falls back to `toast`. It gets the same
   `props()`: `{title, body, level, icon, action, timeout, overlay}` (`timeout`
-  is optional). A mod that hands them to the system instead
+  is optional). Ktrlr's own failure toasts also carry `sticky` (stays until
+  dismissed) and `actions` (`[{label, name?, args?}]`: buttons that run a
+  command and dismiss; the shipped `toast` shows them in place of the
+  click-to-act body). A mod that hands them to the system instead
   (`exec("notify-send", ...)`) closes itself at once
   with `closeOverlay(props().overlay)`.
 - Colors are theme names (`border`, `accent`, `surface`, ...) or `#rrggbb[aa]`.
@@ -831,6 +834,20 @@ The main ones:
   call puts it back marked "recycle failed" or "delete failed" with a toast; a stop
   dims the row as "stopping..." until the daemon says stopped. The tree's X and the
   right-click menu run recycle and delete).
+  `run.open {id}` shows a run (the `run_id` a session carries, or any id from
+  `ktrl run list`) as a tab: a header with its title and status, a meta line
+  (kind, machine, start time, duration), the error in red above the log, and a
+  section per step (status, duration; running and failed steps open) holding
+  numbered lines with their time. It follows a running run live, Copy log copies
+  every line, Cancel and Retry (a failed run) are the commands `run.cancel {id}`
+  and `run.retry {id}`; a retry opens the new run. A tab that shows the run
+  already is shown instead of opening a second. A creating session's row shows a
+  spinner and the step it is on; a failed one shows "failed" in red, its tooltip
+  says why, and clicking either opens its run. A failed row's hover Retry and its
+  menu (Retry, Open log, Delete) act on that run; a creating row's menu has Open
+  log and Cancel. A create that fails while the app runs posts an error toast
+  that stays: `Could not create session "<name>"`, the reason, and Open log,
+  Retry and Dismiss.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
