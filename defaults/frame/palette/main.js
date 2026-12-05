@@ -13,13 +13,29 @@ import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes,
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
-// 10 rows: with the search line it fits the popup (at most 85% of the
-// window) down to ~580 px windows at zoom 1.3.
-const SHOWN = 10;
-const ROW_H = 32;
-const HEAD_H = 26;
+// 9 rows: with the search line and the footer it fits the popup (at most 85%
+// of the window) down to ~600 px windows at zoom 1.3.
+const SHOWN = 9;
+const ROW_H = 40;
+const HEAD_H = 30;
 const LIST_H = SHOWN * ROW_H;
 const GROUPS = ["Recent", "Tab", "Pane", "Space", "Layout", "Terminal", "Agent", "Window", "Mod", "App"];
+
+// Each row's icon tile: the command's own, else its group's.
+const GROUP_ICON = {
+  Tab: "mods/workspace-chrome/square.svg", Page: "mods/page-bar/page.svg", Pane: "mods/pane/split-right.svg",
+  Space: "mods/workspace-chrome/git-branch.svg", Session: "mods/workspace-chrome/git-branch.svg",
+  Layout: "mods/workspace-chrome/layers.svg", Terminal: "mods/workspace-chrome/terminal.svg",
+  Agent: "mods/page-bar/chats.svg", Window: "mods/workspace-chrome/monitor.svg", App: "mods/page-bar/settings.svg",
+  Launcher: "mods/workspace-chrome/play.svg",
+};
+const COMMAND_ICON = {
+  "session.new": "mods/workspace-chrome/plus.svg", "terminal.open": "mods/workspace-chrome/terminal.svg",
+  "pane.split:down": "mods/pane/split-down.svg", "pane.zoom": "mods/pane/zoom.svg", "pane.close": "mods/workspace-chrome/x.svg",
+  "tab.close": "mods/workspace-chrome/x.svg", "app.help": "frame/settings/keyboard.svg", "app.theme": "frame/settings/palette.svg",
+  "app.settings": "mods/page-bar/settings.svg", "session.tasks": "mods/page-bar/tasks.svg",
+};
+const iconOf = (e) => COMMAND_ICON[`${e.name}:${e.args.direction}`] ?? COMMAND_ICON[e.name] ?? GROUP_ICON[e.group] ?? "frame/palette/command.svg";
 
 // The palette's names for commands: [command, args, group, title, keywords].
 const NAMED = [
@@ -409,35 +425,40 @@ export default class Palette extends View {
     const list = [];
     rows.forEach((r, i) => {
       const { head, title, row } = tops[i];
-      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(14).pb(4).items_end().text_size(11).font_semibold().text_color(t.dim).child(r.head));
+      if (head && visible(title, row)) list.push(place(h_flex(), title, row).px(20).pb(7).items_end().text_size(10.5).font_semibold().text_color(t.dim).child(r.head.toUpperCase()));
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
       const k = keyOf(r.e, bound);
       list.push(
         place(h_flex(), row, row + ROW_H)
           .id(`pl-${i}`)
-          .mx(6)
+          .mx(8)
           .px(10)
-          .gap(10)
+          .gap(12)
           .items_center()
-          .rounded(7)
+          .rounded(8)
           .cursor_pointer()
-          .text_size(12.8)
+          .text_size(13)
           .when(on, (el) => el.bg(t.selected))
-          .hover((s) => s.bg(t.hover))
+          .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
           .on_click(() => this.go(r.e))
-          .child(div().flex_1().min_w(0).child(this.title(t, r.e.title, r.hits, on)))
-          .when(Boolean(this.query), (el) => el.child(div().text_size(11.5).text_color(t.dim).child(r.e.group)))
-          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(formatShortcut(k, mac)))),
+          .child(h_flex().size(26).flex_none().rounded(6).bg(t.raised).items_center().justify_center()
+            .child(svg(iconOf(r.e)).size(14).text_color(on ? t.foreground : t.muted)))
+          .child(h_flex().flex_1().min_w(0).gap(8).items_center()
+            .child(div().flex_none().text_color(t.dim).child(`${r.e.group} ›`))
+            .child(div().min_w(0).truncate().child(this.title(t, r.e.title, r.hits, true))))
+          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(formatShortcut(k, mac))))
+          // The Enter chip keeps its place on every row, so moving the selection shifts nothing.
+          .child(h_flex().w(30).h(20).flex_none().rounded(5).items_center().justify_center().bg(t.accent).text_color(t.accent_foreground)
+            .text_size(12).font_semibold().opacity(on ? 1 : 0).child("↵")),
       );
     });
+    const hint = (k, what) => h_flex().gap(6).items_center().child(div().text_color(t.muted).child(k)).child(what);
     return v_flex()
       .id("palette")
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(18)
-      .gap(10)
       .bg(t.popover)
       .on_key_down((e, cx) => {
         const k = e.key;
@@ -453,25 +474,24 @@ export default class Palette extends View {
       })
       .child(
         h_flex()
-          .h(36)
+          .h(52)
           .flex_none()
-          .px(10)
-          .gap(10)
+          .px(20)
+          .gap(12)
           .items_center()
-          .rounded(9)
-          .border_1()
-          .border_color(t.accent)
-          .bg(t.background)
-          .child(svg(win()?.platform === "macos" ? "frame/palette/command.svg" : "mods/workspace-chrome/search.svg").size(16).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
-          .child(div().text_size(11).text_color(t.dim).child("Esc")),
+          .border_b_1()
+          .border_color(t.border)
+          .child(svg("mods/workspace-chrome/search.svg").size(17).text_color(t.dim))
+          .child(Input.new(this.input).flex_1().h_full().text_size(15).text_color(t.foreground))
+          .child(div().id("palette-esc").flex_none().px(6).py(1).rounded(5).border_1().border_color(t.border).text_size(11).text_color(t.dim)
+            .cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => this.close()).child("esc")),
       )
       .child(
         rows.length
           ? div()
               .id("palette-rows")
               .relative()
-              .mb(6)
+              .my(6)
               .when(fixed, (el) => el.h(LIST_H).overflow_hidden())
               .on_scroll_wheel((e, cx) => {
                 // The event bridge converts both wheel and touchpad deltas to pixels.
@@ -483,7 +503,13 @@ export default class Palette extends View {
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(16).py(14).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Places are in the picker.`),
+          : div().px(20).py(16).text_size(13).text_color(t.dim).child(`Nothing matches "${this.query}". Sessions and tabs are in Go to.`),
+      )
+      .child(
+        h_flex().h(36).flex_none().px(20).gap(18).items_center().border_t_1().border_color(t.border).bg(t.chrome)
+          .text_size(11.5).text_color(t.dim)
+          .child(hint("↑↓", "navigate"))
+          .child(hint("↵", "run")),
       );
   }
 }
