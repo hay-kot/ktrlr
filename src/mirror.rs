@@ -273,6 +273,29 @@ mod tests {
         assert!(m.space("s").is_some());
         assert!(m.space("mac/s").is_some());
     }
+    /// A view pane (composable-panes.md) is saved with its tab like a
+    /// terminal, its props included, and survives a reload.
+    #[test]
+    fn a_view_pane_round_trips_with_its_props() {
+        let mut m = model();
+        let props = serde_json::json!({ "machine": null, "scope": "repo:a/app" });
+        m.split_with("p", Axis::Row, Node::block("tasks", Content::View { view: "tasks".into(), props: props.clone() }));
+        let text = serde_json::to_string(&Document::capture(&m, None)).unwrap();
+        let doc: Document = serde_json::from_str(&text).unwrap();
+        let mut loaded = model();
+        doc.replace(&mut loaded, None);
+        let pane = loaded.tab("t").unwrap().root.find("tasks").cloned().expect("the view pane came back");
+        assert_eq!(pane.content(), Some(&Content::View { view: "tasks".into(), props }));
+        assert!(pane.is_pane(), "a view pane splits, closes and moves like a terminal");
+    }
+
+    #[test]
+    fn a_view_saved_before_props_still_loads() {
+        let node: Node = serde_json::from_value(serde_json::json!({ "id": "b", "type": "block", "content": { "view": "sessions" } })).unwrap();
+        assert_eq!(node.content(), Some(&Content::View { view: "sessions".into(), props: serde_json::Value::Null }));
+        assert!(!serde_json::to_string(&node).unwrap().contains("props"), "no props written when there are none");
+    }
+
     #[test]
     fn replacement_preserves_valid_view_and_falls_back_when_deleted() {
         let mut m = model();

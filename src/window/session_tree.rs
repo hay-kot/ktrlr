@@ -598,7 +598,7 @@ impl AppWindow {
 
     /// `sessions.focus`: the keyboard goes to the tree, its cursor on the shown session.
     pub(super) fn focus_session_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(crate::layout::Content::View { view }) if view == "sessions"));
+        let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(crate::layout::Content::View { view, .. }) if view == "sessions"));
         if !shown {
             return Err("this layout shows no sessions tree".into());
         }

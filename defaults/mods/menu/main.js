@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, modEnabled } from "ktrlr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, modEnabled, viewKinds } from "ktrlr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -41,6 +41,8 @@ function items(p, git) {
               ["Rename", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
+              // Any view kind can sit beside a terminal, as in a tab of its own.
+              ...viewKinds().map((v) => [`Split right with ${v.title}`, "pane.split", { direction: "right", pane: tg.pane, view: v.kind }]),
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),

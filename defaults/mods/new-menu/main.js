@@ -105,6 +105,6 @@ export default class NewMenu extends View {
         .when(views.length > 0, el => el
           .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Views"))
           .children(views.map(v => this.row(`view-${v.kind}`, svg(`mods/page-bar/${v.icon}.svg`).size(14).text_color(t.foreground), v.title,
-            () => run("view.open", { kind: v.kind, space: space?.id }))))));
+            () => run("tab.new", { view: v.kind, space: space?.id }))))));
   }
 }

@@ -395,5 +395,5 @@ test("the new menu lists the views a session can open and opens one in the shown
   const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean);
   find(tree, "view-tasks").click();
   expect(closed).toEqual([["o1"]]);
-  expect(runs).toEqual([["view.open", { kind: "tasks", space: "s1" }]]);
+  expect(runs).toEqual([["tab.new", { view: "tasks", space: "s1" }]]);
 });

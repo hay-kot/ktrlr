@@ -55,7 +55,8 @@ async function tabBar(space: Record<string, unknown> | null) {
   const element = () => new Element();
   const Rename = new Function("div", "InputState", "Input", await source("rename.js", "Rename"))(element, FakeInput, { new: element });
   const values: Record<string, unknown> = {
-    View: class {}, div: element, svg: element, image: element, h_flex: element, Rename,
+    View: class {}, div: element, image: element, h_flex: element, Rename,
+    svg: (path: string) => { const el = new Element(); el.calls.path = [path]; return el; },
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } down() {} },
     spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => [],
     run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}),
@@ -127,4 +128,12 @@ test("every tab keeps its X: shown on the active tab and on hover, and it closes
   (bar.render().findById("stab-close-tab2")!.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
   press(bar.render().findById("stab-tab1")!, "middle");
   expect(bar.ran).toEqual([["tab.close", { id: "tab2" }], ["tab.close", { id: "tab1" }]]);
+});
+
+test("a tab that is one view pane goes by the view's title and icon", async () => {
+  const bar = await tabBar({ id: "s1", plain: false, tabs: [{ id: "tv", name: "2", named: false, active: true, view: { kind: "tasks", title: "Tasks", icon: "tasks" } }] });
+  const text = (el: Element): string[] => [...el.nodes.flatMap(n => typeof n === "string" ? [n] : n?.nodes ? text(n) : [])];
+  const tab = bar.render().findById("stab-tv")!;
+  expect(text(tab)).toContain("Tasks");
+  expect(JSON.stringify(tab, (_k, v) => v instanceof Element ? { calls: v.calls, nodes: v.nodes } : v)).toContain("mods/page-bar/tasks.svg");
 });

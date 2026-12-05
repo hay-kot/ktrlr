@@ -129,6 +129,9 @@ export interface TabInfo {
   changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
   working_since: number | null;
+  /** Set when the tab is one view pane (Tasks): its kind, title and icon
+   *  (`mods/page-bar/<icon>.svg`). Open one with `tab.new { view }`. */
+  view?: { kind: string; title: string; icon: string };
 }
 
 export interface SpaceInfo {
@@ -143,6 +146,13 @@ export interface SpaceInfo {
   folder: string;
   /** The machine it lives on (`hc machine ls`), null for this one. */
   machine: string | null;
+  /** Its machine's space for plain terminals (id `terminals`): no session owns
+   *  them, and the sidebar lists them under Terminals, not as a space. */
+  plain: boolean;
+  /** It is a ktrl daemon session's space (`ktrl session list`): the sessions
+   *  tree lists it. The sidebar lists the terminals of every other space,
+   *  plain or not, under Terminals. */
+  session: boolean;
   /** The git branch of the terminal it shows first, if any. */
   branch: string | null;
   /** The shown space. */
@@ -150,7 +160,22 @@ export interface SpaceInfo {
   /** Most urgent agent status in it (blocked > done > working > idle), or null. */
   status: Status | null;
   tabs: TabInfo[];
+  /** The session's mark color (`session.color`): a theme token such as "ansi6", or "#rrggbb". */
+  color: string | null;
+  /** OS notifications are on for the session (`session.notify`). */
+  notify: boolean;
 }
+
+/** A kind of view a pane can show (Tasks, ...), from the features that are on. */
+export interface ViewKind {
+  /** `run("tab.new", { view: kind })` or `run("pane.split", { direction, view: kind })`. */
+  kind: string;
+  title: string;
+  icon: string;
+}
+
+/** The kinds of view the + menu offers a space, in registry order. */
+export function viewKinds(): ViewKind[];
 
 /** Machines' layout documents on this connection. Null names this computer.
  * Loading ends after the first read, including failures; unavailable includes offline cores. */
@@ -203,6 +228,8 @@ export interface AgentInfo {
   seq: number;
   /** Pinned with `terminal.pin`, on any Ktrlr client. */
   pinned: boolean;
+  /** OS notifications are on for this agent, by its own flag or its session's (`agent.notify`). */
+  notify: boolean;
   focused: boolean;
 }
 
@@ -388,9 +415,14 @@ export function featureEnabled(id: string): boolean;
 /** Whether a mod may show: false when a feature that is off owns it. */
 export function modEnabled(name: string): boolean;
 
+/** Whether a layout node may show: false when a feature that is off owns it,
+ *  or one that is on replaces it (Sessions replaces the Spaces list). */
+export function nodeEnabled(id: string): boolean;
+
 /** Every command the app runs: its name, arguments and what it does (as `ktrlr commands`).
- *  Mods' own `<mod>.<command>`s aren't listed. */
-export function commands(): { name: string; args: { name: string; required: boolean }[]; about: string }[];
+ *  Mods' own `<mod>.<command>`s aren't listed. Each launcher in settings.json is
+ *  `launcher.<id>`, with its label as `title`. */
+export function commands(): { name: string; title?: string; args: { name: string; required: boolean }[]; about: string }[];
 
 /** Live state of the window. With `"titlebar": "none"`, layouts draw their own title bar.
  *  When `buttons` is true, draw window controls using `window.minimize`, `window.maximize`
@@ -438,7 +470,8 @@ export function placement(): {
 /** Every theme color by name: background (the terminals'), surface, canvas (behind cards),
  *  chrome (sidebars and bars), popover, raised, hover, selected, border, input, foreground,
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
- *  paper, paper on ink), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
+ *  paper, paper on ink), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
+ *  the accent unless a theme sets it), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 
@@ -505,7 +538,9 @@ export interface OverlaySpec {
    *  `props().overlay`. Esc goes to its terminals (agents use it), so give it a way to close.
    *  Closes itself when its terminal ends. */
   layout?: unknown;
-  /** dialog: centered, dims the window. popup: at `at` (default: the pointer).
+  /** dialog: centered, dims the window. popup: at `at`; without it, a popup a click on a button
+   *  opens hangs from that button (below it, left edges aligned, above it when there is no room
+   *  below), and any other (a right-click menu) opens at the pointer.
    *  window: stays open until closed (no dimming, a click beside it doesn't close it, Esc goes to
    *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
    *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),

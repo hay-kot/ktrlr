@@ -34,7 +34,6 @@ mod programs;
 mod record;
 mod remote_shell;
 mod sessions;
-mod session_views;
 mod settings;
 mod setup;
 mod sound;

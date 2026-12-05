@@ -32,8 +32,14 @@ pub enum Content {
     },
     /// An agent's terminal, full size (`"focused"`: the selected agent).
     Agent { agent: String },
-    /// A first-party view the app draws itself (`"sessions"`: the coding-sessions tree).
-    View { view: String },
+    /// A first-party view the app draws itself (`"sessions"`: the coding-sessions
+    /// tree; `"tasks"`). In a tab it is a pane like a terminal, and `props` says
+    /// what it shows and on which machine (`{"machine", "scope"}`).
+    View {
+        view: String,
+        #[serde(default, skip_serializing_if = "Value::is_null")]
+        props: Value,
+    },
 }
 
 /// Which side of its node a floating block sits on. Left/right make it
@@ -737,9 +743,9 @@ impl Node {
         }
     }
 
-    /// A pane in a tab: a terminal, or a mod beside them (a viewer, a board).
+    /// A pane in a tab: a terminal, or a mod or view beside them (a viewer, a board, tasks).
     pub fn is_pane(&self) -> bool {
-        matches!(self.content(), Some(Content::Terminal { .. } | Content::Mod { .. }))
+        matches!(self.content(), Some(Content::Terminal { .. } | Content::Mod { .. } | Content::View { .. }))
     }
 
     pub fn closable(&self) -> bool {

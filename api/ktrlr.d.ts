@@ -129,6 +129,9 @@ export interface TabInfo {
   changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
   working_since: number | null;
+  /** Set when the tab is one view pane (Tasks): its kind, title and icon
+   *  (`mods/page-bar/<icon>.svg`). Open one with `tab.new { view }`. */
+  view?: { kind: string; title: string; icon: string };
 }
 
 export interface SpaceInfo {
@@ -161,27 +164,11 @@ export interface SpaceInfo {
   color: string | null;
   /** OS notifications are on for the session (`session.notify`). */
   notify: boolean;
-  /** The view tabs open in it (`view.open`), shown beside its terminal tabs. While one
-   *  is `active`, the space's main area shows that view instead of a terminal. */
-  views: ViewTab[];
 }
 
-/** A view tab of a space: a kind of view (see `viewKinds()`) opened in it. */
-export interface ViewTab {
-  /** `view.select { id }`, `view.close { id }`. */
-  id: string;
-  kind: string;
-  /** The machine of the space it is in (`hc machine ls`), null for this one. */
-  machine: string | null;
-  title: string;
-  /** The tab icon, `mods/page-bar/<icon>.svg`. */
-  icon: string;
-  active: boolean;
-}
-
-/** A kind of view a space can open (Tasks, ...), from the features that are on. */
+/** A kind of view a pane can show (Tasks, ...), from the features that are on. */
 export interface ViewKind {
-  /** `run("view.open", { kind })`. */
+  /** `run("tab.new", { view: kind })` or `run("pane.split", { direction, view: kind })`. */
   kind: string;
   title: string;
   icon: string;

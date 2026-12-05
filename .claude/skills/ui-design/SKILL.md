@@ -105,4 +105,4 @@ Page bars and tab rows have a fixed height. Their column is `"resizable": false`
 
 ## Where state goes
 
-Which tabs, views and pages are open is app view state in shared.json (`page.tabs`, `session.views`), not layout files. Views read their data through daemon ops, and their items carry the machine they belong to (`.hive/design-docs/ktrlr-architecture.md`, "every feature is multi-machine").
+Which pages are open is app view state in shared.json (`page.tabs`), not layout files. A view (Tasks) is pane content in a tab's split tree, saved with the tab in its machine's core document like a terminal (`.hive/design-docs/composable-panes.md`); never a second list of tabs. Views read their data through daemon ops, and their items carry the machine they belong to (`.hive/design-docs/ktrlr-architecture.md`, "every feature is multi-machine").

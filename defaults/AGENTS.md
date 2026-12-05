@@ -1199,10 +1199,10 @@ when its root says `"page": { "title": "Board", "icon": "board" }` (icons:
 from +. Start from a copy, `layout.clone {"name": "code", "as": "my-page"}`,
 then add `page` and change its sidebar and content.
 
-Session views are tabs in a coding session, beside its terminal tabs, that show something other than a terminal: a Tasks list filtered to the session's repo, for one. A feature adds its kinds in the registry (`views`: kind, title, icon, view), the + menu lists them under Views, and `viewKinds()` and `spaces()[].views` give them to mods. While a view tab is shown it replaces the session's terminal in the main area; picking a terminal tab (`tab.select`, `tab.next`, `tab.prev`, `tab.new`) shows the terminal again. The window keeps the open views; no layout file changes.
+Views are pane content, like terminals: a Tasks list filtered to the session's repo, for one. A view can be a tab of its own or sit in a split beside a terminal, and splits, `tab.move`, rename and close work the same as for terminal tabs. A feature adds its kinds in the registry (`views`: kind, title, icon, view); the + menu lists them under Views, the pane menu offers "Split right with ...", and `viewKinds()` gives them to mods. A tab that is one view pane has `spaces()[].tabs[].view` (kind, title, icon). A view pane keeps what it shows in its `props` (`machine`, and `scope`, such as `repo:owner/name`), saved with the tab.
 
-- `view.open {"kind": "tasks"}` opens a view tab in the shown session (or `"space": ...`) and shows it.
-- `view.select {"id": ...}` shows a view tab; `view.close {"id": ...}` closes one.
+- `tab.new {"view": "tasks"}` opens a view as a tab in the shown session (or `"space": ...`).
+- `pane.split {"direction": "right", "view": "tasks"}` opens one beside the focused pane.
 
 The window opens on the first page, or on the layout you used last when that
 is not `main`. A layout that is not a page stays reachable with

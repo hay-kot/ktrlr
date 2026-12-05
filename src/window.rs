@@ -627,8 +627,8 @@ pub struct AppWindow {
     tasks_view: Entity<crate::tasks_view::TasksView>,
     /// Per page tab (pages.rs), so each Tasks tab keeps its own state.
     tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
-    /// Per session view tab (session_views.rs), each scoped to its session's repo.
-    session_tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
+    /// The tasks view of each tasks pane in a tab, by pane id.
+    pane_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
     /// A space to show once it exists: a created session's terminals reach
@@ -765,7 +765,7 @@ impl AppWindow {
             _tasks: Vec::new(),
             tasks_view: cx.new(|cx| crate::tasks_view::TasksView::new(window, cx)),
             tasks_views: HashMap::new(),
-            session_tasks_views: HashMap::new(),
+            pane_views: HashMap::new(),
             new_session: None,
             pending_space: None,
             _focus_lost: None,
@@ -1434,43 +1434,53 @@ impl AppWindow {
         let _ = std::fs::write(file("layout.error"), format!("layouts/{name}.json was not applied: {message}\n"));
     }
 
-    fn space_ids(&self) -> Vec<String> {
-        self.model.spaces.iter().map(|s| s.id.clone()).collect()
-    }
-
-    /// Gives each shown session view tab its tasks view, scoped to the
-    /// session's repo, and drops the views of tabs that are gone.
-    fn sync_session_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let spaces = self.space_ids();
-        let views = crate::session_views::load(&spaces);
-        self.session_tasks_views.retain(|id, _| views.get(id).is_some());
-        for space in &spaces {
-            let Some(tab) = views.active_tab(space) else { continue };
-            if self.session_tasks_views.contains_key(&tab.id) {
+    /// Gives each tasks pane in a tab its own tasks view, scoped as its props
+    /// say, and drops the views of panes that are gone.
+    fn sync_pane_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes: Vec<(String, Value)> = self
+            .model
+            .tabs()
+            .flat_map(|t| t.root.panes())
+            .filter_map(|n| match n.content() {
+                Some(Content::View { view, props }) if view == crate::tasks_view::VIEW => Some((n.id.clone(), props.clone())),
+                _ => None,
+            })
+            .collect();
+        self.pane_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
+        for (pane, props) in panes {
+            if self.pane_views.contains_key(&pane) {
                 continue;
             }
-            let slug = self.sessions(cx).into_iter().find(|s| &s.id == space).and_then(|s| s.repo).and_then(|r| crate::session_views::repo_slug(&r.key));
+            let scope = props["scope"].as_str().map(str::to_owned);
             let view = cx.new(|cx| crate::tasks_view::TasksView::new(window, cx));
-            if let Some(slug) = slug {
-                view.update(cx, |v, cx| v.show(None, Some(format!("repo:{slug}")), window, cx));
+            if scope.is_some() {
+                view.update(cx, |v, cx| v.show(None, scope, window, cx));
             }
-            self.session_tasks_views.insert(tab.id.clone(), view);
+            self.pane_views.insert(pane, view);
         }
     }
 
-    /// The view tab the shown session has open, if one is shown instead of its terminal.
-    fn shown_session_view(&self) -> Option<Entity<crate::tasks_view::TasksView>> {
-        let space = self.model.active.as_deref()?;
-        let views = crate::session_views::load(&self.space_ids());
-        self.session_tasks_views.get(&views.active_tab(space)?.id).cloned()
+    /// The tasks view the keyboard is on: the focused pane's, else the page's.
+    fn focused_tasks_view(&self) -> Entity<crate::tasks_view::TasksView> {
+        self.model.focused_pane().and_then(|p| self.pane_views.get(&p).cloned()).unwrap_or_else(|| self.shown_tasks_view())
     }
 
-    /// Shows the terminal tab of a session again.
-    fn show_terminal_of(&self, space: Option<&str>) {
-        let Some(space) = space else { return };
-        let mut views = crate::session_views::load(&self.space_ids());
-        views.clear_active(space);
-        crate::session_views::save(&views);
+    /// A view pane's content: a kind the feature registry offers, with props
+    /// that name the machine and, for a session, its repo as the scope.
+    fn view_content(&self, space: &str, view: &str, props: Value) -> Result<Content, String> {
+        if !crate::features::views().iter().any(|v| v.kind == view) {
+            return Err(format!("no view kind {view:?} (see viewKinds())"));
+        }
+        let mut props = if props.is_object() { props } else { json!({}) };
+        if props.get("machine").is_none() {
+            props["machine"] = json!(self.machine_of(space));
+        }
+        if props.get("scope").is_none()
+            && let Some(slug) = crate::daemon::with_sessions(|d| d.items.get(space).and_then(|s| s["repo"].as_str().filter(|r| !r.is_empty()).map(str::to_owned)))
+        {
+            props["scope"] = json!(format!("repo:{slug}"));
+        }
+        Ok(Content::View { view: view.to_owned(), props })
     }
 
     /// Keeps the page tabs in step with the layout shown: a page kind's
@@ -2419,7 +2429,6 @@ impl AppWindow {
         self.sync_terminal_padding(cx);
         let m = &self.model;
         let home = home();
-        let session_views = crate::session_views::load(&self.space_ids());
         let view_kinds = crate::features::views();
         let session_colors: HashMap<String, String> = self.sessions(cx).into_iter().filter_map(|s| Some((s.id, s.color?))).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
@@ -2432,7 +2441,16 @@ impl AppWindow {
                 let first = p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane));
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
                 let mut json = model::space_json(m, p, i, branch.as_deref(), &home);
-                json["views"] = Value::Array(session_views.shown(&p.id, &view_kinds));
+                // A tab that is one view pane says which, so a tab bar can show its title and icon.
+                for (tab, out) in p.tabs.iter().zip(json["tabs"].as_array_mut().into_iter().flatten()) {
+                    let only = tab.root.panes();
+                    if let [pane] = only.as_slice()
+                        && let Some(Content::View { view, .. }) = pane.content()
+                        && let Some(kind) = view_kinds.iter().find(|k| &k.kind == view)
+                    {
+                        out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
+                    }
+                }
                 json["color"] = session_colors.get(&p.id).map_or(Value::Null, |c| json!(c));
                 json["session"] = json!(crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
@@ -3333,6 +3351,29 @@ impl AppWindow {
         Ok(json!({ "pane": new }))
     }
 
+    fn split_view(&mut self, pane: Option<String>, axis: Axis, view: &str, props: Value) -> Result<Value, String> {
+        let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let space = self.model.space_of(&target).map(|s| s.id.clone()).ok_or_else(|| format!("no pane {target:?}"))?;
+        let content = self.view_content(&space, view, props)?;
+        let machine = self.machine_of(&space);
+        self.require_document(machine.as_deref())?;
+        let new = self.model.fresh_id_on("p", machine.as_deref());
+        self.model.split_with(&target, axis, Node::block(new.clone(), content));
+        self.model.focus_pane(&new);
+        Ok(json!({ "pane": new }))
+    }
+
+    fn new_view_tab(&mut self, space: Option<String>, name: &str, view: &str, props: Value, focus: bool) -> Result<Value, String> {
+        let space = self.tab_target(space)?;
+        let content = self.view_content(&space, view, props)?;
+        let machine = self.machine_of(&space);
+        self.require_document(machine.as_deref())?;
+        let (tab, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
+        let folder = self.folder_for(&space);
+        self.model.place_tab(&space, Tab::with_pane(&tab, name.trim(), Node::block(pane.clone(), content)), &folder, focus);
+        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
     /// Ask only whether a missing terminal is closed. Core owns restarting it.
     fn check_closed(&mut self, missing: Vec<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         self.checking_closed = true;
@@ -3863,15 +3904,16 @@ impl AppWindow {
             // ---- tabs
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
-                if focus {
-                    self.show_terminal_of(Self::arg(a, "space").or(self.model.active.as_deref()));
-                }
                 let name = Self::arg(a, "name").unwrap_or_default();
-                let r = match Self::owned(a, "mod") {
-                    Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
-                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
+                let props = a.get("props").cloned().unwrap_or(Value::Null);
+                let r = match (Self::owned(a, "mod"), Self::owned(a, "view")) {
+                    (Some(_), Some(_)) => Err("tab.new takes mod or view, not both".into()),
+                    (Some(m), None) => self.new_mod_tab(Self::owned(a, "space"), name, m, props, focus),
+                    (None, Some(v)) => self.new_view_tab(Self::owned(a, "space"), name, &v, props, focus),
+                    (None, None) => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
                 };
                 self.answer(r);
+                self.sync_pane_views(window, cx);
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
@@ -3923,14 +3965,11 @@ impl AppWindow {
                     let i = a.get("index").and_then(Value::as_u64)? as usize;
                     self.model.active_space()?.tabs.iter().filter(|c| c.settled.is_none()).nth(i.checked_sub(1)?).map(|c| c.id.clone())
                 });
-                let space = id.as_deref().and_then(|id| self.model.space_of(id)).map(|p| p.id.clone());
                 if !id.is_some_and(|id| self.model.select_tab(&id)) {
                     return self.fail("no such tab");
                 }
-                self.show_terminal_of(space.as_deref());
             }
             "tab.next" | "tab.prev" => {
-                self.show_terminal_of(self.model.active.as_deref());
                 if let Some(p) = self.model.active_space()
                     && let Some(i) = active_ctx.as_ref().and_then(|c| p.tabs.iter().position(|x| x.id == *c))
                 {
@@ -3948,11 +3987,15 @@ impl AppWindow {
                     Some("down") => Axis::Column,
                     other => return self.fail(format!("pane.split direction is \"right\" or \"down\", not {other:?}")),
                 };
-                let r = match Self::owned(a, "mod") {
-                    Some(name) => self.split_mod(Self::owned(a, "pane"), axis, name, a.get("props").cloned().unwrap_or(Value::Null)),
-                    None => self.split(Self::owned(a, "pane"), axis, Self::argv(a), None, window),
+                let props = a.get("props").cloned().unwrap_or(Value::Null);
+                let r = match (Self::owned(a, "mod"), Self::owned(a, "view")) {
+                    (Some(_), Some(_)) => Err("pane.split takes mod or view, not both".into()),
+                    (Some(name), None) => self.split_mod(Self::owned(a, "pane"), axis, name, props),
+                    (None, Some(view)) => self.split_view(Self::owned(a, "pane"), axis, &view, props),
+                    (None, None) => self.split(Self::owned(a, "pane"), axis, Self::argv(a), None, window),
                 };
                 self.answer(r);
+                self.sync_pane_views(window, cx);
             }
             "pane.close" => {
                 let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to close") };
@@ -4436,38 +4479,6 @@ impl AppWindow {
                 crate::pages::save(&tabs);
                 return;
             }
-            "view.open" | "view.select" | "view.close" => {
-                let mut views = crate::session_views::load(&self.space_ids());
-                match name {
-                    "view.open" => {
-                        let kind = Self::arg(a, "kind").unwrap_or_default();
-                        if !crate::features::views().iter().any(|v| v.kind == kind) {
-                            return self.fail(format!("no view kind {kind:?} (see viewKinds())"));
-                        }
-                        let Some(space) = Self::owned(a, "space").or_else(|| self.model.active.clone()) else { return self.fail("no space to open a view in") };
-                        if self.model.space(&space).is_none() {
-                            return self.fail(format!("no space {space:?}"));
-                        }
-                        let machine = self.model.space(&space).and_then(|s| s.machine.clone());
-                        views.open(&space, kind, machine);
-                        self.model.active = Some(space);
-                    }
-                    "view.select" => {
-                        let id = Self::arg(a, "id").unwrap_or_default();
-                        let Some(space) = views.space_of(id).map(str::to_owned) else { return self.fail(format!("no view {id:?}")) };
-                        views.select(id);
-                        self.model.active = Some(space);
-                    }
-                    _ => {
-                        let id = Self::arg(a, "id").unwrap_or_default();
-                        if !views.close(id) {
-                            return self.fail(format!("no view {id:?}"));
-                        }
-                    }
-                }
-                crate::session_views::save(&views);
-                self.sync_session_views(window, cx);
-            }
             "page.open" | "page.select" | "page.close" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
@@ -4504,7 +4515,7 @@ impl AppWindow {
                 if mode.as_deref().is_some_and(|m| !matches!(m, "list" | "board")) {
                     return self.fail(format!("view is list or board, not {:?}", mode.unwrap_or_default()));
                 }
-                let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view }) if view == crate::tasks_view::VIEW));
+                let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::tasks_view::VIEW));
                 if !shown {
                     self.run("layout.switch", json!({ "name": "tasks" }), window, cx);
                 }
@@ -4524,7 +4535,7 @@ impl AppWindow {
                     Some(Value::Bool(open)) => Some(*open),
                     Some(other) => return self.fail(format!("open is true or false, not {other}")),
                 };
-                let view = self.shown_session_view().unwrap_or_else(|| self.shown_tasks_view());
+                let view = self.focused_tasks_view();
                 view.update(cx, |view, cx| view.toggle_detail(open, cx));
                 return;
             }
@@ -5845,7 +5856,24 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
-            Content::View { view } => self.render_view(&n.id, view, cx),
+            Content::View { view, .. } => {
+                let id = n.id.clone();
+                // A view pane in a tab takes the pane focus on a click, as a terminal does.
+                div()
+                    .size_full()
+                    .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                        if this.focused_pane.as_deref() != Some(id.as_str()) && this.model.tab_of(&id).is_some() {
+                            this.model.focus_pane(&id);
+                            this.focused_pane = Some(id.clone());
+                            this.synced_model_pane = this.model.focused_pane();
+                            this.publish(cx);
+                            this.save();
+                            cx.notify();
+                        }
+                    }))
+                    .child(self.render_view(&n.id, view, cx))
+                    .into_any_element()
+            }
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
@@ -5862,7 +5890,6 @@ impl AppWindow {
             },
             Content::Context { pane, .. } => {
                 let body = match self.model.active_tab() {
-                    Some(_) if let Some(view) = self.shown_session_view() => div().size_full().child(view).into_any_element(),
                     Some(tab) => {
                         let style = self.pane_style();
                         let frame = style.and_then(|style| pane_size::TabFrame::for_tab(style, tab));
@@ -6948,7 +6975,7 @@ impl Render for AppWindow {
             self.publish(cx);
         }
         self.publish_focused_selection(window, cx);
-        self.sync_session_views(window, cx);
+        self.sync_pane_views(window, cx);
         self.session_tree_keys = self.session_tree_focus.is_focused(window);
         self.tick_floats(window);
         self.apply_titlebar(window);
@@ -7900,6 +7927,47 @@ mod tests {
         cx.run_until_parked();
         let order = view.update(cx, |this, _| this.model.space("s-1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
         assert_eq!(order, ["b", "a"], "the dragged terminal's tab moved above the other");
+    }
+
+    #[test]
+    fn tasks_open_in_a_split_or_a_tab_each_with_its_own_view() {
+        in_own_process("view_panes");
+    }
+
+    /// Hayden: Tasks should go into a split like any pane (composable-panes.md).
+    #[gpui::test]
+    fn view_panes(cx: &mut gpui::TestAppContext) {
+        use crate::layout::Content;
+        use serde_json::json;
+        if !running_alone("view_panes") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let (split, pane) = view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let split = this.run_as("pane.split", json!({ "direction": "right", "pane": "pa", "view": "tasks" }), false, window, cx);
+            let split = split["pane"].as_str().expect("a pane").to_owned();
+            assert_eq!(this.model.tab("a").unwrap().root.find(&split).and_then(|n| n.content()).cloned(),
+                Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "repo:a/app" }) }),
+                "the view names its machine and takes the session's repo as its scope");
+            let tab = this.run_as("tab.new", json!({ "space": "s-1", "view": "tasks" }), false, window, cx);
+            let pane = tab["pane"].as_str().expect("a pane").to_owned();
+            let (one, two) = (this.pane_views.get(&split).cloned().expect("split view"), this.pane_views.get(&pane).cloned().expect("tab view"));
+            assert_ne!(one.entity_id(), two.entity_id(), "two tasks panes keep their own filters");
+            assert!(this.run_as("tab.new", json!({ "view": "nope" }), false, window, cx)["error"].as_str().unwrap().contains("no view kind"));
+            this.run_as("pane.close", json!({ "pane": split }), false, window, cx);
+            (split, pane)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |this, _| {
+            assert!(!this.pane_views.contains_key(&split), "closing the pane drops its view");
+            assert!(this.pane_views.contains_key(&pane));
+        });
     }
 
     #[test]
