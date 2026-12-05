@@ -19,15 +19,15 @@ const RAIL: f32 = 160.0;
 const INDENT: f32 = 16.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
 const SECTIONS: &str = "sidebar-lists";
-/// The column a terminal's connector line is drawn in.
-const STEM: f32 = 18.0;
+/// The column a terminal's connector line is drawn in: as in Hive, its └
+/// starts under the session name's first letter and the icon follows it.
+const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
 const CHECK: &[u8] = include_bytes!("../../assets/sessions/check.svg");
 const SPINNER: &[u8] = include_bytes!("../../assets/sessions/spinner.svg");
 const ALERT: &[u8] = include_bytes!("../../assets/sessions/alert.svg");
-const OPEN: &[u8] = include_bytes!("../../assets/sessions/chevron-down.svg");
 const SHUT: &[u8] = include_bytes!("../../assets/sessions/chevron-right.svg");
 
 impl AppWindow {
@@ -170,33 +170,33 @@ impl AppWindow {
         el.when(cursor, |d| d.border_1().border_color(c("accent"))).into_any_element()
     }
 
-    /// A repo (or machine) band across the whole sidebar: name, session count, chevron.
+    /// A repo (or machine) heading, drawn as the Agents panel's "Grouped by
+    /// space" subheading (sheet-side/agents.js) so both lists look the same: a
+    /// quiet label, and the count, what needs the person and a chevron only
+    /// while it is folded. Keep the two in step.
     fn group_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
-        let machine = matches!(row.id, NodeId::Machine(_));
         let open = row.expanded == Some(true);
         let repo = match &row.id {
             NodeId::Repo { repo: Some(repo), .. } => Some(repo.clone()),
             _ => None,
         };
         el.group(BAND)
-            .h(z(if machine { 30.0 } else { 36.0 }))
+            .mt(z(4.0))
+            .h(z(26.0))
             .flex_none()
-            .pl(z(12.0 + INDENT * row.depth as f32))
-            .pr(z(10.0))
-            .gap(z(8.0))
-            .bg(c("chrome"))
-            .border_y_1()
-            .border_color(c("border"))
-            .text_color(if machine { c("dim") } else { c("foreground") })
-            .text_size(z(if machine { 11.5 } else { 13.0 }))
-            .font_weight(FontWeight::MEDIUM)
+            .mx(z(6.0))
+            .pl(z(8.0 + INDENT * row.depth as f32))
+            .pr(z(8.0))
+            .gap(z(7.0))
+            .rounded(z(7.0))
+            .text_color(c("dim"))
+            .text_size(z(11.5))
             .hover(|s| s.bg(c("hover")))
-            .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
+            .when(!open, |d| d.child(div().flex_none().child(row.count.to_string())))
+            .child(div().flex_1())
             .when_some(repo, |d, repo| d.child(self.band_new(repo, cx)))
-            // Shut, a group still says what needs the person inside it.
-            .when(!open, |d| d.children(status_icon(row.status)))
-            .child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child(row.count.to_string()))
-            .child(glyph(if open { OPEN } else { SHUT }, 14.0, c("dim")))
+            .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, 13.0, c("dim"))))
     }
 
     /// A repo band's "+": a new session on that repo. It shows on hover, like Hive's.
@@ -245,7 +245,8 @@ impl AppWindow {
     /// program's icon, a shell as `>_`, and the agent's status on the right.
     fn terminal_row(&self, el: Stateful<Div>, row: &Row) -> Stateful<Div> {
         let mono = settings::get().font_family.clone();
-        let line = c("border");
+        // Hive's guides read at a glance; `border` disappeared on the sidebar.
+        let line = c("dim");
         let stem = div()
             .relative()
             .w(z(STEM))
@@ -259,7 +260,7 @@ impl AppWindow {
             None => div().w(z(16.0)).flex_none().font_family(mono.clone()).text_size(z(11.5)).text_color(c("dim")).child(">_").into_any_element(),
         };
         el.h(z(28.0))
-            .pl(z(18.0 + INDENT * row.depth.saturating_sub(2) as f32))
+            .pl(z(14.0 + INDENT * row.depth.saturating_sub(2) as f32))
             .pr(z(12.0))
             .gap(z(6.0))
             .text_color(if row.active { c("foreground") } else { c("muted") })
