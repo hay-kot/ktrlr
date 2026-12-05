@@ -195,7 +195,27 @@ fn machine_add_over_real_ssh_refuses_an_unknown_host_key_then_links_once_it_is_k
     assert!(terminal.starts_with("box/"), "{created}");
     let got = hub.hc(&["get", &terminal, "--json"]);
     assert!(got.status.success(), "hc get {terminal} from the hub: {}", String::from_utf8_lossy(&got.stderr));
-    hub.json(&["session", "delete", created["id"].as_str().unwrap(), "--force"]);
+
+    // hc-0te4v8bk slice 2: terminal and session ops reach the box's core through the hub.
+    let id = created["id"].as_str().unwrap().to_owned();
+    let listed = hub.json(&["terminal", "list", "--all"]);
+    assert!(listed.to_string().contains(&format!("\"{terminal}\"")), "terminal.list shows {terminal}: {listed}");
+    let screen = |hub: &Hub, args: &[&str]| hub.json(args).to_string();
+    hub.json(&["terminal", "send", &terminal, "echo terminal-$((40+2))", "--force"]);
+    wait_for("terminal.send to show on the box", || screen(&hub, &["terminal", "read", &terminal]).contains("terminal-42"));
+    // Without the interrupt the shell stays in sleep past wait_for's minute.
+    hub.json(&["terminal", "send", &terminal, "sleep 300", "--force"]);
+    std::thread::sleep(Duration::from_millis(500));
+    hub.json(&["terminal", "keys", &terminal, "ctrl+c"]);
+    hub.json(&["terminal", "send", &terminal, "echo keys-$((60+3))", "--force"]);
+    wait_for("terminal.keys to interrupt on the box", || screen(&hub, &["terminal", "read", &terminal]).contains("keys-63"));
+    hub.json(&["session", "send", &id, "echo session-$((50+1))", "--force"]);
+    wait_for("session.send to show in session.read", || screen(&hub, &["session", "read", &id]).contains("session-51"));
+    let opened = hub.json(&["session", "open", &id, "shell"]);
+    let extra = opened["terminal"].as_str().unwrap_or_else(|| panic!("{opened}"));
+    assert!(extra.starts_with("box/"), "session.open starts the terminal on the box: {opened}");
+    assert!(hub.hc(&["get", extra, "--json"]).status.success(), "{extra} is in the box's core");
+    hub.json(&["session", "delete", &id, "--force"]);
 
     // hc-cye1162f: a launcher looks for its program on the box, in the login shell there.
     let top = hub.json(&["machine", "which", "top", "--machine", BOX]);

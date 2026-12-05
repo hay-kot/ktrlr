@@ -208,7 +208,7 @@ pub struct TerminalKeysIn {
     /// The terminal's address.
     #[arg(index = 1)]
     pub terminal: String,
-    /// Keys to press in order, in herdr-core's names: enter, escape, tab, up, ctrl-c, ...
+    /// Keys to press in order, in herdr-core's names: enter, esc, tab, up, ctrl+c, alt+x, f5, a, ...
     #[arg(index = 2, required = true, num_args = 1..)]
     pub keys: Vec<String>,
 }

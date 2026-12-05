@@ -5987,7 +5987,7 @@
             ]
           },
           "key": {
-            "description": "A key to press instead of text: enter, escape, ctrl-c, ... Repeat for more, in order.",
+            "description": "A key to press instead of text, in herdr-core's names: enter, esc, ctrl+c, ... Repeat for more, in order.",
             "items": {
               "type": "string"
             },
@@ -8568,7 +8568,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "keys": {
-            "description": "Keys to press in order, in herdr-core's names: enter, escape, tab, up, ctrl-c, ...",
+            "description": "Keys to press in order, in herdr-core's names: enter, esc, tab, up, ctrl+c, alt+x, f5, a, ...",
             "items": {
               "type": "string"
             },

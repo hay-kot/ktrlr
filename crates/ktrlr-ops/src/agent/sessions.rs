@@ -791,7 +791,7 @@ pub struct SessionSendIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 2)]
     pub text: Option<String>,
-    /// A key to press instead of text: enter, escape, ctrl-c, ... Repeat for more, in order.
+    /// A key to press instead of text, in herdr-core's names: enter, esc, ctrl+c, ... Repeat for more, in order.
     #[serde(rename = "key", default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "key")]
     pub keys: Vec<String>,

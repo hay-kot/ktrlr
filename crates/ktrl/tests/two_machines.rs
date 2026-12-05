@@ -35,13 +35,13 @@ const PENDING: &[(&str, &str)] = &[
     ("pin.move", "the hub keeps pins for targets on every machine and never forwards them; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("pin.remove", "the hub keeps pins for targets on every machine and never forwards them; covered in crates/ktrlr-daemon/tests/sessions.rs"),
     ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
-    ("session.read", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
-    ("session.send", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
-    ("session.open", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
-    ("terminal.keys", "core routes terminal addresses; needs a second core (hc-jtfeobb8)"),
-    ("terminal.list", "core routes terminal addresses; needs a second core (hc-jtfeobb8)"),
-    ("terminal.read", "core routes terminal addresses; needs a second core (hc-jtfeobb8)"),
-    ("terminal.send", "core routes terminal addresses; needs a second core (hc-jtfeobb8)"),
+    ("session.read", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
+    ("session.send", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
+    ("session.open", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
+    ("terminal.keys", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
+    ("terminal.list", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
+    ("terminal.read", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
+    ("terminal.send", "needs a second core: covered over real ssh by just box-test (crates/ktrl/tests/box_ssh.rs), outside just test (hc-0te4v8bk)"),
 ];
 
 #[test]
