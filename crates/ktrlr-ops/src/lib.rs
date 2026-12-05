@@ -181,6 +181,12 @@ impl Catalog {
         )
     }
 
+    /// The published op catalog: the protocol generation and [`Catalog::describe`].
+    /// `ktrl ops` prints it and `api/ktrl-ops.json` locks it.
+    pub fn document(&self) -> Value {
+        serde_json::json!({"generation": ktrlr_proto::GENERATION, "ops": self.describe()})
+    }
+
     pub fn get(&self, name: &str) -> Option<&OpInfo> {
         self.ops.iter().find(|op| op.spec.name == name)
     }

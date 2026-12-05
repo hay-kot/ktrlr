@@ -1,0 +1,980 @@
+{
+  "generation": 1,
+  "ops": [
+    {
+      "effect": "write",
+      "guidance": "Attach a progress note, a decision or a handoff to an item, and answer with the comment.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The item's id.",
+            "type": "string"
+          },
+          "message": {
+            "description": "The comment, as one argument: quote it.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority. On update, keys merge and a null value removes a key.",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "message"
+        ],
+        "title": "TaskCommentIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.comment",
+      "output_schema": {
+        "$defs": {
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "item_id",
+          "message",
+          "props",
+          "created_at"
+        ],
+        "title": "Comment",
+        "type": "object"
+      },
+      "summary": "Comment on a task",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "write",
+      "guidance": "Create one item and answer with it. An epic is a root item. Every other task needs a parent_id, the id of an epic or of another task. `task next` walks the tree and hands out only leaf tasks, and a parent task resolves when its children are done. Set assign to take the task yourself. repo is optional: set it when the task belongs to a repository (owner/repo).",
+      "input_schema": {
+        "$defs": {
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "assign": {
+            "description": "Assign the task to the caller.",
+            "type": "boolean"
+          },
+          "desc": {
+            "description": "The task's description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parent_id": {
+            "description": "The parent item's id. A task needs one; an epic has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority. On update, keys merge and a null value removes a key.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "The repository the task belongs to, as owner/repo, if it belongs to one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "A tag for the task. Repeat for more. Tags compare case-insensitively, keep the first spelling, are at most 40 characters and cannot contain commas.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "description": "The task's title.",
+            "type": "string"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ItemType"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "epic for a root item, or task (default)."
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "TaskCreateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.create",
+      "output_schema": {
+        "$defs": {
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          },
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "blocker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "depth": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "desc": {
+            "type": "string"
+          },
+          "epic_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/Status"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/$defs/ItemType"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "status",
+          "title",
+          "desc",
+          "epic_id",
+          "parent_id",
+          "session_id",
+          "repo",
+          "tags",
+          "blocked",
+          "blocker_ids",
+          "depth",
+          "props",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "summary": "Create a task or an epic",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "read",
+      "guidance": "List items, open ones by default. repo, session_id, epic_id, status and tag narrow the list together. An empty list means nothing matched.",
+      "input_schema": {
+        "$defs": {
+          "StatusFilter": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "epic_id": {
+            "description": "Only the items of this epic.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "Only items of this repository, as owner/repo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "Only items assigned to this session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StatusFilter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only items in this status, or all. Default: open."
+          },
+          "tags": {
+            "description": "Only items carrying every given tag. Repeat for more. Tags compare case-insensitively.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "TaskListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.list",
+      "output_schema": {
+        "$defs": {
+          "Item": {
+            "properties": {
+              "blocked": {
+                "type": "boolean"
+              },
+              "blocker_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "depth": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "desc": {
+                "type": "string"
+              },
+              "epic_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": "string"
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/Status"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "$ref": "#/$defs/ItemType"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "status",
+              "title",
+              "desc",
+              "epic_id",
+              "parent_id",
+              "session_id",
+              "repo",
+              "tags",
+              "blocked",
+              "blocker_ids",
+              "depth",
+              "props",
+              "created_at",
+              "updated_at"
+            ],
+            "type": "object"
+          },
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          },
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "tasks": {
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "title": "TaskListOut",
+        "type": "object"
+      },
+      "summary": "List tasks and epics",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answer with the next leaf task that is open or in progress and has no unfinished children or blockers. Without assign it changes nothing. With assign it claims the task for the caller, and the caller is the KTRLR_SESSION of the process that runs ktrl. No actionable task is not_found. An epic_id already scopes the read, so only an explicit repo narrows it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "assign": {
+            "description": "Claim the task: resume one already in progress for the caller, else assign the next open one to the caller and set it in progress.",
+            "type": "boolean"
+          },
+          "epic_id": {
+            "description": "The epic to take work from.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repo": {
+            "description": "Only tasks of this repository, as owner/repo.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "TaskNextIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.next",
+      "output_schema": {
+        "$defs": {
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          },
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "blocker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "depth": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "desc": {
+            "type": "string"
+          },
+          "epic_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/Status"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/$defs/ItemType"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "status",
+          "title",
+          "desc",
+          "epic_id",
+          "parent_id",
+          "session_id",
+          "repo",
+          "tags",
+          "blocked",
+          "blocker_ids",
+          "depth",
+          "props",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "summary": "Get the next actionable task of an epic",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the item and its comments, oldest first.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The item's id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TaskShowIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.show",
+      "output_schema": {
+        "$defs": {
+          "Comment": {
+            "properties": {
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "item_id": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "item_id",
+              "message",
+              "props",
+              "created_at"
+            ],
+            "type": "object"
+          },
+          "Item": {
+            "properties": {
+              "blocked": {
+                "type": "boolean"
+              },
+              "blocker_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "depth": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "desc": {
+                "type": "string"
+              },
+              "epic_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "parent_id": {
+                "type": "string"
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              },
+              "repo": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/Status"
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "$ref": "#/$defs/ItemType"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "id",
+              "type",
+              "status",
+              "title",
+              "desc",
+              "epic_id",
+              "parent_id",
+              "session_id",
+              "repo",
+              "tags",
+              "blocked",
+              "blocker_ids",
+              "depth",
+              "props",
+              "created_at",
+              "updated_at"
+            ],
+            "type": "object"
+          },
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          },
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "comments": {
+            "description": "Oldest first.",
+            "items": {
+              "$ref": "#/$defs/Comment"
+            },
+            "type": "array"
+          },
+          "task": {
+            "$ref": "#/$defs/Item"
+          }
+        },
+        "required": [
+          "task",
+          "comments"
+        ],
+        "title": "TaskShowOut",
+        "type": "object"
+      },
+      "summary": "Read a task or an epic with its comments",
+      "toolset": "tasks"
+    },
+    {
+      "effect": "write",
+      "guidance": "Apply the changes given and answer with the item as it is now. Setting an epic to done or cancelled sets every unfinished item under it the same way. Tag changes apply in order: clear_tags, then add_tag, then remove_tag. A blocker that would make a cycle is a conflict, and then none of the call's changes apply. The caller is the KTRLR_SESSION of the process that runs ktrl.",
+      "input_schema": {
+        "$defs": {
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "add_blocker": {
+            "description": "The id of an item that must finish before this one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "add_tag": {
+            "description": "A tag to add. Repeat for more. A tag the item already carries is kept as it is.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "assign": {
+            "description": "Assign the item to the caller.",
+            "type": "boolean"
+          },
+          "assign_session": {
+            "description": "Assign the item to this session id, for a caller that hands out work.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "clear_tags": {
+            "description": "Remove every tag, before add_tag and remove_tag apply.",
+            "type": "boolean"
+          },
+          "desc": {
+            "description": "The new description.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The item's id.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority. On update, keys merge and a null value removes a key.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "remove_blocker": {
+            "description": "The id of a blocker to remove.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remove_tag": {
+            "description": "A tag to remove, after the adds. Repeat for more. A tag the item does not carry is ignored.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Status"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The new status."
+          },
+          "title": {
+            "description": "The new title.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "unassign": {
+            "description": "Remove the item's assignment.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "TaskUpdateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "task.update",
+      "output_schema": {
+        "$defs": {
+          "ItemType": {
+            "enum": [
+              "epic",
+              "task"
+            ],
+            "type": "string"
+          },
+          "Status": {
+            "enum": [
+              "open",
+              "in_progress",
+              "done",
+              "cancelled"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "blocker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "depth": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "desc": {
+            "type": "string"
+          },
+          "epic_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/Status"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/$defs/ItemType"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "status",
+          "title",
+          "desc",
+          "epic_id",
+          "parent_id",
+          "session_id",
+          "repo",
+          "tags",
+          "blocked",
+          "blocker_ids",
+          "depth",
+          "props",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "Item",
+        "type": "object"
+      },
+      "summary": "Change a task's status, text, assignment, tags or blockers",
+      "toolset": "tasks"
+    }
+  ]
+}

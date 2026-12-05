@@ -101,6 +101,10 @@ docs-generate: build
 api-update:
     cargo test --locked -p ktrlr --test api_lock update_api_baseline -- --ignored --nocapture
 
+# Accept a change to the public op catalog (api/ktrl-ops.json). See docs/ktrl-protocol.md.
+ops-update:
+    cargo test --locked -p ktrlr-ops --test catalog_lock update_catalog_lock -- --ignored
+
 api-bless:
     cargo test --locked -p ktrlr --test api_lock bless_api_baseline -- --ignored --nocapture
 

@@ -25,11 +25,12 @@ fn root() -> Command {
         .subcommand(Command::new("status").about("Show the running daemon"))
         .subcommand(Command::new("stop").about("Stop the running daemon"));
     let root = Command::new("ktrl")
-        .about("Tasks for coding agents, kept by one local daemon")
+        .about("The command line and MCP server of the ktrl daemon, a backend any client can use")
         .version(env!("CARGO_PKG_VERSION"))
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(daemon)
+        .subcommand(Command::new("ops").about("Print the op catalog as JSON: every op, its layer and its schemas"))
         .subcommand(
             Command::new("mcp")
                 .about("Serve the ops as an MCP server on stdio")
@@ -85,6 +86,9 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         };
     }
     let catalog = Catalog::all();
+    if matches.subcommand_name() == Some("ops") {
+        return Ok(Some(catalog.document()));
+    }
     let caller = std::env::var("KTRLR_SESSION")
         .ok()
         .filter(|s| !s.is_empty());
