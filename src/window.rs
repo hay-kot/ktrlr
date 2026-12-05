@@ -10,6 +10,7 @@ mod floats;
 mod movable;
 mod pane_drag;
 mod pane_size;
+mod section_drag;
 mod session_tree;
 mod titlebar;
 
@@ -506,6 +507,7 @@ pub struct AppWindow {
     swapped: HashMap<String, String>,
     float_drag: Option<floats::FloatDrag>,
     pane_drag: Option<pane_drag::PaneDrag>,
+    section_drag: Option<section_drag::SectionDrag>,
     pane_grip_hover: Option<String>,
     /// Each pane's top row the grip sits centered in: its top header, else a strip.
     pane_grip_rows: RefCell<HashMap<String, f32>>,
@@ -677,6 +679,7 @@ impl AppWindow {
             swapped: HashMap::new(),
             float_drag: None,
             pane_drag: None,
+            section_drag: None,
             pane_grip_hover: None,
             pane_grip_rows: RefCell::default(),
             win_drag: None,
@@ -4325,6 +4328,13 @@ impl AppWindow {
                 let to = if end == layout_sync::End::Start { layout_sync::End::End } else { layout_sync::End::Start };
                 layout_sync::move_to_end(self.chrome_mut(), id, to);
             }
+            "layout.move" => {
+                let id = Self::arg(a, "id").unwrap_or_default();
+                let to = a.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if !layout_sync::move_to(self.chrome_mut(), id, to) {
+                    return self.fail(format!("no node {id:?} with a parent in the shown layout"));
+                }
+            }
             "layout.resize" => {
                 let id = Self::arg(a, "id").unwrap_or_default();
                 if self.option_binds(id, "size") {
@@ -4516,6 +4526,14 @@ impl AppWindow {
                 };
                 let view = self.shown_session_view().unwrap_or_else(|| self.shown_tasks_view());
                 view.update(cx, |view, cx| view.toggle_detail(open, cx));
+                return;
+            }
+            "tasks.filter" => {
+                let open = a.get("open").and_then(Value::as_bool).unwrap_or(true);
+                let field = Self::owned(a, "field");
+                if let Err(e) = self.shown_tasks_view().update(cx, |view, cx| view.open_filter(open, field.as_deref(), window, cx)) {
+                    return self.fail(e);
+                }
                 return;
             }
             "feature.used" => {
@@ -6958,6 +6976,7 @@ impl Render for AppWindow {
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
+        let section_drag = self.section_drag_layer(cx);
         div()
             .id("ktrlr")
             .track_focus(&self.focus)
@@ -7040,6 +7059,7 @@ impl Render for AppWindow {
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
+            .child(section_drag)
             .child(crate::bench::frame_end())
     }
 }

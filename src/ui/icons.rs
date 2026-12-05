@@ -17,6 +17,8 @@ pub enum Icon {
     More,
     ChevronDown,
     ChevronRight,
+    ChevronLeft,
+    Tag,
     Ban,
     Terminal,
     Copy,
@@ -45,6 +47,8 @@ fn body(icon: Icon) -> &'static str {
         Icon::More => r#"<path d="M3.5 8h.01M8 8h.01M12.5 8h.01" stroke-width="2.2"/>"#,
         Icon::ChevronDown => r#"<path d="M4 6l4 4 4-4"/>"#,
         Icon::ChevronRight => r#"<path d="M6 4l4 4-4 4"/>"#,
+        Icon::ChevronLeft => r#"<path d="M10 4 6 8l4 4"/>"#,
+        Icon::Tag => r#"<path d="M2.5 2.5h5.2l5.8 5.8-5.2 5.2-5.8-5.8Z"/><path d="M5.5 5.5h.01" stroke-width="2"/>"#,
         Icon::Ban => r#"<circle cx="8" cy="8" r="5.8"/><path d="M3.9 3.9l8.2 8.2"/>"#,
         Icon::Terminal => r#"<path d="M3 4.5 6.5 8 3 11.5"/><path d="M8 12h5"/>"#,
         Icon::Copy => r#"<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.8A1.3 1.3 0 0 0 9.2 2.5H3.8a1.3 1.3 0 0 0-1.3 1.3v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7"/>"#,
@@ -61,7 +65,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 22] = [
+const ALL: [Icon; 24] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -71,6 +75,8 @@ const ALL: [Icon; 22] = [
     Icon::More,
     Icon::ChevronDown,
     Icon::ChevronRight,
+    Icon::ChevronLeft,
+    Icon::Tag,
     Icon::Ban,
     Icon::Terminal,
     Icon::Copy,

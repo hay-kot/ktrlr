@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, spaces, window } from "ktrlr";
 import { coreMachines, PALETTE, markFill, place } from "./spaces.js";
-import { sidebarSections, toggleSection } from "./sections.js";
+import { moveSection, moveTarget, sidebarSections, toggleSection } from "./sections.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -151,7 +151,14 @@ export class SidebarMenu {
 
   // Stays open, so several sections can be turned on or off in one go.
   sectionItems() {
-    return sidebarSections().map(s => ({ label: s.title, icon: s.icon, checked: s.shown, action: () => toggleSection(s.id) }));
+    const sections = sidebarSections();
+    const items = sections.map(s => ({ label: s.title, icon: s.icon, checked: s.shown, action: () => toggleSection(s.id) }));
+    const id = this.options.section;
+    const moves = [[-1, "Move up", "arrow-up"], [1, "Move down", "arrow-down"]]
+      .map(([by, label, glyph]) => [moveTarget(sections, id, by), label, glyph])
+      .filter(([to]) => id && to !== null)
+      .map(([to, label, glyph], i) => ({ label, icon: glyph, separated: i === 0, action: () => { moveSection(id, to); closeOverlay(props().overlay); } }));
+    return [...items, ...moves];
   }
 
   chooseColor(token) {

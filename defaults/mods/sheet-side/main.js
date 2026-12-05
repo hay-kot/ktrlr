@@ -69,10 +69,10 @@ export default class SheetSide extends View {
   }
 
   // Every section's header: right-click picks which sections the sidebar shows.
-  heading(t, title, id = "sheet-heading") {
+  heading(t, title, id = "sheet-heading", section = null) {
     return h_flex().id(id).h(30).flex_none().px(8).items_center().justify_between()
       .text_size(11.5).font_medium().text_color(t.dim)
-      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(); })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(section); })
       .child(title);
   }
 
@@ -124,7 +124,7 @@ export default class SheetSide extends View {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
-      .child(this.heading(t, narrow ? "" : "Spaces", "sheet-spaces-heading").mt(1).mx(narrow ? 0 : 8)
+      .child(this.heading(t, narrow ? "" : "Spaces", "sheet-spaces-heading", "spaces").mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
         .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
@@ -143,7 +143,7 @@ export default class SheetSide extends View {
     const title = h_flex().gap(6).items_center().child("Terminals")
       .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))));
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading").mx(8).mt(6)
+      .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals").mx(8).mt(6)
         .child(this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
       .when(!narrow && count === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .child("Terminals outside any session show up here.")))
@@ -160,7 +160,7 @@ export default class SheetSide extends View {
       `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading").mx(8).mt(6).child(sort)))
+      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents").mx(8).mt(6).child(sort)))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))

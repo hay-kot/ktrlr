@@ -1,6 +1,6 @@
 //! The tasks search box holds the whole filter as text, GitHub style, with
 //! Hive's grammar (`cmd/desktop/frontend/src/lib/taskViews.ts`):
-//! `repo:hay-kot/ktrlr tag:ui -is:blocked status:open,in_progress parser`.
+//! `repo:hay-kot/ktrlr,hay-kot/hive tag:ui -is:blocked status:open,in_progress parser`.
 //! Qualifiers narrow by field, a leading `-` negates one, and the other words
 //! match a title or id. Everything must match. A token shaped like a
 //! qualifier that this build does not read stays a plain word, so nothing
@@ -36,12 +36,13 @@ pub struct Query {
     pub conditions: Vec<Condition>,
     /// The words that are not qualifiers, matched against title and id.
     pub search: String,
-    pub repo: Option<String>,
+    /// `repo:a,b`: any of them, ignoring case.
+    pub repo: Vec<String>,
 }
 
 enum Qualifier {
     Condition(Condition),
-    Repo(String),
+    Repo(Vec<String>),
 }
 
 /// `-key:value` split into its parts, or None for a plain word.
@@ -55,7 +56,10 @@ fn read(token: &str) -> Option<Qualifier> {
     let (negated, key, value) = shape(token)?;
     let list = |sep: &[char]| value.split(sep).filter(|v| !v.is_empty()).map(str::to_owned).collect::<Vec<_>>();
     match key.as_str() {
-        "repo" if !negated => Some(Qualifier::Repo(value.to_owned())),
+        "repo" if !negated => {
+            let repos = list(&[',']);
+            (!repos.is_empty()).then_some(Qualifier::Repo(repos))
+        }
         "tag" => {
             let all = !negated && value.contains('+');
             let values = list(if all { &['+'] } else { &[',', '+'] });
@@ -83,7 +87,7 @@ pub fn parse(text: &str) -> Query {
     for token in text.split_whitespace() {
         match read(token) {
             Some(Qualifier::Condition(c)) => query.conditions.push(c),
-            Some(Qualifier::Repo(r)) => query.repo = Some(r),
+            Some(Qualifier::Repo(r)) => query.repo.extend(r),
             None => words.push(token),
         }
     }
@@ -116,7 +120,7 @@ fn matches_condition(item: &Value, condition: &Condition) -> bool {
 impl Query {
     /// Whether a task passes the repo, every qualifier and the search words.
     pub fn matches(&self, item: &Value) -> bool {
-        if self.repo.as_deref().is_some_and(|r| !text(item, "repo").eq_ignore_ascii_case(r)) {
+        if !self.repo.is_empty() && !self.repo.iter().any(|r| text(item, "repo").eq_ignore_ascii_case(r)) {
             return false;
         }
         let words = self.search.to_lowercase();
@@ -128,13 +132,26 @@ impl Query {
 
     /// How many qualifiers apply, the repo included: the Filter button's count.
     pub fn active_filters(&self) -> usize {
-        self.conditions.len() + usize::from(self.repo.is_some())
+        self.conditions.len() + usize::from(!self.repo.is_empty())
+    }
+
+    /// The values the query lists for a list field (repo or tag), as typed, so
+    /// the Filter menu can show ones no task has.
+    pub fn listed(&self, field: Field) -> Vec<String> {
+        match field {
+            Field::Repo => self.repo.clone(),
+            Field::Tag => self.conditions.iter().filter_map(|c| match c {
+                Condition::Tag { op, values } if *op != TagOp::None => Some(values.iter().cloned()),
+                _ => None,
+            }).flatten().collect(),
+            _ => Vec::new(),
+        }
     }
 
     /// Whether the Filter menu shows `value` of `field` as checked.
     pub fn has(&self, field: Field, value: &str) -> bool {
         if field == Field::Repo {
-            return self.repo.as_deref().unwrap_or_default() == value;
+            return self.repo.iter().any(|r| r.eq_ignore_ascii_case(value));
         }
         self.conditions.iter().any(|c| match (field, c) {
             (Field::Tag, Condition::Tag { op, values }) => *op != TagOp::None && values.iter().any(|v| v.eq_ignore_ascii_case(value)),
@@ -213,8 +230,8 @@ fn insert(tokens: &mut Vec<String>, qualifier: String) {
 
 /// The query with `value` of `field` switched, as Hive's Filter menu does: a
 /// checked value comes out (with its qualifier when it was the last value),
-/// an unchecked one goes in. Repo, assignee, type and blocked hold one value,
-/// which a new one replaces.
+/// an unchecked one goes in. Repo, tag and status hold a list of values.
+/// Assignee, type and blocked hold one value, which a new one replaces.
 pub fn toggle(text: &str, field: Field, value: &str) -> String {
     let parsed = parse(text);
     let checked = parsed.has(field, value);
@@ -224,26 +241,41 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
         Some(Qualifier::Condition(c)) => field.owns(&c),
         None => false,
     };
-    if matches!(field, Field::Tag | Field::Status) {
+    if matches!(field, Field::Tag | Field::Status | Field::Repo) {
         let mut added = false;
         tokens = tokens
             .into_iter()
             .filter_map(|token| {
-                let Some(Qualifier::Condition(mut condition)) = read(&token).filter(|_| owned(&token)) else { return Some(token) };
-                let all_tags = matches!(condition, Condition::Tag { op: TagOp::All, .. });
-                let (negative, values) = match &mut condition {
-                    Condition::Tag { op, values } => (*op == TagOp::None, values),
-                    Condition::Status { negated, values } => (*negated, values),
-                    _ => unreachable!("owned by tag or status"),
+                let qualifier = read(&token).filter(|_| owned(&token));
+                let (mut condition, mut repos) = match qualifier {
+                    Some(Qualifier::Condition(condition)) => (Some(condition), None),
+                    Some(Qualifier::Repo(repos)) => (None, Some(repos)),
+                    None => return Some(token),
+                };
+                let all_tags = matches!(condition, Some(Condition::Tag { op: TagOp::All, .. }));
+                let (negative, values) = match (&mut condition, &mut repos) {
+                    (Some(Condition::Tag { op, values }), _) => (*op == TagOp::None, values),
+                    (Some(Condition::Status { negated, values }), _) => (*negated, values),
+                    (_, Some(repos)) => (false, repos),
+                    _ => unreachable!("owned by tag, status or repo"),
                 };
                 if checked && !negative {
                     values.retain(|v| !v.eq_ignore_ascii_case(value));
-                    return (!values.is_empty()).then(|| qualifier_text(&condition));
+                    let empty = values.is_empty();
+                    return (!empty).then(|| match (&condition, &repos) {
+                        (Some(condition), _) => qualifier_text(condition),
+                        (_, Some(repos)) => format!("repo:{}", repos.join(",")),
+                        _ => unreachable!(),
+                    });
                 }
                 if !checked && !added && !negative && !all_tags {
                     added = true;
                     values.push(value.to_owned());
-                    return Some(qualifier_text(&condition));
+                    return Some(match (&condition, &repos) {
+                        (Some(condition), _) => qualifier_text(condition),
+                        (_, Some(repos)) => format!("repo:{}", repos.join(",")),
+                        _ => unreachable!(),
+                    });
                 }
                 Some(token)
             })
@@ -254,10 +286,15 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
         return tokens.join(" ");
     }
     tokens.retain(|t| !owned(t));
-    if !checked && !(field == Field::Repo && value.is_empty()) {
+    if !checked {
         insert(&mut tokens, field.qualifier(value));
     }
     tokens.join(" ")
+}
+
+/// The query with every qualifier dropped; the free words stay.
+pub fn clear(text: &str) -> String {
+    text.split_whitespace().filter(|t| read(t).is_none()).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -272,7 +309,7 @@ mod tests {
     #[test]
     fn qualifiers_and_words_split() {
         let q = parse("repo:hay-kot/ktrlr tag:ui -is:blocked status:open,in_progress parser nope:x");
-        assert_eq!(q.repo.as_deref(), Some("hay-kot/ktrlr"));
+        assert_eq!(q.repo, ["hay-kot/ktrlr"]);
         assert_eq!(q.search, "parser nope:x");
         assert_eq!(
             q.conditions,
@@ -284,6 +321,36 @@ mod tests {
         );
         assert_eq!(q.active_filters(), 4);
         assert_eq!(parse("status:bogus").search, "status:bogus", "an unknown status stays a word");
+    }
+
+    #[test]
+    fn several_repos_parse_match_and_toggle() {
+        let q = parse("repo:hay-kot/ktrlr,Other/App parser");
+        assert_eq!(q.repo, ["hay-kot/ktrlr", "Other/App"]);
+        assert_eq!(q.active_filters(), 1);
+        assert!(q.has(Field::Repo, "other/app"), "membership ignores case");
+        assert!(!q.has(Field::Repo, "x/y"));
+        assert!(q.matches(&task("open", &[], "")));
+        let mut elsewhere = task("open", &[], "");
+        elsewhere["repo"] = "OTHER/app".into();
+        assert!(q.matches(&elsewhere));
+        elsewhere["repo"] = "x/y".into();
+        assert!(!q.matches(&elsewhere));
+        assert_eq!(parse("repo:").search, "repo:", "an empty list stays a word");
+
+        assert_eq!(toggle("parser", Field::Repo, "a/b"), "repo:a/b parser");
+        assert_eq!(toggle("repo:a/b parser", Field::Repo, "c/d"), "repo:a/b,c/d parser");
+        assert_eq!(toggle("repo:a/b,c/d parser", Field::Repo, "A/B"), "repo:c/d parser");
+        assert_eq!(toggle("repo:c/d parser", Field::Repo, "c/d"), "parser");
+        assert_eq!(toggle(&toggle(&toggle("x", Field::Repo, "a/b"), Field::Repo, "c/d"), Field::Repo, "c/d"), "repo:a/b x");
+        assert_eq!(q.listed(Field::Repo), ["hay-kot/ktrlr", "Other/App"]);
+    }
+
+    #[test]
+    fn clearing_drops_every_qualifier_and_keeps_the_words() {
+        assert_eq!(clear("repo:a/b status:open -is:blocked parser nope:x"), "parser nope:x");
+        assert_eq!(clear("tag:ui"), "");
+        assert_eq!(clear("plain words"), "plain words");
     }
 
     #[test]
@@ -308,8 +375,7 @@ mod tests {
         assert_eq!(toggle("status:done parser", Field::Status, "done"), "parser");
         assert_eq!(toggle("type:task x", Field::Type, "epic"), "type:epic x");
         assert_eq!(toggle("type:epic x", Field::Type, "epic"), "x");
-        assert_eq!(toggle("repo:a/b x", Field::Repo, "c/d"), "repo:c/d x");
-        assert_eq!(toggle("repo:a/b x", Field::Repo, ""), "x");
+        assert_eq!(toggle("repo:a/b x", Field::Repo, "c/d"), "repo:a/b,c/d x");
         assert_eq!(toggle("", Field::Blocked, "yes"), "is:blocked");
         assert_eq!(toggle("-tag:x", Field::Tag, "y"), "-tag:x tag:y");
     }

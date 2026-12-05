@@ -5,6 +5,7 @@
 
 pub mod button;
 pub mod dialog;
+pub mod filter;
 pub mod form;
 pub mod icons;
 pub mod select;
@@ -19,6 +20,7 @@ use gpui_base::input::{Input, InputEditorStyle, InputState, Textarea, TextareaSt
 use crate::settings::{color as c, z};
 pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
+pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use time::{ago, ago_long};
@@ -349,9 +351,14 @@ pub fn menu(
                     .into_any_element()
             }
         }));
-    let placed = match at {
+    deferred(placed(at).child(body)).with_priority(2)
+}
+
+/// The anchored frame a menu at `at` sits in, kept inside the window.
+pub(crate) fn placed(at: MenuAt) -> Anchored {
+    let frame = match at {
         MenuAt::Below(button) => anchored().anchor(Anchor::TopLeft).attach(button, Anchor::BottomLeft).offset(point(px(0.0), z(MENU_GAP))),
         MenuAt::Pointer(pointer) => anchored().position(pointer),
     };
-    deferred(placed.snap_to_window_with_margin(px(8.0)).child(body)).with_priority(2)
+    frame.snap_to_window_with_margin(px(8.0))
 }

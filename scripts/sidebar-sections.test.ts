@@ -13,7 +13,7 @@ async function sections(root: unknown, off: string[] = []) {
   const { findNode } = await load("sidebar.js", ["findNode"], {
     layout: () => root, layoutOptions: () => ({}), run() {}, setShared() {}, shared() {}, window: () => null,
   });
-  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu"], {
+  const mod = await load("sections.js", ["sidebarSections", "toggleSection", "openSectionsMenu", "moveTarget", "moveSection"], {
     layout: () => root, nodeEnabled: (id: string) => !off.includes(id), findNode,
     run: (...args: unknown[]) => actions.push(args), openOverlay: (spec: unknown) => overlays.push(spec),
   });
@@ -38,11 +38,31 @@ test("a hidden section shows unchecked, and toggling it is a layout click", asyn
   ] };
   const s = await sections(root);
   expect(s.sidebarSections()).toEqual([
-    { id: "agents", title: "Agents", icon: "circle-check", shown: false },
-    { id: "chats", title: "Chats", icon: "square", shown: true },
+    { id: "agents", title: "Agents", icon: "circle-check", shown: false, index: 0 },
+    { id: "chats", title: "Chats", icon: "square", shown: true, index: 2 },
   ]);
   s.toggleSection("agents");
   expect(s.actions).toEqual([["layout.toggle", { id: "agents" }]]);
   s.openSectionsMenu();
   expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, height: 72, props: { menu: "sections" } }]);
+});
+
+test("a section moves past the next shown one, and the move is a layout click", async () => {
+  const root = { id: "sidebar-lists", type: "column", children: [
+    { id: "sessions", type: "block", title: "Sessions" },
+    { id: "spaces", type: "block", title: "Spaces", hidden: true },
+    { id: "terminals", type: "block", title: "Terminals" },
+    { id: "agents", type: "block", title: "Agents" },
+  ] };
+  const s = await sections(root);
+  const all = s.sidebarSections();
+  expect(s.moveTarget(all, "terminals", -1)).toBe(0);
+  expect(s.moveTarget(all, "terminals", 1)).toBe(3);
+  expect(s.moveTarget(all, "sessions", -1)).toBe(null);
+  expect(s.moveTarget(all, "agents", 1)).toBe(null);
+  expect(s.moveTarget(all, "spaces", 1)).toBe(null);
+  s.moveSection("terminals", 0);
+  expect(s.actions).toEqual([["layout.move", { id: "terminals", to: 0 }]]);
+  s.openSectionsMenu("terminals");
+  expect(s.overlays).toEqual([{ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * 6 + 9, props: { menu: "sections", section: "terminals" } }]);
 });

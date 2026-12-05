@@ -8,15 +8,32 @@ const ICONS = { sessions: "git-branch", terminals: "terminal", agents: "circle-c
 
 export function sidebarSections(root = layout()) {
   return (findNode(root, SECTIONS)?.children ?? [])
-    .filter(node => node.title && nodeEnabled(node.id))
-    .map(node => ({ id: node.id, title: node.title, icon: ICONS[node.id] ?? "square", shown: !node.hidden }));
+    .map((node, index) => ({ node, index }))
+    .filter(({ node }) => node.title && nodeEnabled(node.id))
+    .map(({ node, index }) => ({ id: node.id, title: node.title, icon: ICONS[node.id] ?? "square", shown: !node.hidden, index }));
 }
+
+// Where `id` goes to swap places with the next shown section above (by -1) or
+// below (by 1); null at that end. Hidden sections in between don't count, so
+// every move is one the person can see.
+export function moveTarget(sections, id, by) {
+  const shown = sections.filter(s => s.shown);
+  const at = shown.findIndex(s => s.id === id);
+  const other = at < 0 ? undefined : shown[at + by];
+  return other ? other.index : null;
+}
+
+// Order is a layout click too: per page, across restarts.
+export const moveSection = (id, to) => run("layout.move", { id, to });
 
 // Showing and hiding are layout clicks: each page keeps its own, across restarts.
 export const toggleSection = id => run("layout.toggle", { id });
 
-export function openSectionsMenu(at) {
-  const rows = Math.max(sidebarSections().length, 1);
-  openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * rows, ...(at ? { at } : {}),
-    props: { menu: "sections" } });
+// From a section's header (`section`: its id) the menu also moves that section.
+export function openSectionsMenu(section) {
+  const sections = sidebarSections();
+  const moves = section ? [-1, 1].filter(by => moveTarget(sections, section, by) !== null).length : 0;
+  const rows = Math.max(sections.length, 1) + moves;
+  openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 10 + 31 * rows + (moves ? 9 : 0),
+    props: { menu: "sections", ...(section ? { section } : {}) } });
 }

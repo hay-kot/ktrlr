@@ -6,11 +6,12 @@
 
 mod board;
 mod detail;
+mod filters;
 mod list;
 pub mod query;
 pub mod tree;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -19,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::settings::{self, color as c, z};
-use crate::ui::{self, Icon, MenuEntry};
+use crate::ui::{self, FilterEvent, FilterMenu, Icon, MenuEntry};
 use query::{Field, Query};
 use tree::Segment;
 
@@ -36,7 +37,6 @@ enum Mode {
 /// What an open popover menu is for.
 #[derive(Clone, PartialEq, Eq)]
 enum MenuFor {
-    Filter,
     /// The status picker of one task.
     Status(String),
     /// A row's or card's more menu.
@@ -65,6 +65,7 @@ pub struct TasksView {
     last_shown: Option<String>,
     detail: Option<Detail>,
     focus: FocusHandle,
+    filter: Entity<FilterMenu>,
     menu: Option<OpenMenu>,
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
@@ -76,6 +77,8 @@ pub struct TasksView {
     pending_create: bool,
     pending_comment: bool,
     _watch: Task<()>,
+    _filter_events: Subscription,
+    _keys: Subscription,
 }
 
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
@@ -139,6 +142,12 @@ pub(crate) fn hard_breaks(text: &str) -> String {
     out
 }
 
+/// F opens the filter, unless a key press is typing.
+fn opens_filter(keystroke: &Keystroke, typing: bool) -> bool {
+    let m = keystroke.modifiers;
+    !typing && keystroke.key == "f" && !m.platform && !m.control && !m.alt && !m.function
+}
+
 fn mono() -> SharedString {
     settings::get().font_family.clone().into()
 }
@@ -169,6 +178,22 @@ impl TasksView {
             }
         })
         .detach();
+        let filter = cx.new(|cx| FilterMenu::new("tasks-filter-menu", window, cx));
+        let filter_events = cx.subscribe_in(&filter, window, |this, filter, event: &FilterEvent, window, cx| match event {
+            FilterEvent::Toggle { field, value } => this.toggle_filter(field, value, window, cx),
+            FilterEvent::Close => {
+                if filter.read(cx).has_focus(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }
+        });
+        let weak = cx.entity().downgrade();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = weak.update(cx, |this, cx| this.filter.update(cx, |filter, cx| filter.handle_key(&event.keystroke, window, cx))).unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
         let changes = daemon::watch();
         let watch = cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
@@ -186,6 +211,7 @@ impl TasksView {
             last_shown: None,
             detail: None,
             focus: cx.focus_handle(),
+            filter,
             menu: None,
             anchors: ui::Anchors::default(),
             new_title,
@@ -194,6 +220,8 @@ impl TasksView {
             pending_create: false,
             pending_comment: false,
             _watch: watch,
+            _filter_events: filter_events,
+            _keys: keys,
         }
     }
 
@@ -367,45 +395,69 @@ impl TasksView {
         cx.notify();
     }
 
+    /// A text field, or the open filter's search box, has the keyboard.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.filter.read(cx).is_open() || self.search.read(cx).focus_handle(cx).is_focused(window) || self.new_title.read(cx).focus_handle(cx).is_focused(window) || self.new_comment.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     fn query_text(&self, cx: &App) -> String {
         self.search.read(cx).value().to_string()
     }
 
-    fn filter_menu(&self, items: &BTreeMap<String, Value>, query: &Query) -> Vec<MenuEntry> {
-        let option = |field: Field, value: &str, label: &str| MenuEntry::item(format!("{}:{value}", field.key()), label.to_owned(), None, query.has(field, value));
-        let mut entries = vec![MenuEntry::Label("Status".into())];
-        entries.extend(STATUS_LABELS.iter().map(|(s, l)| option(Field::Status, s, l)));
-        entries.push(MenuEntry::Label("Type".into()));
-        entries.push(option(Field::Type, "epic", "Epic"));
-        entries.push(option(Field::Type, "task", "Task"));
-        entries.push(MenuEntry::Label("Assignee".into()));
-        entries.push(option(Field::Assignee, "assigned", "Assigned to a session"));
-        entries.push(option(Field::Assignee, "unassigned", "Unassigned"));
-        entries.push(MenuEntry::Label("Blocked".into()));
-        entries.push(option(Field::Blocked, "yes", "Blocked"));
-        entries.push(option(Field::Blocked, "no", "Not blocked"));
-        let repos: BTreeSet<&str> = items.values().map(|i| text(i, "repo")).filter(|r| !r.is_empty()).collect();
-        if !repos.is_empty() {
-            entries.push(MenuEntry::Label("Repository".into()));
-            entries.push(option(Field::Repo, "", "All repositories"));
-            entries.extend(repos.into_iter().map(|r| option(Field::Repo, r, r)));
-        }
-        let tags: BTreeSet<&str> = items.values().flat_map(|i| i["tags"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
-        if !tags.is_empty() {
-            entries.push(MenuEntry::Label("Tag".into()));
-            entries.extend(tags.into_iter().map(|t| option(Field::Tag, t, t)));
-        }
-        entries
-    }
-
-    fn pick_filter(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, value)) = id.split_once(':').and_then(|(f, v)| Some((Field::from_key(f)?, v))) else { return };
+    fn toggle_filter(&mut self, field: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = Field::from_key(field) else { return };
         let next = query::toggle(&self.query_text(cx), field, value);
         self.search.update(cx, |s, cx| s.set_value(next, window, cx));
         cx.notify();
     }
 
-    fn render_menu(&self, items: &BTreeMap<String, Value>, query: &Query, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = query::clear(&self.query_text(cx));
+        self.search.update(cx, |s, cx| s.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    /// `tasks.filter`: opens the filter under its button, at `field` when given
+    /// (status, type, assignee, blocked, repo, tag), or closes it.
+    pub fn open_filter(&mut self, open: bool, field: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if !open {
+            self.filter.update(cx, |filter, cx| filter.close(window, cx));
+            return Ok(());
+        }
+        if let Some(field) = field.filter(|f| Field::from_key(f).is_none()) {
+            return Err(format!("no filter field {field:?}: status, type, assignee, blocked, repo or tag"));
+        }
+        let at = self.anchors.below("filter", point(px(0.0), px(0.0)));
+        self.filter.update(cx, |filter, cx| filter.open(at, field, window, cx));
+        Ok(())
+    }
+
+    /// The Filter button: opens the filter below it, or closes it.
+    fn toggle_filter_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.anchors.below("filter", pointer);
+        self.filter.update(cx, |filter, cx| if filter.is_open() { filter.close(window, cx) } else { filter.open(at, None, window, cx) });
+    }
+
+    /// The chips: each opens the filter on its field, under the chip.
+    fn filter_chips(&self, fields: &[ui::FilterField], cx: &mut Context<Self>) -> Div {
+        let view = cx.entity();
+        let (opener, remover, clearer) = (view.clone(), view.clone(), view);
+        ui::filter::chips(
+            fields,
+            &self.anchors,
+            move |field, at, window, cx| opener.update(cx, |this, cx| this.filter.update(cx, |filter, cx| filter.open(at, Some(&field), window, cx))),
+            move |field, values, window, cx| {
+                remover.update(cx, |this, cx| {
+                    for value in values {
+                        this.toggle_filter(&field, &value, window, cx);
+                    }
+                })
+            },
+            move |window, cx| clearer.update(cx, |this, cx| this.clear_filters(window, cx)),
+        )
+    }
+
+    fn render_menu(&self, items: &BTreeMap<String, Value>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.menu.as_ref()?;
         let dismiss = cx.listener(|this, _: &(), _, cx| {
             this.menu = None;
@@ -413,7 +465,6 @@ impl TasksView {
         });
         let dismiss = move |window: &mut Window, cx: &mut App| dismiss(&(), window, cx);
         let element = match &open.kind {
-            MenuFor::Filter => ui::menu("tasks-filter-menu", open.at, self.filter_menu(items, query), cx.listener(|this, id: &SharedString, window, cx| this.pick_filter(id, window, cx)), dismiss).into_any_element(),
             MenuFor::Status(task) | MenuFor::Actions(task) => {
                 let current = items.get(task).map(|i| text(i, "status").to_owned()).unwrap_or_default();
                 let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| MenuEntry::item(format!("status:{s}"), *l, None, *s == current)).collect();
@@ -447,7 +498,7 @@ impl TasksView {
         Some(element)
     }
 
-    fn toolbar(&self, query: &Query, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, query: &Query, fields: &[ui::FilterField], counts: [usize; 4], cx: &mut Context<Self>) -> Div {
         let status = daemon::status();
         let (dot, word) = match status.state {
             "connected" if status.newer => (c("blocked"), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
@@ -456,7 +507,7 @@ impl TasksView {
             _ => (c("idle"), status.error.unwrap_or_else(|| "the daemon is not running".into())),
         };
         let filters = query.active_filters();
-        let filter_open = self.menu.as_ref().is_some_and(|m| m.kind == MenuFor::Filter);
+        let filter_open = self.filter.read(cx).is_open();
         div()
             .flex()
             .flex_none()
@@ -485,8 +536,9 @@ impl TasksView {
                     .child(ui::icon(Icon::Filter, 13.0, c("muted")))
                     .child("Filter")
                     .when(filters > 0, |d| d.child(div().px(z(5.0)).rounded(z(4.0)).bg(c("accent")).text_color(c("accent_foreground")).text_size(z(11.0)).font_family(mono()).child(filters.to_string())))
-                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Filter, "filter", event.position(), cx))),
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.toggle_filter_menu(event.position(), window, cx))),
             )
+            .child(self.filter_chips(fields, cx))
             .child(div().flex_1())
             .when(!word.is_empty() || dot != c("working"), |d| {
                 d.child(div().flex().items_center().gap(z(6.0)).text_size(z(12.0)).text_color(c("dim")).child(div().size(z(7.0)).rounded_full().bg(dot)).child(word))
@@ -525,8 +577,11 @@ impl Render for TasksView {
                     window.focus(&this.focus, cx);
                 }
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.escape(cx) {
+                    cx.stop_propagation();
+                } else if opens_filter(&event.keystroke, this.typing(window, cx)) {
+                    this.toggle_filter_menu(point(px(0.0), px(0.0)), window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -557,11 +612,14 @@ impl Render for TasksView {
             Mode::List => self.list(&items, &query, loaded, selected.as_ref(), &progress, cx).into_any_element(),
             Mode::Board => self.board(&items, &query, &progress, cx).into_any_element(),
         };
-        let menu = self.render_menu(&items, &query, cx);
-        base.child(self.toolbar(&query, counts, cx))
+        let fields = filters::fields(&items, &query);
+        self.filter.update(cx, |filter, cx| filter.set_fields(fields.clone(), cx));
+        let menu = self.render_menu(&items, cx);
+        base.child(self.toolbar(&query, &fields, counts, cx))
             .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(12.5)).text_color(ui::danger()).child(e)))
             .child(div().relative().flex().flex_1().min_h_0().child(body).when_some(selected.filter(|_| self.mode == Mode::Board), |d, item| d.child(self.slide_over(&item, &items, &progress, cx))))
             .children(menu)
+            .child(self.filter.clone())
             .into_any_element()
     }
 }
@@ -569,7 +627,18 @@ impl Render for TasksView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{detail_after, hard_breaks, without_newline_before};
+    use super::{detail_after, hard_breaks, opens_filter, without_newline_before};
+    use gpui::Keystroke;
+
+    #[test]
+    fn f_opens_the_filter_only_when_nothing_is_typing() {
+        let key = |text: &'static str| Keystroke::parse(text).unwrap();
+        assert!(opens_filter(&key("f"), false));
+        assert!(opens_filter(&key("shift-f"), false));
+        assert!(!opens_filter(&key("f"), true));
+        assert!(!opens_filter(&key("cmd-f"), false));
+        assert!(!opens_filter(&key("g"), false));
+    }
 
     #[test]
     fn the_detail_toggle_reopens_the_task_it_closed_on() {

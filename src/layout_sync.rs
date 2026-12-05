@@ -41,6 +41,9 @@ pub struct NodeState {
     /// the other side).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<End>,
+    /// The ids of its children in the order someone put them (sidebar sections dragged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +65,28 @@ pub fn end_of(root: &Node, id: &str) -> Option<End> {
         Some(End::End)
     } else {
         None
+    }
+}
+
+fn child_ids(n: &Node) -> Vec<String> {
+    n.children().iter().map(|c| c.id.clone()).collect()
+}
+
+/// Puts `id` at index `to` among its parent's children (clamped).
+pub fn move_to(root: &mut Node, id: &str, to: usize) -> bool {
+    let Some(parent) = root.parent_of(id).map(|p| p.id.clone()) else { return false };
+    let Some(children) = root.find_mut(&parent).and_then(Node::children_mut) else { return false };
+    let Some(at) = children.iter().position(|c| c.id == id) else { return false };
+    let node = children.remove(at);
+    children.insert(to.min(children.len()), node);
+    true
+}
+
+/// Sorts a node's children by `order`. Children it doesn't name (added to
+/// the file since) go last, in their own order.
+fn reorder(n: &mut Node, order: &[String]) {
+    if let Some(children) = n.children_mut() {
+        children.sort_by_key(|c| order.iter().position(|id| *id == c.id).unwrap_or(usize::MAX));
     }
 }
 
@@ -127,7 +152,7 @@ pub struct FloatState {
 
 impl NodeState {
     fn is_empty(&self) -> bool {
-        self.size.is_none() && self.hidden.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none()
+        self.size.is_none() && self.hidden.is_none() && self.active.is_none() && self.background.is_none() && self.font_size.is_none() && self.pane.is_none() && self.end.is_none() && self.order.is_none()
     }
 }
 
@@ -190,6 +215,12 @@ impl State {
             if end.is_some() && end != end_of(file, &n.id) {
                 ns.end = end;
             }
+            let order = child_ids(n);
+            let mut file_order = child_ids(f);
+            file_order.retain(|id| order.contains(id));
+            if order.len() > 1 && order.iter().filter(|id| file_order.contains(id)).ne(file_order.iter()) {
+                ns.order = Some(order);
+            }
             if !ns.is_empty() {
                 s.nodes.insert(n.id.clone(), ns);
             }
@@ -240,6 +271,11 @@ impl State {
             }
         }
         for (id, ns) in &self.nodes {
+            if let (Some(order), Some(n)) = (&ns.order, root.find_mut(id)) {
+                reorder(n, order);
+            }
+        }
+        for (id, ns) in &self.nodes {
             if let Some(end) = ns.end {
                 move_to_end(root, id, end);
             }
@@ -287,6 +323,9 @@ impl State {
             if end_of(old, id) != end_of(new, id) {
                 ns.end = None;
             }
+            if child_ids(o) != child_ids(n) {
+                ns.order = None;
+            }
         }
         self.nodes.retain(|_, ns| !ns.is_empty());
         let floats = |root: &Node| root.walk().into_iter().flat_map(|n| n.floating.clone()).collect::<Vec<_>>();
@@ -333,6 +372,11 @@ pub fn without_clicks(file: &Node, now: &Node) -> Node {
                 fl.align = o.align;
                 fl.hidden = o.hidden;
             }
+        }
+    }
+    for n in file.walk() {
+        if let Some(o) = out.find_mut(&n.id) {
+            reorder(o, &child_ids(n));
         }
     }
     for n in file.walk() {
@@ -402,6 +446,37 @@ mod tests {
             {"id":"sidebar","type":"column","children":[]}]}));
         moved_back.forget_edited(&file, &edited);
         assert!(moved_back.nodes.get("sidebar").is_none_or(|ns| ns.end.is_none()), "the file moving it wins");
+    }
+
+    #[test]
+    fn sections_put_in_another_order_are_a_click_per_page() {
+        let file = node(json!({"id":"lists","type":"column","children":[
+            {"id":"sessions","type":"column","children":[]},
+            {"id":"terminals","type":"column","children":[]},
+            {"id":"agents","type":"column","children":[]}]}));
+        let mut now = file.clone();
+        assert!(move_to(&mut now, "terminals", 0));
+        assert_eq!(child_ids(&now), ["terminals", "sessions", "agents"]);
+        let clicks = State::between(&file, &now);
+        assert_eq!(clicks.nodes["lists"].order.as_deref(), Some(&["terminals".to_owned(), "sessions".into(), "agents".into()][..]));
+        assert_eq!(text_of(&without_clicks(&file, &now)), text_of(&file), "a move is not a structure edit");
+        let mut again = file.clone();
+        clicks.apply(&mut again);
+        assert_eq!(child_ids(&again), ["terminals", "sessions", "agents"]);
+        let grown = node(json!({"id":"lists","type":"column","children":[
+            {"id":"sessions","type":"column","children":[]},
+            {"id":"terminals","type":"column","children":[]},
+            {"id":"agents","type":"column","children":[]},
+            {"id":"chats","type":"column","children":[]}]}));
+        let mut kept = clicks.clone();
+        kept.forget_edited(&file, &file);
+        let mut on_grown = grown.clone();
+        kept.apply(&mut on_grown);
+        assert_eq!(child_ids(&on_grown), ["terminals", "sessions", "agents", "chats"], "a section the file adds goes last");
+        let mut forgotten = clicks.clone();
+        forgotten.forget_edited(&file, &grown);
+        assert!(forgotten.nodes.get("lists").is_none_or(|ns| ns.order.is_none()), "the file changing its children wins");
+        assert!(State::between(&file, &file.clone()).nodes.is_empty());
     }
 
     #[test]

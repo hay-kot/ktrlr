@@ -527,6 +527,15 @@ Move a layout node to the other end of its row or column (a sidebar to the other
 |---|---|
 | `id` | yes |
 
+## `layout.move`
+
+Put a layout node at index to among its row's or column's children (sidebar sections in another order). Kept per layout, like a resize.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `to` | yes |
+
 ## `layout.resize`
 
 Size a layout node.
@@ -679,6 +688,15 @@ Show the tasks view (switching to the tasks layout when no block shows it), sele
 | `id` | no |
 | `view` | no |
 | `query` | no |
+
+## `tasks.filter`
+
+Open the shown tasks view's Filter menu under its button, at one field (status, type, assignee, blocked, repo, tag) when given; open false closes it. F does the same in the view.
+
+| Argument | Required |
+|---|---|
+| `field` | no |
+| `open` | no |
 
 ## `tasks.detail`
 

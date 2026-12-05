@@ -926,13 +926,14 @@ The main ones:
   the pointer is over it (with that repo chosen).
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
-  its row or column), `layout.select {stack, child}`, `layout.set {layout}`
+  its row or column), `layout.move {id, to}` (to index `to` among its row's or
+  column's children), `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
   `layout.reset {name?}` (reset a shipped layout and its clicks),
   `layout.clone {name, as?}` (duplicate, then switch; default `<name>-copy`).
 - App: `mod.clone {name, as?}` (duplicate; default `<name>-copy`), `mod.open {name}` (again: closes it), `overlay.close {id?}`, `app.help` (again: closes it), `app.palette` (again: closes it), `app.settings {section?}`
   (sections: `look`, `features`, `machines`, `alerts`, `updates`, `privacy`, and `keyboard` on macOS; Machines lists, updates, renames and removes ssh machines; settings edit the same files you do).
-- Tasks (the tasks feature): `tasks.open {id?, view?, query?}` shows the tasks view, switching to the `tasks` layout when no block shows it, selects the task, picks `list` or `board`, and puts `query` in the search box. A layout shows the view anywhere with a block `{ "view": "tasks" }`. The view has a list (epics with their tasks under them) and a board (a column per status); its search box takes `repo:owner/name`, `status:open,in_progress`, `type:epic|task`, `tag:a,b` (any) or `tag:a+b` (all), `is:blocked`, `is:assigned|unassigned`, a leading `-` to negate, and plain words for the title or id. `tasks.detail {open?}` closes the detail panel or reopens it on the task it closed on (no `open` flips it); in the view, Esc, the panel's X, a second click on the selected task or a click on empty list space close it too.
+- Tasks (the tasks feature): `tasks.open {id?, view?, query?}` shows the tasks view, switching to the `tasks` layout when no block shows it, selects the task, picks `list` or `board`, and puts `query` in the search box. A layout shows the view anywhere with a block `{ "view": "tasks" }`. The view has a list (epics with their tasks under them) and a board (a column per status); its search box takes `repo:owner/name` (`repo:a/b,c/d` for any of several), `status:open,in_progress`, `type:epic|task`, `tag:a,b` (any) or `tag:a+b` (all), `is:blocked`, `is:assigned|unassigned`, a leading `-` to negate, and plain words for the title or id. The Filter button (or `F` in the view) opens a two-level menu that edits the same text: pick a field, tick values; active values show as chips beside the button, and Clear drops every qualifier. `tasks.filter {field?, open?}` opens that menu (at `status`, `type`, `assignee`, `blocked`, `repo` or `tag` when given; `open: false` closes it). `tasks.detail {open?}` closes the detail panel or reopens it on the task it closed on (no `open` flips it); in the view, Esc, the panel's X, a second click on the selected task or a click on empty list space close it too.
 - Features: `feature.set {id, enabled}` turns a feature on or off in `features.json`. `feature.used {id}` says you used a feature: when it is off, the person is asked once per run whether to turn it on. Use it after you use a feature the person may not see, never to turn one on yourself.
   `app.check_updates` (only a successful check reports Up to date; a failed check clears the checked time and can be retried), `app.update_core` (herdr-core to the version this Ktrlr pins, terminals kept;
   never one a package manager owns), `app.welcome`, `app.whats_new`, `app.reset`,
@@ -1176,6 +1177,12 @@ close with their ×. The window keeps the open tabs; no layout file changes.
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page
   keeps its own size, side and hidden state, as clicks, not file edits. On a
   page without a sidebar the button stays where it was, faded and disabled.
+- The sidebar's sections (the titled children of `sidebar-lists`: Sessions,
+  Terminals, Agents, ...) show and hide from the Sections menu (the footer's
+  layers button, or right-click a section header). Drag a header to put the
+  section somewhere else, or use Move up and Move down in its header menu
+  (`layout.move {"id": "terminals", "to": 0}`). Each page keeps its own order
+  and shown sections, as clicks.
 - `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
   dragging a tab does. The order is yours and stays. Session tabs drag the
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]

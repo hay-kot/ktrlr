@@ -20,7 +20,7 @@ use std::time::Duration;
 const RAIL: f32 = 160.0;
 const INDENT: f32 = 16.0;
 /// The sidebar column whose titled children are its sections (sheet-side's sections.js).
-const SECTIONS: &str = "sidebar-lists";
+pub(super) const SECTIONS: &str = "sidebar-lists";
 /// The column a terminal's connector line is drawn in: as in Hive, its └
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
@@ -130,7 +130,7 @@ impl AppWindow {
                 this.session_tree_focus.focus(window, cx);
                 cx.notify();
             }))
-            .when(!narrow, |d| d.child(self.tree_heading(cx)))
+            .when(!narrow, |d| d.child(self.tree_heading(sessions.len(), cx)))
             .when(sessions.is_empty() && !narrow, |d| {
                 d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal()
                     .child("Sessions show up here: a checkout, its terminals and its agents."))
@@ -139,12 +139,15 @@ impl AppWindow {
             .into_any_element()
     }
 
-    fn tree_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
+    fn tree_heading(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("sessions-heading")
             .h(z(30.0))
             .flex_none()
-            .px(z(12.0))
+            .mx(z(8.0))
+            .mt(z(6.0))
+            .px(z(8.0))
             .flex()
             .items_center()
             .justify_between()
@@ -153,9 +156,9 @@ impl AppWindow {
             .text_color(c("dim"))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_sections_menu(window, cx);
+                this.open_sections_menu(Some("sessions"), window, cx);
             }))
-            .child("Sessions")
+            .child(div().flex().items_center().gap(z(6.0)).child("Sessions").when(count > 0, |d| d.child(div().text_color(c("dim")).opacity(0.8).child(count.to_string()))))
             .child(
                 div()
                     .id("sessions-new")
@@ -174,10 +177,12 @@ impl AppWindow {
     }
 
     /// The sidebar's section picker, the same popup the sheet-side headers open.
-    fn open_sections_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// `section`: the header it opened from, which the menu can also move.
+    fn open_sections_menu(&mut self, section: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let sections = self.shown_chrome().find(SECTIONS).map_or(0, |n| n.children().iter().filter(|c| c.title.is_some()).count());
-        let height = 10.0 + 31.0 * sections.max(1) as f32;
-        let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "height": height, "props": { "menu": "sections" } });
+        // Room for Move up and Move down; a popup is as tall as its content, so a spare row costs nothing.
+        let height = 10.0 + 31.0 * (sections.max(1) + if section.is_some() { 2 } else { 0 }) as f32 + 9.0;
+        let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "height": height, "props": { "menu": "sections", "section": section } });
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 

@@ -317,20 +317,9 @@ impl Select {
                 .children(rows.into_iter().enumerate().map(|(i, item)| {
                     let selected = chosen.as_ref() == Some(&item.value);
                     let pick = item.clone();
-                    div()
-                        .id(("select-row", i))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(z(10.0))
-                        .min_h(z(36.0))
-                        .px(z(10.0))
-                        .py(z(7.0))
-                        .rounded(z(7.0))
+                    row(("select-row", i), i == self.at, !item.disabled)
                         .when(!item.disabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx))))
                         .when(item.disabled, |d| d.opacity(0.5))
-                        .when(i == self.at, |d| d.bg(c("hover")))
-                        .when(i != self.at && !item.disabled, |d| d.hover(|s| s.bg(c("hover"))))
                         .when_some(item.icon, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
                         .child(
                             div()
@@ -348,49 +337,74 @@ impl Select {
                 .into_any_element()
         };
         deferred(
-            div()
-                .id(SharedString::from(format!("{}-popover", self.id)))
-                .occlude()
+            popover_chrome(SharedString::from(format!("{}-popover", self.id)))
                 .absolute()
                 .when(!place.above, |d| d.top(z(TRIGGER_HEIGHT + GAP)))
                 .when(place.above, |d| d.bottom(z(TRIGGER_HEIGHT + GAP)))
                 .left_0()
                 .w_full()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .rounded(z(10.0))
-                .border_1()
-                .border_color(c("ring"))
-                .bg(c("popover"))
-                .shadow(vec![
-                    BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.5), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
-                    BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.3), offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
-                ])
                 .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if !trigger.get().contains(&event.position) {
                         this.close(window, cx);
                     }
                 }))
-                .when(self.searchable, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(z(8.0))
-                            .h(z(40.0))
-                            .px(z(12.0))
-                            .border_b_1()
-                            .border_color(c("border"))
-                            .text_size(z(13.0))
-                            .child(icon(Icon::Search, 14.0, c("dim")))
-                            .child(div().flex_1().min_w_0().child(Input::new(&self.search))),
-                    )
-                })
+                .when(self.searchable, |d| d.child(search_row(&self.search)))
                 .child(body),
         )
         .with_priority(POPOVER_PRIORITY)
     }
+}
+
+/// The box every popover list sits in: border, fill, rounded corners and the
+/// two shadows. The caller places it and fills it.
+pub(super) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .rounded(z(10.0))
+        .border_1()
+        .border_color(c("ring"))
+        .bg(c("popover"))
+        .shadow(vec![
+            BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.5), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.3), offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
+        ])
+}
+
+/// The popover's search row: a magnifier and the input.
+pub(super) fn search_row(input: &Entity<InputState>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(8.0))
+        .h(z(SEARCH_HEIGHT))
+        .px(z(12.0))
+        .border_b_1()
+        .border_color(c("border"))
+        .text_size(z(13.0))
+        .child(icon(Icon::Search, 14.0, c("dim")))
+        .child(div().flex_1().min_w_0().child(Input::new(input)))
+}
+
+/// One row of a popover list. `at` is the keyboard's row; the others tint
+/// under the pointer when `hoverable`.
+pub(super) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(10.0))
+        .min_h(z(36.0))
+        .px(z(10.0))
+        .py(z(7.0))
+        .rounded(z(7.0))
+        .when(at, |d| d.bg(c("hover")))
+        .when(!at && hoverable, |d| d.hover(|s| s.bg(c("hover"))))
 }
 
 /// Where the popover opens and how tall its list may grow: below the trigger,

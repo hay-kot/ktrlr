@@ -78,6 +78,23 @@ The form widgets and the dialog are in `src/ui/`, and `src/new_session.rs` is th
 - Text sizes: title 14, labels 12, field text 13, row details 11. Hive's dialog is the reference (`.hive/reference/new-session-side-by-side.png`).
 - Put data loading behind a trait so a `#[gpui::test]` can drive the keys with a fake.
 
+## Filters
+
+Any list that narrows by fields uses `ui::filter` (`src/ui/filter.rs`), not a flat menu of every value. The Filter button opens a two-level popover: level one lists the fields (with "n selected"), level two lists one field's values as checkboxes with a count, checked first and then most used. A search box on level one matches fields and values together. Active values show as removable chips right after the button (click a chip to open its field, X to clear it, Clear to drop all), in a row that keeps its height and clips.
+
+- The owner gives plain `FilterField`s and turns `FilterEvent::Toggle` into its own state (the tasks query text), so chips and checkboxes always show what it holds. See `src/tasks_view/filters.rs`.
+- Keys, forwarded from a keystroke interceptor: arrows move, typing searches, Enter enters a field or toggles a value, Space toggles when the search is empty, Esc goes back a level and then closes. `F` opens it when no text field has the keyboard.
+- It hangs from its button like every menu (`ui::MenuAt`), and level two is a `uniform_list`, so a few hundred values stay cheap.
+
+## Sidebar sections share one shape
+
+The sidebar is a stack of sections: the titled children of the `sidebar-lists` column (Sessions, Terminals, Agents, and later Chats). A new section is a block with a `title` there, from a layout or a mod; nothing else lists them.
+
+- Header: 30 px, the title in 11.5 px medium `dim`, its count beside it (`dim` at 80%), its buttons on the right, inset 16 px like the rows. JS: `heading` in `defaults/mods/sheet-side/main.js`; Rust: `tree_heading` in `src/window/session_tree.rs`.
+- Right-click on a header opens the Sections menu for that section: show or hide each section, then Move up and Move down (only the moves that exist).
+- Drag a header to move the section: the drop line is the `drag` color (`src/window/section_drag.rs`).
+- Visibility and order are layout clicks (`layout.toggle`, `layout.move`), so each page keeps its own across restarts. Never write them to config files.
+
 ## Text areas where people write
 
 Comments, prompts and other free text get a multi-line text area: Enter types a newline, Cmd+Enter (Ctrl+Enter off macOS) sends, and the hint says so. See `ui::text_area` in `src/tasks_view/detail.rs`.
