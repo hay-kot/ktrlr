@@ -234,7 +234,9 @@ impl RunsView {
             .border_color(c("border"))
             .cursor_pointer();
         let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) };
-        row.on_click(cx.listener({
+        let offline = (run["stale"] == true).then(|| format!("{} is offline: this is the run as it was last seen", text(run, "machine")));
+        row.when_some(offline, |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()))
+            .on_click(cx.listener({
             let id = id.clone();
             move |this, _, _, cx| this.select(id.clone(), cx)
         }))
