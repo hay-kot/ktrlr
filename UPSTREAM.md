@@ -39,7 +39,7 @@ These names belong to herdr-core, herdr infrastructure or upstream history, so t
 - `vendor/` as a whole.
 - `scripts/bench_compare.py`: it measures the separate herdr 1.x TUI.
 
-The self-updater (`src/update.rs`) reads ktrlr's GitHub releases (`KTRLR_RELEASES_URL` overrides) and never herdr's app or core feeds: the core follows the app's pin. Telemetry and feedback send only when `KTRLR_TELEMETRY_URL` / `KTRLR_FEEDBACK_URL` name a server, so no build reports to herdr.dev.
+The self-updater (`src/update.rs`) reads ktrlr's GitHub releases (`KTRLR_RELEASES_URL` overrides) and never herdr's app or core feeds: the core follows the app's pin. Telemetry sends only when `KTRLR_TELEMETRY_URL` names a server, and herdr's feedback feature is removed, so no build reports to herdr.dev.
 
 ## herdr-core
 

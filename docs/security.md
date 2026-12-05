@@ -62,7 +62,6 @@ Turning it off deletes the local install ID and unsent reports. It cannot recall
 For one run, set `DO_NOT_TRACK=1` or `KTRLR_TELEMETRY=0`. CI environments disable collection too.
 Ordinary source builds collect locally while enabled but do not send, unless pointed at a test endpoint with `KTRLR_TELEMETRY_URL`.
 
-Telemetry being off does not stop update checks, mod network requests or feedback you choose to send.
-Feedback is drafted for you to review and send, not sent silently.
+Telemetry being off does not stop update checks or mod network requests.
 
 [Back to Ktrlr](../README.md)

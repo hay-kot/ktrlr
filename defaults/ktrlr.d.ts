@@ -486,18 +486,6 @@ export function telemetry(): {
   last_sent: { at: number; report: Record<string, unknown> } | null;
 } | null;
 
-/** The explicit feedback draft. Sending is restricted to the app-owned feedback frame. */
-export function feedbackPreview(message: string, email: string, images?: number): { body: import("gpui-kit").HostValue; available: boolean };
-/** The clipboard's image, kept for the form (`path` for `image()`); null when it holds none. Frame-only. */
-export function feedbackPasteImage(): { path: string } | { error: string } | null;
-/** Picks image files (at most 3), each kept like a pasted one. Frame-only. */
-export function feedbackPickImages(): Promise<({ path: string } | { error: string })[]>;
-/** Attaches dropped image paths (at most 3), using the picker's conversion and limits. Frame-only. */
-export function feedbackAttachImages(paths: string[]): ({ path: string } | { error: string })[];
-/** Drops the form's kept screenshots. Frame-only. */
-export function feedbackClearImages(): null;
-export function sendFeedback(body: import("gpui-kit").HostValue, images?: string[]): Promise<string | null>;
-
 /** What the app runs with: the shown layout's look (theme name, fonts, sizes, terminal
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the
  *  person's zoom and sounds. terminal_line_height and terminal_cell_width: number, default 1, clamped

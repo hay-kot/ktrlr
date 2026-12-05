@@ -166,7 +166,7 @@ export function spaces(): SpaceInfo[];
 export interface Program {
   /** The table's key, e.g. "claude", "nvim", "shell", "program" (not listed), "agent". */
   key: string;
-  /** For people: "Claude Code", "Neovim", "zsh", or the process name. */
+  /** For people: "Claude", "Neovim", "zsh", or the process name. */
   name: string;
   /** A path in the home folder, e.g. "icons/nvim.svg". */
   icon: string | null;
@@ -317,8 +317,76 @@ export function layout(): unknown;
  *  Live, without reloading the mod. */
 export function layoutOptions(): Record<string, boolean | string>;
 
-/** The names of every layout in layouts/ (main first). */
+/** The names of every layout in layouts/ (main first). Layouts of
+ *  features that are turned off are left out. */
 export function layouts(): string[];
+
+/** What a feature adds to the UI. Everything here hides while it is off. */
+export interface FeatureAdds {
+  /** Mods (and their commands), including mods whose mod.json names the feature. */
+  mods: string[];
+  /** Layouts (top tabs). */
+  layouts: string[];
+  /** Layout node ids, such as sidebar sections. */
+  nodes: string[];
+  /** App commands. */
+  commands: string[];
+  /** Settings sections. */
+  settings: string[];
+  /** Pages (top tabs): each is a whole layout with its own sidebar. */
+  pages: Page[];
+}
+
+/** A top-level page: a whole layout, with its own sidebar, under the tab bar. */
+export interface PageKind {
+  /** The layout it shows. Open one with `run("page.open", { kind: page.layout })`. */
+  layout: string;
+  title: string;
+  /** code, chats, tasks, inbox or board: the tab bar's icon. */
+  icon: string;
+  /** The feature that adds it; absent for a layout that makes itself a page. */
+  feature?: string;
+  /** Always one tab while its feature is on (Code, Chats, Inbox). Other kinds
+   *  open from the + menu, as many tabs as wanted, and close. */
+  pinned: boolean;
+}
+
+export interface Page extends PageKind {
+  /** The tab: `page.select { id }`, `page.close { id }`. A pinned kind's id is
+   *  its layout; opened tabs are `<layout>-<n>`. */
+  id: string;
+  /** The tab shown now. */
+  active: boolean;
+}
+
+/** The kinds of page there are now: each enabled feature's in registry order,
+ *  then the person's layouts whose root has `"page": { title, icon }`. */
+export function pageKinds(): PageKind[];
+
+/** The open page tabs, in order: pinned kinds first, then the tabs opened
+ *  from + in the order they were opened. A second tab of a kind is titled
+ *  "Tasks 2". */
+export function pages(): Page[];
+
+/** A feature the person can turn on or off (Settings > Features, features.json). */
+export interface Feature {
+  id: string;
+  title: string;
+  /** What it is for, in a sentence or two. */
+  about: string;
+  enabled: boolean;
+  adds: FeatureAdds;
+}
+
+/** Every feature, in registry order. Live, without reloading the mod.
+ *  Turn one on or off with `run("feature.set", { id, enabled })`. */
+export function features(): Feature[];
+
+/** Whether a feature is on. Unknown ids are on: nothing can turn them off. */
+export function featureEnabled(id: string): boolean;
+
+/** Whether a mod may show: false when a feature that is off owns it. */
+export function modEnabled(name: string): boolean;
 
 /** Every command the app runs: its name, arguments and what it does (as `ktrlr commands`).
  *  Mods' own `<mod>.<command>`s aren't listed. */
@@ -383,7 +451,9 @@ export function fonts(): string[];
 
 /** Ktrlr's and herdr-core's versions and what's waiting. `app.updates`: false for a build from
  *  source (it never updates). `core.managed`: the package manager that owns the core (homebrew,
- *  nix, mise), which the app never updates. `checked`: unix seconds of the last successful
+ *  nix, mise), which the app never updates. `daemon`: the ktrl daemon the app starts and talks
+ *  to (`state`: starting, connected, failed, or off where it does not run; `newer`: it is newer
+ *  than the app and kept; `replaced`: the older version the app replaced). `checked`: unix seconds of the last successful
  *  check; null before success or after a failed check.
  *  `checks`: anything is checked at all (not in a build from source); `checking`: looking now
  *  (`app.check_updates` starts a look). */
@@ -391,6 +461,7 @@ export function updates(): {
   app: { version: string; ready: string | null; updates: boolean };
   notes: { version: string; date: string; items: { headline: string; detail: string; fixed: boolean; media: { path: string; width: number; height: number }[] }[]; spotlight: boolean }[];
   core: { version: string | null; managed: string | null; ready: string | null; updating: boolean; error: string | null };
+  daemon: { state: "starting" | "connected" | "failed" | "off"; version: string | null; newer: boolean; replaced: string | null; error: string | null; hint: string | null };
   checked: number | null;
   checks: boolean;
   checking: boolean;
@@ -414,18 +485,6 @@ export function telemetry(): {
   queued: Record<string, unknown>[];
   last_sent: { at: number; report: Record<string, unknown> } | null;
 } | null;
-
-/** The explicit feedback draft. Sending is restricted to the app-owned feedback frame. */
-export function feedbackPreview(message: string, email: string, images?: number): { body: import("gpui-kit").HostValue; available: boolean };
-/** The clipboard's image, kept for the form (`path` for `image()`); null when it holds none. Frame-only. */
-export function feedbackPasteImage(): { path: string } | { error: string } | null;
-/** Picks image files (at most 3), each kept like a pasted one. Frame-only. */
-export function feedbackPickImages(): Promise<({ path: string } | { error: string })[]>;
-/** Attaches dropped image paths (at most 3), using the picker's conversion and limits. Frame-only. */
-export function feedbackAttachImages(paths: string[]): ({ path: string } | { error: string })[];
-/** Drops the form's kept screenshots. Frame-only. */
-export function feedbackClearImages(): null;
-export function sendFeedback(body: import("gpui-kit").HostValue, images?: string[]): Promise<string | null>;
 
 /** What the app runs with: the shown layout's look (theme name, fonts, sizes, terminal
  *  padding and opacity, terminal_line_height, terminal_cell_width and terminal_scroll_speed) with the

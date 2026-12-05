@@ -39,7 +39,6 @@ mod sprites;
 mod tasks_view;
 mod ui;
 mod telemetry;
-mod feedback;
 mod features;
 mod terminal;
 mod update;
@@ -58,7 +57,6 @@ Usage:
   ktrlr                        open the window
   ktrlr ls                     spaces, their tabs and terminals, in the open window
   ktrlr do <command> [args]    run a command: --name api --argv '[\"pi\"]', or one JSON object
-  ktrlr feedback <text>        draft feedback for the person to review and send
   ktrlr commands               every command, its arguments, what it does
   ktrlr status                 what the window shows, and any errors
   ktrlr shot [file.png]        save the current window frame (default: ktrlr-shot.png)
@@ -152,7 +150,7 @@ fn main() {
         ktrlr_shell::host::main_with_components(ktrlr_shell::FrozenComponentRegistry::default());
         return;
     }
-    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "feedback" | "shot" | "record")) {
+    if matches!(args.get(1).map(String::as_str), Some("do" | "status" | "ls" | "commands" | "shot" | "record")) {
         std::process::exit(control::client(&args[1..]));
     }
     // Anything else from a shell answers in the shell; only a bare launch opens the window.

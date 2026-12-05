@@ -503,8 +503,7 @@ export default class Welcome extends View {
           .bg(t.raised)
           .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child("Pages across the top"))
           .child(this.para(t, "Each tab up top is a page with its own sidebar. Settings \u203a Features turns more on. A page is a layout file: your agent can copy one and change anything.")),
-      )
-      .child(this.para(t, "Something off or missing? Settings \u203a Send feedback. We read every one."));
+      );
   }
 
   render() {

@@ -1102,9 +1102,7 @@ export default class Settings extends View {
         .border_r(1)
         .border_color(t.border)
         .overflow_y_scrollbar()
-        .child(nav.child(div().flex_1()).child(
-          this.button(t, "st-feedback", "Send feedback", () => { closeOverlay(props()?.overlay); run("app.feedback"); }).whitespace_nowrap(),
-        )))
+        .child(nav))
       .child(
         // A bar that always shows: the pages are taller than the dialog and
         // people should see that they scroll.

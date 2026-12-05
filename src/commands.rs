@@ -96,7 +96,6 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.help", &[], "Toggle the keys dialog."),
     cmd("app.welcome", &[], "Show the welcome again."),
     cmd("app.whats_new", &[], "Show what this release brought (it opens once by itself after an update)."),
-    cmd("app.feedback", &[opt("message"), opt("from")], "Draft feedback for the person to review and send (from: person or agent)."),
     cmd("app.palette", &[], "Toggle the command palette: every command by name, with its key; calling again closes it."),
     cmd("app.settings", &[opt("section")], "Open Settings. Sections are look, features, machines, alerts, updates, privacy, and keyboard (macOS only)."),
     cmd("feature.set", &[req("id"), req("enabled")], "Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json. What it adds shows or goes at once."),

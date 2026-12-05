@@ -295,9 +295,6 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("settings", json!({ "dark": true, "zoom": 1.0 })),
         ("keys", json!([{ "section": "spaces", "keys": "ctrl-tab", "action": "space.next" }])),
         ("props", json!({ "overlay": "ks-overlay" })),
-        ("feedbackPasteImage", Value::Null),
-        ("feedbackAttachImages", json!([])),
-        ("feedbackClearImages", Value::Null),
     ];
 
     let mut module = HostModule::new("ktrlr").declarations(declarations);
@@ -311,16 +308,6 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         });
     }
 
-    {
-        let state = state.clone();
-        module = module.function("feedbackPreview", move |a| {
-            state.borrow_mut().called.insert("feedbackPreview".into());
-            Ok(to_host(&json!({
-                "available": true,
-                "body": { "message": a.string(0)?, "email": a.string(1)? }
-            })))
-        });
-    }
     {
         let state = state.clone();
         module = module.function("shared", move |a| {
@@ -374,8 +361,6 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("knownAgents", json!([])),
         ("pickFolder", Value::Null),
         ("pickFiles", Value::Null),
-        ("feedbackPickImages", json!([])),
-        ("sendFeedback", Value::Null),
         ("nextCommand", json!("focus")),
     ];
     for (name, reply) in async_replies {
