@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.13] - 2026-12-05
+
+- fix: give terminal and session records the machine they run on
+- fix: let Enter take the risk dialog's primary action
+- feat: show creating and failed sessions, fix dialog button order
+- feat: create sessions as async runs and record recycle as a run
+- feat: stop, start, recycle and delete sessions from the app
+- fix: rename a label in place, as in Hive, with no input box
+- docs: add How we build ktrlr to AGENTS.md
+- feat: fold sidebar sections to their header
+
 ## [0.1.12] - 2026-12-05
 
 - fix: lift the whole tree row in a drag and hide status under the X
