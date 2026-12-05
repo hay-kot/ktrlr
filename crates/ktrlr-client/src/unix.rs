@@ -140,6 +140,7 @@ impl Events {
             let parsed = match method.as_str() {
                 "event" => serde_json::from_value(params).map(Notice::Event),
                 "missed" => serde_json::from_value(params).map(Notice::Missed),
+                "snapshot" => serde_json::from_value(params).map(Notice::Snapshot),
                 "heartbeat" => Ok(Notice::Heartbeat),
                 _ => continue,
             };

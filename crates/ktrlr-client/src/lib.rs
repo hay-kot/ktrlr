@@ -100,8 +100,12 @@ fn parse(version: &str) -> Option<(Vec<u64>, bool)> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Notice {
     Event(ktrlr_proto::Event),
-    /// The subscriber fell behind: replace all state with this snapshot.
+    /// The subscriber fell behind: replace the state of the machine the snapshot names.
     Missed(ktrlr_proto::Missed),
+    /// The hub's copy of one machine's sessions and runs, sent when that
+    /// machine's link comes up and when this subscriber starts later. It has
+    /// the shape of `missed` and means the same: replace that machine's state.
+    Snapshot(ktrlr_proto::Missed),
     Heartbeat,
 }
 

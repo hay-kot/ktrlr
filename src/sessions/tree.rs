@@ -2,7 +2,7 @@
 //! repo > session > terminal. Pure, so the expand, status and keyboard rules
 //! are testable without a window.
 
-use super::{Note, Session, rollup};
+use super::{Note, Offline, Session, rollup};
 use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -135,6 +135,8 @@ pub struct Row {
     pub stopped: bool,
     /// A call running or failed: shown where the branch is.
     pub note: Option<Note>,
+    /// A session, or a machine whose sessions all are, listed from the hub's copy: dimmed.
+    pub offline: Option<Offline>,
 }
 
 /// Expand overrides and the keyboard cursor. Everything starts open.
@@ -254,7 +256,8 @@ impl TreeState {
             let repo = s.repo.as_ref().map(|r| (r.name.to_lowercase() + "\0" + &r.key, r.name.clone()));
             machines.entry(s.machine.clone()).or_default().entry(repo).or_default().push(s);
         }
-        let by_machine = machines.len() > 1;
+        // A machine heading shows as soon as any session is on another machine, so one box's rows are never mistaken for this computer's.
+        let by_machine = machines.len() > 1 || machines.keys().any(Option::is_some);
         let mut rows = Vec::new();
         for (machine, repos) in machines {
             let mut depth = 0;
@@ -276,6 +279,7 @@ impl TreeState {
                     tags: Vec::new(),
                     stopped: false,
                     note: None,
+                    offline: all().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                     depth,
                     id,
                 });
@@ -305,6 +309,7 @@ impl TreeState {
                     tags: Vec::new(),
                     stopped: false,
                     note: None,
+                    offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                     depth,
                     id,
                 });
@@ -335,6 +340,7 @@ impl TreeState {
             tags: s.tags.clone(),
             stopped: s.stopped,
             note: s.note.clone(),
+            offline: s.offline.clone(),
             depth,
             id,
         });
@@ -357,7 +363,8 @@ impl TreeState {
                 color: None,
                 tags: Vec::new(),
                 stopped: false,
-                    note: None,
+                note: None,
+                offline: s.offline.clone(),
             });
         }
     }
@@ -449,7 +456,8 @@ mod tests {
             color: None,
             tags: Vec::new(),
             stopped: false,
-                    note: None,
+            note: None,
+            offline: None,
             terminals,
         }
     }
@@ -519,6 +527,24 @@ mod tests {
         let top: Vec<_> = outline(&rows).into_iter().filter(|l| !l.starts_with(' ')).collect();
         assert_eq!(top, ["v This computer [blocked]", "v box [done]"]);
         assert_eq!(rows.last().unwrap().depth, 3, "box-api's terminal, under box > ktrlr > box-api");
+    }
+
+    #[test]
+    fn sessions_of_another_machine_alone_still_show_their_machine() {
+        let rows = TreeState::default().rows(&[session("s-1", Some("box"), Some("app"), vec![])]);
+        assert_eq!(rows[0].label, "box");
+        assert_eq!(rows[0].count, 1);
+    }
+
+    #[test]
+    fn an_offline_machine_dims_its_heading_and_rows_and_this_computer_stays_normal() {
+        let offline = Offline { machine: "box".into(), as_of: Some("2026-12-05T10:00:00Z".into()) };
+        let mut on_box = session("box/s-1", Some("box"), Some("app"), vec![]);
+        on_box.offline = Some(offline.clone());
+        let rows = TreeState::default().rows(&[session("s-1", None, Some("app"), vec![]), on_box]);
+        let dimmed: Vec<_> = rows.iter().map(|r| (r.label.as_str(), r.offline.is_some())).collect();
+        assert_eq!(dimmed, [("This computer", false), ("app", false), ("s-1", false), ("box", true), ("app", true), ("box/s-1", true)]);
+        assert_eq!(rows[5].offline.as_ref().unwrap().machine, "box");
     }
 
     #[test]

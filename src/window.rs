@@ -9355,8 +9355,60 @@ mod tests {
         });
     }
 
+    #[test]
+    fn sessions_of_two_machines_stay_apart_and_send_their_qualified_ids() {
+        in_own_process("remote_sessions");
+    }
+
+    /// The same name and id suffix on this machine and on box make two rows. A box snapshot
+    /// or `missed` leaves this machine's rows alone, a stale list dims box's rows, and every
+    /// lifecycle call carries the id as the daemon sent it.
+    #[gpui::test]
+    fn remote_sessions(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("remote_sessions") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let row = |id: &str, machine: &str| json!({"id": id, "machine": machine, "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []});
+        crate::daemon::set_sessions_for_test(vec![row("s-1a2b", "local")]);
+        let box_snapshot = |sessions: Vec<serde_json::Value>| json!({"machine": "box", "sessions": sessions, "runs": []});
+        crate::daemon::apply_snapshot_for_test(1, box_snapshot(vec![row("box/s-1a2b", "box")]));
+        let fake = FakeCalls::new();
+        view.update(cx, |this, _| this.session_calls = fake.clone());
+        let tree = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)).into_iter().map(|r| (r.id, r.offline.is_some())).collect::<Vec<_>>())
+        };
+        let local = NodeId::Session("s-1a2b".into());
+        let remote = NodeId::Session("box/s-1a2b".into());
+        let listed = tree(&view, cx);
+        assert!(listed.contains(&(local.clone(), false)) && listed.contains(&(remote.clone(), false)), "{listed:?}");
+
+        view.update_in(cx, |this, window, cx| this.run("session.stop", json!({ "id": "box/s-1a2b" }), window, cx));
+        view.update_in(cx, |this, window, cx| this.run("session.recycle", json!({ "id": "box/s-1a2b" }), window, cx));
+        cx.run_until_parked();
+        assert_eq!(fake.risked.lock().unwrap().as_slice(), ["box/s-1a2b"], "the risk dialog asks about the qualified id");
+        assert_eq!(
+            fake.calls.lock().unwrap().as_slice(),
+            [("session.stop".to_owned(), json!({ "session": "box/s-1a2b" })), ("session.recycle".to_owned(), json!({ "session": "box/s-1a2b" }))]
+        );
+
+        view.update(cx, |this, _| this.pending.clear());
+        crate::daemon::apply_listed_for_test(&json!({
+            "sessions": [row("s-1a2b", "local"), {"id": "box/s-1a2b", "machine": "box", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [], "stale": true}],
+            "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "as_of": "2026-12-05T10:00:00Z", "stale": true}],
+        }));
+        let listed = tree(&view, cx);
+        assert!(listed.contains(&(local.clone(), false)) && listed.contains(&(remote.clone(), true)), "box dims, this computer does not: {listed:?}");
+
+        crate::daemon::apply_snapshot_for_test(9, box_snapshot(vec![]));
+        let listed = tree(&view, cx);
+        assert!(listed.iter().any(|(id, _)| *id == local) && !listed.iter().any(|(id, _)| *id == remote), "a box snapshot replaces box only: {listed:?}");
+    }
+
     /// Answers the daemon calls a lifecycle makes, and remembers them.
     struct FakeCalls {
+        risked: std::sync::Mutex<Vec<String>>,
         risk: std::sync::Mutex<Result<crate::session_risk::Risk, String>>,
         fail: std::sync::Mutex<Option<ktrlr_proto::RpcError>>,
         calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
@@ -9364,12 +9416,13 @@ mod tests {
 
     impl FakeCalls {
         fn new() -> std::sync::Arc<FakeCalls> {
-            std::sync::Arc::new(FakeCalls { risk: std::sync::Mutex::new(Ok(Default::default())), fail: std::sync::Mutex::new(None), calls: Default::default() })
+            std::sync::Arc::new(FakeCalls { risked: Default::default(), risk: std::sync::Mutex::new(Ok(Default::default())), fail: std::sync::Mutex::new(None), calls: Default::default() })
         }
     }
 
     impl crate::sessions::calls::SessionCalls for FakeCalls {
-        fn risk(&self, _: &str) -> Result<crate::session_risk::Risk, String> {
+        fn risk(&self, session: &str) -> Result<crate::session_risk::Risk, String> {
+            self.risked.lock().unwrap().push(session.to_owned());
             self.risk.lock().unwrap().clone()
         }
 

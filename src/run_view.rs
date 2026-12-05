@@ -134,7 +134,17 @@ impl RunView {
             loop {
                 let after = daemon::with_runs(|r| r.last_line(&id)).unwrap_or(0);
                 let page = cx.background_executor().spawn({ let id = id.clone(); async move { daemon::call("run.logs", json!({ "run": id, "after": after, "limit": PAGE })) } }).await;
-                let Ok(page) = page else { return };
+                let page = match page {
+                    Ok(page) => page,
+                    // A remote run's log may answer not_found until the hub routes run.logs (remote machines slice 3).
+                    Err(e) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.error = Some(e.message);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
                 let lines = page["lines"].as_array().cloned().unwrap_or_default();
                 let more = lines.len() >= PAGE;
                 daemon::update_runs(|r| r.merge_lines(&id, lines));

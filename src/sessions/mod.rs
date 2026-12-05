@@ -31,7 +31,35 @@ pub struct Session {
     pub stopped: bool,
     /// What the window says about it in the branch's place: a call running or failed.
     pub note: Option<Note>,
+    /// The machine's link is down: the row comes from the hub's last copy.
+    pub offline: Option<Offline>,
     pub terminals: Vec<SessionTerminal>,
+}
+
+/// A machine whose sessions are listed from the hub's copy, because its link is not connected.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Offline {
+    pub machine: String,
+    /// When the copy was true.
+    pub as_of: Option<String>,
+}
+
+impl Offline {
+    /// Set for a record `session.list` sent from the hub's copy (`stale`).
+    pub fn of(item: &serde_json::Value) -> Option<Offline> {
+        (item["stale"] == true).then(|| Offline {
+            machine: item["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or("local").to_owned(),
+            as_of: item["as_of"].as_str().filter(|a| !a.is_empty()).map(str::to_owned),
+        })
+    }
+
+    /// What a faded control or a row's tooltip says.
+    pub fn reason(&self) -> String {
+        match self.as_of.as_deref().map(crate::ui::time::ago_long).filter(|ago| !ago.is_empty()) {
+            Some(ago) => format!("{} is offline, last seen {ago}", self.machine),
+            None => format!("{} is offline", self.machine),
+        }
+    }
 }
 
 /// A line in a session row's detail slot while a call runs or after it failed.
@@ -192,7 +220,8 @@ impl SessionSource for DaemonSessions<'_> {
                     Some(m) => Some(m),
                     None => Some("unknown machine".to_owned()),
                 };
-                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, tags, stopped: item["state"] == "stopped", note: None, terminals }
+                let offline = Offline::of(item);
+                Session { id, machine, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, tags, stopped: item["state"] == "stopped", note: None, offline, terminals }
             })
             .collect()
     }
@@ -307,6 +336,39 @@ mod tests {
         let rows: Vec<_> = a.terminals.iter().map(|t| (t.label.as_str(), t.pane.as_str(), t.status, t.focused, t.agent)).collect();
         assert_eq!(rows, [("claude", "p1", Some("idle"), true, true), ("shell", "t2", None, false, false)], "the window saw the turn; the shell has no pane yet");
         assert_eq!(b.repo, None, "a folder with no remote and no known checkout goes under other folders");
+    }
+
+    #[test]
+    fn a_remote_sessions_terminals_match_its_space_by_their_qualified_address() {
+        let mut m = Model::default();
+        m.add_space("box/s-1", "", "/r/app", Tab::with_pane("box/tb1", "", Node::block("box/p1", Content::Terminal { terminal: "box/t7".into() })));
+        m.agents.insert("box/t7".into(), Agent { word: Some("working".into()), app: Some("claude".into()), seen: true, turn: 1, seen_turn: Some(1), seq: 1, since: 0 });
+        let items = std::collections::BTreeMap::from([
+            ("box/s-1".to_owned(), serde_json::json!({"id": "box/s-1", "machine": "box", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "claude", "role": "agent", "address": "box/t7"}]})),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "claude", "role": "agent", "address": "t7"}]})),
+        ]);
+        let facts = HashMap::new();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("box/p1") }.sessions();
+        let [remote, local] = sessions.as_slice() else { panic!("{sessions:?}") };
+        assert_eq!((remote.id.as_str(), remote.machine.as_deref(), remote.active), ("box/s-1", Some("box"), true));
+        let term = &remote.terminals[0];
+        assert_eq!((term.pane.as_str(), term.status, term.focused), ("box/p1", Some("working"), true));
+        assert_eq!((local.machine.as_deref(), local.terminals[0].pane.as_str()), (None, "t7"), "t7 here is not box/t7");
+    }
+
+    #[test]
+    fn a_stale_row_is_offline_with_when_it_was_last_seen() {
+        let m = Model::default();
+        let items = std::collections::BTreeMap::from([
+            ("box/s-1".to_owned(), serde_json::json!({"id": "box/s-1", "machine": "box", "name": "app", "state": "active", "path": "/r", "stale": true, "as_of": "2026-12-05T10:00:00Z", "terminals": []})),
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r", "terminals": []})),
+        ]);
+        let facts = HashMap::new();
+        let sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
+        assert_eq!(sessions[0].offline, Some(Offline { machine: "box".into(), as_of: Some("2026-12-05T10:00:00Z".into()) }));
+        assert!(sessions[0].offline.as_ref().unwrap().reason().starts_with("box is offline, last seen "));
+        assert_eq!(sessions[1].offline, None);
+        assert_eq!(Offline { machine: "box".into(), as_of: None }.reason(), "box is offline");
     }
 
     #[test]

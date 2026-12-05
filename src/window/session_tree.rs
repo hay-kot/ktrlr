@@ -6,7 +6,7 @@
 
 use super::{AppWindow, Kind, Span, c};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
-use crate::sessions::{DaemonSessions, Session, SessionSource, TerminalFacts};
+use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, TerminalFacts};
 use crate::settings::{self, z};
 use crate::ui::{self, Icon, hover_only, icon};
 use gpui::prelude::FluentBuilder as _;
@@ -342,6 +342,9 @@ impl AppWindow {
             .when(matches!(row.id, NodeId::Session(_)) && !making, |d| {
                 let NodeId::Session(space) = &row.id else { return d };
                 let space = space.clone();
+                if let Some(why) = row.offline.as_ref().map(Offline::reason) {
+                    return d.child(button("add", Icon::Plus).opacity(0.4).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()));
+                }
                 d.child(button("add", Icon::Plus).on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     let spec = json!({ "mod": "new-menu", "kind": "popup", "width": 250, "height": 420, "props": { "space": space, "session": true } });
@@ -401,11 +404,11 @@ impl AppWindow {
     pub(super) fn row_menu(&self, node: &NodeId) -> Option<Value> {
         match node {
             NodeId::Session(id) => {
-                let (state, run) = crate::daemon::with_sessions(|d| {
+                let (state, run, offline) = crate::daemon::with_sessions(|d| {
                     let item = d.items.get(id);
-                    (item.and_then(|s| s["state"].as_str().map(str::to_owned)), item.and_then(|s| s["run_id"].as_str().map(str::to_owned)))
+                    (item.and_then(|s| s["state"].as_str().map(str::to_owned)), item.and_then(|s| s["run_id"].as_str().map(str::to_owned)), item.and_then(Offline::of).map(|o| o.reason()))
                 });
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run } }))
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             _ => None,
@@ -584,6 +587,7 @@ impl AppWindow {
             NodeId::Repo { repo: Some(repo), .. } => Some(repo.clone()),
             _ => None,
         };
+        let offline = row.offline.as_ref().map(Offline::reason);
         el.group(BAND)
             .mt(z(4.0))
             .h(z(26.0))
@@ -596,6 +600,7 @@ impl AppWindow {
             .text_color(c("dim"))
             .text_size(z(11.5))
             .hover(|s| s.bg(c("hover")))
+            .when_some(offline, |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
             .when(!open, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
@@ -631,7 +636,8 @@ impl AppWindow {
         let open = row.expanded != Some(false);
         let closes = self.has_actions(&row.id);
         let busy = row.note.as_ref().is_some_and(|n| !n.failed);
-        let dim = row.stopped || busy;
+        let offline = row.offline.as_ref().map(Offline::reason);
+        let dim = row.stopped || busy || offline.is_some();
         el.h(z(30.0))
             .mt(z(4.0))
             .pl(z(14.0 + INDENT * row.depth.saturating_sub(1) as f32))
@@ -640,6 +646,7 @@ impl AppWindow {
             .text_color(if dim { c("muted") } else { c("foreground") })
             .hover(|s| s.bg(c("hover")))
             .when(row.active, ui::quiet_selection)
+            .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(0.5))))
             .child(self.row_label(row, false, cx))
             .child(tag_slot(row))
@@ -674,14 +681,16 @@ impl AppWindow {
                 d.child(if closes { ui::hidden_on_hover(branch, ROW) } else { branch })
             }))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
-            .when(row.stopped, |d| d.child(self.start_button(&row.id, cx)))
+            .when(row.stopped, |d| d.child(self.start_button(&row.id, offline, cx)))
     }
 
     /// A stopped session's Start, in the row's trailing slot. It sits left of
     /// the hover X (18 px at 8 px from the edge) so both stay reachable.
-    fn start_button(&self, node: &NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `offline`: why the machine cannot do it now. The button stays, faded.
+    fn start_button(&self, node: &NodeId, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let NodeId::Session(id) = node else { return div().into_any_element() };
         let id = id.clone();
+        let tip = offline.clone().unwrap_or_else(|| "Start".into());
         div()
             .id(SharedString::from(format!("sessions-start-{id}")))
             .flex_none()
@@ -692,13 +701,15 @@ impl AppWindow {
             .items_center()
             .justify_center()
             .rounded(z(5.0))
-            .hover(|s| s.bg(c("selected")))
-            .cursor_pointer()
-            .tooltip(|_, cx| cx.new(|_| Tip("Start".into())).into())
+            .when(offline.is_none(), |d| d.hover(|s| s.bg(c("selected"))).cursor_pointer())
+            .when(offline.is_some(), |d| d.opacity(0.4))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.run("session.start", json!({ "id": id }), window, cx);
+                if offline.is_none() {
+                    this.run("session.start", json!({ "id": id }), window, cx);
+                }
             }))
             .child(icon(Icon::Play, 11.0, c("muted")))
             .into_any_element()
@@ -729,7 +740,7 @@ impl AppWindow {
             .border_2()
             .border_color(ring)
             .when(s.active, |d| d.bg(c("selected")))
-            .when(s.stopped || s.note.as_ref().is_some_and(|n| !n.failed), |d| d.opacity(0.5))
+            .when(s.stopped || s.offline.is_some() || s.note.as_ref().is_some_and(|n| !n.failed), |d| d.opacity(0.5))
             .text_color(s.color.as_deref().map_or(c("foreground"), c))
             .font_weight(FontWeight::BOLD)
             .hover(|st| st.bg(c("hover")))

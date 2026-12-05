@@ -16,7 +16,7 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ktrlr_client::{Client, Launcher, Notice};
-use ktrlr_proto::{ErrorKind, Paths, RpcError, Topic};
+use ktrlr_proto::{ErrorKind, Event, Paths, RpcError, Snapshot, Topic};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -86,12 +86,18 @@ impl Tasks {
     }
 }
 
-/// The daemon's coding sessions that hold their name, as its `sessions` topic sends them.
+/// The machine a record names. A record without one is this daemon's own: only the hub's own rows can lack it.
+fn machine_of(record: &Value) -> &str {
+    record["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(LOCAL_MACHINE)
+}
+
+/// The coding sessions of every machine, as the daemon's `sessions` topic sends them. Each machine has its own seq and its own snapshot, so one machine's snapshot or `missed` never touches another's rows.
 #[derive(Debug, Default)]
 pub struct Sessions {
     pub loaded: bool,
-    pub seq: u64,
-    /// By id: the sessions that hold their name (active, stopped, creating, failed).
+    /// The last seq seen for each machine.
+    seqs: HashMap<String, u64>,
+    /// By id as the daemon sends it: bare for this machine's own, `box/s-1a2b` for another's. The sessions that hold their name (active, stopped, creating, failed).
     /// A session leaves when it is recycled, corrupted or deleted.
     pub items: BTreeMap<String, Value>,
     /// Sessions seen going from creating to failed, until `take_failed_creates` hands them out. Only events count: a snapshot that already holds a failure is not news.
@@ -99,17 +105,19 @@ pub struct Sessions {
 }
 
 impl Sessions {
-    fn replace(&mut self, seq: u64, items: Vec<Value>) {
+    /// Replaces one machine's sessions with its snapshot. The rows of the other machines stay.
+    fn replace(&mut self, machine: &str, seq: u64, items: Vec<Value>) {
         self.loaded = true;
-        self.seq = seq;
-        self.items = items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))).collect();
+        self.seqs.insert(machine.to_owned(), seq);
+        self.items.retain(|_, item| machine_of(item) != machine);
+        self.items.extend(items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))));
     }
 
-    fn apply(&mut self, seq: u64, data: Value) {
-        if seq <= self.seq {
+    fn apply(&mut self, machine: &str, seq: u64, data: Value) {
+        if seq <= self.seqs.get(machine).copied().unwrap_or(0) {
             return;
         }
-        self.seq = seq;
+        self.seqs.insert(machine.to_owned(), seq);
         let Some(id) = data["id"].as_str().map(str::to_owned) else { return };
         if matches!(data["state"].as_str(), Some("active" | "stopped" | "creating" | "failed")) {
             let was_creating = self.items.get(&id).is_some_and(|old| old["state"] == "creating");
@@ -120,6 +128,29 @@ impl Sessions {
         } else {
             self.items.remove(&id);
         }
+    }
+
+    /// Shows a machine whose link is down from the hub's last copy of its sessions (`session.list` marks them `stale`). The next snapshot of that machine replaces them.
+    fn replace_stale(&mut self, machine: &str, as_of: Option<&str>, items: Vec<Value>) {
+        self.items.retain(|_, item| machine_of(item) != machine);
+        self.seqs.remove(machine);
+        for mut item in items {
+            let Some(id) = item["id"].as_str().map(str::to_owned) else { continue };
+            item["stale"] = json!(true);
+            item["as_of"] = json!(as_of);
+            self.items.insert(id, item);
+        }
+    }
+
+    /// Drops every session of another machine, for a stream that starts again: its snapshots follow.
+    fn forget_remote(&mut self) {
+        self.items.retain(|_, item| machine_of(item) == LOCAL_MACHINE);
+        self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.items.retain(|_, item| machine_of(item) != machine);
+        self.seqs.remove(machine);
     }
 }
 
@@ -138,24 +169,31 @@ impl Machines {
         self.items = items.into_iter().filter_map(|item| Some((item["name"].as_str()?.to_owned(), item))).collect();
     }
 
-    fn apply(&mut self, seq: u64, kind: &str, data: Value) {
+    /// Applies one event. Answers the machine whose link just left `connected`, which is when its sessions come from the hub's copy.
+    fn apply(&mut self, seq: u64, kind: &str, data: Value) -> Option<String> {
         if seq <= self.seq {
-            return;
+            return None;
         }
         self.seq = seq;
         match kind {
             "machine.updated" => {
-                if let Some(name) = data["name"].as_str() {
-                    self.items.insert(name.to_owned(), data);
-                }
+                let name = data["name"].as_str()?.to_owned();
+                let was_connected = self.items.get(&name).is_some_and(|m| m["link"] == "connected");
+                let left = was_connected && data["link"] != "connected";
+                self.items.insert(name.clone(), data);
+                left.then_some(name)
             }
             "machine.removed" => {
-                if let Some(name) = data["name"].as_str() {
-                    self.items.remove(name);
-                }
+                self.items.remove(data["name"].as_str()?);
+                None
             }
-            _ => {}
+            _ => None,
         }
+    }
+
+    /// Machines whose link is not `connected`.
+    fn not_connected(&self) -> bool {
+        self.items.values().any(|m| m["link"] != "connected")
     }
 
     /// Every machine by name, as mods read it.
@@ -200,13 +238,13 @@ pub fn pin_key(address: &str) -> (&str, &str) {
     address.split_once('/').unwrap_or((LOCAL_MACHINE, address))
 }
 
-/// The daemon's runs that matter to the window, as its `runs` topic sends them:
+/// The runs of every machine that matter to the window, as the `runs` topic sends them:
 /// the active ones at the snapshot, then every run an event names. A run is
-/// `{run, steps}` as `run.show` answers, and carries its machine.
+/// `{run, steps}` as `run.show` answers, and carries its machine. Ids are as the daemon sends them: `box/r-77aa` for another machine's.
 #[derive(Debug, Default)]
 pub struct Runs {
     pub loaded: bool,
-    pub seq: u64,
+    seqs: HashMap<String, u64>,
     pub items: BTreeMap<String, Value>,
     /// Log lines by run, then by line id: events and `run.logs` catch-ups merge here, so a line that arrives twice is held once.
     pub lines: HashMap<String, BTreeMap<i64, Value>>,
@@ -218,16 +256,29 @@ const KEPT_RUNS: usize = 200;
 const KEPT_LINES: usize = 20_000;
 
 impl Runs {
-    fn replace(&mut self, seq: u64, items: Vec<Value>) {
+    /// Replaces one machine's runs with its snapshot. The runs of the other machines stay.
+    fn replace(&mut self, machine: &str, seq: u64, items: Vec<Value>) {
         self.loaded = true;
-        self.seq = seq;
+        self.seqs.insert(machine.to_owned(), seq);
         // A run that ended while the stream was away is not in the snapshot: keep what ended, drop what may be stale.
-        let ended: Vec<(String, Value)> = std::mem::take(&mut self.items).into_iter().filter(|(_, d)| is_final(&d["run"]["status"])).collect();
-        self.items = ended.into_iter().chain(items.into_iter().filter_map(|item| Some((item["run"]["id"].as_str()?.to_owned(), item)))).collect();
+        self.items.retain(|_, d| machine_of(&d["run"]) != machine || is_final(&d["run"]["status"]));
+        self.items.extend(items.into_iter().filter_map(|item| Some((item["run"]["id"].as_str()?.to_owned(), item))));
         self.prune();
     }
 
-    fn apply(&mut self, seq: u64, kind: &str, data: Value) {
+    fn forget_remote(&mut self) {
+        self.items.retain(|_, d| machine_of(&d["run"]) == LOCAL_MACHINE);
+        self.lines.retain(|run, _| self.items.contains_key(run));
+        self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.items.retain(|_, d| machine_of(&d["run"]) != machine);
+        self.lines.retain(|run, _| self.items.contains_key(run));
+        self.seqs.remove(machine);
+    }
+
+    fn apply(&mut self, machine: &str, seq: u64, kind: &str, data: Value) {
         match kind {
             // Lines carry their own ids, so the snapshot's seq does not decide them.
             "run.log" => {
@@ -235,8 +286,8 @@ impl Runs {
                     self.merge_lines(run, lines.clone());
                 }
             }
-            "run.created" | "run.updated" if seq > self.seq => {
-                self.seq = seq;
+            "run.created" | "run.updated" if seq > self.seqs.get(machine).copied().unwrap_or(0) => {
+                self.seqs.insert(machine.to_owned(), seq);
                 self.insert(data);
             }
             _ => {}
@@ -336,7 +387,65 @@ struct Shared {
     watchers: Vec<async_channel::Sender<()>>,
 }
 
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), machines: Machines::default(), pins: Pins::default(), watchers: Vec::new() }));
+impl Shared {
+    fn new() -> Self {
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), machines: Machines::default(), pins: Pins::default(), watchers: Vec::new() }
+    }
+
+    /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
+    fn apply_snapshot(&mut self, seq: u64, snapshot: Snapshot) {
+        let machine = snapshot.machine;
+        self.sessions.replace(&machine, seq, snapshot.sessions.unwrap_or_default());
+        self.runs.replace(&machine, seq, snapshot.runs.unwrap_or_default());
+        // Tasks stay on this machine until slice 3 of remote machines (hc-jtfeobb8): a remote snapshot has none, and its seq must not reach the task store's.
+        if machine == LOCAL_MACHINE {
+            self.tasks.replace(seq, snapshot.tasks.unwrap_or_default());
+            self.machines.replace(seq, snapshot.machines.unwrap_or_default());
+            self.pins.replace(seq, &snapshot.pins.unwrap_or_default());
+        }
+    }
+
+    /// Applies one event to its machine's records. Answers true when a machine's link left `connected`.
+    fn apply_event(&mut self, event: Event) -> bool {
+        let Event { seq, machine, kind, data } = event;
+        if kind.starts_with("session.") {
+            self.sessions.apply(&machine, seq, data);
+        } else if kind.starts_with("run.") {
+            self.runs.apply(&machine, seq, &kind, data);
+        } else if machine != LOCAL_MACHINE {
+            // Tasks stay on this machine until slice 3 of remote machines (hc-jtfeobb8). The machines topic is the hub's own.
+        } else if kind == "pins" {
+            self.pins.apply(seq, &data);
+        } else if kind.starts_with("machine.") {
+            let removed = (kind == "machine.removed").then(|| data["name"].as_str().map(str::to_owned)).flatten();
+            let left = self.machines.apply(seq, &kind, data).is_some();
+            if let Some(name) = removed {
+                self.sessions.forget(&name);
+                self.runs.forget(&name);
+            }
+            return left;
+        } else {
+            self.tasks.apply(seq, &kind, data);
+        }
+        false
+    }
+
+    /// Applies the machines of a `session.list` reply that are listed from the hub's copy. A machine whose link is connected in the store is skipped: its snapshot is newer than the reply may be.
+    fn apply_listed(&mut self, reply: &Value) {
+        let rows = reply["sessions"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for entry in reply["machines"].as_array().into_iter().flatten() {
+            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else { continue };
+            if entry["stale"] != true || self.machines.items.get(name).is_some_and(|m| m["link"] == "connected") {
+                continue;
+            }
+            let mine = rows.iter().filter(|r| machine_of(r) == name).cloned().collect();
+            self.sessions.replace_stale(name, entry["as_of"].as_str(), mine);
+        }
+        self.sessions.loaded = true;
+    }
+}
+
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared::new()));
 
 /// The connection `call` uses; none until the first call.
 static CALLS: Mutex<Option<Client>> = Mutex::new(None);
@@ -406,19 +515,42 @@ pub fn update_runs(f: impl FnOnce(&mut Runs)) {
 /// Runs as a running daemon would send them, for window tests.
 #[cfg(test)]
 pub fn set_runs_for_test(items: Vec<Value>) {
-    change(|s| s.runs.replace(1, items));
+    change(|s| {
+        s.runs = Runs::default();
+        s.runs.replace(LOCAL_MACHINE, 1, items);
+    });
 }
 
 /// One run event, for window tests.
 #[cfg(test)]
 pub fn apply_run_event_for_test(seq: u64, kind: &str, data: Value) {
-    change(|s| s.runs.apply(seq, kind, data));
+    change(|s| s.runs.apply(LOCAL_MACHINE, seq, kind, data));
 }
 
 /// One session event, for window tests.
 #[cfg(test)]
 pub fn apply_session_event_for_test(seq: u64, data: Value) {
-    change(|s| s.sessions.apply(seq, data));
+    change(|s| s.sessions.apply(LOCAL_MACHINE, seq, data));
+}
+
+/// One machine's snapshot or `missed`, as `{machine, sessions, runs}`, for window tests.
+#[cfg(test)]
+pub fn apply_snapshot_for_test(seq: u64, snapshot: Value) {
+    change(|s| s.apply_snapshot(seq, serde_json::from_value(snapshot).expect("a snapshot")));
+}
+
+/// One event of any machine, for window tests.
+#[cfg(test)]
+pub fn apply_event_for_test(event: Value) {
+    change(|s| {
+        s.apply_event(serde_json::from_value(event).expect("an event"));
+    });
+}
+
+/// A `session.list` reply, for window tests.
+#[cfg(test)]
+pub fn apply_listed_for_test(reply: &Value) {
+    change(|s| s.apply_listed(reply));
 }
 
 /// Machines as a running daemon would send them, for window tests.
@@ -430,13 +562,18 @@ pub fn set_machines_for_test(items: Vec<Value>) {
 /// One machine event, for window tests.
 #[cfg(test)]
 pub fn apply_machine_event_for_test(seq: u64, kind: &str, data: Value) {
-    change(|s| s.machines.apply(seq, kind, data));
+    change(|s| {
+        s.machines.apply(seq, kind, data);
+    });
 }
 
 /// Sessions as a running daemon would send them, for window tests.
 #[cfg(test)]
 pub fn set_sessions_for_test(items: Vec<Value>) {
-    change(|s| s.sessions.replace(1, items));
+    change(|s| {
+        s.sessions = Sessions::default();
+        s.sessions.replace(LOCAL_MACHINE, 1, items);
+    });
 }
 
 /// Tasks as a running daemon would send them, for window tests.
@@ -480,6 +617,9 @@ pub fn start() {
         change(|s| s.status = Status { state: "off", error: Some("the ktrl daemon does not run on Windows yet".into()), ..Status::default() });
         return;
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-stale".into()).spawn(refresh_stale_loop) {
+        tracing::warn!("cannot start the offline sessions thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-daemon".into()).spawn(supervise) {
         change(|s| s.status = failed(&RpcError::new(ErrorKind::Internal, format!("cannot start the daemon thread: {e}"))));
     }
@@ -522,36 +662,49 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
-        s.tasks.replace(reply.seq, reply.snapshot.tasks.unwrap_or_default());
-        s.sessions.replace(reply.seq, reply.snapshot.sessions.unwrap_or_default());
-        s.runs.replace(reply.seq, reply.snapshot.runs.unwrap_or_default());
-        s.machines.replace(reply.seq, reply.snapshot.machines.unwrap_or_default());
-        s.pins.replace(reply.seq, &reply.snapshot.pins.unwrap_or_default());
+        // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
+        s.sessions.forget_remote();
+        s.runs.forget_remote();
+        s.apply_snapshot(reply.seq, reply.snapshot);
     });
+    request_stale_refresh();
     loop {
         match events.next() {
-            // Other machines' sessions and runs reach the hub's stream since remote machines slice 2a. Until the
-            // app keys its stores by machine (slice 2b, hc-td959r9h), they would land as local records: skip them.
-            Ok(Notice::Event(event)) if event.machine != LOCAL_MACHINE => {}
-            Ok(Notice::Missed(missed)) if missed.snapshot.machine != LOCAL_MACHINE => {}
-            Ok(Notice::Event(event)) if event.kind.starts_with("session.") => change(|s| s.sessions.apply(event.seq, event.data)),
-            Ok(Notice::Event(event)) if event.kind.starts_with("machine.") => change(|s| s.machines.apply(event.seq, &event.kind, event.data)),
-            Ok(Notice::Event(event)) if event.kind == "pins" => change(|s| s.pins.apply(event.seq, &event.data)),
-            Ok(Notice::Event(event)) if event.kind.starts_with("run.") => change(|s| s.runs.apply(event.seq, &event.kind, event.data)),
-            Ok(Notice::Event(event)) => change(|s| s.tasks.apply(event.seq, &event.kind, event.data)),
-            Ok(Notice::Missed(missed)) => change(|s| {
-                s.tasks.replace(missed.seq, missed.snapshot.tasks.unwrap_or_default());
-                s.sessions.replace(missed.seq, missed.snapshot.sessions.unwrap_or_default());
-                s.runs.replace(missed.seq, missed.snapshot.runs.unwrap_or_default());
-                s.machines.replace(missed.seq, missed.snapshot.machines.unwrap_or_default());
-                s.pins.replace(missed.seq, &missed.snapshot.pins.unwrap_or_default());
-            }),
+            Ok(Notice::Event(event)) => {
+                let mut left = false;
+                change(|s| left = s.apply_event(event));
+                if left {
+                    request_stale_refresh();
+                }
+            }
+            Ok(Notice::Missed(missed) | Notice::Snapshot(missed)) => change(|s| s.apply_snapshot(missed.seq, missed.snapshot)),
             Ok(Notice::Heartbeat) => {}
             Err(e) => {
                 tracing::info!("ktrl daemon stream ended: {}", e.message);
                 change(|s| s.status.state = "starting");
                 return Ok(());
             }
+        }
+    }
+}
+
+/// Wakes the thread that asks `session.list` for the sessions of machines that are not connected.
+static STALE_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+fn request_stale_refresh() {
+    let _ = STALE_REFRESH.0.try_send(());
+}
+
+/// Offline machines send no events, so their rows come only from `session.list`, which the hub answers from its copy. It runs on its own connection so a slow machine (3 s) never holds up `call`.
+fn refresh_stale_loop() {
+    while STALE_REFRESH.1.recv_blocking().is_ok() {
+        if !with_machines(Machines::not_connected) {
+            continue;
+        }
+        let reply = ktrlr_client::connect_existing(&Paths::from_env(), &client_name()).and_then(|mut client| client.call("session.list", json!({})));
+        match reply {
+            Ok(reply) => change(|s| s.apply_listed(&reply)),
+            Err(e) => tracing::info!("session.list for offline machines: {}", e.message),
         }
     }
 }
@@ -629,21 +782,21 @@ mod tests {
     #[test]
     fn sessions_follow_events_and_leave_when_no_longer_active() {
         let mut sessions = Sessions::default();
-        sessions.replace(3, vec![json!({"id": "s-1", "state": "active"})]);
-        sessions.apply(3, json!({"id": "s-0", "state": "active"}));
+        sessions.replace(LOCAL_MACHINE, 3, vec![json!({"id": "s-1", "state": "active"})]);
+        sessions.apply(LOCAL_MACHINE, 3, json!({"id": "s-0", "state": "active"}));
         assert!(!sessions.items.contains_key("s-0"), "seq 3 is in the snapshot");
-        sessions.apply(4, json!({"id": "s-2", "state": "active", "name": "b"}));
-        sessions.apply(5, json!({"id": "s-1", "state": "recycled"}));
+        sessions.apply(LOCAL_MACHINE, 4, json!({"id": "s-2", "state": "active", "name": "b"}));
+        sessions.apply(LOCAL_MACHINE, 5, json!({"id": "s-1", "state": "recycled"}));
         assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-2"]);
         assert_eq!(sessions.items["s-2"]["name"], "b");
-        sessions.apply(6, json!({"id": "s-2", "state": "stopped", "name": "b"}));
+        sessions.apply(LOCAL_MACHINE, 6, json!({"id": "s-2", "state": "stopped", "name": "b"}));
         assert_eq!(sessions.items["s-2"]["state"], "stopped", "a stopped session stays in the tree");
-        sessions.apply(7, json!({"id": "s-2"}));
+        sessions.apply(LOCAL_MACHINE, 7, json!({"id": "s-2"}));
         assert!(sessions.items.is_empty(), "session.deleted carries only the id");
-        sessions.apply(8, json!({"id": "s-3", "state": "creating"}));
-        sessions.apply(9, json!({"id": "s-4", "state": "failed"}));
+        sessions.apply(LOCAL_MACHINE, 8, json!({"id": "s-3", "state": "creating"}));
+        sessions.apply(LOCAL_MACHINE, 9, json!({"id": "s-4", "state": "failed"}));
         assert!(sessions.failed_creates.is_empty(), "a session first seen failed is not a create that failed");
-        sessions.apply(10, json!({"id": "s-3", "state": "failed"}));
+        sessions.apply(LOCAL_MACHINE, 10, json!({"id": "s-3", "state": "failed"}));
         assert_eq!(std::mem::take(&mut sessions.failed_creates), ["s-3"]);
         assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-3", "s-4"], "creating and failed sessions hold their names too");
     }
@@ -652,17 +805,17 @@ mod tests {
     fn runs_follow_events_and_hold_each_log_line_once() {
         let mut runs = Runs::default();
         let detail = |status: &str, step: &str| json!({"run": {"id": "r-1", "status": status, "created_at": "2026-12-05T00:00:00Z"}, "steps": [{"idx": 0, "title": step, "status": "running"}]});
-        runs.replace(5, vec![detail("running", "Clone")]);
+        runs.replace(LOCAL_MACHINE, 5, vec![detail("running", "Clone")]);
         assert_eq!(runs.current_step("r-1").as_deref(), Some("Clone"));
-        runs.apply(5, "run.updated", detail("running", "Add worktree"));
+        runs.apply(LOCAL_MACHINE, 5, "run.updated", detail("running", "Add worktree"));
         assert_eq!(runs.current_step("r-1").as_deref(), Some("Clone"), "seq 5 is in the snapshot");
-        runs.apply(6, "run.updated", detail("running", "Add worktree"));
+        runs.apply(LOCAL_MACHINE, 6, "run.updated", detail("running", "Add worktree"));
         assert_eq!(runs.current_step("r-1").as_deref(), Some("Add worktree"));
 
         let line = |id: i64| json!({"id": id, "text": format!("l{id}")});
-        runs.apply(7, "run.log", json!({"run_id": "r-1", "lines": [line(3), line(4)]}));
+        runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(3), line(4)]}));
         runs.merge_lines("r-1", vec![line(1), line(2), line(3)]);
-        runs.apply(7, "run.log", json!({"run_id": "r-1", "lines": [line(4), line(5)]}));
+        runs.apply(LOCAL_MACHINE, 7, "run.log", json!({"run_id": "r-1", "lines": [line(4), line(5)]}));
         let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a catch-up and the events overlap without doubling or reordering");
         assert_eq!(runs.last_line("r-1"), Some(5));
@@ -672,9 +825,9 @@ mod tests {
     fn a_missed_snapshot_keeps_the_runs_that_ended_and_drops_the_stale_ones() {
         let mut runs = Runs::default();
         let detail = |id: &str, status: &str| json!({"run": {"id": id, "status": status}, "steps": []});
-        runs.replace(1, vec![detail("r-a", "running"), detail("r-b", "running")]);
-        runs.apply(2, "run.updated", detail("r-a", "failed"));
-        runs.replace(9, vec![detail("r-c", "running")]);
+        runs.replace(LOCAL_MACHINE, 1, vec![detail("r-a", "running"), detail("r-b", "running")]);
+        runs.apply(LOCAL_MACHINE, 2, "run.updated", detail("r-a", "failed"));
+        runs.replace(LOCAL_MACHINE, 9, vec![detail("r-c", "running")]);
         assert_eq!(runs.items.keys().collect::<Vec<_>>(), ["r-a", "r-c"], "r-b may have ended unseen, so it goes");
     }
 
@@ -701,5 +854,124 @@ mod tests {
         let path = ktrl_path().unwrap();
         assert_eq!(path.parent(), std::env::current_exe().unwrap().parent());
         assert_eq!(path.file_stem().unwrap(), "ktrl");
+    }
+
+    fn session(id: &str, machine: &str, name: &str) -> Value {
+        json!({"id": id, "machine": machine, "name": name, "state": "active"})
+    }
+
+    fn run(id: &str, machine: &str, status: &str) -> Value {
+        json!({"run": {"id": id, "machine": machine, "status": status}, "steps": []})
+    }
+
+    fn snapshot(machine: &str, sessions: Vec<Value>, runs: Vec<Value>) -> Snapshot {
+        Snapshot { machine: machine.into(), sessions: Some(sessions), runs: Some(runs), ..Snapshot::default() }
+    }
+
+    fn event(machine: &str, seq: u64, kind: &str, data: Value) -> Event {
+        Event { seq, machine: machine.into(), kind: kind.into(), data }
+    }
+
+    fn ids(shared: &Shared) -> Vec<&str> {
+        shared.sessions.items.keys().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn the_same_name_on_two_machines_stays_two_rows() {
+        let mut s = Shared::new();
+        s.apply_snapshot(1, snapshot("local", vec![session("s-1a2b", "local", "fix menu")], vec![]));
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1a2b", "box", "fix menu")], vec![]));
+        assert_eq!(ids(&s), ["box/s-1a2b", "s-1a2b"]);
+    }
+
+    #[test]
+    fn a_snapshot_of_box_replaces_only_the_rows_of_box() {
+        let mut s = Shared::new();
+        s.apply_snapshot(5, snapshot("local", vec![session("s-1", "local", "a")], vec![run("r-1", "local", "running")]));
+        s.apply_snapshot(3, snapshot("box", vec![session("box/s-1", "box", "a"), session("box/s-2", "box", "b")], vec![run("box/r-1", "box", "running")]));
+        s.apply_snapshot(9, snapshot("box", vec![session("box/s-3", "box", "c")], vec![]));
+        assert_eq!(ids(&s), ["box/s-3", "s-1"]);
+        assert_eq!(s.runs.items.keys().collect::<Vec<_>>(), ["r-1"], "box's running run is dropped, local's stays");
+        assert_eq!(s.sessions.seqs["local"], 5, "each machine counts its own seq");
+        assert_eq!(s.sessions.seqs["box"], 9);
+    }
+
+    #[test]
+    fn a_missed_for_box_leaves_local_and_the_tasks_alone() {
+        let mut s = Shared::new();
+        s.apply_snapshot(5, Snapshot { tasks: Some(vec![json!({"id": "t-1"})]), ..snapshot("local", vec![session("s-1", "local", "a")], vec![]) });
+        s.apply_snapshot(2, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
+        s.apply_snapshot(40, snapshot("box", vec![], vec![]));
+        assert_eq!(ids(&s), ["s-1"]);
+        assert_eq!(s.tasks.items.keys().collect::<Vec<_>>(), ["t-1"]);
+        assert_eq!(s.tasks.seq, 5, "box's seq never reaches the task store");
+    }
+
+    #[test]
+    fn events_apply_to_their_machine_by_that_machines_seq() {
+        let mut s = Shared::new();
+        s.apply_snapshot(10, snapshot("local", vec![], vec![]));
+        s.apply_snapshot(2, snapshot("box", vec![], vec![]));
+        s.apply_event(event("box", 3, "session.created", session("box/s-1", "box", "a")));
+        s.apply_event(event("box", 2, "session.created", session("box/s-9", "box", "old")));
+        s.apply_event(event("local", 11, "session.created", session("s-1", "local", "a")));
+        assert_eq!(ids(&s), ["box/s-1", "s-1"], "box's seq 3 is below local's 10 and still applies; its seq 2 is in the snapshot");
+        s.apply_event(event("box", 4, "session.deleted", json!({"id": "box/s-1"})));
+        assert_eq!(ids(&s), ["s-1"]);
+        s.apply_event(event("box", 5, "run.created", run("box/r-1", "box", "running")));
+        assert!(s.runs.items.contains_key("box/r-1"));
+    }
+
+    #[test]
+    fn tasks_and_machine_events_of_another_machine_are_skipped() {
+        let mut s = Shared::new();
+        s.apply_snapshot(1, snapshot("local", vec![], vec![]));
+        s.apply_event(event("box", 2, "task.created", json!({"id": "t-9"})));
+        s.apply_event(event("box", 3, "machine.updated", json!({"name": "far", "link": "connected"})));
+        assert!(s.tasks.items.is_empty() && s.machines.items.is_empty());
+        s.apply_event(event("local", 2, "task.created", json!({"id": "t-1"})));
+        assert!(s.tasks.items.contains_key("t-1"));
+    }
+
+    #[test]
+    fn a_machine_that_goes_offline_is_listed_from_the_hubs_copy_until_its_snapshot() {
+        let mut s = Shared::new();
+        s.apply_snapshot(1, Snapshot { machines: Some(vec![json!({"name": "box", "link": "connected"})]), ..snapshot("local", vec![session("s-1", "local", "a")], vec![]) });
+        s.apply_snapshot(4, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
+        assert!(s.apply_event(event("local", 2, "machine.updated", json!({"name": "box", "link": "offline"}))), "the link left connected");
+        let reply = json!({
+            "sessions": [session("s-1", "local", "a"), {"id": "box/s-1", "machine": "box", "name": "a", "state": "active", "stale": true}],
+            "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "as_of": "2026-12-05T10:00:00Z", "stale": true}],
+        });
+        s.apply_listed(&reply);
+        let row = &s.sessions.items["box/s-1"];
+        assert_eq!((row["stale"].clone(), row["as_of"].clone()), (json!(true), json!("2026-12-05T10:00:00Z")));
+        assert_eq!(s.sessions.items["s-1"].get("stale"), None, "this machine's rows are not marked");
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
+        assert_eq!(s.sessions.items["box/s-1"].get("stale"), None, "the snapshot replaces the copy");
+    }
+
+    #[test]
+    fn a_list_that_arrives_after_the_link_came_back_does_not_bring_stale_rows_back() {
+        let mut s = Shared::new();
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(4, snapshot("box", vec![session("box/s-1", "box", "live")], vec![]));
+        s.apply_listed(&json!({"sessions": [{"id": "box/s-2", "machine": "box", "name": "old", "state": "active", "stale": true}], "machines": [{"name": "box", "state": "offline", "stale": true}]}));
+        assert_eq!(ids(&s), ["box/s-1"]);
+    }
+
+    #[test]
+    fn removing_a_machine_drops_its_rows_and_a_restarted_stream_drops_every_remote_row() {
+        let mut s = Shared::new();
+        s.apply_snapshot(1, snapshot("local", vec![session("s-1", "local", "a")], vec![]));
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![run("box/r-1", "box", "failed")]));
+        s.sessions.forget_remote();
+        s.runs.forget_remote();
+        assert_eq!(ids(&s), ["s-1"]);
+        assert!(s.runs.items.is_empty());
+        s.apply_snapshot(1, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
+        s.apply_event(event("local", 2, "machine.removed", json!({"name": "box"})));
+        assert_eq!(ids(&s), ["s-1"]);
     }
 }

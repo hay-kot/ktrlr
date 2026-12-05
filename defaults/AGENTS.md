@@ -282,8 +282,14 @@ A layout is a tree of nodes. Four types:
   `agent.select`, `agent.next` or `agent.prev`. Otherwise it shows the focused
   pane's agent or the first agent in navigation order. `{ "view": "sessions" }`
   is the app's own sessions tree: repo > session > its terminals, with each
-  agent's status (machines on top when sessions are on more than one). It
-  shows only the ktrl daemon's sessions (`ktrl session list`). `sheet-side`
+  agent's status (machines on top as soon as a session is on another machine).
+  It shows only the ktrl daemon's sessions (`ktrl session list`), from every
+  linked machine. A session on another machine has an id with the machine in
+  front, like `box/s-k3j9x0ab`: pass it to `session.*` commands as it is shown.
+  When the machine's link is down its rows stay, dimmed, from the hub's last
+  copy (the tooltip says when it was last seen); Start, the + button and the
+  row menu stay visible, faded, and do nothing until the link is back. A
+  remote run's log may answer not found until the hub routes run logs. `sheet-side`
   with `props: {part: "terminals"}` lists the terminals of every other space
   (`spaces()[i].session` false: the plain terminals space, and spaces that
   `space.new` made) under Terminals, with a + for a new one.

@@ -68,6 +68,14 @@ in each sort by name, A-Z, case-insensitive and natural (hive-2 before
 hive-10). Terminals of any other
 space show under Terminals. `sessions.focus` hands it the keyboard.
 
+Sessions of the machines the daemon links to (`ktrl machine list`) show in the
+same tree under a heading for their machine. Their ids carry the machine,
+`box/s-k3j9x0ab`, and every `session.*` command takes that id as shown; a bare
+id means this computer. A machine whose link is down keeps its rows, dimmed,
+with the last-seen time in the tooltip, and what needs the machine is faded
+until the link is back (the daemon also refuses it: "box is offline; nothing
+changed"). `machine:box` in the sidebar filter narrows the tree to one machine.
+
 A daemon session has a lifecycle the app runs through the daemon:
 
 ```sh

@@ -172,6 +172,7 @@ fn follow(client: ktrlr_client::Client, topics: Vec<ktrlr_proto::Topic>) -> Resu
         let line = match events.next()? {
             ktrlr_client::Notice::Event(event) => json!({"method": "event", "params": event}),
             ktrlr_client::Notice::Missed(missed) => json!({"method": "missed", "params": missed}),
+            ktrlr_client::Notice::Snapshot(snapshot) => json!({"method": "snapshot", "params": snapshot}),
             ktrlr_client::Notice::Heartbeat => continue,
         };
         print(line)?;

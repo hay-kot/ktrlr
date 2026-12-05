@@ -140,6 +140,12 @@ export class SidebarMenu {
       : [open, act("Cancel", "square", "run.cancel", { id: runId }, true)];
   }
 
+  // A session on a machine whose link is down: what needs the machine stays listed, faded, with the reason. Its runs are the hub's own copy.
+  fadeOffline(items) {
+    const why = this.options.offline;
+    return why ? items.map(item => item.label === "Runs" ? item : { ...item, disabled: why }) : items;
+  }
+
   spaceItems() {
     const { space: id } = this.options;
     if (["creating", "failed"].includes(this.sessionState())) return this.runItems();
@@ -207,7 +213,7 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems()
+    const menu = this.options.menu === "space" ? this.fadeOffline(this.spaceItems())
       : this.options.menu === "agent" ? this.agentItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
     const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
@@ -227,7 +233,7 @@ export class SidebarMenu {
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
           if (this.colors && this.colorAt >= 0) this.chooseColor(swatches()[this.colorAt][0]);
-          else menu[this.at]?.action();
+          else if (!menu[this.at]?.disabled) menu[this.at]?.action();
         } else return;
         cx.stop_propagation();
         cx.notify();
@@ -236,9 +242,10 @@ export class SidebarMenu {
         const color = item.label === "Color";
         const row = h_flex().id(`menu-item-${i}`).h(31).px(8).gap(9).rounded(7).items_center().flex_none()
           .text_color(t.foreground).when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+          .when(Boolean(item.disabled), el => el.opacity(0.45).tooltip(item.disabled))
           .on_click((_e, cx) => {
             this.at = i;
-            item.action();
+            if (!item.disabled) item.action();
             cx.notify();
           })
           .child(icon(item.icon, 14).text_color(t.muted))
