@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.35] - 2026-12-05
+
+### Fixes
+- Recycling a session no longer flashes a dialog. The dialog opens only when the session has work at risk.
+- Page tabs no longer disappear when their page kind is briefly unavailable, for example during an upgrade. They come back in place with their name and filter.
+- Menus show a session's Notify me, color and pin changes right away instead of the old state.
+- The Runs filter row fits a narrow pane, and its session filter shows the session's name.
+
+### Improvements
+- Runs has one home: the Runs page. Sessions no longer open their own Runs pane, and the Runs page can still filter to one session.
+
 ## [0.1.34] - 2026-12-05
 
 ### Features
