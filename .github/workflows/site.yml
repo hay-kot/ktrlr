@@ -31,16 +31,19 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name || github.ref }}
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # The repo allows GitHub-owned actions only, so the tools come from
+      # actions/setup-node and actions/setup-python. Node 24 runs sync.mts
+      # as is; uv comes from PyPI at a pinned version.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          bun-version: 1.4.5
+          node-version: 24
 
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          version: 0.13.10
-          # Set here, not in a .python-version file: mise reads that file
-          # and would add Python to the repo's mise.lock.
           python-version: "3.12"
+
+      - name: Install uv
+        run: python -m pip install uv==0.13.10
 
       - id: pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
@@ -50,7 +53,7 @@ jobs:
       - name: Build
         working-directory: site
         run: |
-          bun sync.ts
+          node sync.mts
           uv sync --locked
           uv run --locked zensical build --clean
 
