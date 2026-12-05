@@ -4245,18 +4245,19 @@ impl ShellRuntime {
         self.callbacks.borrow().get(id)?.application.as_ref().map(|app| app.id())
     }
 
+    /// False when a newer render already replaced the callback: the caller must offer the size again.
     pub(crate) fn dispatch_size_change(
         self: &Rc<Self>,
         id: CallbackId,
         size: gpui::Size<gpui::Pixels>,
         window: &mut Window,
         cx: &mut App,
-    ) {
-        let Some(entry) = self.callbacks.borrow().get(id) else { return };
+    ) -> bool {
+        let Some(entry) = self.callbacks.borrow().get(id) else { return false };
         if entry.application.as_ref().is_some_and(|application| !application.is_active()) {
-            return;
+            return true;
         }
-        let Some(view) = entry.live_view() else { return };
+        let Some(view) = entry.live_view() else { return true };
         let policy = view.as_ref().map(|view| view.read(cx).policy())
             .unwrap_or_else(crate::policy::default);
         let (_guard, generation) = scope::enter_with_application(
@@ -4273,6 +4274,7 @@ impl ShellRuntime {
             tracing::error!("error in size change handler: {error}");
         }
         scheduler::drain_runtime_jobs(self, window, cx);
+        true
     }
 
     pub(crate) fn dispatch_mouse_move(

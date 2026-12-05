@@ -2789,9 +2789,15 @@ impl gpui::Element for SizeObserver {
         if self.last.replace(Some(current)) != Some(current) {
             let runtime = self.runtime.clone();
             let callback = self.callback;
+            let last = self.last.clone();
             window.defer(cx, move |window, cx| {
-                if let Some(runtime) = runtime.upgrade() {
-                    runtime.dispatch_size_change(callback, bounds.size, window, cx);
+                if let Some(runtime) = runtime.upgrade()
+                    && !runtime.dispatch_size_change(callback, bounds.size, window, cx)
+                {
+                    // A render between the prepaint and now replaced the handler, and the size
+                    // would never be offered to the new one: forget it so the next frame does.
+                    last.set(None);
+                    window.refresh();
                 }
             });
         }
