@@ -38,6 +38,10 @@ pub struct Session {
     pub chat: bool,
     /// A chat's workspace, as `workspace.list` has the id (`box/workspace/homelab`).
     pub workspace: Option<String>,
+    /// When the daemon last changed the session, in Unix seconds. None when the row has no readable stamp.
+    pub updated_at: Option<i64>,
+    /// A schedule started this chat (`ktrlr.schedule` prop).
+    pub scheduled: bool,
 }
 
 impl Session {
@@ -121,6 +125,9 @@ pub struct Note {
 /// Where a daemon session keeps its color: a client prop, namespaced per
 /// the daemon's props rule, so it travels with the session to every machine.
 pub const COLOR_PROP: &str = "ktrlr.color";
+
+/// The prop a schedule puts on the chats it starts (the daemon's `SCHEDULE_PROP`): the schedule's id.
+pub const SCHEDULE_PROP: &str = "ktrlr.schedule";
 
 /// What the Chats page and its dialog call a chat: user-facing words kept in one place, since the names are working ones.
 pub const CHATS_LABEL: &str = "Chats";
@@ -301,6 +308,8 @@ impl SessionSource for DaemonSessions<'_> {
                     terminals,
                     chat: item["kind"] == "chat",
                     workspace: text(&item["workspace"]),
+                    updated_at: text(&item["updated_at"]).and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
+                    scheduled: text(&item["props"][SCHEDULE_PROP]).is_some(),
                 }
             })
             .collect()

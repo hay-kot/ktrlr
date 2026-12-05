@@ -1013,7 +1013,7 @@ The main ones:
   Shift+click with a selection moves its end to the clicked cell, keeping its start.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
-- Pinned: the `{"view": "pinned"}` block at the top of the Code page's `sidebar-lists` lists every pin in the order it was made, across machines (a row of another machine shows the machine's name). A pinned session or chat is a session row that starts folded and opens to its terminals; a pinned terminal is one row named `session · terminal`. Drag a top-level pinned row onto another to reorder the pins (`pin.move`); a terminal inside an unfolded pinned session is not a pin and does not drag. A stopped chat or session is dimmed, and a click resumes it as in the Sessions tree. A pin whose target the app cannot find (an offline machine, an ended terminal not yet dropped) is dimmed with Unpin, never hidden. With nothing pinned it says "Pin a chat, session or terminal to keep it here." Pin and Unpin are in a session or chat row's menu and in the menu of a pane or tab that holds a terminal; Agents' pin button pins the terminal too. A chat shows on the Code page only while it is pinned. The feature `sessions` owns the `pinned` section.
+- Pinned: the `{"view": "pinned"}` block at the top of the Code page's `sidebar-lists` lists every pin in the order it was made, across machines (a row of another machine shows the machine's name). A pinned session or chat is a session row that starts folded and opens to its terminals; a pinned terminal is one row named `session · terminal`. Drag a top-level pinned row onto another to reorder the pins (`pin.move`); a terminal inside an unfolded pinned session is not a pin and does not drag. A stopped chat or session is dimmed, and a click resumes it as in the Sessions tree. A pin whose target the app cannot find (an offline machine, an ended terminal not yet dropped) is dimmed with Unpin, never hidden. With nothing pinned it says "Pin a chat, session or terminal to keep it here." Pin and Unpin are in a session or chat row's menu and in the menu of a pane or tab that holds a terminal; Agents' pin button pins the terminal too. The Code page shows every chat, pinned or not. The feature `sessions` owns the `pinned` section.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
 - Sessions sort: `sessions.sort {by?}` orders the Sessions section: `priority` (the session that needs you most first, one flat list), `repo` (machine > repository > session, the default), `machine` or `tag` (a session with several tags shows under each). Without `by` it opens the menu the section header's sort button opens, the Agents section's menu. The choice is kept in shared state as `sessions.sort`.
 - History: `nav.back` and `nav.forward` move through what the shown page tab showed (the selected task, the shown session); each page tab keeps its own. The mouse's back and forward buttons do the same, and the keys are Cmd+Ctrl+[ / ] on macOS, Ctrl+Alt+[ / ] elsewhere.
@@ -1309,7 +1309,15 @@ The sidebar's + opens the new-session dialog on its Chats segment.
 
 - The tree is the `{"view": "chats"}` view. A Code tab's Sessions tree lists code
   sessions only, its Pinned section the chats and sessions pinned; the Chats tree
-  lists every chat and no code session.
+  lists every chat and no code session. Code's `chats` section (the last child of
+  `sidebar-lists`, folded by default, owned by the `chats` feature) is the same
+  view as a library, with its own keyboard cursor apart from the Sessions tree's:
+  one group per workspace, and a workspace with no chat has no row. A workspace
+  shows its running chats and the chats touched in the last 7 days (by the
+  daemon's `updated_at`); older stopped chats fold into an "N older" row at the
+  end that a click, Enter or Right opens in place. A stopped chat is dimmed, and a
+  click resumes it (`session.start`). A chat a schedule started (session prop
+  `ktrlr.schedule`) has a clock on its row. A pinned chat is also listed here.
 - The new-session dialog's Chats segment (`session.new {kind: "chat"}`) asks for a
   Machine (only with a linked machine), a Workspace (that machine's
   `workspace.list` rows; one whose manifest is broken is faded with why, and a

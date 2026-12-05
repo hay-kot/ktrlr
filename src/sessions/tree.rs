@@ -99,6 +99,11 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 impl NodeId {
+    /// The "N older" fold at the end of a workspace's chats in the Chats library.
+    pub fn is_older_fold(&self) -> bool {
+        matches!(self, NodeId::Group(key) if key.starts_with("older\0"))
+    }
+
     /// What remembers a node's expand state.
     pub fn key(&self) -> String {
         let m = |machine: &Option<String>| machine.clone().unwrap_or_default();
@@ -148,6 +153,8 @@ pub struct Row {
     pub machine: Option<String>,
     /// A pin whose target the app cannot find: dimmed, with Unpin.
     pub missing: bool,
+    /// A chat a schedule started: its row carries a clock.
+    pub scheduled: bool,
 }
 
 /// The name a workspace id shows when no list row gives one: its key (`box/workspace/homelab` is `homelab`).
@@ -178,6 +185,7 @@ fn terminal_row(s: &Session, t: &SessionTerminal, depth: usize, last: bool) -> R
         offline: s.offline.clone(),
         machine: None,
         missing: false,
+        scheduled: false,
     }
 }
 
@@ -202,7 +210,18 @@ fn missing_row(pin: &PinEntry) -> Row {
         offline: None,
         machine: None,
         missing: true,
+        scheduled: false,
     }
+}
+
+/// A stopped chat not touched for this long goes under its workspace's "N older" row.
+const RECENT_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// The workspace's fold of chats past `RECENT_SECS`. Its count stays when open, so the row reads the same either way.
+fn older_row(id: NodeId, chats: &[&Session], depth: usize, open: bool) -> Row {
+    let mut row = heading_row(id, format!("{} older", chats.len()), depth, chats, open, None);
+    row.status = None;
+    row
 }
 
 /// A machine or workspace heading over `members`.
@@ -224,6 +243,7 @@ fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], op
         offline,
         machine: None,
         missing: false,
+        scheduled: false,
         depth,
         id,
     }
@@ -320,9 +340,10 @@ impl TreeState {
         }
     }
 
-    /// The Chats tree: machine (only when something is on another machine) > workspace > chat > terminal.
-    /// `workspaces` come from `workspace.list`, so a workspace with no chat still has its row.
-    pub fn workspace_rows(&self, chats: &[Session], workspaces: &[Workspace]) -> Vec<Row> {
+    /// The Chats library: machine (only when something is on another machine) > workspace > chat > terminal.
+    /// A workspace with no chat has no row. A stopped chat not touched for `RECENT_SECS` before `now`
+    /// (Unix seconds) folds into the workspace's "N older" row, which opens in place.
+    pub fn workspace_rows(&self, chats: &[Session], workspaces: &[Workspace], now: i64) -> Vec<Row> {
         struct Group<'a> {
             label: String,
             offline: Option<Offline>,
@@ -338,6 +359,10 @@ impl TreeState {
             let group = machines.entry(chat.machine.clone()).or_default().entry(id.clone()).or_insert_with(|| Group { label: workspace_label(&id), offline: None, chats: Vec::new() });
             group.chats.push(chat);
         }
+        machines.retain(|_, groups| {
+            groups.retain(|_, g| !g.chats.is_empty());
+            !groups.is_empty()
+        });
         let by_machine = machines.len() > 1 || machines.keys().any(Option::is_some);
         let all_offline = |chats: &[&Session]| chats.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next());
         let mut rows = Vec::new();
@@ -358,17 +383,26 @@ impl TreeState {
             groups.sort_by(|(_, a), (_, b)| natural(&a.label, &b.label));
             for (id, mut group) in groups {
                 group.chats.sort_by(|a, b| natural(&a.name, &b.name));
+                let (recent, older): (Vec<&Session>, Vec<&Session>) = group.chats.iter().partition(|s| !s.stopped || s.updated_at.is_none_or(|at| now - at <= RECENT_SECS));
+                let older_id = NodeId::Group(format!("older\0{id}"));
                 let id = NodeId::Workspace(id);
                 let open = self.is_expanded(&id);
                 let offline = group.offline.clone().or_else(|| all_offline(&group.chats));
-                let mut row = heading_row(id, group.label.clone(), depth, &group.chats, open, offline);
-                if group.chats.is_empty() {
-                    row.expanded = None;
+                rows.push(heading_row(id, group.label.clone(), depth, &group.chats, open, offline));
+                if !open {
+                    continue;
                 }
-                rows.push(row);
-                if open {
-                    for chat in &group.chats {
-                        self.session_rows(chat, depth + 1, &mut rows);
+                for chat in recent {
+                    self.session_rows(chat, depth + 1, &mut rows);
+                }
+                if older.is_empty() {
+                    continue;
+                }
+                let older_open = self.overrides.get(&older_id.key()).copied().unwrap_or(false);
+                rows.push(older_row(older_id, &older, depth + 1, older_open));
+                if older_open {
+                    for chat in older {
+                        self.session_rows(chat, depth + 2, &mut rows);
                     }
                 }
             }
@@ -399,6 +433,7 @@ impl TreeState {
                 offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                 machine: None,
                 missing: false,
+                scheduled: false,
                 depth: 0,
                 id,
             });
@@ -443,6 +478,7 @@ impl TreeState {
                     offline: all().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                     machine: None,
                     missing: false,
+                    scheduled: false,
                     depth,
                     id,
                 });
@@ -475,6 +511,7 @@ impl TreeState {
                     offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                     machine: None,
                     missing: false,
+                    scheduled: false,
                     depth,
                     id,
                 });
@@ -508,6 +545,7 @@ impl TreeState {
             offline: s.offline.clone(),
             machine: None,
             missing: false,
+            scheduled: s.scheduled,
             depth,
             id,
         });
@@ -653,17 +691,25 @@ mod tests {
         Session { workspace: Some(workspace.into()), chat: true, ..session(id, machine, None, vec![term(&format!("{id}-agent"), Some("idle"))]) }
     }
 
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86_400;
+
+    fn aged(mut s: Session, stopped: bool, days: i64) -> Session {
+        s.stopped = stopped;
+        s.updated_at = Some(NOW - days * DAY);
+        s
+    }
+
     fn workspace(id: &str, name: &str, machine: Option<&str>) -> Workspace {
         Workspace { id: id.into(), machine: machine.map(str::to_owned), name: name.into(), offline: None }
     }
 
     #[test]
-    fn the_chats_tree_lists_workspaces_with_their_chats_and_keeps_an_empty_one() {
+    fn the_chats_library_lists_workspaces_with_their_chats_and_hides_an_empty_one() {
         let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("local/workspace/orchestrator", "orchestrator", None)];
         let chats = [chat("fix-dns", None, "local/workspace/homelab"), chat("plan", None, "local/workspace/homelab")];
-        let rows = TreeState::default().workspace_rows(&chats, &workspaces);
-        assert_eq!(outline(&rows), ["v homelab [idle]", "  v fix-dns [idle]", "    fix-dns-agent [idle]", "  v plan [idle]", "    plan-agent [idle]", "orchestrator"]);
-        assert_eq!(rows[5].expanded, None, "nothing to fold in an empty workspace");
+        let rows = TreeState::default().workspace_rows(&chats, &workspaces, NOW);
+        assert_eq!(outline(&rows), ["v homelab [idle]", "  v fix-dns [idle]", "    fix-dns-agent [idle]", "  v plan [idle]", "    plan-agent [idle]"], "the empty workspace has no row");
         assert_eq!(rows[0].id, NodeId::Workspace("local/workspace/homelab".into()));
     }
 
@@ -671,14 +717,14 @@ mod tests {
     fn a_second_machine_adds_a_machine_level_to_the_chats_tree_and_its_workspace_keeps_its_own_chats() {
         let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("box/workspace/homelab", "homelab", Some("box"))];
         let chats = [chat("a", Some("box"), "box/workspace/homelab")];
-        let rows = TreeState::default().workspace_rows(&chats, &workspaces);
+        let rows = TreeState::default().workspace_rows(&chats, &workspaces, NOW);
         let heads: Vec<_> = rows.iter().filter(|r| !matches!(r.id, NodeId::Terminal { .. })).map(|r| (r.depth, r.label.as_str(), r.count)).collect();
-        assert_eq!(heads, [(0, "This computer", 0), (1, "homelab", 0), (0, "box", 1), (1, "homelab", 1), (2, "a", 1)]);
+        assert_eq!(heads, [(0, "box", 1), (1, "homelab", 1), (2, "a", 1)], "this computer has no chat, so it has no rows");
     }
 
     #[test]
     fn a_chat_whose_workspace_left_the_list_keeps_a_row_under_the_workspaces_name() {
-        let rows = TreeState::default().workspace_rows(&[chat("orphan", None, "local/workspace/gone")], &[]);
+        let rows = TreeState::default().workspace_rows(&[chat("orphan", None, "local/workspace/gone")], &[], NOW);
         assert_eq!(outline(&rows)[0], "v gone [idle]");
     }
 
@@ -689,10 +735,64 @@ mod tests {
         let listed: Vec<_> = chats.iter().cloned().chain([code]).filter(Session::in_sessions_tree).map(|s| s.id).collect();
         assert_eq!(listed, ["coding"]);
         let mut state = TreeState::default();
-        let rows = state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)]);
+        let rows = state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)], NOW);
         assert_eq!(state.click(&rows[0]), None);
-        assert_eq!(outline(&state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)])), ["> w [idle]"]);
+        assert_eq!(outline(&state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)], NOW)), ["> w [idle]"]);
     }
+
+    #[test]
+    fn the_library_folds_stopped_chats_past_seven_days_into_an_older_row_that_opens_in_place() {
+        let w = "local/workspace/w";
+        let workspaces = [workspace(w, "w", None)];
+        let chats = [
+            aged(chat("fresh", None, w), true, 6),
+            aged(chat("edge", None, w), true, 7),
+            aged(chat("old-a", None, w), true, 8),
+            aged(chat("old-b", None, w), true, 90),
+            aged(chat("running-old", None, w), false, 90),
+        ];
+        let mut state = TreeState::folded();
+        state.toggle(&state.workspace_rows(&chats, &workspaces, NOW)[0]);
+        let rows = state.workspace_rows(&chats, &workspaces, NOW);
+        assert_eq!(outline(&rows), ["v w [idle]", "  > edge [idle]", "  > fresh [idle]", "  > running-old [idle]", "  > 2 older"]);
+        let older = rows.last().unwrap();
+        assert_eq!(older.id, NodeId::Group(format!("older\0{w}")));
+        assert_eq!(older.count, 2);
+
+        assert_eq!(state.click(older), None);
+        let rows = state.workspace_rows(&chats, &workspaces, NOW);
+        assert_eq!(outline(&rows), ["v w [idle]", "  > edge [idle]", "  > fresh [idle]", "  > running-old [idle]", "  v 2 older", "    > old-a [idle]", "    > old-b [idle]"]);
+
+        state.click(&rows[4]);
+        assert_eq!(state.workspace_rows(&chats, &workspaces, NOW).len(), 5, "a second click folds it again");
+    }
+
+    #[test]
+    fn a_chat_with_no_stamp_stays_visible_and_recent_chats_make_no_older_row() {
+        let w = "local/workspace/w";
+        let mut unstamped = chat("unstamped", None, w);
+        unstamped.stopped = true;
+        let mut state = TreeState::folded();
+        let workspaces = [workspace(w, "w", None)];
+        state.toggle(&state.workspace_rows(std::slice::from_ref(&unstamped), &workspaces, NOW)[0]);
+        assert_eq!(outline(&state.workspace_rows(&[unstamped], &workspaces, NOW)), ["v w [idle]", "  > unstamped [idle]"]);
+    }
+
+    #[test]
+    fn a_scheduled_chat_row_carries_the_flag_and_older_rows_are_per_machine_qualified_workspace() {
+        let (a, b) = ("local/workspace/a", "box/workspace/a");
+        let workspaces = [workspace(a, "a", None), workspace(b, "a", Some("box"))];
+        let mut nightly = chat("nightly", None, a);
+        nightly.scheduled = true;
+        let chats = [aged(nightly, false, 1), aged(chat("old", None, a), true, 30), aged(chat("remote-old", Some("box"), b), true, 30)];
+        let rows = TreeState::default().workspace_rows(&chats, &workspaces, NOW);
+        assert!(rows.iter().find(|r| r.id == NodeId::Session("nightly".into())).unwrap().scheduled);
+        let folds: Vec<_> = rows.iter().filter(|r| r.id.is_older_fold()).map(|r| r.id.clone()).collect();
+        assert_eq!(folds, [NodeId::Group(format!("older\0{a}")), NodeId::Group(format!("older\0{b}"))]);
+        let machines: Vec<_> = rows.iter().filter(|r| matches!(r.id, NodeId::Machine(_))).map(|r| r.label.as_str()).collect();
+        assert_eq!(machines, ["This computer", "box"]);
+    }
+
 
     fn pin(machine: &str, kind: PinKind, target: &str) -> PinEntry {
         PinEntry { kind, machine: machine.into(), target: target.into() }

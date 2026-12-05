@@ -139,6 +139,19 @@
                       "filter": "needs-you"
                     }
                   }
+                },
+                {
+                  "id": "chats",
+                  "title": "Chats",
+                  "type": "block",
+                  "collapsed": true,
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "view": "chats"
+                  }
                 }
               ]
             },

@@ -220,12 +220,12 @@ fn feature_refusal(name: &str, args: &Value) -> Option<String> {
 
 /// Whether a page of `page_kind` (its tab `page_tab`) may show `space`. Each page shows its own
 /// content, so one page's session or form never turns up in another.
-fn page_fits(page_kind: &str, page_tab: &str, space: &str, chat: bool, pinned: bool) -> bool {
+fn page_fits(page_kind: &str, page_tab: &str, space: &str, chat: bool) -> bool {
     if model::is_page_space(space) {
         return space == model::page_space(page_tab);
     }
     match page_kind {
-        "code" => !chat || pinned,
+        "code" => true,
         "chats" => chat,
         _ => false,
     }
@@ -758,6 +758,7 @@ pub struct AppWindow {
     /// Back and forward for each page tab (or layout off pages), `nav.back`.
     histories: HashMap<String, crate::history::History>,
     session_tree_focus: FocusHandle,
+    chats_focus: FocusHandle,
     pinned_focus: FocusHandle,
     /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
     code_filter: Entity<crate::ui::QueryField>,
@@ -766,6 +767,8 @@ pub struct AppWindow {
     code_search_open: bool,
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
     session_tree_keys: bool,
+    /// The Chats library holds the keyboard (read at the frame's start, like `session_tree_keys`).
+    chats_keys: bool,
     /// The Pinned list holds the keyboard (read at the frame's start, like `session_tree_keys`).
     pinned_keys: bool,
     /// The keyboard, not a click, put the tree's focus where it is: only then
@@ -924,11 +927,13 @@ impl AppWindow {
             pinned_tree: crate::sessions::tree::TreeState::folded(),
             pending_pin_order: None,
             session_tree_focus: cx.focus_handle(),
+            chats_focus: cx.focus_handle(),
             pinned_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
             code_filter_events: None,
             code_search_open: false,
             session_tree_keys: false,
+            chats_keys: false,
             pinned_keys: false,
             session_tree_by_keyboard: false,
             tree_rename: None,
@@ -2053,9 +2058,8 @@ impl AppWindow {
     /// Whether a page tab may show a space. Sessions the daemon has not listed yet fit, so a restart keeps what the window restored.
     fn page_shows(&self, tab: &crate::pages::Tab, space: &str) -> bool {
         let loaded = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.get(space).map(|s| s["kind"] == "chat")));
-        let Some(item) = loaded else { return !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space, false, false) };
-        let pinned = crate::daemon::with_pins(|p| p.is_pinned(crate::daemon::PinKind::Session, space));
-        page_fits(&tab.kind, &tab.id, space, item.unwrap_or_default(), pinned)
+        let Some(item) = loaded else { return !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space, false) };
+        page_fits(&tab.kind, &tab.id, space, item.unwrap_or_default())
     }
 
     /// Puts the shown page tab's filter in the sidebar's filter field, and
@@ -2064,7 +2068,10 @@ impl AppWindow {
         if self.code_filter_events.is_none() {
             self.code_filter_events = Some(cx.subscribe_in(&self.code_filter, window, |this, _, event: &crate::ui::QueryEvent, window, cx| match event {
                 crate::ui::QueryEvent::Change(text) => this.run("page.filter", json!({ "filter": text }), window, cx),
-                crate::ui::QueryEvent::MenuClosed => window.focus(&this.session_tree_focus, cx),
+                crate::ui::QueryEvent::MenuClosed => {
+                    let tree = this.tree_focus().clone();
+                    window.focus(&tree, cx)
+                }
                 crate::ui::QueryEvent::Escape => this.code_search_escape(window, cx),
             }));
         }
@@ -8778,6 +8785,7 @@ impl Render for AppWindow {
         self.publish_focused_selection(window, cx);
         self.sync_pane_views(window, cx);
         self.session_tree_keys = self.session_tree_focus.is_focused(window);
+        self.chats_keys = self.chats_focus.is_focused(window);
         self.pinned_keys = self.pinned_focus.is_focused(window);
         self.tick_floats(window);
         self.apply_titlebar(window);
@@ -9806,16 +9814,15 @@ mod tests {
     fn page_fits_by_kind() {
         use super::page_fits;
         let page = crate::model::page_space("chats");
-        assert!(page_fits("code", "code", "s-1", false, false));
-        assert!(page_fits("code", "code", "terminals", false, false));
-        assert!(page_fits("code", "code", "c-1", true, true));
-        assert!(!page_fits("code", "code", "c-1", true, false));
-        assert!(!page_fits("code", "code", &page, false, false), "another page's space");
-        assert!(page_fits("chats", "chats", "c-1", true, false));
-        assert!(!page_fits("chats", "chats", "s-1", false, false));
-        assert!(page_fits("chats", "chats", &page, false, false));
-        assert!(!page_fits("tasks", "tasks", "s-1", false, false));
-        assert!(page_fits("tasks", "tasks", &crate::model::page_space("tasks"), false, false));
+        assert!(page_fits("code", "code", "s-1", false));
+        assert!(page_fits("code", "code", "terminals", false));
+        assert!(page_fits("code", "code", "c-1", true));
+        assert!(!page_fits("code", "code", &page, false), "another page's space");
+        assert!(page_fits("chats", "chats", "c-1", true));
+        assert!(!page_fits("chats", "chats", "s-1", false));
+        assert!(page_fits("chats", "chats", &page, false));
+        assert!(!page_fits("tasks", "tasks", "s-1", false));
+        assert!(page_fits("tasks", "tasks", &crate::model::page_space("tasks"), false));
     }
 
     #[test]
@@ -10533,12 +10540,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_chat_shows_on_the_code_page_and_an_unpinned_one_does_not() {
+    fn the_code_page_shows_every_chat_and_a_click_in_its_chats_section_shows_it() {
         in_own_process("chats_and_code_trees");
     }
 
     /// A chat hangs under its workspace in the Chats tree and never in the Sessions tree; the Code
-    /// page shows it only while it is pinned, and Pinned lists it then. A workspace with no chat
+    /// page shows every chat, and Pinned lists it while it is pinned. A workspace with no chat
     /// still has its row; another machine's workspace is grouped under its machine.
     #[gpui::test]
     fn chats_and_code_trees(cx: &mut gpui::TestAppContext) {
@@ -10560,13 +10567,12 @@ mod tests {
         let code_page = crate::pages::Tab { id: "code".into(), kind: "code".into(), ..Default::default() };
         let on_code_page = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.page_shows(&code_page, id));
 
-        assert!(view.update(cx, |this, _| this.chats_page()));
         crate::daemon::set_pins_for_test(vec![]);
-        assert!(!on_code_page(&view, cx, "s-1"), "an unpinned chat is not on the Code page");
+        assert!(on_code_page(&view, cx, "s-1"), "an unpinned chat is on the Code page");
         assert!(on_code_page(&view, cx, "s-2"), "a code session always is");
         assert_eq!(pinned_ids(&view, cx), Some(vec![]), "Pinned is empty, and it knows it is loaded so it can say how to pin");
         let rows = chat_rows(&view, cx);
-        assert_eq!(rows, [(NodeId::Workspace("local/workspace/empty".into()), 0), (NodeId::Workspace("local/workspace/homelab".into()), 0), (NodeId::Session("s-1".into()), 1)], "the empty workspace still has its row, and code sessions stay out");
+        assert_eq!(rows, [(NodeId::Workspace("local/workspace/homelab".into()), 0), (NodeId::Session("s-1".into()), 1)], "the empty workspace has no row, and code sessions stay out");
 
         crate::daemon::set_pins_for_test(vec![json!({"machine": "local", "kind": "session", "target": "s-1", "pinned_at": "2026-12-05T10:00:00Z"})]);
         assert!(on_code_page(&view, cx, "s-1"), "a pinned chat is on the Code page");
@@ -10575,7 +10581,15 @@ mod tests {
         assert!(chat_rows(&view, cx).contains(&(NodeId::Session("s-1".into()), 1)), "and it stays in the Chats tree");
 
         crate::daemon::set_pins_for_test(vec![]);
-        assert!(!on_code_page(&view, cx, "s-1"), "unpinned, it leaves the Code page again");
+        assert!(on_code_page(&view, cx, "s-1"), "unpinned, it stays on the Code page");
+
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "dns", "/ws", crate::model::Tab::new("a", "a", "pc", "t-c"));
+            let row = this.chats_tree_rows(cx).1.into_iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap();
+            let action = this.chats_tree.click(&row);
+            this.session_tree_open(action, window, cx);
+            assert_eq!(this.model.active.as_deref(), Some("s-1"), "a click on a chat row in the Chats section shows that chat");
+        });
 
         crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
         let rows = chat_rows(&view, cx);

@@ -642,6 +642,27 @@ mod tests {
     }
 
     #[test]
+    fn chats_shows_last_for_someone_who_had_reordered_the_sidebar_sections() {
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let shipped = node(serde_json::from_str(&text).unwrap());
+        let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
+        assert_eq!(ids(&shipped).last().map(String::as_str), Some("chats"), "the shipped Code page lists Chats last");
+        assert!(shipped.find("chats").unwrap().collapsed, "the library starts folded");
+
+        let mut before = shipped.clone();
+        before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "chats");
+        let mut reordered = before.clone();
+        assert!(move_to(&mut reordered, "agents", 0));
+        let mut saved = State::between(&before, &reordered);
+        saved.file = serde_json::to_value(&before).ok();
+
+        saved.forget_since_saved(&shipped);
+        let mut shown = shipped.clone();
+        saved.apply(&mut shown);
+        assert_eq!(ids(&shown), ids(&shipped), "the file adding a section wins over the saved order, so Chats is last");
+    }
+
+    #[test]
     fn shipped_page_bars_cannot_be_resized() {
         for name in ["code", "chats", "inbox", "tasks", "terminals"] {
             let text = std::fs::read_to_string(format!("{}/defaults/layouts/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();

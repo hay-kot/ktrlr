@@ -26,7 +26,7 @@ async function page(name: string) {
 
 test("the Code page's sidebar sections are its titled blocks, without the ones a feature hides", async () => {
   const s = await sections(await page("code"), ["spaces"]);
-  expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "sessions", "terminals", "agents"]);
+  expect(s.sidebarSections().map((x: { id: string }) => x.id)).toEqual(["pinned", "sessions", "terminals", "agents", "chats"]);
   expect(s.sidebarSections().every((x: { shown: boolean }) => x.shown)).toBe(true);
   expect(s.sidebarSections()[0]).toMatchObject({ id: "pinned", title: "Pinned", icon: "pin" });
 });
@@ -40,7 +40,7 @@ test("a hidden section shows unchecked, and toggling it is a layout click", asyn
   const s = await sections(root);
   expect(s.sidebarSections()).toEqual([
     { id: "agents", title: "Agents", icon: "circle-check", shown: false, index: 0 },
-    { id: "chats", title: "Chats", icon: "square", shown: true, index: 2 },
+    { id: "chats", title: "Chats", icon: "message-square", shown: true, index: 2 },
   ]);
   s.toggleSection("agents");
   expect(s.actions).toEqual([["layout.toggle", { id: "agents" }]]);
