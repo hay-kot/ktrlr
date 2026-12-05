@@ -1780,3 +1780,16 @@ fn a_wait_on_a_machine_that_goes_offline_answers_at_once_and_says_so() {
     assert!(started.elapsed() < Duration::from_secs(30), "the wait must not run to its timeout: {:?}", started.elapsed());
     assert_eq!((waited["offline"].clone(), waited["timed_out"].as_bool(), waited["matched"].clone()), (json!([REMOTE]), Some(false), json!([])), "{waited}");
 }
+
+#[test]
+fn a_wait_on_a_machine_that_is_already_offline_answers_at_once_with_the_other_sessions() {
+    let f = Fixture::new(State::Active, State::Active);
+    assert_eq!(f.machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    f.machines.local.wait_for_link(REMOTE, "offline");
+    let started = Instant::now();
+    let waited = f.machines.local.json(&["session", "wait", &Fixture::qualified(), &format!("local/{SAME_ID}"), "--until", "done", "--timeout", "60"]);
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert_eq!((waited["offline"].clone(), waited["timed_out"].as_bool()), (json!([REMOTE]), Some(false)), "{waited}");
+    let ids: Vec<&str> = waited["sessions"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [SAME_ID], "the local session is still answered");
+}

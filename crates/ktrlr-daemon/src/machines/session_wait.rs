@@ -87,13 +87,26 @@ pub(crate) fn wait(inner: &Arc<Inner>, input: SessionWaitIn) -> Result<SessionWa
         (target, id.to_owned())
     }).collect();
     let mut remote = Vec::new();
+    // A machine that cannot answer the lookup is the same news as one whose link drops during the wait: the answer names it in offline.
+    let mut offline: Vec<String> = Vec::new();
     for (target, id) in &targets {
         if let Target::There(machine) = target {
-            let shown = forward(inner, machine, "session.show", json!({ "session": qualify::qualify(sessions::LOCAL_MACHINE, id) }), Duration::ZERO)?;
+            let shown = match forward(inner, machine, "session.show", json!({ "session": qualify::qualify(sessions::LOCAL_MACHINE, id) }), Duration::ZERO) {
+                Ok(shown) => shown,
+                Err(e) if e.kind() == ErrorKind::Unavailable => {
+                    if !offline.contains(machine) {
+                        offline.push(machine.clone());
+                    }
+                    remote.push(None);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let bare = shown["id"].as_str().and_then(|q| q.strip_prefix(&format!("{machine}/"))).unwrap_or_default().to_owned();
-            remote.push(Watched { machine: Some(machine.clone()), id: bare, last: Some(shown), start_status: None });
+            remote.push(Some(Watched { machine: Some(machine.clone()), id: bare, last: Some(shown), start_status: None }));
         }
     }
+    offline.sort();
     let mut remote = remote.into_iter();
     let mut watched: Vec<Watched> = Vec::new();
     let subscription = {
@@ -105,7 +118,10 @@ pub(crate) fn wait(inner: &Arc<Inner>, input: SessionWaitIn) -> Result<SessionWa
                     let last = serde_json::to_value(view(&state, &session)).ok();
                     Watched { machine: None, id: session.id, last, start_status: None }
                 }
-                Target::There(_) => remote.next().expect("one lookup per remote reference"),
+                Target::There(_) => match remote.next().expect("one lookup per remote reference") {
+                    Some(found) => found,
+                    None => continue,
+                },
             };
             if !watched.iter().any(|w| w.machine == entry.machine && w.id == entry.id) {
                 watched.push(entry);
@@ -118,7 +134,6 @@ pub(crate) fn wait(inner: &Arc<Inner>, input: SessionWaitIn) -> Result<SessionWa
     };
 
     let deadline = Instant::now() + timeout;
-    let mut offline = Vec::new();
     loop {
         let matched: Vec<String> = watched.iter().filter(|w| w.matches(&input.until)).map(Watched::qualified_id).collect();
         let left = deadline.saturating_duration_since(Instant::now());
