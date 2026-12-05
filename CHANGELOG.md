@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.6] - 2026-12-05
+
+- feat: show and hide sidebar sections from a Sections menu
+- feat: dev instances stop with their parent, and just dev-stop
+- feat: release a tested commit of main with just release <version> <sha>
+- docs: point the ui-design skill at the shared dialog and form widgets
+- feat: open the new-session dialog with cmd-n, the palette and the sidebar
+- feat: add a new-session dialog built from shared form widgets
+- feat: add session.update to rename a session and change its props
+
 ## [0.1.5] - 2026-12-05
 
 - build: keep only line tables in dev and test builds
