@@ -1,12 +1,13 @@
-// Go to a tab. Drops from the Terminals layout's space chip (popup, at: "top"). Spaces with
-// something that needs you come first, quiet spaces (no agent running)
-// fold into "earlier". Type to filter, ↑/↓ and Enter to go, ctrl+d to close
-// a tab, Esc to leave. Last rows: new work (a tab here, a space on this
-// computer or on each connected machine).
+// Go to a tab. Drops from the Terminals layout's chip (popup, at: "top").
+// Sessions go by their names, with repo and branch; tabs by what the tab bar
+// calls them. Ids never show, but typing one finds its session. Sessions with
+// something that needs you come first, quiet ones (no agent running) fold
+// into "earlier". Type to filter, ↑/↓ and Enter to go, ctrl+d to close a tab,
+// Esc to leave. Last rows: new work, as the + menu offers it.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "ktrlr";
+import { agents, spaces, panes, terminals, viewKinds, run, hc, theme, settings, props, closeOverlay, shared, setShared } from "ktrlr";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -29,8 +30,8 @@ function spaceColors() {
   return kept;
 }
 function spaceColor(t, p) {
-  if (p.name === "~") return t.dim;
-  const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
+  if (p.plain || p.name === "~") return t.dim;
+  const c = p.color ?? spaceColors()[p.id] ?? PROJECT_COLORS[0];
   return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
 }
 
@@ -42,10 +43,25 @@ function spaceAvatar(name) {
   return EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?");
 }
 
+// What the session tab bar calls a tab (session-tabs' label): a name someone
+// gave it, else its view, else its agent's live title or program.
+const clean = s => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
+function tabLabel(tab, lead) {
+  if (tab.view && !tab.named) return tab.view.title;
+  const prog = lead?.program?.name;
+  const base = tab.named ? tab.name : prog ?? "Terminal";
+  if (!lead?.program?.agent || tab.named) return base;
+  const live = clean(lead.title);
+  const restates = prog && live.toLowerCase().startsWith(prog.toLowerCase());
+  return live && live !== lead.terminal && !restates && !/^[~/]/.test(live) ? live : base;
+}
+const spaceTitle = w => (w.plain ? "Terminals" : w.title ?? w.name);
+const NEW_ICON = { session: "mods/workspace-chrome/plus.svg", terminal: "icons/shell.svg" };
+
 export default class Picker extends View {
   init(_props, cx) {
     this.filter = "";
-    this.input = InputState.new({ placeholder: "Go to a tab, space or agent…" });
+    this.input = InputState.new({ placeholder: "Go to a session, tab or agent…" });
     this.input.on("change", (_e, cx) => {
       this.filter = this.input.value();
       this.at = this.filter ? Math.max(0, this.rows().filter(r => r.kind !== "head").findIndex(r => r.kind === "ctx")) : 0;
@@ -82,21 +98,25 @@ export default class Picker extends View {
       addrs.forEach(walk);
       return n;
     };
+    const shown = panes();
     const groups = spaces().map((w) => {
+      const said = [spaceTitle(w), w.repo ?? "", w.branch ?? ""].join(" ").toLowerCase();
+      const byId = Boolean(f) && !said.includes(f) && w.id.toLowerCase().includes(f);
       const ctxs = w.tabs
         .map((ctx) => {
           const mine = all.filter((a) => a.tab === ctx.id);
-          return { w, ctx, mine, team: teamOf(mine.map((a) => a.address)) };
+          const lead = shown.find((p) => p.tab === ctx.id && p.program?.agent) ?? shown.find((p) => p.tab === ctx.id);
+          return { w, ctx, mine, lead, label: tabLabel(ctx, lead), team: teamOf(mine.map((a) => a.address)) };
         })
-        .filter((c) => !f || [w.name, c.ctx.name, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
-      return { w, ctxs };
+        .filter((c) => !f || byId || [said, c.label, ...c.mine.map((a) => a.program?.name ?? "")].join(" ").toLowerCase().includes(f));
+      return { w, ctxs, byId };
     });
     const busy = groups.filter((p) => p.w.status && p.ctxs.length);
     const quiet = groups.filter((p) => !p.w.status && p.ctxs.length);
     busy.sort((a, b) => (b.w.status === "blocked") - (a.w.status === "blocked"));
     const out = [];
     const add = (p) => {
-      out.push({ kind: "head", w: p.w });
+      out.push({ kind: "head", w: p.w, byId: p.byId });
       for (const c of p.ctxs) out.push({ kind: "ctx", ...c });
     };
     busy.forEach(add);
@@ -104,9 +124,15 @@ export default class Picker extends View {
       out.push({ kind: "earlier", count: quiet.length });
       if (this.showEarlier || f) quiet.forEach(add);
     }
-    out.push({ kind: "new" });
-    out.push({ kind: "space", machine: null });
-    for (const m of this.machines) out.push({ kind: "space", machine: m });
+    // New work, named as the + menu names it: in the shown session or terminals.
+    const here = spaces().find((w) => w.active);
+    const news = [
+      { kind: "new", id: "session", icon: NEW_ICON.session, label: "New session…", command: ["session.new", {}] },
+      { kind: "new", id: "terminal", icon: NEW_ICON.terminal, label: "New terminal", command: ["tab.new", { space: here?.id }] },
+      ...(here ? viewKinds(here.id) : []).map((v) => ({ kind: "new", id: `view-${v.kind}`, icon: `mods/page-bar/${v.icon}.svg`, label: `New ${v.title} tab`, command: ["tab.new", { space: here.id, view: v.kind }] })),
+      ...this.machines.map((m) => ({ kind: "new", id: `on-${m}`, icon: NEW_ICON.terminal, label: `New terminal on ${m}`, command: ["space.new", { machine: m }] })),
+    ];
+    out.push(...news.filter((n) => !f || n.label.toLowerCase().includes(f)));
     return out;
   }
 
@@ -121,8 +147,7 @@ export default class Picker extends View {
     }
     this.close();
     if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
-    else if (r.kind === "new") run("tab.new");
-    else if (r.kind === "space") run("space.new", { machine: r.machine ?? "" });
+    else if (r.kind === "new") run(...r.command);
   }
 
   glyph(t, st) {
@@ -141,7 +166,7 @@ export default class Picker extends View {
     // One continuous strip: each row (and the group title before it) at a fixed
     // y. Scrolling moves the strip only as far as it takes to keep the selected
     // row in view, so the arrows can't run the selection off the list.
-    const H = { head: 29, earlier: 35, new: 36, ctx: 32, space: 32 };
+    const H = { head: 29, earlier: 35, new: 32, ctx: 32 };
     const tops = [];
     let y = 0;
     rows.forEach((r) => { tops.push(y); y += H[r.kind] ?? 32; });
@@ -172,8 +197,10 @@ export default class Picker extends View {
           .text_size(11)
           .font_semibold()
           .text_color(t.dim)
-          .child(h_flex().size(18).rounded(5).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(r.w.name)))
-          .child(r.w.name);
+          .child(h_flex().size(18).flex_none().rounded(5).bg(spaceColor(t, r.w)).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child(spaceAvatar(spaceTitle(r.w))))
+          .child(div().flex_none().text_color(t.muted).child(spaceTitle(r.w)))
+          .when(Boolean(r.w.repo || r.w.branch), (el) => el.child(div().min_w(0).truncate().font_normal().child([r.w.repo, r.w.branch].filter(Boolean).join(" · "))))
+          .when(r.byId, (el) => el.child(div().flex_none().font_normal().child(r.w.id)));
       }
       if (r.kind === "earlier") {
         return h_flex()
@@ -189,15 +216,13 @@ export default class Picker extends View {
           .when(r === sel, (el) => el.bg(t.hover).text_color(t.foreground))
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
           .on_click((_e, cx) => this.go(r, cx))
-          .child(`earlier: ${r.count} quiet space${r.count > 1 ? "s" : ""} ${this.showEarlier ? "▴" : "▾"}`);
+          .child(`earlier: ${r.count} quiet session${r.count > 1 ? "s" : ""} ${this.showEarlier ? "▴" : "▾"}`);
       }
       const on = r === sel;
-      if (r.kind === "new" || r.kind === "space") {
-        const label = r.kind === "new" ? "new tab" : r.machine ? `new space on ${r.machine}` : "new space";
+      if (r.kind === "new") {
         return h_flex()
-          .id(r.kind === "new" ? "pk-new" : `pk-space-${r.machine ?? "here"}`)
+          .id(`pk-new-${r.id}`)
           .mx(4)
-          .when(r.kind === "new", (el) => el.mt(4))
           .px(10)
           .h(32)
           .items_center()
@@ -208,10 +233,12 @@ export default class Picker extends View {
           .when(on, (el) => el.bg(t.hover))
           .hover((s) => s.bg(t.hover))
           .on_click(() => this.go(r))
-          .child(div().w(12).child("+"))
-          .child(label);
+          .child(r.icon ? svg(r.icon).size(12).flex_none().text_color(t.muted) : div().w(12).flex_none().child("+"))
+          .child(r.label);
       }
-      const who = r.mine.map((a) => a.program?.name ?? "agent").join(" · ");
+      // The agents' names, unless the label already says it.
+      const who = r.mine.map((a) => a.program?.name ?? "agent").filter((n) => n !== r.label).join(" · ");
+      const program = r.lead?.program;
       const here = r.w.active && r.ctx.active;
       return h_flex()
         .id(`pk-${r.ctx.id}`)
@@ -226,7 +253,9 @@ export default class Picker extends View {
         .hover((s) => s.bg(t.hover))
         .on_click(() => this.go(r))
         .child(this.glyph(t, r.ctx.status))
-        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.ctx.name))
+        .when(Boolean(r.ctx.view), (el) => el.child(svg(`mods/page-bar/${r.ctx.view.icon}.svg`).size(13).flex_none().text_color(t.muted)))
+        .when(!r.ctx.view && Boolean(program?.icon), (el) => el.child(program.tint ? svg(program.icon).size(13).flex_none().text_color(t.muted) : image(program.icon).size(13).flex_none()))
+        .child(div().flex_1().truncate().text_color(t.foreground).when(here, (d) => d.font_semibold()).child(r.label))
         .when(r.ctx.status === "blocked", (el) => el.child(div().text_size(11).text_color(t.blocked).child("needs you")))
         .when(r.ctx.status === "done", (el) => el.child(div().text_size(11).text_color(t.done).child("finished")))
         .child(div().text_size(11).text_color(t.dim).child(who + (r.team ? `  +${r.team}` : "")));

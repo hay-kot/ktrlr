@@ -1622,7 +1622,8 @@ The full surface is in `gpui-kit.d.ts` next to this file.
 All of it is in `ktrlr.d.ts`. In short:
 
 - Live data: `spaces()` (each with its tabs, status, name, named, folder,
-  machine, branch), `machines()` (name, null for this computer; layout:
+  machine, branch, and `title` and `repo`: show `title`, the session's name,
+  where people read it, never the id), `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),
   `agents()` (status, app, space, tab, pinned, focused and `since`, which is

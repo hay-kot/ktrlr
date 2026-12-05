@@ -2589,7 +2589,7 @@ impl AppWindow {
         let m = &self.model;
         let home = home();
         let view_kinds = crate::features::views();
-        let session_colors: HashMap<String, String> = self.sessions(cx).into_iter().filter_map(|s| Some((s.id, s.color?))).collect();
+        let sessions: HashMap<String, crate::sessions::Session> = self.sessions(cx).into_iter().map(|s| (s.id.clone(), s)).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         let spaces: Vec<Value> = m
             .spaces
@@ -2599,7 +2599,8 @@ impl AppWindow {
             .map(|(i, p)| {
                 // The branch of the terminal the space shows first.
                 let first = p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane));
-                let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
+                let session = sessions.get(&p.id);
+                let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone()).or_else(|| session.and_then(|s| s.branch.clone()));
                 let mut json = model::space_json(m, p, i, branch.as_deref(), &home);
                 // A tab that is one view pane says which, so a tab bar can show its title and icon.
                 for (tab, out) in p.tabs.iter().zip(json["tabs"].as_array_mut().into_iter().flatten()) {
@@ -2611,7 +2612,10 @@ impl AppWindow {
                         out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
                     }
                 }
-                json["color"] = session_colors.get(&p.id).map_or(Value::Null, |c| json!(c));
+                json["color"] = session.and_then(|s| s.color.as_ref()).map_or(Value::Null, |c| json!(c));
+                // What people call it: a space's id or folder name is never a session's name.
+                json["title"] = session.map(|s| s.name.as_str()).filter(|n| !n.is_empty()).map_or_else(|| json["name"].clone(), |n| json!(n));
+                json["repo"] = session.and_then(|s| s.repo.as_ref()).map_or(Value::Null, |r| json!(r.name));
                 json["session"] = json!(crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);

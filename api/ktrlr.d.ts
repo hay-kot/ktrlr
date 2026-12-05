@@ -142,6 +142,11 @@ export interface SpaceInfo {
   name: string;
   /** Someone named it (space.rename, space.new {name}). */
   named: boolean;
+  /** What people call it: a session's name for a session's space, else `name`.
+   *  Show this, not `id` or `name`, wherever a person reads it. */
+  title: string;
+  /** The session's repo (`owner/repo`, or the checkout's repo folder), null outside git or for a plain space. */
+  repo: string | null;
   /** Where its new terminals start (on its machine; empty: that machine's home). */
   folder: string;
   /** The machine it lives on (`hc machine ls`), null for this one. */
@@ -153,7 +158,7 @@ export interface SpaceInfo {
    *  tree lists it. The sidebar lists the terminals of every other space,
    *  plain or not, under Terminals. */
   session: boolean;
-  /** The git branch of the terminal it shows first, if any. */
+  /** The git branch of the terminal it shows first, else the session's, if any. */
   branch: string | null;
   /** The shown space. */
   active: boolean;
