@@ -409,7 +409,7 @@ impl WorkspaceView {
     /// The preset whose command the text holds, else Custom.
     fn sync_preset(&mut self, cx: &mut Context<Self>) {
         let current = self.command.read(cx).value().trim().to_owned();
-        let mut items: Vec<SelectItem> = self.library.presets.iter().map(|p| SelectItem::new(p.id.clone(), p.label.clone()).icon(Icon::Terminal).detail(p.command.clone())).collect();
+        let mut items: Vec<SelectItem> = self.library.presets.iter().map(preset_item).collect();
         items.push(SelectItem::new("", strings::CUSTOM).icon(Icon::Code));
         let chosen = self.library.presets.iter().find(|p| p.command.trim() == current).map_or("", |p| p.id.as_str()).to_owned();
         let selected = items.iter().find(|i| i.value.as_ref() == chosen).cloned();
@@ -690,11 +690,24 @@ impl Render for WorkspaceView {
     }
 }
 
+/// A preset wears its program's mark; the terminal icon stands in for a command the programs table does not know.
+fn preset_item(preset: &data::Preset) -> SelectItem {
+    let item = SelectItem::new(preset.id.clone(), preset.label.clone()).detail(preset.command.clone());
+    let argv: Vec<String> = preset.command.split_whitespace().map(str::to_owned).collect();
+    let program = crate::programs::of(None, &argv);
+    // The table's fallback row for an unlisted command is keyed "program" and carries a generic icon.
+    match program["icon"].as_str().filter(|i| !i.is_empty() && program["key"] != "program") {
+        Some(path) => item.program_icon(path.to_owned(), program["tint"].as_bool().unwrap_or(true)),
+        None => item.icon(Icon::Terminal),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::data::{McpOption, PackageOption, Preset};
-    use super::{Backend, Check, Detail, Failure, Library, Mode, Target, WorkspaceView, checks};
+    use super::{Backend, Check, Detail, Failure, Library, Mode, Target, preset_item, WorkspaceView, checks};
+    use crate::ui::Icon;
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
@@ -828,10 +841,21 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.command.update(cx, |s, cx| s.set_value("my-agent --go", window, cx)));
         view.update_in(cx, |v, _, cx| v.sync_preset(cx));
         assert_eq!(selected(&view, cx).as_deref(), Some(""), "a command no preset has is Custom");
+        let marks = cx.read(|cx| view.read(cx).preset.read(cx).selected().map(|i| (i.program_icon.clone(), i.icon)));
+        assert_eq!(marks, Some((None, Some(Icon::Code))), "Custom keeps the generic icon");
         let codex = crate::ui::SelectItem::new("codex", "Codex");
         view.update_in(cx, |v, window, cx| v.preset_picked(&codex, window, cx));
         assert_eq!(cx.read(|cx| view.read(cx).command.read(cx).value().to_string()), "codex --x");
         assert_eq!(selected(&view, cx).as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn a_preset_of_a_known_agent_wears_its_mark_and_an_unknown_one_the_generic_icon() {
+        let known = preset_item(&Preset { id: "claude".into(), label: "Claude".into(), command: "claude --x".into() });
+        assert_eq!(known.program_icon.as_ref().map(|(p, _)| p.as_ref()), Some("icons/claude.svg"));
+        assert_eq!(known.icon, None);
+        let custom = preset_item(&Preset { id: "mine".into(), label: "Mine".into(), command: "my-agent --go".into() });
+        assert_eq!((custom.program_icon, custom.icon), (None, Some(Icon::Terminal)));
     }
 
     #[gpui::test]

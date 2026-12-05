@@ -111,6 +111,16 @@ pub fn icon(icon: Icon, size: f32, color: Hsla) -> Svg {
     svg().data(bytes(icon)).size(z(size)).flex_none().text_color(color)
 }
 
+/// A program's own mark from the programs table. A tinted one is a mask in
+/// `color`; an untinted one keeps its own colors.
+pub fn program_mark(path: &str, tint: bool, size: f32, color: Hsla) -> AnyElement {
+    if tint {
+        svg().path(SharedString::from(path.to_owned())).size(z(size)).flex_none().text_color(color).into_any_element()
+    } else {
+        img(SharedString::from(path.to_owned())).size(z(size)).flex_none().into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.

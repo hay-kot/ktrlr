@@ -145,6 +145,8 @@ pub struct Agent {
     pub name: String,
     /// The program's `run` joined by spaces: what `session.create` takes.
     pub command: String,
+    /// The program's mark from the programs table (`path`, `tint`), when it has one.
+    pub icon: Option<(String, bool)>,
 }
 
 /// Where the dialog's data comes from and where it goes. Every call blocks, so
@@ -212,6 +214,7 @@ impl Backend for DaemonBackend {
             .map(|a| Agent {
                 name: a["name"].as_str().or(a["key"].as_str()).unwrap_or_default().to_owned(),
                 command: a["run"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
+                icon: a["icon"].as_str().filter(|i| !i.is_empty()).map(|i| (i.to_owned(), a["tint"].as_bool().unwrap_or(true))),
             })
             .collect())
     }
@@ -737,7 +740,16 @@ impl NewSession {
 
     fn agents_loaded(&mut self, result: Result<Vec<Agent>, String>, _: &mut Window, cx: &mut Context<Self>) {
         let (items, load) = match result {
-            Ok(agents) => (agents.into_iter().map(|a| SelectItem::new(a.command, a.name)).collect::<Vec<_>>(), Load::Ready),
+            Ok(agents) => (agents
+                    .into_iter()
+                    .map(|a| {
+                        let item = SelectItem::new(a.command, a.name);
+                        match a.icon {
+                            Some((path, tint)) => item.program_icon(path, tint),
+                            None => item,
+                        }
+                    })
+                    .collect::<Vec<_>>(), Load::Ready),
             Err(message) => (Vec::new(), Load::Failed(message)),
         };
         self.agent.update(cx, |select, cx| {
@@ -1210,8 +1222,8 @@ mod tests {
         }
         fn agents(&self, machine: &str) -> Result<Vec<Agent>, String> {
             Ok(match machine {
-                "local" => vec![Agent { name: "Claude".into(), command: "claude".into() }],
-                _ => vec![Agent { name: "Codex".into(), command: "codex".into() }],
+                "local" => vec![Agent { name: "Claude".into(), command: "claude".into(), icon: Some(("icons/claude.svg".into(), false)) }],
+                _ => vec![Agent { name: "Codex".into(), command: "codex".into(), icon: None }],
             })
         }
         fn workspaces(&self, machine: &str) -> Result<Vec<WorkspaceChoice>, Failure> {
@@ -1338,6 +1350,14 @@ mod tests {
         assert_eq!(repo_labels(&dialog, cx), ["box:/srv/app", "box:/srv/api"], "only box's own paths");
         assert_eq!(cx.read(|cx| dialog.read(cx).repo.read(cx).selected().map(|i| i.detail.clone())).flatten().as_deref(), Some("/srv/app"));
         assert_eq!(cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.value.to_string())).as_deref(), Some("codex"));
+        assert_eq!(cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.program_icon.clone())), Some(None), "an agent without a mark has none");
+    }
+
+    #[gpui::test]
+    fn agents_carry_their_program_mark(cx: &mut TestAppContext) {
+        let (dialog, cx) = open(cx, Fake::with_box(), None);
+        let icon = cx.read(|cx| dialog.read(cx).agent.read(cx).selected().and_then(|a| a.program_icon.clone()));
+        assert_eq!(icon, Some(("icons/claude.svg".into(), false)));
     }
 
     #[gpui::test]

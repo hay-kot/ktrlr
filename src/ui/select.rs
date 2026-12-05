@@ -5,7 +5,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 
-use super::{Icon, icon, input_style, warm};
+use super::{Icon, icon, input_style, program_mark, warm};
 use crate::settings::{color as c, z};
 
 /// Above the dialog the select sits in.
@@ -13,6 +13,7 @@ const POPOVER_PRIORITY: usize = 40;
 const TRIGGER_HEIGHT: f32 = 40.0;
 const COMPACT_TRIGGER_HEIGHT: f32 = 28.0;
 const GAP: f32 = 6.0;
+const ITEM_ICON: f32 = 15.0;
 const SEARCH_HEIGHT: f32 = 40.0;
 const ROWS_MAX: f32 = 300.0;
 /// Below this much room under the trigger, the popover opens upward if there is more room there.
@@ -29,13 +30,15 @@ pub struct SelectItem {
     pub detail: Option<SharedString>,
     pub keywords: Vec<SharedString>,
     pub icon: Option<Icon>,
+    /// A program's mark from the programs table (`path`, `tint`). It takes the place of `icon`.
+    pub program_icon: Option<(SharedString, bool)>,
     pub note: Option<SharedString>,
     pub disabled: bool,
 }
 
 impl SelectItem {
     pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        SelectItem { value: value.into(), label: label.into(), detail: None, keywords: Vec::new(), icon: None, note: None, disabled: false }
+        SelectItem { value: value.into(), label: label.into(), detail: None, keywords: Vec::new(), icon: None, program_icon: None, note: None, disabled: false }
     }
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
@@ -51,6 +54,19 @@ impl SelectItem {
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    pub fn program_icon(mut self, path: impl Into<SharedString>, tint: bool) -> Self {
+        self.program_icon = Some((path.into(), tint));
+        self
+    }
+
+    /// The mark in front of the label: the program's own, else the built-in icon.
+    fn mark(&self) -> Option<AnyElement> {
+        match &self.program_icon {
+            Some((path, tint)) => Some(program_mark(path, *tint, ITEM_ICON, c("foreground"))),
+            None => self.icon.map(|kind| icon(kind, ITEM_ICON, c("muted")).into_any_element()),
+        }
     }
 
     pub fn disabled(mut self, note: impl Into<SharedString>) -> Self {
@@ -326,6 +342,9 @@ impl Render for Select {
             }))
             .child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full())
             .when_some(self.leading, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
+            // Once any item carries a program mark the closed control shows the chosen item's mark,
+            // so picking Custom does not shift the label.
+            .when_some(self.selected.as_ref().filter(|_| self.items.iter().any(|i| i.program_icon.is_some())).and_then(SelectItem::mark), |d, mark| d.child(mark))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if shown.is_some() { c("foreground") } else { c("dim") }).child(shown.unwrap_or_else(|| self.placeholder.clone())))
             .child(icon(Icon::ChevronDown, 15.0, c("muted")));
         div().relative().w_full().child(trigger).when(self.open, |d| d.child(self.popover(bounds, window, cx)))
@@ -355,7 +374,7 @@ impl Select {
                     row(("select-row", i), i == self.at, !item.disabled)
                         .when(!item.disabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx))))
                         .when(item.disabled, |d| d.opacity(0.5))
-                        .when_some(item.icon, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
+                        .when_some(item.mark(), |d, mark| d.child(mark))
                         .child(
                             div()
                                 .flex()

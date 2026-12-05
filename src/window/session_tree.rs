@@ -1094,8 +1094,7 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
         .child(div().absolute().left(z(4.0)).top_0().w(px(1.0)).when(row.last, |d| d.h(relative(0.5))).when(!row.last, |d| d.h_full()).bg(line))
         .child(div().absolute().left(z(4.0)).top(relative(0.5)).w(z(8.0)).h(px(1.0)).bg(line));
     let mark = match &row.icon {
-        Some((path, true)) => svg().path(SharedString::from(path.clone())).size(z(14.0)).flex_none().text_color(c("foreground")).into_any_element(),
-        Some((path, false)) => img(SharedString::from(path.clone())).size(z(14.0)).flex_none().into_any_element(),
+        Some((path, tint)) => ui::program_mark(path, *tint, 14.0, c("foreground")),
         None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(11.5)).text_color(c("dim")).child(">_").into_any_element(),
     };
     el.h(z(28.0))

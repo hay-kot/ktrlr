@@ -22,7 +22,7 @@ use crate::settings::{color as c, z};
 pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
-pub use icons::{Icon, icon};
+pub use icons::{Icon, icon, program_mark};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use time::{ago, ago_long};
