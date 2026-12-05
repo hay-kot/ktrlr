@@ -4,6 +4,7 @@ import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme,
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
+import { newPlainTerminal, plainTerminals, terminalRows } from "./terminals.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 
 export default class SheetSide extends View {
@@ -100,7 +101,7 @@ export default class SheetSide extends View {
 
   spaceList(t, narrow, mac, width) {
     const searchRow = mac && !narrow && !window()?.fullscreen;
-    const allSpaces = spaces();
+    const allSpaces = spaces().filter(s => !s.plain);
     const spaceRows = this.spaces.rows(t, narrow, allSpaces);
     const active = allSpaces.find(s => s.active)?.id;
     if (active !== this.revealed || this.spaces.activeAt !== this.revealedAt || this.narrow !== narrow) {
@@ -126,6 +127,19 @@ export default class SheetSide extends View {
         })
         .on_mouse_up("left", (_e, cx) => this.cancelSpaceDrag(cx))
         .children(spaceRows));
+  }
+
+  terminalList(t, narrow) {
+    const count = plainTerminals().length;
+    const title = h_flex().gap(6).items_center().child("Terminals")
+      .when(count > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(count))));
+    return v_flex().size_full().min_h(0).text_size(13)
+      .when(!narrow, el => el.child(this.heading(t, title).mx(8).mt(6)
+        .child(this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
+      .when(!narrow && count === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+        .child("Terminals outside any session show up here.")))
+      .child(v_flex().id("sheet-terminals").flex_1().min_h(0).px(narrow ? 0 : 8)
+        .overflow_y_scrollbar().mode("hover").children(terminalRows(t, narrow)));
   }
 
   agentList(t, narrow) {
@@ -157,6 +171,7 @@ export default class SheetSide extends View {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
       case "foot": return this.footer(t, narrow);
       case "agents": return this.agents ? this.agentList(t, narrow) : div().size_full();
+      case "terminals": return this.terminalList(t, narrow);
       default: return this.spaces ? this.spaceList(t, narrow, window()?.platform === "macos", width) : div().size_full();
     }
   }

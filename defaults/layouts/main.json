@@ -261,6 +261,20 @@
               }
             },
             {
+              "id": "terminals",
+              "type": "block",
+              "size": {
+                "weight": 1
+              },
+              "min": 90,
+              "content": {
+                "mod": "sheet-side",
+                "props": {
+                  "part": "terminals"
+                }
+              }
+            },
+            {
               "id": "spaces",
               "type": "block",
               "size": {

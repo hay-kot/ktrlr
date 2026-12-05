@@ -143,6 +143,9 @@ export interface SpaceInfo {
   folder: string;
   /** The machine it lives on (`hc machine ls`), null for this one. */
   machine: string | null;
+  /** Its machine's space for plain terminals (id `terminals`): no session owns
+   *  them, and the sidebar lists them under Terminals, not as a space. */
+  plain: boolean;
   /** The git branch of the terminal it shows first, if any. */
   branch: string | null;
   /** The shown space. */
