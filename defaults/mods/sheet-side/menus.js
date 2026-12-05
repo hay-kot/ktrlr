@@ -58,6 +58,16 @@ export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 }
 
+// What ends a space: a daemon session stops, recycles or is deleted; a plain space closes.
+export function lifecycleItems(state, command) {
+  if (!state) return [{ ...command("Close", "x", "space.close"), separated: true }];
+  return [
+    state === "stopped" ? { ...command("Start", "play", "session.start"), separated: true } : { ...command("Stop", "square", "session.stop"), separated: true },
+    command("Recycle", "archive", "session.recycle"),
+    { ...command("Delete", "x", "session.delete"), separated: true },
+  ];
+}
+
 export class SidebarMenu {
   constructor(options, cx) {
     this.options = options;
@@ -113,6 +123,12 @@ export class SidebarMenu {
     ];
   }
 
+  // The daemon's word for a session ("active" or "stopped"); null for a plain space.
+  // A stopped session has no space, so the tree row passes its state in the options.
+  sessionState() {
+    return this.options.state ?? spaces().find(s => s.id === this.options.space)?.sessionState ?? null;
+  }
+
   spaceItems() {
     const { space: id } = this.options;
     const command = (label, icon, name) => ({ label, icon, hint: formatShortcut(keys().find(b => b.section === "global"
@@ -135,7 +151,7 @@ export class SidebarMenu {
         closeOverlay(props().overlay);
         run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
       } },
-      { ...command("Close", "x", "space.close"), separated: true },
+      ...lifecycleItems(this.sessionState(), command),
     ];
   }
 

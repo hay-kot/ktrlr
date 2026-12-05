@@ -48,6 +48,8 @@ pub struct Row {
     pub icon: Option<(String, bool)>,
     /// A session's mark color.
     pub color: Option<String>,
+    /// A stopped session: dimmed, with a Start button.
+    pub stopped: bool,
 }
 
 /// Expand overrides and the keyboard cursor. Everything starts open.
@@ -111,6 +113,7 @@ impl TreeState {
                     agent: false,
                     icon: None,
                     color: None,
+                    stopped: false,
                     depth,
                     id,
                 });
@@ -135,6 +138,7 @@ impl TreeState {
                     agent: false,
                     icon: None,
                     color: None,
+                    stopped: false,
                     depth,
                     id,
                 });
@@ -162,6 +166,7 @@ impl TreeState {
             agent: false,
             icon: None,
             color: s.color.clone(),
+            stopped: s.stopped,
             depth,
             id,
         });
@@ -182,6 +187,7 @@ impl TreeState {
                 agent: t.agent,
                 icon: t.icon.clone(),
                 color: None,
+                stopped: false,
             });
         }
     }
@@ -271,6 +277,7 @@ mod tests {
             branch: None,
             active: false,
             color: None,
+            stopped: false,
             terminals,
         }
     }

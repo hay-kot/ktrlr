@@ -811,7 +811,15 @@ The main ones:
   by default: turn them on for a session, so all its top-level agents notify, or for
   one agent; a daemon session keeps the flag in its props as `ktrlr.notify`;
   `spaces()[i].notify` and `agents()[i].notify` give the state; the `notify_on`
-  setting picks the events).
+  setting picks the events),
+  `session.stop {id?}`, `session.start {id?}`, `session.recycle {id?, force?}`,
+  `session.delete {id?, force?, confirmed?}` (daemon sessions only; id defaults to the
+  shown one. Stop ends the terminals and keeps the checkout, name and row, dimmed in the
+  tree with a Start button; `spaces()[i].sessionState` is "active", "stopped" or null for
+  a plain space. Recycle and delete refuse a checkout with uncommitted or unpushed work:
+  a person gets a dialog that lists it, a script gets the error, and `force: true` goes
+  on anyway. A person is asked before a delete unless `confirmed`. The tree's X and the
+  right-click menu run recycle and delete).
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive

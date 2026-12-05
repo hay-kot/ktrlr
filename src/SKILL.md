@@ -66,6 +66,20 @@ The sidebar's sessions tree lists the ktrl daemon's coding sessions
 with each session's terminals and agent status. Terminals of any other
 space show under Terminals. `sessions.focus` hands it the keyboard.
 
+A daemon session has a lifecycle the app runs through the daemon:
+
+```sh
+ktrlr do session.stop --id s-k3j9x0ab      # ends its terminals; the row stays, dimmed
+ktrlr do session.start --id s-k3j9x0ab     # agent and shells again, same checkout
+ktrlr do session.recycle --id s-k3j9x0ab   # frees the checkout; the row goes
+ktrlr do session.delete --id s-k3j9x0ab    # removes the checkout and the record
+```
+
+`id` defaults to the shown session, and a plain space fails. Recycle and delete
+refuse a checkout with uncommitted or unpushed work: the error says what, and
+`--force true` goes on anyway. A person at the window sees a dialog listing it
+and a confirm before a delete. A script is never asked.
+
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.
 

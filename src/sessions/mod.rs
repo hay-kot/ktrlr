@@ -22,6 +22,8 @@ pub struct Session {
     pub active: bool,
     /// Its mark color: a theme token (`ansi6`) or `#rrggbb`.
     pub color: Option<String>,
+    /// The daemon ended its terminals (`session.stop`); the checkout and the row stay.
+    pub stopped: bool,
     pub terminals: Vec<SessionTerminal>,
 }
 
@@ -140,7 +142,7 @@ impl SessionSource for DaemonSessions<'_> {
                         .then(|| Repo { name: repo_name(&common), key: common }),
                 };
                 let color = text(&item["props"][COLOR_PROP]);
-                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, terminals }
+                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, stopped: item["state"] == "stopped", terminals }
             })
             .collect()
     }
@@ -296,6 +298,21 @@ mod tests {
         let facts = HashMap::new();
         let colors: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| s.color).collect();
         assert_eq!(colors, [Some("ansi5".to_owned()), None]);
+    }
+
+    #[test]
+    fn a_stopped_session_is_listed_with_no_terminals() {
+        let m = Model::default();
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "on", "state": "active", "path": "/w", "terminals": []})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "off", "state": "stopped", "path": "/w2", "terminals": []})),
+        ]);
+        let facts = HashMap::new();
+        let listed: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| (s.id, s.stopped)).collect();
+        assert_eq!(listed, [("s-1".to_owned(), false), ("s-2".to_owned(), true)]);
+        let rows = tree::TreeState::default().rows(&DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions());
+        let off = rows.iter().find(|r| r.label == "off").expect("the stopped session keeps its row");
+        assert!(off.stopped && off.expanded.is_none() && off.count == 0);
     }
 
     #[test]

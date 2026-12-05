@@ -631,6 +631,7 @@ pub struct AppWindow {
     pane_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
+    session_risk: Option<(Entity<crate::session_risk::SessionRisk>, Subscription)>,
     /// A space to show once it exists: a created session's terminals reach
     /// the app later than session.create answers, and adoption makes its space.
     pending_space: Option<(String, std::time::Instant)>,
@@ -769,6 +770,7 @@ impl AppWindow {
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             new_session: None,
+            session_risk: None,
             pending_space: None,
             _focus_lost: None,
             _place: None,
@@ -2457,6 +2459,7 @@ impl AppWindow {
                 json["color"] = session_colors.get(&p.id).map_or(Value::Null, |c| json!(c));
                 json["session"] = json!(crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
+                json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
                 json
             })
             .collect();
@@ -3746,6 +3749,47 @@ impl AppWindow {
         .detach();
     }
 
+    /// Sends a session lifecycle op off the UI thread. A recycle or delete the
+    /// daemon refuses for work at risk opens the risk dialog; the daemon's
+    /// `session.updated` and `session.deleted` events redraw the tree.
+    fn session_lifecycle(&mut self, name: &str, id: String, label: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let name = name.to_owned();
+        let mut params = json!({ "session": id });
+        if force {
+            params["force"] = json!(true);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(e) = cx.background_executor().spawn({ let name = name.clone(); async move { crate::daemon::call(&name, params) } }).await else { return };
+            let _ = this.update_in(cx, |this, window, cx| match crate::session_risk::risk_of(&e).zip(crate::session_risk::Lifecycle::from_command(&name)) {
+                Some((risk, lifecycle)) if !force => this.open_session_risk(lifecycle, id, label, risk, window, cx),
+                _ => {
+                    let hint = if e.data.hint.is_empty() { String::new() } else { format!(" ({})", e.data.hint) };
+                    this.command_error(&name, &format!("{}{hint}", e.message), window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_session_risk(&mut self, lifecycle: crate::session_risk::Lifecycle, id: String, label: String, risk: crate::session_risk::Risk, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| crate::session_risk::SessionRisk::new(lifecycle, label, risk, cx));
+        let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::session_risk::SessionRiskEvent, window, cx| {
+            this.close_session_risk(window, cx);
+            if let crate::session_risk::SessionRiskEvent::Confirm = event {
+                this.run(lifecycle.command(), json!({ "id": id, "force": true }), window, cx);
+            }
+        });
+        self.session_risk = Some((dialog, subscription));
+        cx.notify();
+    }
+
+    fn close_session_risk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session_risk.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Asks the person for a new name (space.rename, tab.rename, pane.rename), then runs it with it.
     /// The prompt starts with the name someone gave, empty for an automatic one.
     fn ask_name(&mut self, name: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -3877,6 +3921,21 @@ impl AppWindow {
                     }
                     Self::set_flag(crate::sessions::notify::SESSION_FLAGS, &id, on);
                 }
+            }
+            "session.stop" | "session.start" | "session.recycle" | "session.delete" => {
+                let verb = name.trim_start_matches("session.");
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail(format!("no session to {verb}")) };
+                let Some(label) = crate::daemon::with_sessions(|d| d.items.get(&id).map(|s| s["name"].as_str().unwrap_or(&id).to_owned())) else {
+                    return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can {verb}"));
+                };
+                let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
+                if name == "session.delete" && person && !flag("force") && !flag("confirmed") {
+                    let owned = crate::daemon::with_sessions(|d| d.items.get(&id).is_none_or(|s| s["owned"] != false));
+                    let detail = if owned { format!("{label}: its checkout is removed.") } else { format!("{label}: its folder is kept.") };
+                    return self.confirm("Delete session?", &detail, name, json!({ "id": id, "confirmed": true }), window, cx);
+                }
+                let force = flag("force");
+                self.session_lifecycle(name, id, label, force, window, cx);
             }
             "agent.notify" => {
                 let Some(terminal) = Self::owned(a, "terminal") else { return self.fail("agent.notify needs terminal") };
@@ -7099,6 +7158,7 @@ impl Render for AppWindow {
             .child(tree)
             .children(overlays)
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)
@@ -8021,6 +8081,49 @@ mod tests {
         assert_eq!(color(&view, cx), Some(json!("ansi5")));
         view.update_in(cx, |this, window, cx| this.run("session.color", json!({ "id": "s1", "color": null }), window, cx));
         assert_eq!(color(&view, cx), Some(serde_json::Value::Null), "the map keeps a null, so the spaces list does not color it again");
+    }
+
+    #[test]
+    fn session_lifecycle_commands_belong_to_daemon_sessions() {
+        in_own_process("session_lifecycle");
+    }
+
+    /// The lifecycle commands act on the daemon's sessions only; a stopped
+    /// session keeps its row; the tree's X recycles a session; a person is
+    /// asked before a delete and a script is not.
+    #[gpui::test]
+    fn session_lifecycle(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("session_lifecycle") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "owned": true, "terminals": []}),
+            json!({"id": "s-2", "name": "old", "state": "stopped", "path": "/r/old", "repo": "a/app", "owned": false, "terminals": []}),
+        ]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("p1", "plain", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            for name in ["session.stop", "session.start", "session.recycle", "session.delete"] {
+                let reply = this.run_as(name, json!({ "id": "p1" }), false, window, cx);
+                assert!(reply["error"].as_str().unwrap().contains("not a daemon session"), "{name}: {reply}");
+                let reply = this.run_as(name, json!({ "id": "nope" }), false, window, cx);
+                assert!(reply["error"].as_str().unwrap().contains("not a daemon session"), "{name}: {reply}");
+            }
+
+            assert_eq!(this.tree_close_command(&NodeId::Session("s-1".into())), Some(("session.recycle", json!({ "id": "s-1" }))));
+            assert_eq!(this.tree_close_command(&NodeId::Session("s-2".into())), Some(("session.recycle", json!({ "id": "s-2" }))));
+            assert_eq!(this.tree_close_command(&NodeId::Session("p1".into())), None, "a plain space has no lifecycle");
+
+            let rows = this.session_tree.rows(&this.sessions(cx));
+            let stopped = rows.iter().find(|r| r.id == NodeId::Session("s-2".into())).expect("a stopped session keeps its row");
+            assert!(stopped.stopped);
+            assert!(!rows.iter().find(|r| r.id == NodeId::Session("s-1".into())).unwrap().stopped);
+
+            let before = this.overlays.len();
+            this.run("session.delete", json!({ "id": "s-2" }), window, cx);
+            assert_eq!(this.overlays.len(), before + 1, "a person is asked before a delete");
+        });
     }
 
     #[test]

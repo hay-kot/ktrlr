@@ -25,6 +25,8 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
+/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Rename, worktrees, Color, Notify me, Stop or Start, Recycle, Delete.
+const SESSION_MENU_HEIGHT: f32 = 360.0;
 /// A session or terminal row: its X shows while it is hovered.
 const ROW: &str = "sessions-row";
 
@@ -52,6 +54,24 @@ impl Render for TreeDrag {
         let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
         let row = terminal_row_body(div().debug_selector(|| "sessions-drag".into()).flex().items_center(), &self.row, label.into_any_element(), false);
         ui::lifted_row(row.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(12.5)))
+    }
+}
+
+/// A tooltip: one short line over a small control.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(z(8.0))
+            .py(z(4.0))
+            .rounded(z(6.0))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("popover"))
+            .text_size(z(12.0))
+            .text_color(c("foreground"))
+            .child(self.0.clone())
     }
 }
 
@@ -217,7 +237,8 @@ impl AppWindow {
             NodeId::Session(id) => {
                 let id = id.clone();
                 let el = self.session_row(el, row, cx).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                    let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": 260, "props": { "menu": "space", "space": id } });
+                    let state = crate::daemon::with_sessions(|d| d.items.get(&id).and_then(|s| s["state"].as_str().map(str::to_owned)));
+                    let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state } });
                     this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
                 }));
                 self.row_actions(el, row, cx)
@@ -375,11 +396,12 @@ impl AppWindow {
     }
 
     /// A terminal closes as its tab would: the last one asks before it ends
-    /// its space. A session gets its X from the session lifecycle's Recycle
-    /// (hc-o3q6enp8, with its risk dialog), not from a close path of its own.
-    fn tree_close_command(&self, node: &NodeId) -> Option<(&'static str, Value)> {
+    /// its space. A daemon session's X is its lifecycle's Recycle, which asks
+    /// first when the checkout has work at risk.
+    pub(super) fn tree_close_command(&self, node: &NodeId) -> Option<(&'static str, Value)> {
         match node {
             NodeId::Terminal { pane, .. } => self.model.tab_of(pane).map(|_| ("pane.close", json!({ "pane": pane }))),
+            NodeId::Session(id) => crate::daemon::with_sessions(|d| d.items.contains_key(id)).then(|| ("session.recycle", json!({ "id": id }))),
             _ => None,
         }
     }
@@ -492,15 +514,42 @@ impl AppWindow {
             .pl(z(14.0 + INDENT * row.depth.saturating_sub(1) as f32))
             .pr(z(12.0))
             .gap(z(8.0))
-            .text_color(c("foreground"))
+            .text_color(if row.stopped { c("muted") } else { c("foreground") })
             .hover(|s| s.bg(c("hover")))
             .when(row.active, ui::quiet_selection)
-            .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color))))
+            .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(row.stopped, |d| d.opacity(0.5))))
             .child(self.row_label(row, false, cx))
             .child(glyph(TAG, 13.0, c("dim")))
             .child(div().flex_1())
             .when_some(row.detail.clone(), |d, branch| d.child(div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch)))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
+            .when(row.stopped, |d| d.child(self.start_button(&row.id, cx)))
+    }
+
+    /// A stopped session's Start, in the row's trailing slot. It sits left of
+    /// the hover X (18 px at 8 px from the edge) so both stay reachable.
+    fn start_button(&self, node: &NodeId, cx: &mut Context<Self>) -> impl IntoElement {
+        let NodeId::Session(id) = node else { return div().into_any_element() };
+        let id = id.clone();
+        div()
+            .id(SharedString::from(format!("sessions-start-{id}")))
+            .flex_none()
+            .size(z(18.0))
+            .mr(z(14.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(5.0))
+            .hover(|s| s.bg(c("selected")))
+            .cursor_pointer()
+            .tooltip(|_, cx| cx.new(|_| Tip("Start".into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run("session.start", json!({ "id": id }), window, cx);
+            }))
+            .child(icon(Icon::Play, 11.0, c("muted")))
+            .into_any_element()
     }
 
     /// A terminal under its session, on a connector line: an agent with its
@@ -528,6 +577,7 @@ impl AppWindow {
             .border_2()
             .border_color(ring)
             .when(s.active, |d| d.bg(c("selected")))
+            .when(s.stopped, |d| d.opacity(0.5))
             .text_color(s.color.as_deref().map_or(c("foreground"), c))
             .font_weight(FontWeight::BOLD)
             .hover(|st| st.bg(c("hover")))
@@ -570,6 +620,8 @@ impl AppWindow {
     fn session_tree_open(&mut self, action: Option<Action>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Action::Open(id)) = action else { return };
         match id {
+            // A stopped session has no terminals, so no space to show: Start brings it back.
+            NodeId::Session(id) if self.model.space(&id).is_none() && crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["state"] == "stopped")) => return,
             NodeId::Session(id) => self.run("space.select", json!({ "id": id }), window, cx),
             // A daemon session's terminal the window has not placed yet goes by its address.
             NodeId::Terminal { pane, .. } if self.model.address_of(&pane).is_none() => self.run("pane.focus", json!({ "terminal": pane }), window, cx),

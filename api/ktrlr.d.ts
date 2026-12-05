@@ -164,6 +164,8 @@ export interface SpaceInfo {
   color: string | null;
   /** OS notifications are on for the session (`session.notify`). */
   notify: boolean;
+  /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
+  sessionState: "active" | "stopped" | null;
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */
