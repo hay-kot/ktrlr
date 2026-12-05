@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.41] - 2026-12-05
+
+### Features
+- Code sidebar sections can size themselves to their rows, up to 40% of the sidebar, then scroll. Turn it on with Auto height in a section's menu; dragging a section's edge makes it manual again.
+- The Drive reader shows file trees, call trees and pull request or issue cards in documents agents write. A card opens its link. Drive is off by default: turn it on in features.json.
+
+### Improvements
+- Spaces group by repo using the repo, branch and ahead/behind that the folder's own machine reports, so spaces on other machines group correctly, one group per machine.
+- The default Code layout orders its sections Pinned, Agents, Terminals, Sessions, Spaces, then Chats, collapsed. Saved Code layouts take the new order once.
+
+### Fixes
+- An auto-height sidebar section keeps all its rows after a mod redraws it.
+
 ## [0.1.40] - 2026-12-05
 
 ### Features
