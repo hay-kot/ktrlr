@@ -1075,6 +1075,7 @@ mod code_cache;
 mod overlay;
 pub(crate) mod sandbox;
 mod scheduler;
+mod thread_cpu;
 
 pub(crate) fn cancel_policy_tasks(policy: &Rc<Policy>) {
     scheduler::cancel_policy(policy);

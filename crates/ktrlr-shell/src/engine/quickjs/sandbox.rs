@@ -418,7 +418,8 @@ pub fn max_stack_size_bytes() -> usize {
     1024 * 1024
 }
 
-/// How long one host call may keep the interpreter before it is cut off.
+/// How much CPU time one host call may keep the interpreter busy before it is
+/// cut off ([`super::thread_cpu`]): time the thread waits for a core does not count.
 ///
 /// Kept private: the numbers are policy, not API, and tests need a version with
 /// a millisecond deadline so they finish quickly.
@@ -435,15 +436,10 @@ struct Budgets {
 
 impl Default for Budgets {
     fn default() -> Self {
-        // Debug builds run JavaScript several times slower, and the test suite
-        // runs them beside parallel builds: at 50 ms a shipped mod's first
-        // render was interrupted under load. The budget only has to stop a
-        // runaway script, so debug builds get more room.
-        let scale = if cfg!(debug_assertions) { 5 } else { 1 };
         Self {
-            render: Duration::from_millis(50) * scale,
-            event: Duration::from_millis(500) * scale,
-            detached: Duration::from_secs(5) * scale,
+            render: Duration::from_millis(50),
+            event: Duration::from_millis(500),
+            detached: Duration::from_secs(5),
         }
     }
 }
@@ -497,7 +493,7 @@ enum ExecutionWindow {
 
 fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
     let mut window = None;
-    let mut started = Instant::now();
+    let mut started = super::thread_cpu::now();
 
     move || {
         if scope::current_application_generation()
@@ -512,7 +508,7 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
         };
         if window != Some(current) {
             window = Some(current);
-            started = Instant::now();
+            started = super::thread_cpu::now();
         }
 
         let budget = match scope::current_phase() {
@@ -521,7 +517,7 @@ fn deadline(budgets: Budgets) -> impl FnMut() -> bool + 'static {
             None => budgets.detached,
         };
 
-        started.elapsed() > budget
+        super::thread_cpu::now().saturating_sub(started) > budget
     }
 }
 
@@ -828,6 +824,25 @@ mod tests {
 
         assert!(!escaped, "an interrupt must not be catchable from script");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A loaded machine keeps the interpreter's thread off a core for longer than a render budget.
+    /// That wait is not the script's work, so it must not interrupt the script (hc-bx4mmf6q).
+    #[test]
+    fn time_the_thread_waits_for_a_core_does_not_count_against_the_budget() {
+        let budget = Duration::from_millis(50);
+        let mut over = deadline(Budgets { render: budget, event: budget, detached: budget });
+        begin_host_execution();
+        assert!(!over());
+        std::thread::sleep(budget * 4);
+        assert!(!over(), "waiting used up the budget");
+
+        let started = Instant::now();
+        let mut x = 0u64;
+        while !over() {
+            x = std::hint::black_box(x.wrapping_add(1));
+            assert!(started.elapsed() < Duration::from_secs(10), "work never used up the budget");
+        }
     }
 
     #[test]
