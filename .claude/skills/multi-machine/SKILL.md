@@ -24,7 +24,7 @@ The app is a view over its local daemon. The daemon owns the data and reaches th
 
 - An op takes a `machine` input (default `local`), or its target is a machine-qualified id or address. `terminal.*` takes an address like `box/t7`, and core routes it. `session.create`, `run.exec` and `repo.list` take `machine`.
 - A list merges every machine and labels each row. A filter by machine is fine, but it does not replace the merge.
-- A create flow asks which machine, and defaults to local. Its options (repos, agents, rules, folders) come from that machine's daemon, never from this computer's config or PATH (Hive mistake 7: `--agent` checked against the client's config). Example to avoid: the new-session dialog lists this computer's agents (hc-j9wm94zr).
+- A create flow asks which machine, and defaults to local. Its options (repos, agents, rules, folders) come from that machine's daemon, never from this computer's config or PATH (Hive mistake 7: `--agent` checked against the client's config). Example to follow: the new-session dialog asks the chosen machine which agents are installed, and asks again when the machine changes (`machine_picked` in `src/new_session.rs`).
 - A machine-free op says so in `tests/multi_machine.rs` with a reason.
 
 ### 3. No local paths, PIDs or ports in records meant for other machines

@@ -113,8 +113,8 @@ pub struct Agent {
 pub trait Backend: Send + Sync + 'static {
     fn repos(&self) -> Result<Vec<Repo>, Failure>;
     fn sessions(&self) -> Result<Vec<SessionRef>, Failure>;
-    /// The installed agents, the one most picked first.
-    fn agents(&self) -> Result<Vec<Agent>, String>;
+    /// The agents installed on `machine`, the one most picked first.
+    fn agents(&self, machine: &str) -> Result<Vec<Agent>, String>;
     /// `session.create`; the session it made.
     fn create(&self, input: Value) -> Result<Value, Failure>;
 }
@@ -143,8 +143,9 @@ impl Backend for DaemonBackend {
             .unwrap_or_default())
     }
 
-    fn agents(&self) -> Result<Vec<Agent>, String> {
-        let known = crate::mods::known_agents(None, crate::programs::startable())?;
+    fn agents(&self, machine: &str) -> Result<Vec<Agent>, String> {
+        let on = (machine != LOCAL).then(|| machine.to_owned());
+        let known = crate::mods::known_agents(on, crate::programs::startable())?;
         Ok(known
             .as_array()
             .into_iter()
@@ -346,11 +347,7 @@ impl NewSession {
         let prompt = cx.new(|cx| TextareaState::new(window, cx).placeholder("Describe the task for the agent...").rows(6));
         let mut subscriptions = vec![
             cx.subscribe_in(&repo, window, |this, _, SelectEvent::Change(item), window, cx| this.repo_picked(item, window, cx)),
-            cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| {
-                this.machine = item.value.to_string();
-                this.failure = None;
-                this.sync_repo_select(window, cx);
-            }),
+            cx.subscribe_in(&machines, window, |this, _, SelectEvent::Change(item), window, cx| this.machine_picked(item.value.to_string(), window, cx)),
             cx.subscribe_in(&agent, window, |this, _, _: &SelectEvent, _, cx| {
                 this.failure = None;
                 cx.notify();
@@ -410,7 +407,7 @@ impl NewSession {
 
     fn load_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load(window, cx, |b| b.repos(), |this, result, window, cx| this.repos_loaded(result, window, cx));
-        self.load(window, cx, |b| b.agents(), |this, result, window, cx| this.agents_loaded(result, window, cx));
+        self.load_agents(window, cx);
         self.load(window, cx, |b| b.sessions(), |this, result, _, cx| {
             this.sessions = result.ok();
             cx.notify();
@@ -432,6 +429,28 @@ impl NewSession {
         }
         self.sync_machines(cx);
         self.sync_repo_select(window, cx);
+    }
+
+    fn machine_picked(&mut self, machine: String, window: &mut Window, cx: &mut Context<Self>) {
+        if machine == self.machine {
+            return;
+        }
+        self.machine = machine;
+        self.failure = None;
+        self.sync_repo_select(window, cx);
+        self.load_agents(window, cx);
+    }
+
+    /// The agent list is the chosen machine's: what is installed here says nothing about another machine.
+    fn load_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agents_load = Load::Loading;
+        let machine = self.machine.clone();
+        let asked = machine.clone();
+        self.load(window, cx, move |b| b.agents(&asked), move |this, result, window, cx| {
+            if this.machine == machine {
+                this.agents_loaded(result, window, cx);
+            }
+        });
     }
 
     fn agents_loaded(&mut self, result: Result<Vec<Agent>, String>, _: &mut Window, cx: &mut Context<Self>) {
@@ -780,8 +799,11 @@ mod tests {
         fn sessions(&self) -> Result<Vec<SessionRef>, Failure> {
             Ok(Vec::new())
         }
-        fn agents(&self) -> Result<Vec<Agent>, String> {
-            Ok(vec![Agent { name: "Claude".into(), command: "claude".into() }])
+        fn agents(&self, machine: &str) -> Result<Vec<Agent>, String> {
+            Ok(match machine {
+                "local" => vec![Agent { name: "Claude".into(), command: "claude".into() }],
+                _ => vec![Agent { name: "Codex".into(), command: "codex".into() }],
+            })
         }
         fn create(&self, input: Value) -> Result<Value, Failure> {
             self.created.lock().unwrap().push(input);
@@ -813,6 +835,27 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(*created.lock().unwrap(), vec![json!({ "name": "fix-the-bug", "machine": "local", "path": "/code/docs", "agent": "claude", "prompt": "Fix the bug" })]);
+    }
+
+    #[gpui::test]
+    fn picking_a_machine_lists_that_machines_agents(cx: &mut TestAppContext) {
+        struct Host(Entity<NewSession>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        cx.update(ktrlr_shell::init);
+        let backend = Arc::new(Fake { created: Arc::new(Mutex::new(Vec::new())) });
+        let (host, cx) = cx.add_window_view(|window, cx| Host(cx.new(|cx| NewSession::new(backend, None, window, cx))));
+        cx.run_until_parked();
+        let dialog = cx.read(|cx| host.read(cx).0.clone());
+        let agent = |cx: &mut VisualTestContext| cx.read(|cx| dialog.read(cx).agent.read(cx).selected().map(|a| a.value.to_string()));
+        assert_eq!(agent(cx).as_deref(), Some("claude"));
+
+        dialog.update_in(cx, |d, window, cx| d.machine_picked("box".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(agent(cx).as_deref(), Some("codex"));
     }
 
     #[gpui::test]
