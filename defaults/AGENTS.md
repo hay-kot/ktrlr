@@ -1829,6 +1829,11 @@ All of it is in `ktrlr.d.ts`. In short:
   are found even when Ktrlr started from the Dock. The shell is asked once per start;
   if it fails or takes over 5 s, the app's own environment applies. `on` uses that
   machine's core environment.
+  `spawn(cmd, args, { cwd, env })` starts a program that keeps running (a log
+  tail, `docker events`) and returns its id; read it with
+  `while ((out = await spawnNext(id))) { ... }` in a `cx.spawn` (lines in
+  `out.stdout` and `out.stderr`, then `out.exit`), write with `spawnWrite(id, text)`
+  and end it with `spawnKill(id)`. It ends with the copy too. This computer only.
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
   `knownAgents({ on })`: the agents people can start (programs.json's

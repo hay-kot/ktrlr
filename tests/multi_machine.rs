@@ -268,6 +268,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/macos_check.rs", "home-only: the app's launchd job"),
     ("src/mod_files.rs", "app state: mods' own storage"),
     ("src/mods.rs", "app state: installs shipped mods; exec routes by `on` through core"),
+    ("src/mods/spawned.rs", "home-only: spawn runs mods' long programs on this computer; remote work goes through exec's `on`"),
     ("src/pages.rs", "app state: layouts"),
     ("src/persist.rs", "app state: atomic writes for app files"),
     ("src/place.rs", "app state: window placement"),

@@ -17,6 +17,7 @@ use std::time::{Duration, SystemTime};
 include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
 
+mod spawned;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]
@@ -1203,6 +1204,16 @@ impl ExecOptions {
     }
 }
 
+/// A program on this computer, in its own session, as a mod runs it.
+fn local_command(program: PathBuf, args: &[String], cwd: Option<String>, env: Vec<(String, String)>, login_env: bool) -> std::process::Command {
+    let mut c = crate::spawn::detached_command(program);
+    if login_env && let Some(shell) = crate::core_bin::login_env(LOGIN_ENV_WAIT) {
+        c.envs(shell.iter().map(|(k, v)| (k, v)));
+    }
+    c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home)).envs(env);
+    c
+}
+
 pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, limit: Duration) -> Result<(i32, String, String), String> {
     run_with(command, args, ExecOptions::new(cwd, limit))
 }
@@ -1224,12 +1235,7 @@ pub(crate) fn run_with(command: &str, args: &[String], opts: ExecOptions) -> Res
         c.args(args);
         c
     } else {
-        let mut c = crate::spawn::detached_command(program);
-        if login_env && command != "hc" && let Some(shell) = crate::core_bin::login_env(LOGIN_ENV_WAIT) {
-            c.envs(shell.iter().map(|(k, v)| (k, v)));
-        }
-        c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home)).envs(env);
-        c
+        local_command(program, args, cwd, env, login_env && command != "hc")
     };
     // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
     // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
@@ -1519,6 +1525,8 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         copies.insert(copy, Rc::downgrade(&reads));
     });
     let props = inst.props.clone();
+    // The copy's programs end when its functions go: with the copy, or on a reload.
+    let procs = Rc::new(RefCell::new(spawned::Procs::default()));
     let settings_frame = inst.name == "frame-settings";
     let (cmd_tx, commands) = async_channel::unbounded::<String>();
     COMMANDS.with_borrow_mut(|commands| {
@@ -1651,6 +1659,54 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             };
             request(Request::SetWindowTitle(title));
             Ok(HostValue::Null)
+        })
+        .function("spawn", {
+            let procs = procs.clone();
+            move |a| {
+                let command = a.string(0)?.to_owned();
+                let options = a.get(2);
+                if opt_str(options, "on").is_some() {
+                    return Err(HostError::new("spawn runs on this computer only for now; use exec with on"));
+                }
+                if crate::wsl::active().is_some() {
+                    return Err(HostError::new("spawn is not supported with WSL yet"));
+                }
+                if checking() { tracing::warn!("check: mod spawned `{command}`; the child runs for real"); }
+                let cmd = local_command(PathBuf::from(&command), &strings(a.get(1)), opt_str(options, "cwd"), exec_env(options)?, true);
+                procs.borrow_mut().start(cmd, &command).map(HostValue::Str).map_err(HostError::new)
+            }
+        })
+        .cancellable_async_function("spawnNext", HostValue::Null, {
+            let procs = procs.clone();
+            move |a| {
+                let next = procs.borrow().next(a.string(0)?);
+                Ok(async move {
+                    let Some(next) = next else { return Ok(HostValue::Null) };
+                    Ok(match next.await {
+                        None => HostValue::Null,
+                        Some(o) => {
+                            let mut out = HostObject::new().field("stdout", to_host(&json!(o.stdout))).field("stderr", to_host(&json!(o.stderr)));
+                            if o.dropped > 0 { out = out.field("dropped", o.dropped as f64); }
+                            if let Some(code) = o.exit { out = out.field("exit", code as f64); }
+                            out.into()
+                        }
+                    })
+                })
+            }
+        })
+        .function("spawnWrite", {
+            let procs = procs.clone();
+            move |a| {
+                procs.borrow_mut().write(a.string(0)?, a.string(1)?).map_err(HostError::new)?;
+                Ok(HostValue::Null)
+            }
+        })
+        .function("spawnKill", {
+            let procs = procs.clone();
+            move |a| {
+                procs.borrow_mut().kill(a.string(0)?);
+                Ok(HostValue::Null)
+            }
         })
         .function("setPaletteEntries", {
             let alive = Rc::downgrade(&reads);

@@ -17,6 +17,23 @@ export interface ExecResult {
  *  and for `stdin` or `env` under WSL. */
 export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number; stdin?: string; env?: Record<string, string> }): Promise<ExecResult>;
 
+/** Starts a long-running program on this computer (a log tail, `docker events`) and
+ *  returns its id. It gets the same environment as `exec` and runs until it ends,
+ *  `spawnKill(id)`, or this copy goes (closed or reloaded), which end everything it
+ *  started. Throws when it can't start, with `on` (not supported yet), and under WSL. */
+export function spawn(command: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; on?: string | null }): string;
+
+/** What the program wrote since the last call, in lines, waiting until there is some;
+ *  then, after its last line, `{ exit }`; then null (also for an unknown id). Past
+ *  10,000 unread lines the rest are only counted in `dropped`. */
+export function spawnNext(id: string): Promise<{ stdout: string[]; stderr: string[]; dropped?: number; exit?: number } | null>;
+
+/** Writes to the program's stdin. Throws once it is killed or its input is closed. */
+export function spawnWrite(id: string, text: string): null;
+
+/** Ends the program and everything it started. Its last output and exit (-1) can still be read. */
+export function spawnKill(id: string): null;
+
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
 

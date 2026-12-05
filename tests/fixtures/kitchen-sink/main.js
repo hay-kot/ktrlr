@@ -100,6 +100,10 @@ import {
   modDir,
   paletteEntries,
   setPaletteEntries,
+  spawn,
+  spawnNext,
+  spawnWrite,
+  spawnKill,
   openPath,
   checking,
   readTextFile,
@@ -466,6 +470,10 @@ export default class KitchenSink extends View {
     setWindowTitle("Kitchen Sink");
     setBadge("1");
     openPath("/fixture/notes.md");
+    const tail = spawn("tail", ["-f", "/fixture/log"], { cwd: "/fixture" });
+    void spawnNext(tail);
+    spawnWrite(tail, "");
+    spawnKill(tail);
     setPaletteEntries([{ title: "Kitchen sink", command: "mod.open", args: { name: "kitchen-sink" } }]);
     void placement();
     void ktrlrTheme();
