@@ -172,6 +172,49 @@ impl Op for SessionShow {
     type Out = SessionView;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionUpdateIn {
+    /// The session's id.
+    #[arg(index = 1)]
+    pub id: String,
+    /// The new name. Unique among active sessions by its slug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority. Keys merge into the session's props and a null value removes a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_props)]
+    pub props: Option<Map<String, Value>>,
+}
+
+impl Validate for SessionUpdateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.name.is_none() && self.props.is_none() {
+            return Err(invalid("give name or props to change"));
+        }
+        if let Some(name) = &self.name {
+            sessions::name::validate(name).map_err(invalid)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct SessionUpdate;
+
+impl Op for SessionUpdate {
+    const SPEC: Spec = Spec {
+        name: "session.update",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Rename a coding session or change its props",
+        guidance: "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. \
+                   Answer with the session as session.show shows it.",
+    };
+    type In = SessionUpdateIn;
+    type Out = SessionView;
+}
+
 pub struct SessionRecycle;
 
 impl Op for SessionRecycle {

@@ -130,6 +130,7 @@ impl Catalog {
                 info::<agent::sessions::SessionCreate>(),
                 info::<agent::sessions::SessionList>(),
                 info::<agent::sessions::SessionShow>(),
+                info::<agent::sessions::SessionUpdate>(),
                 info::<agent::sessions::SessionRecycle>(),
                 info::<agent::sessions::SessionRead>(),
                 info::<agent::sessions::SessionSend>(),

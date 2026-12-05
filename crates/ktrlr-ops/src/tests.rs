@@ -215,10 +215,10 @@ fn select_accepts_layer_names() {
             .unwrap()
             .iter()
             .count(),
-        7
+        8
     );
     assert_eq!(catalog.layer(Layer::Core).iter().count(), 10);
-    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 7);
+    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 8);
 }
 
 #[test]
@@ -286,6 +286,10 @@ fn session_and_terminal_inputs_build_from_the_command_line() {
     );
     assert_eq!(input(&["session", "send", "s-1", "--key", "escape"]).unwrap(), json!({"session": "s-1", "key": ["escape"]}));
     assert_eq!(input(&["terminal", "keys", "t1", "up", "enter"]).unwrap(), json!({"terminal": "t1", "keys": ["up", "enter"]}));
+    assert_eq!(
+        input(&["session", "update", "s-1", "--name", "new", "--props", r#"{"ktrlr.color":"red","old":null}"#]).unwrap(),
+        json!({"id": "s-1", "name": "new", "props": {"ktrlr.color": "red", "old": null}})
+    );
     assert_eq!(input(&["terminal", "list", "--label", "ktrlr.session=s-1"]).unwrap(), json!({"label": ["ktrlr.session=s-1"]}));
 }
 
@@ -296,6 +300,8 @@ fn session_and_terminal_inputs_are_checked() {
     assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--remote", "r"]), ktrlr_proto::ErrorKind::Invalid);
     assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--no-agent", "--prompt", "p"]), ktrlr_proto::ErrorKind::Invalid);
     assert_eq!(kind(&["session", "create", "x", "--path", "/w", "--terminal", "a b"]), ktrlr_proto::ErrorKind::Invalid);
+    assert_eq!(kind(&["session", "update", "s-1"]), ktrlr_proto::ErrorKind::Invalid, "nothing to change");
+    assert_eq!(kind(&["session", "update", "s-1", "--name", "a?b"]), ktrlr_proto::ErrorKind::Invalid);
     assert_eq!(kind(&["session", "send", "s-1"]), ktrlr_proto::ErrorKind::Invalid);
     assert_eq!(kind(&["session", "send", "s-1", "hi", "--key", "enter"]), ktrlr_proto::ErrorKind::Invalid);
     assert_eq!(kind(&["session", "send", "s-1", "--key", "enter", "--wait"]), ktrlr_proto::ErrorKind::Invalid);

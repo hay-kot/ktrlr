@@ -92,6 +92,33 @@ impl SessionStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Renames the session and merges `props` into its own, key by key: a null
+    /// value removes the key. A rename must keep the slug free among active sessions.
+    pub fn update(&mut self, id: &str, new_name: Option<&str>, props: &Map<String, Value>, now: Timestamp) -> Result<Session, SessionError> {
+        let mut session = self.get(id)?;
+        if let Some(new_name) = new_name {
+            name::validate(new_name).map_err(SessionError::Invalid)?;
+            let new_name = new_name.trim();
+            let slug = name::slugify(new_name);
+            let holder = self.list()?.into_iter().find(|o| o.id != session.id && o.state == State::Active && o.slug == slug);
+            if let Some(holder) = holder.filter(|_| session.state == State::Active) {
+                return Err(SessionError::Conflict(format!("{new_name:?} matches active session {:?}", holder.name)));
+            }
+            session.name = new_name.to_owned();
+            session.slug = slug;
+        }
+        for (key, value) in props {
+            if value.is_null() {
+                session.props.remove(key);
+            } else {
+                session.props.insert(key.clone(), value.clone());
+            }
+        }
+        session.updated_at = now;
+        self.save(&session)?;
+        Ok(session)
+    }
+
     /// A session by id first, then an active one by name or slug, so a name
     /// that looks like another session's id still means the id.
     pub fn resolve(&self, reference: &str) -> Result<Session, SessionError> {
@@ -206,6 +233,39 @@ mod tests {
         let ids: Vec<String> = store.list().unwrap().into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["s-b", "s-a"]);
         assert!(matches!(store.get("s-c"), Err(SessionError::NotFound(_))));
+    }
+
+    #[test]
+    fn update_merges_props_renames_and_bumps_updated_at() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let mut a = session("s-a", "Alpha", State::Active, 1);
+        a.props.insert("keep".into(), 1.into());
+        a.props.insert("drop".into(), 2.into());
+        a.props.insert("change".into(), 3.into());
+        store.save(&a).unwrap();
+        store.save(&session("s-b", "Beta", State::Active, 1)).unwrap();
+
+        let props: Map<String, Value> = serde_json::from_value(serde_json::json!({"drop": null, "change": "x", "new": true, "absent": null})).unwrap();
+        let updated = store.update("s-a", Some(" Gamma "), &props, Timestamp(9)).unwrap();
+        assert_eq!((updated.name.as_str(), updated.slug.as_str(), updated.updated_at), ("Gamma", "gamma", Timestamp(9)));
+        assert_eq!(Value::Object(updated.props.clone()), serde_json::json!({"keep": 1, "change": "x", "new": true}));
+        assert_eq!(store.get("s-a").unwrap(), updated);
+        assert_eq!(updated.created_at, Timestamp(1));
+
+        let untouched = store.update("s-a", None, &Map::new(), Timestamp(10)).unwrap();
+        assert_eq!((untouched.name.as_str(), untouched.props.len()), ("Gamma", 3));
+    }
+
+    #[test]
+    fn update_rejects_unknown_ids_and_taken_or_invalid_names() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "Alpha", State::Active, 1)).unwrap();
+        store.save(&session("s-b", "Beta", State::Active, 1)).unwrap();
+        assert!(matches!(store.update("s-zz", None, &Map::new(), Timestamp(2)), Err(SessionError::NotFound(_))));
+        assert!(matches!(store.update("s-a", Some("beta"), &Map::new(), Timestamp(2)), Err(SessionError::Conflict(_))));
+        assert!(matches!(store.update("s-a", Some("  "), &Map::new(), Timestamp(2)), Err(SessionError::Invalid(_))));
+        assert_eq!(store.get("s-a").unwrap().name, "Alpha");
+        store.update("s-a", Some("ALPHA"), &Map::new(), Timestamp(2)).expect("a session may take its own slug");
     }
 
     #[test]

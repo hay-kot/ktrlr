@@ -15,7 +15,7 @@ use std::time::Duration;
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
-use ktrlr_ops::agent::sessions::{SessionCreate, SessionCreateIn, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionSend, SessionShow, StateFilter};
+use ktrlr_ops::agent::sessions::{SessionCreate, SessionCreateIn, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionSend, SessionShow, SessionUpdate, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
@@ -412,6 +412,12 @@ pub fn session_handlers(router: &mut Router) {
         let state = inner.state();
         let session = resolve(&state, &input.session)?;
         Ok(view(&state.live, &session))
+    });
+
+    router.bind_free::<SessionUpdate>(|inner, _, input| {
+        let mut state = inner.state();
+        let updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), Timestamp::now()).map_err(session_error)?;
+        Ok(publish(&mut state, &updated, "session.updated"))
     });
 
     router.bind_free::<SessionRecycle>(|inner, _, input| recycle(inner, &input.session));

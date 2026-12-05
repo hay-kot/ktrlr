@@ -291,6 +291,25 @@ fn an_orchestrator_reads_and_types_into_a_session() {
 }
 
 #[test]
+fn updating_a_session_renames_it_merges_props_and_tells_subscribers() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "s", "path": h.folder("w"), "no_agent": true, "props": {"a": 1, "b": 2}})).unwrap();
+    conn.call("session.create", json!({"name": "other", "path": h.folder("o"), "no_agent": true})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let view = conn.call("session.update", json!({"id": id, "name": "renamed", "props": {"b": null, "c": "x"}})).unwrap();
+    assert_eq!((view["name"].as_str(), view["props"].clone()), (Some("renamed"), json!({"a": 1, "c": "x"})));
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["name"] == "renamed");
+    assert_eq!(conn.call("session.show", json!({"session": "renamed"})).unwrap()["props"], json!({"a": 1, "c": "x"}));
+
+    assert_eq!(kind(&conn.call("session.update", json!({"id": "s-nope", "name": "x"})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("session.update", json!({"id": id, "name": "other"})).unwrap_err()), "conflict");
+}
+
+#[test]
 fn recycling_a_folder_ends_its_terminals_and_never_resets_it() {
     let h = Harness::start();
     let mut conn = h.conn();

@@ -1231,6 +1231,238 @@
     },
     {
       "effect": "write",
+      "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Answer with the session as session.show shows it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The session's id.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The new name. Unique among active sessions by its slug.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority. Keys merge into the session's props and a null value removes a key.",
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "SessionUpdateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.update",
+      "output_schema": {
+        "$defs": {
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+        "properties": {
+          "branch": {
+            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine the session runs on.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The checkout on this machine.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "remote": {
+            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/repo from the remote, empty when there is none.",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The name as a slug: unique among active sessions.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "status": {
+            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminals": {
+            "description": "Agents first, then by name.",
+            "items": {
+              "$ref": "#/$defs/SessionTerminal"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "remote",
+          "repo",
+          "path",
+          "owned",
+          "state",
+          "props",
+          "created_at",
+          "updated_at",
+          "machine",
+          "terminals"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "summary": "Rename a coding session or change its props",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Attach a progress note, a decision or a handoff to an item, and answer with the comment.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

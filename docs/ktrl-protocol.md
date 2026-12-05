@@ -145,6 +145,7 @@ Agent ops. A session is a folder on this machine plus the core terminals labeled
 | `session.create` | Clone `remote` into the daemon's data folder (reusing a recycled clone of the same repository after a pull), or use the folder at `path` as it is. Then start the agent (`agent`, `prompt`, or `no_agent`) and the shells (`terminal: [names]`, default `["shell"]`) |
 | `session.list` | Sessions with their terminals and status. `state` (default `active`, or `recycled`, `corrupted`, `all`) and `repo` narrow it |
 | `session.show` | One session |
+| `session.update` | Rename a session and change its `props`: given keys merge, a `null` value removes the key, the rest stay. Emits `session.updated` |
 | `session.recycle` | End its terminals and mark it `recycled`. A clone the daemon made is first reset to the remote's default branch (`fetch`, `checkout -f`, `reset --hard`, `clean -fd`), and the next session of that repository reuses it. A `path` folder is never reset |
 | `session.read` | `terminal.read` on the session's agent, or on `terminal` by name |
 | `repo.list` | Repositories a session can start in: the `repos` entries of `daemon.json`, the direct children of its `workspaces` folders that hold a `.git`, and the checkouts of stored sessions, one per remote (`remote`, `name` as owner/repo, `path`, `source` of `workspace`, `config` or `session`, `last_used`). A repository with no origin has an empty `remote`. Newest `last_used` first, then the rest by name. The folders are scanned on every call |
