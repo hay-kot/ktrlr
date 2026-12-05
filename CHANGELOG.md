@@ -1,5 +1,10 @@
 # ktrlr changelog
 
+## [0.1.29] - 2026-12-05
+
+- fix: start a folder watch without the registry lock
+- feat: create, update, delete and add agent workspaces in the daemon
+
 ## [0.1.28] - 2026-12-05
 
 - feat: show agent chats on a chats page with a new-chat dialog
