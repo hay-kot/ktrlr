@@ -1,5 +1,23 @@
 # ktrlr changelog
 
+## [0.1.33] - 2026-12-05
+
+### Features
+- Machines you add with `hc machine add --via`, such as a fly machine or WSL, now link from ktrlr with no hand-written override in daemon.json.
+- Chats you show in Code sit in their own Chats group at the top of the Code tree, in every sort order.
+- The new-chat dialog and the workspace editor show each agent's own icon, such as Claude, Codex or Pi.
+- Mods can give a chip a color tone. The Approvals mod shows Recommended in green.
+
+### Fixes
+- Switching between the Code and Chats pages no longer shows Code's terminal on Chats, and a workspace form opened on Chats stays there.
+- A failed ktrl install on another machine removes its partial file, or tells you where it was left. Two installs to the same machine no longer collide.
+- The Approvals pill updates its count as soon as you answer a request, and checks for new requests every 3 seconds instead of every 20.
+- Clicking an approval toast opens the Approvals list from its pill, or near the top of the window when the pill is hidden, instead of clipped at the bottom edge.
+- Old key bindings for the removed picker open the go-to palette instead of an error, and an error that repeats shows one toast instead of a stack.
+
+### Improvements
+- The Approvals pill matches the size and shape of the page bar's buttons.
+
 ## [0.1.32] - 2026-12-05
 
 ### Features
