@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.37] - 2026-12-05
+
+### Features
+- The Code sidebar has a Pinned section at the top with your pinned chats, sessions and terminals from every machine. Rows from another machine show its name, and you can drag rows to reorder them.
+- Saved views for Code and Tasks: name a search in settings.json and open it from the + menu as its own tab. A saved Code view can also choose which sidebar sections it shows.
+- Switch a tab's saved view in place, then save or revert your changes. A dot shows when the tab differs from its saved view.
+- A launcher can list the machines it runs on.
+
+### Fixes
+- A launcher such as lazygit on a session from another machine runs on that machine. If the program is missing there, one notice names the program and the machine.
+- Adding a machine no longer fails right after a good install, works for a machine that core already knows, and keeps the name you gave it.
+
+### Improvements
+- The Agents list in Code shows only agents that are waiting on you, and hides when none are.
+- Each Tasks tab keeps its search and its board or list view across restarts.
+
 ## [0.1.36] - 2026-12-05
 
 ### Features
