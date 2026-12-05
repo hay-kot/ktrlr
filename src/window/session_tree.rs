@@ -1,14 +1,16 @@
 //! The coding-sessions tree in the sidebar (`{ "view": "sessions" }` blocks;
-//! `{ "view": "chats" }` draws the Chats page's workspace tree the same way),
+//! `{ "view": "chats" }` draws the Chats page's workspace tree the same way,
+//! `{ "view": "pinned" }` the pinned chats, sessions and terminals),
 //! drawn after Hive Desktop's session list: a band per repo, sessions under
 //! it, and their terminals on connector lines with status on the right.
 //! Rows and rules come from `crate::sessions`; this draws them and turns
 //! clicks and keys into the window's own commands.
 
 use super::{AppWindow, Kind, Span, c};
-use crate::sessions::tree::{Action, Key, NodeId, Row};
+use crate::daemon::{PinEntry, PinKind};
+use crate::sessions::tree::{Action, Key, LooseTerminal, NodeId, Row};
 use crate::workspace_view::strings;
-use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, TerminalFacts, Workspace};
+use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
 use crate::ui::{self, Icon, Tip, hover_only, icon};
 use gpui::prelude::FluentBuilder as _;
@@ -27,7 +29,7 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
-/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Rename, Color (and its swatches), Notify me, Tags, Show in Code (chats), Stop or Start, Recycle, Delete.
+/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Rename, Color (and its swatches), Notify me, Tags, Pin, Stop or Start, Recycle, Delete.
 const SESSION_MENU_HEIGHT: f32 = 340.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
@@ -36,6 +38,8 @@ fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
     let height = 10.0 + 31.0 * items.len() as f32 + 9.0 + 9.0 * items.iter().filter(|i| i.4).count() as f32;
     json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": height, "props": { "menu": "items", "items": rows } })
 }
+/// What Pinned says while nothing is pinned, so the feature can be found.
+const PINNED_EMPTY: &str = "Pin a chat, session or terminal to keep it here.";
 /// A session or terminal row: its X shows while it is hovered.
 const ROW: &str = "sessions-row";
 
@@ -70,8 +74,34 @@ impl Render for TreeDrag {
 /// (`ui::inline_edit`). Enter or a click elsewhere saves, Esc keeps the old name.
 pub(super) struct TreeRename {
     node: NodeId,
+    place: Place,
     pub(super) input: Entity<InputState>,
     _events: Subscription,
+}
+
+/// Which list a tree row is drawn in. The same session can show in Pinned and in the Sessions tree, so element ids, anchors and a rename in progress belong to one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Tree,
+    Pinned,
+}
+
+impl Place {
+    /// Keeps a row's element ids apart from the same node's row in the other list.
+    fn key(self, node: &NodeId) -> String {
+        match self {
+            Place::Tree => node.key(),
+            Place::Pinned => format!("pinned\0{}", node.key()),
+        }
+    }
+}
+
+/// The three lists the sidebar draws with the tree's rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Sessions,
+    Chats,
+    Pinned,
 }
 
 impl AppWindow {
@@ -112,6 +142,7 @@ impl AppWindow {
         match view {
             "sessions" => self.render_session_tree(block, false, cx),
             "chats" => self.render_session_tree(block, true, cx),
+            "pinned" => self.render_pinned(block, cx),
             crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
             crate::workspace_view::VIEW => match self.workspace_views.get(block) {
@@ -126,10 +157,10 @@ impl AppWindow {
         }
     }
 
-    /// The sessions the shown page tab's filter lets through, for the Code tree: its code sessions and the chats shown in Code.
+    /// The sessions the shown page tab's filter lets through, for the Sessions tree: the code sessions.
     pub(super) fn tree_sessions(&self, cx: &App) -> Vec<Session> {
         let filter = self.code_filter();
-        self.sessions(cx).into_iter().filter(|s| s.in_code_tree() && filter.matches(s)).collect()
+        self.sessions(cx).into_iter().filter(|s| s.in_sessions_tree() && filter.matches(s)).collect()
     }
 
     /// The Chats tree's chats and its rows: every machine's workspaces, empty ones too.
@@ -170,7 +201,7 @@ impl AppWindow {
             let (sessions, rows) = self.chats_tree_rows(cx);
             (sessions, rows, &self.chats_tree)
         } else {
-            let code: Vec<Session> = self.sessions(cx).into_iter().filter(Session::in_code_tree).collect();
+            let code: Vec<Session> = self.sessions(cx).into_iter().filter(Session::in_sessions_tree).collect();
             let fields = crate::sessions::filter::fields(&code, self.plain_terminal_count(), &self.code_filter.read(cx).text(cx));
             self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
             let sessions = self.tree_sessions(cx);
@@ -182,7 +213,7 @@ impl AppWindow {
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
         } else {
-            div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| self.tree_row(row, cursor == Some(i), cx)))
+            div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| self.tree_row(row, cursor == Some(i), Place::Tree, cx)))
         };
         div()
             .id("sessions-tree")
@@ -199,7 +230,7 @@ impl AppWindow {
                 this.session_tree_focus.focus(window, cx);
                 cx.notify();
             }))
-            .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), chats, cx)))
+            .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), if chats { Section::Chats } else { Section::Sessions }, cx)))
             .when(rows.is_empty() && !narrow, |d| {
                 let empty = if chats {
                     crate::sessions::CHATS_EMPTY
@@ -212,6 +243,119 @@ impl AppWindow {
             })
             .child(div().id("sessions-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(body))
             .into_any_element()
+    }
+
+    /// The pins, every session and the Pinned rows. None until the daemon has sent its pins and its sessions: a pin is not "missing" while its target is still loading.
+    pub(super) fn pinned_snapshot(&self, cx: &App) -> Option<(Vec<PinEntry>, Vec<Session>, Vec<Row>)> {
+        let pins = crate::daemon::with_pins(|p| p.loaded.then(|| p.ordered().to_vec()))?;
+        if !crate::daemon::with_sessions(|d| d.loaded) {
+            return None;
+        }
+        let sessions = self.sessions(cx);
+        let loose = self.loose_terminals(&pins, &sessions, cx);
+        let rows = self.pinned_tree.pinned_rows(&pins, &sessions, &loose);
+        Some((pins, sessions, rows))
+    }
+
+    /// The pinned terminals that no daemon session holds (a plain terminal), as the window names them: its pane's name, else its tab's, else its title.
+    fn loose_terminals(&self, pins: &[PinEntry], sessions: &[Session], cx: &App) -> Vec<LooseTerminal> {
+        let m = &self.model;
+        let focused = m.focused_pane();
+        pins.iter()
+            .filter(|p| p.kind == PinKind::Terminal)
+            .filter_map(|p| {
+                let address = p.app_id();
+                if sessions.iter().any(|s| s.terminals.iter().any(|t| t.address == address)) {
+                    return None;
+                }
+                let pane = m.pane_of(&address)?;
+                let tab = m.tab_of(&pane)?;
+                let program = self.live.contains_key(&address).then(|| self.program(&address));
+                // The Terminals section's rule (`label` in sheet-side's terminals.js): the pane's name, the tab's name when it holds only this terminal, the program's title unless it is the address, the program's name.
+                let named = tab.root.find(&pane)?.title.clone().or_else(|| (tab.root.terminals().len() == 1).then(|| tab.name.clone()));
+                let title = self.terms.get(&pane).map(|t| t.view.read(cx).title.clone()).or_else(|| self.live.get(&address).and_then(|r| r.get("title")).and_then(Value::as_str).map(str::to_owned)).filter(|t| t.trim() != address);
+                let program_name = program.as_ref().and_then(|p| p.get("name")).and_then(Value::as_str).map(str::to_owned);
+                let label = named.into_iter().chain(title).chain(program_name).map(|n| n.trim().to_owned()).find(|n| !n.is_empty()).unwrap_or_else(|| "terminal".into());
+                let agent = program.as_ref().and_then(|p| p.get("agent")).and_then(Value::as_bool).unwrap_or(false);
+                let tint = program.as_ref().and_then(|p| p.get("tint")).and_then(Value::as_bool).unwrap_or(true);
+                let icon = program.as_ref().and_then(|p| p.get("icon")).and_then(Value::as_str).filter(|_| agent).map(|i| (i.to_owned(), tint));
+                let terminal = SessionTerminal { focused: focused.as_deref() == Some(pane.as_str()), status: m.status(&address), address, pane, label, agent, icon };
+                Some(LooseTerminal { terminal })
+            })
+            .collect()
+    }
+
+    /// The Pinned section: chats, sessions and terminals in the order they were pinned, whatever machine they are on.
+    fn render_pinned(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self.pinned_snapshot(cx);
+        let loaded = snapshot.is_some();
+        let (pins, sessions, rows) = snapshot.unwrap_or_default();
+        let cursor = (self.pinned_keys && self.session_tree_by_keyboard).then(|| self.pinned_tree.cursor_at(&rows)).flatten();
+        let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
+        let body = if narrow {
+            let marks = pins.iter().filter(|p| p.kind == PinKind::Session).filter_map(|p| sessions.iter().find(|s| s.id == p.app_id()));
+            div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(marks.map(|s| self.session_mark(s, cx)))
+        } else {
+            div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| self.tree_row(row, cursor == Some(i), Place::Pinned, cx)))
+        };
+        div()
+            .id("pinned-tree")
+            .track_focus(&self.pinned_focus)
+            .key_context("SessionTree")
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .text_size(z(13.0))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.pinned_key(ev, window, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.session_tree_by_keyboard = false;
+                this.pinned_focus.focus(window, cx);
+                cx.notify();
+            }))
+            .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
+            .when(loaded && pins.is_empty() && !narrow, |d| d.child(div().px(z(16.0)).pb(z(8.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal().child(PINNED_EMPTY)))
+            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(body))
+            .into_any_element()
+    }
+
+    /// A pin whose target the app cannot find: dimmed and never hidden, so Unpin is always there.
+    fn missing_pin_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+        let NodeId::Pin(key) = &row.id else { return el };
+        let (kind, id) = key.split_once(':').map(|(k, i)| (k.to_owned(), i.to_owned())).unwrap_or_default();
+        let tip = format!("This {kind} is not loaded. Its machine may be offline, or it may have ended.");
+        let unpin_id = format!("pinned-unpin-{key}");
+        el.h(z(30.0))
+            .mt(z(4.0))
+            .pl(z(14.0))
+            .pr(z(8.0))
+            .gap(z(8.0))
+            .text_color(c("muted"))
+            .opacity(0.6)
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+            .child(div().min_w_0().truncate().child(row.label.clone()))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id(SharedString::from(unpin_id.clone()))
+                    .debug_selector(move || unpin_id.clone())
+                    .flex_none()
+                    .px(z(6.0))
+                    .h(z(20.0))
+                    .flex()
+                    .items_center()
+                    .rounded(z(5.0))
+                    .text_size(z(11.5))
+                    .text_color(c("dim"))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run("pin.remove", json!({ kind.as_str(): id }), window, cx);
+                    }))
+                    .child("Unpin"),
+            )
     }
 
     /// Whether the Code tab's search field shows: opened by the person, or holding a filter.
@@ -279,12 +423,19 @@ impl AppWindow {
 
     /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
     /// The Code tab's search takes the title's place in the same row, so opening it moves no row below.
-    fn tree_heading(&self, block: &str, count: usize, chats: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tree_heading(&self, block: &str, count: usize, kind: Section, cx: &mut Context<Self>) -> impl IntoElement {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
         let menu_section = section.clone();
-        let searching = !chats && self.code_search_shown(cx);
-        let title = div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(if chats { crate::sessions::CHATS_LABEL } else { "Sessions" }).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string())));
+        let (chats, pinned) = (kind == Section::Chats, kind == Section::Pinned);
+        let searching = kind == Section::Sessions && self.code_search_shown(cx);
+        let heading_id = if pinned { "pinned-heading" } else { "sessions-heading" };
+        let label = match kind {
+            Section::Sessions => "Sessions",
+            Section::Chats => crate::sessions::CHATS_LABEL,
+            Section::Pinned => "Pinned",
+        };
+        let title = div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child(label).when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string())));
         let leading = if searching {
             div()
                 .id("sessions-search-field")
@@ -300,7 +451,7 @@ impl AppWindow {
             title.into_any_element()
         };
         div()
-            .id("sessions-heading")
+            .id(heading_id)
             .h(z(30.0))
             .flex_none()
             .mx(z(8.0))
@@ -320,7 +471,7 @@ impl AppWindow {
             .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
             .child(leading)
-            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(!chats, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).child(
+            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(kind == Section::Sessions, |d| d.child(self.search_button(cx)).child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
                 div()
                     .id("sessions-new")
                     .size(z(22.0))
@@ -334,7 +485,7 @@ impl AppWindow {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx)))
                     .child("+"),
-            ))
+            )))
     }
 
     /// The Chats heading's folder button: a menu that makes a workspace or registers an existing folder.
@@ -395,9 +546,9 @@ impl AppWindow {
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
-    fn tree_row(&self, row: &Row, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn tree_row(&self, row: &Row, cursor: bool, place: Place, cx: &mut Context<Self>) -> AnyElement {
         let clicked = row.clone();
-        let key = row.id.key();
+        let key = place.key(&row.id);
         let el = div()
             .id(SharedString::from(format!("sessions-row-{key}")))
             .debug_selector(move || format!("sessions-row-{key}"))
@@ -409,7 +560,7 @@ impl AppWindow {
                 let id = row.id.clone();
                 // Another row keeps the keyboard where it is, so the field never blurs: save it here.
                 move |this, _, window, cx| {
-                    if let Some(rename) = this.tree_rename.take_if(|r| r.node != id) {
+                    if let Some(rename) = this.tree_rename.take_if(|r| r.node != id || r.place != place) {
                         this.save_tree_rename(&rename, window, cx);
                         cx.notify();
                     }
@@ -420,21 +571,25 @@ impl AppWindow {
                 if this.tree_rename.is_some() {
                     return;
                 }
-                let action = this.shown_tree_mut().click(&clicked);
+                let action = match place {
+                    Place::Tree => this.shown_tree_mut().click(&clicked),
+                    Place::Pinned => this.pinned_tree.click(&clicked),
+                };
                 this.session_tree_open(action, window, cx);
                 cx.notify();
             }));
         let el = match &row.id {
             NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Workspace(_) | NodeId::Group(_) => self.group_row(el, row, cx),
             NodeId::Session(_) => {
-                let el = self.session_row(el, row, cx);
-                self.row_actions(el, row, cx)
+                let el = self.session_row(el, row, place, cx);
+                self.row_actions(el, row, place, cx)
             }
             NodeId::Terminal { session, pane } => {
-                let el = self.terminal_row(el, row, cx);
-                let el = self.row_reorder(el, session, pane, row, cx);
-                self.row_actions(el, row, cx)
+                let el = self.terminal_row(el, row, place, cx);
+                let el = if place == Place::Tree { self.row_reorder(el, session, pane, row, cx) } else { el };
+                self.row_actions(el, row, place, cx)
             }
+            NodeId::Pin(_) => self.missing_pin_row(el, row, cx),
         };
         el.when(cursor, ui::keyboard_focus).into_any_element()
     }
@@ -442,11 +597,11 @@ impl AppWindow {
     /// What a session or terminal row shares with its tab (ui-design skill,
     /// "Rows and tabs act alike"): a double-click renames it in place, and an
     /// X on hover closes it.
-    fn row_actions(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn row_actions(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let renamed = row.clone();
         let menu = row.id.clone();
-        let renaming = self.tree_rename.as_ref().is_some_and(|r| r.node == row.id);
-        let key = row.id.key();
+        let renaming = self.renaming(&row.id, place);
+        let key = place.key(&row.id);
         let state = match &row.id {
             NodeId::Session(id) => self.session_state(id),
             _ => None,
@@ -525,7 +680,7 @@ impl AppWindow {
                 if ev.click_count == 2 && this.tree_rename.is_none() {
                     // Before the tree's own mouse-down, which would take the keyboard from the field.
                     cx.stop_propagation();
-                    this.start_tree_rename(&renamed, window, cx);
+                    this.start_tree_rename(&renamed, place, window, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
@@ -533,6 +688,10 @@ impl AppWindow {
                 this.open_row_menu(&menu, window, cx);
             }))
             .when(!renaming, |el| el.child(hover_only(actions, ROW)))
+    }
+
+    fn renaming(&self, node: &NodeId, place: Place) -> bool {
+        self.tree_rename.as_ref().is_some_and(|r| &r.node == node && r.place == place)
     }
 
     /// The daemon's word for a session's state.
@@ -544,18 +703,18 @@ impl AppWindow {
     pub(super) fn row_menu(&self, node: &NodeId) -> Option<Value> {
         match node {
             NodeId::Session(id) => {
-                let (state, run, offline, chat, in_code, refuses) = crate::daemon::with_sessions(|d| {
+                let pinned = crate::daemon::with_pins(|p| p.is_pinned(crate::daemon::PinKind::Session, id));
+                let (state, run, offline, chat, refuses) = crate::daemon::with_sessions(|d| {
                     let item = d.items.get(id);
                     (
                         item.and_then(|s| s["state"].as_str().map(str::to_owned)),
                         item.and_then(|s| s["run_id"].as_str().map(str::to_owned)),
                         item.and_then(Offline::of).map(|o| o.reason()),
                         item.is_some_and(|s| s["kind"] == "chat"),
-                        item.is_some_and(|s| s["in_code"] == true),
                         item.map_or_else(|| json!([]), |s| s["refuses"].clone()),
                     )
                 });
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "in_code": in_code, "refuses": refuses } }))
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "refuses": refuses } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => Some(items_menu(&[
@@ -578,9 +737,9 @@ impl AppWindow {
     }
 
     /// The row's label, or the field that renames it.
-    fn row_label(&self, row: &Row, mono: bool, cx: &mut Context<Self>) -> AnyElement {
-        let key = row.id.key();
-        if let Some(r) = self.tree_rename.as_ref().filter(|r| r.node == row.id) {
+    fn row_label(&self, row: &Row, mono: bool, place: Place, cx: &mut Context<Self>) -> AnyElement {
+        let key = place.key(&row.id);
+        if let Some(r) = self.tree_rename.as_ref().filter(|r| r.node == row.id && r.place == place) {
             return ui::inline_edit(&r.input, cx)
                 .debug_selector(move || format!("sessions-label-{key}"))
                 .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(12.5)))
@@ -605,7 +764,7 @@ impl AppWindow {
             .into_any_element()
     }
 
-    pub(super) fn start_tree_rename(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_tree_rename(&mut self, row: &Row, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         if self.tree_rename_command(&row.id, String::new()).is_none() {
             return;
         }
@@ -627,7 +786,7 @@ impl AppWindow {
             InputEvent::Change => cx.notify(),
             _ => {}
         });
-        self.tree_rename = Some(TreeRename { node: row.id.clone(), input, _events: events });
+        self.tree_rename = Some(TreeRename { node: row.id.clone(), place, input, _events: events });
         cx.notify();
     }
 
@@ -835,7 +994,7 @@ impl AppWindow {
             }))
     }
 
-    fn session_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn session_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
         let closes = self.has_actions(&row.id);
         let busy = row.note.as_ref().is_some_and(|n| !n.failed);
@@ -851,7 +1010,8 @@ impl AppWindow {
             .when(row.active, ui::quiet_selection)
             .when_some(offline.clone(), |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color)).when(dim, |d| d.opacity(0.5))))
-            .child(self.row_label(row, false, cx))
+            .child(self.row_label(row, false, place, cx))
+            .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
             .child(div().flex_1())
             .when_some(row.note.clone(), |d, note| {
@@ -933,9 +1093,9 @@ impl AppWindow {
 
     /// A terminal under its session, on a connector line: an agent with its
     /// program's icon, a shell as `>_`, and the agent's status on the right.
-    fn terminal_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn terminal_row(&self, el: Stateful<Div>, row: &Row, place: Place, cx: &mut Context<Self>) -> Stateful<Div> {
         let closes = self.has_actions(&row.id);
-        terminal_row_body(el, row, self.row_label(row, true, cx), closes)
+        terminal_row_body(el, row, self.row_label(row, true, place, cx), closes)
             .text_color(if row.active { c("foreground") } else { c("muted") })
             .hover(|s| s.bg(c("hover")))
             .when(row.active, ui::quiet_selection)
@@ -982,25 +1142,35 @@ impl AppWindow {
         if k.modifiers.modified() {
             return;
         }
-        let key = match k.key.as_str() {
-            "up" => Key::Up,
-            "down" => Key::Down,
-            "left" => Key::Left,
-            "right" => Key::Right,
-            "home" => Key::Home,
-            "end" => Key::End,
-            "enter" | "space" => Key::Enter,
-            "escape" => {
-                cx.stop_propagation();
-                self.leave_session_tree(window, cx);
-                return;
-            }
-            _ => return,
-        };
+        if k.key == "escape" {
+            cx.stop_propagation();
+            self.leave_session_tree(window, cx);
+            return;
+        }
+        let Some(key) = nav_key(&k.key) else { return };
         cx.stop_propagation();
         self.session_tree_by_keyboard = true;
         let rows = self.shown_tree_rows(cx);
         let action = self.shown_tree_mut().key(key, &rows);
+        self.session_tree_open(action, window, cx);
+        cx.notify();
+    }
+
+    fn pinned_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if k.modifiers.modified() {
+            return;
+        }
+        if k.key == "escape" {
+            cx.stop_propagation();
+            self.leave_session_tree(window, cx);
+            return;
+        }
+        let Some(key) = nav_key(&k.key) else { return };
+        cx.stop_propagation();
+        self.session_tree_by_keyboard = true;
+        let rows = self.pinned_snapshot(cx).map(|(_, _, rows)| rows).unwrap_or_default();
+        let action = self.pinned_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
         cx.notify();
     }
@@ -1065,6 +1235,25 @@ impl AppWindow {
     }
 }
 
+/// The arrow, Home, End and Enter keys a tree takes.
+fn nav_key(key: &str) -> Option<Key> {
+    Some(match key {
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "enter" | "space" => Key::Enter,
+        _ => return None,
+    })
+}
+
+/// A pinned row's machine, when it is not this computer.
+fn machine_label(machine: String) -> Div {
+    div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(machine)
+}
+
 /// The tag glyph's slot. It keeps its width when the session has no tags, so a row does not shift when the first tag is added.
 fn tag_slot(row: &Row) -> Stateful<Div> {
     let mark = crate::session_tags::tag_mark(&row.tags);
@@ -1099,13 +1288,15 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
         Some((path, tint)) => ui::program_mark(path, *tint, 14.0, c("foreground")),
         None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(11.5)).text_color(c("dim")).child(">_").into_any_element(),
     };
+    // A pinned terminal stands alone: it has no session row to hang its connector from.
+    let el = if row.depth > 0 { el.child(stem) } else { el };
     el.h(z(28.0))
         .pl(z(14.0 + INDENT * row.depth.saturating_sub(2) as f32))
         .pr(z(12.0))
         .gap(z(6.0))
-        .child(stem)
         .child(mark)
         .child(label)
+        .children(row.machine.clone().map(machine_label))
         .children(trailing_status(row.status, closes))
 }
 

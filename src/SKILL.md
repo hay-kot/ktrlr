@@ -91,9 +91,19 @@ machine (only with a linked machine) > workspace > chat > terminals, and a
 workspace with no chat still has a row whose + starts one. `session.new
 {kind: "chat", workspace?, machine?}` opens the new-session dialog on its Chats
 segment: Machine, Workspace (that machine's `workspace.list` rows), name, prompt
-and "Show in Code". A chat stays out of the Code tree until `session.in_code
-{id?, on: true}` (Show in Code in its row menu; Hide from Code reverses it). Its
-menu's End is `session.stop`.
+and "Pin" (`pin.add` after the chat is made). A chat stays out of the Code page
+until it is pinned: `pin.add {session}` (Pin in its row menu; Unpin reverses it).
+Its menu's End is `session.stop`.
+
+The Pinned section tops the Code sidebar. `pin.add {terminal | session, before?}`
+pins a terminal (`t7`, `box/t7`) or a session or chat (`s-1`, `box/s-1`), at the end
+or before the pin `before` names (`terminal:box/t7`, `session:s-1`);
+`pin.remove {terminal | session}` unpins it; `pin.move {terminal | session, before?}`
+moves a pin. The daemon keeps the pins, so every client of it shows the same list,
+across machines. A pinned session or chat starts folded and opens to its terminals,
+a pinned terminal is one row named "session · terminal", and a pin whose target the
+app cannot find shows dimmed with Unpin. With nothing pinned the section says how
+to pin. A pane or tab menu that holds a terminal has Pin and Unpin too.
 
 `workspace.open {id}` opens a workspace's editor as a tab (name, command, MCP
 servers, skill packages, context, problems; Save sends only what changed; an

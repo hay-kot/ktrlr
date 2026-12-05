@@ -974,9 +974,12 @@ The main ones:
   so output doesn't move an existing position unless history is pruned or reflowed.
   Selection endpoints are inclusive: start is the anchor, end is the moving end, even when reversed.
   Selection is null when absent or when no terminal view is attached.
-  `terminal.pin {terminal, pinned}` (pins a terminal through the daemon's
-  `pin.add` and `pin.remove`; kept by the daemon, so every Ktrlr client of it
-  shows it, and it stays until unpinned; read it as `agents()` `pinned`). Copy, paste, paste-image and implicit
+  `pin.add {terminal | session, before?}`, `pin.remove {terminal | session}` and
+  `pin.move {terminal | session, before?}` (pin a terminal such as `t7` or `box/t7`,
+  or a session or chat such as `s-1` or `box/s-1`, through the daemon's `pin.*` ops; the
+  daemon keeps pins, so every Ktrlr client of it shows them, and a pin stays until
+  unpinned or its target ends; `before` is `kind:id`, such as `terminal:box/t7`; read a pin as
+  `agents()`, `panes()` or `spaces()` `pinned`). Copy, paste, paste-image and implicit
   right-click targeting follow keyboard focus, including peek and floating terminals;
   with no terminal holding keyboard focus, they use the focused pane or block.
   Dragging a text selection past the terminal's top or bottom scrolls while held;
@@ -986,7 +989,7 @@ The main ones:
   Shift+click with a selection moves its end to the clicked cell, keeping its start.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
-- Chats: `session.in_code {id?, on}` shows a chat in the Code tree as well as the Chats tree, or takes it out again ("Show in Code" and "Hide from Code" in a chat row's menu). It fails for a code session, which Code always lists.
+- Pinned: the `{"view": "pinned"}` block at the top of the Code page's `sidebar-lists` lists every pin in the order it was made, across machines (a row of another machine shows the machine's name). A pinned session or chat is a session row that starts folded and opens to its terminals; a pinned terminal is one row named `session · terminal`. A stopped chat or session is dimmed, and a click resumes it as in the Sessions tree. A pin whose target the app cannot find (an offline machine, an ended terminal not yet dropped) is dimmed with Unpin, never hidden. With nothing pinned it says "Pin a chat, session or terminal to keep it here." Pin and Unpin are in a session or chat row's menu and in the menu of a pane or tab that holds a terminal; Agents' pin button pins the terminal too. A chat shows on the Code page only while it is pinned. The feature `sessions` owns the `pinned` section.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
 - Sessions sort: `sessions.sort {by?}` orders the Sessions section: `priority` (the session that needs you most first, one flat list), `repo` (machine > repository > session, the default), `machine` or `tag` (a session with several tags shows under each). Without `by` it opens the menu the section header's sort button opens, the Agents section's menu. The choice is kept in shared state as `sessions.sort`.
 - History: `nav.back` and `nav.forward` move through what the shown page tab showed (the selected task, the shown session); each page tab keeps its own. The mouse's back and forward buttons do the same, and the keys are Cmd+Ctrl+[ / ] on macOS, Ctrl+Alt+[ / ] elsewhere.
@@ -1268,17 +1271,18 @@ chat is a session of kind `chat` that talks to an agent in a workspace folder
 machine, so a workspace with no chat still has a row; its + starts a chat in it.
 The sidebar's + opens the new-session dialog on its Chats segment.
 
-- The tree is the `{"view": "chats"}` view. A Code tab's tree lists code sessions
-  and the chats shown in Code; the Chats tree lists every chat and no code session.
+- The tree is the `{"view": "chats"}` view. A Code tab's Sessions tree lists code
+  sessions only, its Pinned section the chats and sessions pinned; the Chats tree
+  lists every chat and no code session.
 - The new-session dialog's Chats segment (`session.new {kind: "chat"}`) asks for a
   Machine (only with a linked machine), a Workspace (that machine's
   `workspace.list` rows; one whose manifest is broken is faded with why, and a
   machine with none says so and blocks the button), a name (default: the prompt's
-  first line as a slug, else the workspace's name), an optional prompt and "Show
-  in Code". It sends `session.create {machine, workspace, name, prompt}`, then
-  `session.update {in_code: true}` when Show in Code is on.
-- Show in Code: a chat row's menu says "Show in Code" or "Hide from Code"
-  (`session.in_code {id?, on}`). "End" in the same menu stops the chat
+  first line as a slug, else the workspace's name), an optional prompt and "Pin".
+  It sends `session.create {machine, workspace, name, prompt}`, then `pin.add` when
+  Pin is on.
+- Pin: a chat row's menu says "Pin" or "Unpin" (`pin.add {session}`,
+  `pin.remove {session}`). "End" in the same menu stops the chat
   (`session.stop`); Start resumes it.
 - A chat that started a new conversation because it could not resume shows
   "Started fresh" in its row, with the daemon's reason in the tooltip.
@@ -1367,7 +1371,7 @@ when the feature is on again; only closing a tab removes it.
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page
   keeps its own size, side and hidden state, as clicks, not file edits. On a
   page without a sidebar the button stays where it was, faded and disabled.
-- The sidebar's sections (the titled children of `sidebar-lists`: Sessions,
+- The sidebar's sections (the titled children of `sidebar-lists`: Pinned, Sessions,
   Terminals, Agents, ...) show and hide from the Sections menu (the footer's
   layers button, or right-click a section header). Drag a header to put the
   section somewhere else, or use Move up and Move down in its header menu
@@ -1797,7 +1801,7 @@ All of it is in `ktrlr.d.ts`. In short:
   `daemonCall(method, input)` (one daemon op, answered as `{ ok, result }` or
   `{ ok: false, error: { kind, message, hint, reason } }`, never a rejection),
   `spaces()` (each with its tabs, status, name, named, folder,
-  machine, branch, and `title` and `repo`: show `title`, the session's name,
+  machine, branch, `pinned`, and `title` and `repo`: show `title`, the session's name,
   where people read it, never the id), `machines()` (name, null for this computer; layout:
   `loading`, `ready`, or `unavailable` on this connection; loading ends on
   the first read even if it fails, and offline machines are unavailable),

@@ -7,7 +7,7 @@
       "default": true,
       "adds": {
         "mods": ["files", "changes"],
-        "nodes": ["sessions"],
+        "nodes": ["sessions", "pinned"],
         "commands": ["sessions.focus"],
         "pages": [{ "layout": "code", "title": "Code", "icon": "code" }]
       },

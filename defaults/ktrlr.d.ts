@@ -246,6 +246,8 @@ export interface SpaceInfo {
   color: string | null;
   /** OS notifications are on for the session (`session.notify`). */
   notify: boolean;
+  /** The session or chat is in the Pinned list (`pin.add`, `pin.remove`). */
+  pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
   sessionState: "active" | "stopped" | null;
   /** Commands this session's kind does not support, such as "session.recycle" on a chat
@@ -319,7 +321,7 @@ export interface AgentInfo {
   pane_name: string | null;
   /** Higher = changed more recently. */
   seq: number;
-  /** Pinned with `terminal.pin`. The daemon keeps pins, by machine, for every client of it. */
+  /** Pinned with `pin.add {terminal}`. The daemon keeps pins, by machine, for every client of it. */
   pinned: boolean;
   /** OS notifications are on for this agent, by its own flag or its session's (`agent.notify`). */
   notify: boolean;
@@ -344,8 +346,8 @@ export interface PaneScroll {
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`) or a view pane: then `mod` or
-   *  `view` names it, and only those, pane, tab, title, name, focused, zoomed
-   *  and movable are set (and `icon` for a view). A mod pane of a kind its
+   *  `view` names it, and only those, pane, tab, title, name, focused, zoomed,
+   *  movable and pinned are set (and `icon` for a view). A mod pane of a kind its
    *  mod.json declares has both `mod` and `view`, and the kind's title and icon. */
   terminal: string | null;
   mod?: string;
@@ -369,6 +371,8 @@ export interface PaneInfo {
   zoomed: boolean;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
+  /** The terminal is in the Pinned list (`pin.add {terminal}`); false for a mod or view pane. */
+  pinned: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including

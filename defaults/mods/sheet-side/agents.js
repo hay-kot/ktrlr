@@ -110,7 +110,7 @@ export class AgentList {
       }
       if (!this.restoringPins.has(address)) {
         this.restoringPins.add(address);
-        run("terminal.pin", { terminal: address, pinned: true });
+        run("pin.add", { terminal: address });
       }
       return true;
     });
@@ -126,7 +126,7 @@ export class AgentList {
     const request = { pinned };
     this.pendingPins.set(address, request);
     this.hovered = null;
-    run("terminal.pin", { terminal: address, pinned });
+    run(pinned ? "pin.add" : "pin.remove", { terminal: address });
     cx.notify();
     // The row shows the request until agents() reports it, or for a few seconds if it never does.
     cx.timer.after(4000, cx => {

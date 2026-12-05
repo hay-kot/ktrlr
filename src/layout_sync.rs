@@ -308,8 +308,19 @@ impl State {
     /// The file changed from `old` to `new`: a field it now sets on purpose
     /// wins over the click on that field.
     pub fn forget_edited(&mut self, old: &Node, new: &Node) {
+        // A start or end click is a place among the siblings, like the parent's order: when the
+        // file changes the siblings (a new sidebar section), neither holds, and the file's order wins.
+        let regrouped: Vec<String> = new
+            .walk()
+            .into_iter()
+            .filter(|n| old.find(&n.id).is_some_and(|o| child_ids(o) != child_ids(n)))
+            .flat_map(child_ids)
+            .collect();
         for (id, ns) in self.nodes.iter_mut() {
             let (Some(o), Some(n)) = (old.find(id), new.find(id)) else { continue };
+            if regrouped.contains(id) {
+                ns.end = None;
+            }
             if o.size != n.size {
                 ns.size = None;
             }
@@ -599,6 +610,35 @@ mod tests {
         let agents = lists.children().iter().find(|n| n.id == "agents").expect("an Agents section");
         assert!(!agents.hidden);
         assert!(matches!(agents.content(), Some(Content::Mod { name, props }) if name == "sheet-side" && props["part"] == "agents"));
+    }
+
+    #[test]
+    fn pinned_shows_first_for_someone_who_had_reordered_the_sidebar_sections() {
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let shipped = node(serde_json::from_str(&text).unwrap());
+        let ids = |root: &Node| child_ids(root.find("sidebar-lists").unwrap());
+        assert_eq!(ids(&shipped).first().map(String::as_str), Some("pinned"), "the shipped Code page lists Pinned first");
+
+        // The file as it was before Pinned, and the person's order saved on it.
+        let mut before = shipped.clone();
+        before.find_mut("sidebar-lists").unwrap().children_mut().unwrap().retain(|c| c.id != "pinned");
+        let mut reordered = before.clone();
+        assert!(move_to(&mut reordered, "agents", 0));
+        let mut saved = State::between(&before, &reordered);
+        saved.file = serde_json::to_value(&before).ok();
+        assert_eq!(saved.nodes["sidebar-lists"].order.as_deref().map(<[String]>::len), Some(before.find("sidebar-lists").unwrap().children().len()));
+
+        let mut loaded = saved.clone();
+        loaded.forget_since_saved(&shipped);
+        let mut shown = shipped.clone();
+        loaded.apply(&mut shown);
+        assert_eq!(ids(&shown), ids(&shipped), "the file adding a section wins over the saved order, so Pinned is first");
+
+        let mut unversioned = saved;
+        unversioned.file = None;
+        let mut shown = shipped.clone();
+        unversioned.apply(&mut shown);
+        assert_ne!(ids(&shown).first().map(String::as_str), Some("pinned"), "clicks saved without the file they were made on cannot tell a new section from an old one: it goes after the named ones");
     }
 
     #[test]

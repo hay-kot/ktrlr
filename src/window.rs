@@ -219,12 +219,12 @@ fn feature_refusal(name: &str, args: &Value) -> Option<String> {
 
 /// Whether a page of `page_kind` (its tab `page_tab`) may show `space`. Each page shows its own
 /// content, so one page's session or form never turns up in another.
-fn page_fits(page_kind: &str, page_tab: &str, space: &str, chat: bool, in_code: bool) -> bool {
+fn page_fits(page_kind: &str, page_tab: &str, space: &str, chat: bool, pinned: bool) -> bool {
     if model::is_page_space(space) {
         return space == model::page_space(page_tab);
     }
     match page_kind {
-        "code" => !chat || in_code,
+        "code" => !chat || pinned,
         "chats" => chat,
         _ => false,
     }
@@ -742,9 +742,12 @@ pub struct AppWindow {
     session_tree: crate::sessions::tree::TreeState,
     /// The Chats page's own tree: its folds and cursor do not follow the Code tree's.
     chats_tree: crate::sessions::tree::TreeState,
+    /// The Pinned list's own tree: its rows start folded, and its folds and cursor do not follow the Sessions tree's.
+    pinned_tree: crate::sessions::tree::TreeState,
     /// Back and forward for each page tab (or layout off pages), `nav.back`.
     histories: HashMap<String, crate::history::History>,
     session_tree_focus: FocusHandle,
+    pinned_focus: FocusHandle,
     /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
     code_filter: Entity<crate::ui::QueryField>,
     code_filter_events: Option<Subscription>,
@@ -752,6 +755,8 @@ pub struct AppWindow {
     code_search_open: bool,
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
     session_tree_keys: bool,
+    /// The Pinned list holds the keyboard (read at the frame's start, like `session_tree_keys`).
+    pinned_keys: bool,
     /// The keyboard, not a click, put the tree's focus where it is: only then
     /// does the cursor show (focus-visible, ui-design skill).
     session_tree_by_keyboard: bool,
@@ -901,11 +906,14 @@ impl AppWindow {
             session_tree: crate::sessions::tree::TreeState::new(crate::mods::shared("sessions.sort").and_then(|v| v.as_str().and_then(crate::sessions::tree::Order::from_key)).unwrap_or_default()),
             histories: HashMap::new(),
             chats_tree: crate::sessions::tree::TreeState::default(),
+            pinned_tree: crate::sessions::tree::TreeState::folded(),
             session_tree_focus: cx.focus_handle(),
+            pinned_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
             code_filter_events: None,
             code_search_open: false,
             session_tree_keys: false,
+            pinned_keys: false,
             session_tree_by_keyboard: false,
             tree_rename: None,
             tree_rows: Default::default(),
@@ -1949,10 +1957,10 @@ impl AppWindow {
 
     /// Whether a page tab may show a space. Sessions the daemon has not listed yet fit, so a restart keeps what the window restored.
     fn page_shows(&self, tab: &crate::pages::Tab, space: &str) -> bool {
-        let loaded = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.get(space).map(|s| (s["kind"] == "chat", s["in_code"] == true))));
+        let loaded = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.get(space).map(|s| s["kind"] == "chat")));
         let Some(item) = loaded else { return !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space, false, false) };
-        let (chat, in_code) = item.unwrap_or_default();
-        page_fits(&tab.kind, &tab.id, space, chat, in_code)
+        let pinned = crate::daemon::with_pins(|p| p.is_pinned(crate::daemon::PinKind::Session, space));
+        page_fits(&tab.kind, &tab.id, space, item.unwrap_or_default(), pinned)
     }
 
     /// Puts the shown page tab's filter in the sidebar's filter field, and
@@ -2994,6 +3002,7 @@ impl AppWindow {
                 // Whether the shown page tab's filter lists its terminals under Terminals.
                 json["listed"] = json!(is_session || !p.is_page_space() && filter.shows_terminal_on(p.machine.as_deref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
+                json["pinned"] = json!(pins.is_pinned(crate::daemon::PinKind::Session, &p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
                 json["refuses"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["refuses"].clone())).filter(Value::is_array).unwrap_or_else(|| json!([]));
                 json
@@ -3015,7 +3024,7 @@ impl AppWindow {
                         let kind = view_kind_of(&view_kinds, content);
                         panes.push(json!({
                             "pane": p.id, "terminal": null, "mod": name, "view": kind.map(|k| k.kind.clone()), "icon": kind.map(|k| k.icon.clone()), "tab": ctx.id,
-                            "title": kind.map_or(name.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                            "title": kind.map_or(name.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                         }));
                         continue;
                     }
@@ -3024,7 +3033,7 @@ impl AppWindow {
                         let kind = view_kinds.iter().find(|k| &k.kind == view);
                         panes.push(json!({
                             "pane": p.id, "terminal": null, "view": view, "icon": kind.map(|k| k.icon.clone()), "tab": ctx.id,
-                            "title": kind.map_or(view.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                            "title": kind.map_or(view.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
                         }));
                         continue;
                     }
@@ -3038,6 +3047,7 @@ impl AppWindow {
                         "cwd": self.cwds.get(addr), "branch": m.folder_info.get(addr).and_then(|f| f.branch.clone()),
                         "status": m.status(addr), "app": a.and_then(|a| a.app.clone()), "program": self.program(addr),
                         "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, addr),
                     }));
                     let Some(status) = m.status(addr) else { continue };
                     agents.push(json!({
@@ -4770,14 +4780,6 @@ impl AppWindow {
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
             }
-            "session.in_code" => {
-                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no chat to show in Code") };
-                let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("session.in_code needs on (true or false)") };
-                if let Some(why) = Self::kind_refusal(&id, "session.in_code") {
-                    return self.fail(format!("{why}: a code session is always in Code"));
-                }
-                self.update_session(id, json!({ "in_code": on }), window, cx);
-            }
             "session.notify" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to notify for") };
                 let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("session.notify needs on (true or false)") };
@@ -5193,21 +5195,34 @@ impl AppWindow {
                     })
                     .detach();
             }
-            "terminal.pin" => {
-                let Some(pinned) = a.get("pinned").and_then(Value::as_bool) else { return self.fail("terminal.pin pinned is true or false") };
-                let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
-                // An unpin always goes through: the pin may outlive its terminal.
-                if pinned && !self.live.contains_key(&t) {
-                    return self.fail(format!("no running terminal {t:?}"));
+            "pin.add" | "pin.remove" | "pin.move" => {
+                let name = name.to_owned();
+                let (kind, id) = match (Self::arg(a, "terminal"), Self::arg(a, "session")) {
+                    (Some(t), None) => (crate::daemon::PinKind::Terminal, t.to_owned()),
+                    (None, Some(s)) => (crate::daemon::PinKind::Session, s.to_owned()),
+                    _ => return self.fail(format!("{name} takes a terminal or a session, not both")),
+                };
+                // Removing and moving always go through: the pin may outlive its target.
+                if name == "pin.add" {
+                    let known = match kind {
+                        crate::daemon::PinKind::Terminal => self.live.contains_key(&id),
+                        crate::daemon::PinKind::Session => crate::daemon::with_sessions(|d| d.items.contains_key(&id)),
+                    };
+                    if !known {
+                        return self.fail(format!("no {} {id:?}", kind.word()));
+                    }
                 }
-                let (machine, terminal) = crate::daemon::pin_key(&t);
-                let op = if pinned { "pin.add" } else { "pin.remove" };
-                let params = json!({ "machine": machine, "kind": "terminal", "target": terminal });
+                let (machine, target) = crate::daemon::pin_key(&id);
+                let mut params = json!({ "machine": machine, "kind": kind.word(), "target": target });
+                if let Some(before) = Self::arg(a, "before") {
+                    params["before"] = json!(before);
+                }
                 // The daemon's `pins` event redraws the lists.
                 cx.spawn_in(window, async move |this, cx| {
-                    let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call(op, params) }).await else { return };
+                    let op = name.clone();
+                    let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call(&op, params) }).await else { return };
                     let error = format!("{e:#}");
-                    let _ = this.update_in(cx, |this, window, cx| this.command_error("terminal.pin", &error, window, cx));
+                    let _ = this.update_in(cx, |this, window, cx| this.command_error(&name, &error, window, cx));
                 })
                 .detach();
             }
@@ -8492,6 +8507,7 @@ impl Render for AppWindow {
         self.publish_focused_selection(window, cx);
         self.sync_pane_views(window, cx);
         self.session_tree_keys = self.session_tree_focus.is_focused(window);
+        self.pinned_keys = self.pinned_focus.is_focused(window);
         self.tick_floats(window);
         self.apply_titlebar(window);
         self.apply_blur(window);
@@ -9686,7 +9702,7 @@ mod tests {
         assert_eq!(long, before, "a long name starts where a short one does");
         assert!(room >= gpui::px(0.0), "a long name ends inside its row, in an ellipsis");
         let row = view.update(cx, |this, cx| this.session_tree.rows(&this.sessions(cx)).into_iter().find(|r| r.label == "hive-1").expect("row"));
-        view.update_in(cx, |this, window, cx| this.start_tree_rename(&row, window, cx));
+        view.update_in(cx, |this, window, cx| this.start_tree_rename(&row, super::session_tree::Place::Tree, window, cx));
         draw(cx);
         draw(cx);
         let input = view.update(cx, |this, _| this.tree_rename.as_ref().map(|r| r.input.clone()).expect("renaming"));
@@ -10233,13 +10249,13 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_is_in_the_chats_tree_and_joins_the_code_tree_when_shown_in_code() {
+    fn a_pinned_chat_shows_on_the_code_page_and_an_unpinned_one_does_not() {
         in_own_process("chats_and_code_trees");
     }
 
-    /// A chat hangs under its workspace in the Chats tree and stays out of the Code tree until
-    /// `in_code`; a workspace with no chat still has its row; another machine's workspace is
-    /// grouped under its machine.
+    /// A chat hangs under its workspace in the Chats tree and never in the Sessions tree; the Code
+    /// page shows it only while it is pinned, and Pinned lists it then. A workspace with no chat
+    /// still has its row; another machine's workspace is grouped under its machine.
     #[gpui::test]
     fn chats_and_code_trees(cx: &mut gpui::TestAppContext) {
         use crate::sessions::tree::NodeId;
@@ -10247,29 +10263,68 @@ mod tests {
         if !running_alone("chats_and_code_trees") { return; }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let chat = |id: &str, machine: &str, workspace: &str, in_code: bool| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "in_code": in_code, "state": "active", "path": "/ws", "terminals": []});
+        let chat = |id: &str, machine: &str, workspace: &str| json!({"id": id, "machine": machine, "name": "dns", "kind": "chat", "workspace": workspace, "state": "active", "path": "/ws", "terminals": []});
         crate::daemon::set_sessions_for_test(vec![
-            chat("s-1", "local", "local/workspace/homelab", false),
+            chat("s-1", "local", "local/workspace/homelab"),
             json!({"id": "s-2", "machine": "local", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []}),
         ]);
         let workspace = |id: &str, machine: &str, name: &str| json!({"id": id, "machine": machine, "name": name, "key": name});
         crate::daemon::set_workspaces_for_test(vec![workspace("local/workspace/homelab", "local", "homelab"), workspace("local/workspace/empty", "local", "empty")]);
         let code_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.session_tree.rows(&this.tree_sessions(cx)).into_iter().map(|r| r.id).collect::<Vec<_>>());
         let chat_rows = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.chats_tree_rows(cx).1.into_iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>());
+        let pinned_ids = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows.into_iter().map(|r| r.id).collect::<Vec<_>>()));
+        let code_page = crate::pages::Tab { id: "code".into(), kind: "code".into(), ..Default::default() };
+        let on_code_page = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.page_shows(&code_page, id));
 
         assert!(view.update(cx, |this, _| this.chats_page()));
-        assert!(!code_ids(&view, cx).contains(&NodeId::Session("s-1".into())), "a chat is not in Code until it is shown there");
-        assert!(code_ids(&view, cx).contains(&NodeId::Session("s-2".into())));
+        crate::daemon::set_pins_for_test(vec![]);
+        assert!(!on_code_page(&view, cx, "s-1"), "an unpinned chat is not on the Code page");
+        assert!(on_code_page(&view, cx, "s-2"), "a code session always is");
+        assert_eq!(pinned_ids(&view, cx), Some(vec![]), "Pinned is empty, and it knows it is loaded so it can say how to pin");
         let rows = chat_rows(&view, cx);
         assert_eq!(rows, [(NodeId::Workspace("local/workspace/empty".into()), 0), (NodeId::Workspace("local/workspace/homelab".into()), 0), (NodeId::Session("s-1".into()), 1)], "the empty workspace still has its row, and code sessions stay out");
 
-        crate::daemon::apply_session_event_for_test(2, chat("s-1", "local", "local/workspace/homelab", true));
-        assert!(code_ids(&view, cx).contains(&NodeId::Session("s-1".into())), "Show in Code puts it in the Code tree");
-        assert!(chat_rows(&view, cx).contains(&(NodeId::Session("s-1".into()), 1)), "and keeps it in the Chats tree");
+        crate::daemon::set_pins_for_test(vec![json!({"machine": "local", "kind": "session", "target": "s-1", "pinned_at": "2026-12-05T10:00:00Z"})]);
+        assert!(on_code_page(&view, cx, "s-1"), "a pinned chat is on the Code page");
+        assert_eq!(pinned_ids(&view, cx), Some(vec![NodeId::Session("s-1".into())]), "and in Pinned");
+        assert!(!code_ids(&view, cx).contains(&NodeId::Session("s-1".into())), "never in the Sessions tree");
+        assert!(chat_rows(&view, cx).contains(&(NodeId::Session("s-1".into()), 1)), "and it stays in the Chats tree");
 
-        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm", false)], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
+        crate::daemon::set_pins_for_test(vec![]);
+        assert!(!on_code_page(&view, cx, "s-1"), "unpinned, it leaves the Code page again");
+
+        crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm")], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
         let rows = chat_rows(&view, cx);
         assert!(rows.contains(&(NodeId::Machine(Some("box".into())), 0)) && rows.contains(&(NodeId::Workspace("box/workspace/gtm".into()), 1)) && rows.contains(&(NodeId::Session("box/s-9".into()), 2)), "{rows:?}");
+    }
+
+    #[test]
+    fn a_pinned_plain_terminal_reads_like_its_terminals_row() {
+        in_own_process("pinned_plain_terminal");
+    }
+
+    /// A terminal in the Terminals space is no daemon session's: Pinned finds it through the
+    /// model and names it by the Terminals section's rule, so a bare shell reads "zsh", not "t1".
+    #[gpui::test]
+    fn pinned_plain_terminal(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("pinned_plain_terminal") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"pinned"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![]);
+        crate::daemon::set_pins_for_test(vec![json!({"machine": "local", "kind": "terminal", "target": "t1", "pinned_at": "2026-12-05T10:00:00Z"})]);
+        view.update(cx, |this, _| {
+            this.model.add_space("terminals", "terminals", "/", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.live.insert("t1".into(), json!({ "address": "t1", "title": "t1", "argv": ["zsh"] }));
+        });
+        let want = crate::programs::of(None, &["zsh".to_owned()])["name"].as_str().unwrap().to_owned();
+        assert_eq!(want, "zsh");
+        let rows = view.update(cx, |this, cx| this.pinned_snapshot(cx).map(|(_, _, rows)| rows)).expect("pins and sessions loaded");
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].missing, "the terminal is in the model, so its pin is not missing");
+        assert_eq!(rows[0].label, want, "the Terminals row's label: the program's name, not the address");
+        assert_eq!(rows[0].id, NodeId::Terminal { session: String::new(), pane: "pa".into() });
     }
 
     #[test]
@@ -10291,7 +10346,7 @@ mod tests {
         let chat_refuses = json!(["session.recycle", "session.risk", "session.tasks", "session.open:agent"]);
         crate::daemon::set_sessions_for_test(vec![
             json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": [], "refuses": chat_refuses}),
-            json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [], "refuses": ["session.in_code"]}),
+            json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [], "refuses": []}),
         ]);
         let fake = FakeCalls::new();
         view.update_in(cx, |this, window, cx| {
@@ -10302,8 +10357,6 @@ mod tests {
             }
             let reply = this.run_as("session.open", json!({ "id": "c-1", "terminal": "agent" }), false, window, cx);
             assert!(reply["error"].as_str().is_some_and(|e| e.contains("session.open:agent")), "{reply}");
-            let reply = this.run_as("session.in_code", json!({ "id": "s-1", "on": true }), false, window, cx);
-            assert!(reply["error"].as_str().is_some_and(|e| e.contains("code session")), "{reply}");
 
             let menu = this.row_menu(&NodeId::Session("c-1".into())).unwrap();
             assert_eq!(menu["props"]["refuses"], chat_refuses, "the mod's menu leaves out what the chat refuses");

@@ -309,6 +309,14 @@ impl PinKind {
             _ => None,
         }
     }
+
+    /// The word the daemon's ops use (`pin.add`'s `kind`, and a `before` key's prefix).
+    pub fn word(self) -> &'static str {
+        match self {
+            PinKind::Terminal => "terminal",
+            PinKind::Session => "session",
+        }
+    }
 }
 
 /// One pin: what it is, and the machine and the address or id on that machine.
@@ -317,6 +325,18 @@ pub struct PinEntry {
     pub kind: PinKind,
     pub machine: String,
     pub target: String,
+}
+
+impl PinEntry {
+    /// The id the app uses for the target: `t7` or `s-1` on this machine, `box/t7` on another.
+    pub fn app_id(&self) -> String {
+        if self.machine == LOCAL_MACHINE { self.target.clone() } else { format!("{}/{}", self.machine, self.target) }
+    }
+
+    /// What `pin.add`'s and `pin.move`'s `before` calls this pin: `terminal:box/t7`.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.kind.word(), self.app_id())
+    }
 }
 
 /// The daemon's pins, as its `pins` topic sends them: the whole list in order at the snapshot and again with every change.
@@ -948,7 +968,7 @@ fn refresh_stale_loop() {
     }
 }
 
-const LOCAL_MACHINE: &str = "local";
+pub const LOCAL_MACHINE: &str = "local";
 
 /// Calls one daemon method, blocking. Run it off the UI thread.
 pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {

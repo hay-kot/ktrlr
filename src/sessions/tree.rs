@@ -2,11 +2,9 @@
 //! repo > session > terminal. Pure, so the expand, status and keyboard rules
 //! are testable without a window.
 
-use super::{Note, Offline, Session, Workspace, rollup};
+use super::{Note, Offline, Session, SessionTerminal, Workspace, rollup};
+use crate::daemon::{PinEntry, PinKind};
 use std::collections::{BTreeMap, HashMap};
-
-/// The Code tree's group of chats shown in Code (`NodeId::Group`).
-pub const CHATS_GROUP: &str = "chats";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum NodeId {
@@ -18,6 +16,8 @@ pub enum NodeId {
     Terminal { session: String, pane: String },
     /// A heading of another grouping (`Order::Tag`): `tag\0<name>`, `tag\0` for none.
     Group(String),
+    /// A pin the app cannot place, by its `kind:id` key.
+    Pin(String),
 }
 
 /// How the Sessions section lists sessions (its sort menu, `sessions.sort`).
@@ -109,6 +109,7 @@ impl NodeId {
             NodeId::Session(id) => format!("s\0{id}"),
             NodeId::Terminal { pane, .. } => format!("t\0{pane}"),
             NodeId::Group(key) => format!("g\0{key}"),
+            NodeId::Pin(key) => format!("p\0{key}"),
         }
     }
 }
@@ -143,6 +144,10 @@ pub struct Row {
     pub note: Option<Note>,
     /// A session, or a machine whose sessions all are, listed from the hub's copy: dimmed.
     pub offline: Option<Offline>,
+    /// A pinned row's machine when it is not this computer.
+    pub machine: Option<String>,
+    /// A pin whose target the app cannot find: dimmed, with Unpin.
+    pub missing: bool,
 }
 
 /// The name a workspace id shows when no list row gives one: its key (`box/workspace/homelab` is `homelab`).
@@ -150,6 +155,53 @@ fn workspace_label(id: &str) -> String {
     match id.split_once("/workspace/") {
         Some((_, key)) if !key.is_empty() => key.to_owned(),
         _ => "No workspace".into(),
+    }
+}
+
+fn terminal_row(s: &Session, t: &SessionTerminal, depth: usize, last: bool) -> Row {
+    Row {
+        id: NodeId::Terminal { session: s.id.clone(), pane: t.pane.clone() },
+        depth,
+        label: t.label.clone(),
+        detail: None,
+        status: t.status,
+        count: 0,
+        expanded: None,
+        active: t.focused,
+        last,
+        agent: t.agent,
+        icon: t.icon.clone(),
+        color: None,
+        tags: Vec::new(),
+        stopped: false,
+        note: None,
+        offline: s.offline.clone(),
+        machine: None,
+        missing: false,
+    }
+}
+
+/// A pin the app cannot find its target for: it shows the target's id and says so, so it can be unpinned.
+fn missing_row(pin: &PinEntry) -> Row {
+    Row {
+        id: NodeId::Pin(pin.key()),
+        depth: 0,
+        label: pin.app_id(),
+        detail: Some(format!("{} not found", pin.kind.word())),
+        status: None,
+        count: 0,
+        expanded: None,
+        active: false,
+        last: false,
+        agent: false,
+        icon: None,
+        color: None,
+        tags: Vec::new(),
+        stopped: false,
+        note: None,
+        offline: None,
+        machine: None,
+        missing: true,
     }
 }
 
@@ -170,17 +222,26 @@ fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], op
         stopped: false,
         note: None,
         offline,
+        machine: None,
+        missing: false,
         depth,
         id,
     }
 }
 
-/// Expand overrides and the keyboard cursor. Everything starts open.
+/// Expand overrides and the keyboard cursor. Everything starts open, except in a `folded` tree.
 #[derive(Default)]
 pub struct TreeState {
     overrides: HashMap<String, bool>,
+    folded: bool,
     pub cursor: Option<NodeId>,
     pub order: Order,
+}
+
+/// A terminal that no daemon session holds, which a pin can still name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LooseTerminal {
+    pub terminal: SessionTerminal,
 }
 
 /// What a key or click asks for.
@@ -206,8 +267,13 @@ impl TreeState {
         TreeState { order, ..TreeState::default() }
     }
 
+    /// A tree whose rows start folded: the Pinned section, where a session is a shortcut and its terminals are one click further.
+    pub fn folded() -> Self {
+        TreeState { folded: true, ..TreeState::default() }
+    }
+
     fn is_expanded(&self, id: &NodeId) -> bool {
-        self.overrides.get(&id.key()).copied().unwrap_or(true)
+        self.overrides.get(&id.key()).copied().unwrap_or(!self.folded)
     }
 
     pub fn toggle(&mut self, row: &Row) {
@@ -216,16 +282,8 @@ impl TreeState {
         }
     }
 
-    /// The visible rows of `sessions` in the chosen order. Chats shown in Code head their own
-    /// Chats group whatever the order, as in Hive: a chat has no repo, so it never fits a repo group.
+    /// The visible rows of `sessions` in the chosen order.
     pub fn rows(&self, sessions: &[Session]) -> Vec<Row> {
-        let (chats, sessions): (Vec<Session>, Vec<Session>) = sessions.iter().cloned().partition(|s| s.chat);
-        let mut rows = if chats.is_empty() { Vec::new() } else { self.grouped(vec![(NodeId::Group(CHATS_GROUP.into()), super::CHATS_LABEL.into(), chats.iter().collect())]) };
-        rows.extend(self.ordered_rows(&sessions));
-        rows
-    }
-
-    fn ordered_rows(&self, sessions: &[Session]) -> Vec<Row> {
         match self.order {
             Order::Repo => self.repo_rows(sessions),
             Order::Priority => {
@@ -339,6 +397,8 @@ impl TreeState {
                 stopped: false,
                 note: None,
                 offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
+                machine: None,
+                missing: false,
                 depth: 0,
                 id,
             });
@@ -381,6 +441,8 @@ impl TreeState {
                     stopped: false,
                     note: None,
                     offline: all().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
+                    machine: None,
+                    missing: false,
                     depth,
                     id,
                 });
@@ -411,6 +473,8 @@ impl TreeState {
                     stopped: false,
                     note: None,
                     offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
+                    machine: None,
+                    missing: false,
                     depth,
                     id,
                 });
@@ -424,7 +488,7 @@ impl TreeState {
         rows
     }
 
-    fn session_rows(&self, s: &Session, depth: usize, rows: &mut Vec<Row>) {
+    pub(super) fn session_rows(&self, s: &Session, depth: usize, rows: &mut Vec<Row>) {
         let id = NodeId::Session(s.id.clone());
         let open = self.is_expanded(&id);
         rows.push(Row {
@@ -442,6 +506,8 @@ impl TreeState {
             stopped: s.stopped,
             note: s.note.clone(),
             offline: s.offline.clone(),
+            machine: None,
+            missing: false,
             depth,
             id,
         });
@@ -449,25 +515,44 @@ impl TreeState {
             return;
         }
         for (i, t) in s.terminals.iter().enumerate() {
-            rows.push(Row {
-                id: NodeId::Terminal { session: s.id.clone(), pane: t.pane.clone() },
-                depth: depth + 1,
-                label: t.label.clone(),
-                detail: None,
-                status: t.status,
-                count: 0,
-                expanded: None,
-                active: t.focused,
-                last: i + 1 == s.terminals.len(),
-                agent: t.agent,
-                icon: t.icon.clone(),
-                color: None,
-                tags: Vec::new(),
-                stopped: false,
-                note: None,
-                offline: s.offline.clone(),
-            });
+            rows.push(terminal_row(s, t, depth + 1, i + 1 == s.terminals.len()));
         }
+    }
+
+    /// The rows of the pins, in pin order across machines. A session or chat is a folded session row
+    /// that opens to its terminals, a terminal is a lone row named `session · terminal`, and a pin
+    /// whose target is not in `sessions` or `loose` stays as a dimmed row, so Unpin is always there.
+    pub fn pinned_rows(&self, pins: &[PinEntry], sessions: &[Session], loose: &[LooseTerminal]) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for pin in pins {
+            let id = pin.app_id();
+            let first = rows.len();
+            match pin.kind {
+                PinKind::Session => match sessions.iter().find(|s| s.id == id) {
+                    Some(s) => self.session_rows(s, 0, &mut rows),
+                    None => rows.push(missing_row(pin)),
+                },
+                PinKind::Terminal => {
+                    let held = sessions.iter().find_map(|s| s.terminals.iter().find(|t| t.address == id).map(|t| (s, t)));
+                    match (held, loose.iter().find(|l| l.terminal.address == id)) {
+                        (Some((s, t)), _) => {
+                            let mut row = terminal_row(s, t, 0, true);
+                            row.label = format!("{} \u{b7} {}", s.name, t.label);
+                            rows.push(row);
+                        }
+                        (None, Some(l)) => {
+                            let t = &l.terminal;
+                            let mut row = terminal_row(&Session::default(), t, 0, true);
+                            row.id = NodeId::Terminal { session: String::new(), pane: t.pane.clone() };
+                            rows.push(row);
+                        }
+                        (None, None) => rows.push(missing_row(pin)),
+                    }
+                }
+            }
+            rows[first].machine = (pin.machine != crate::daemon::LOCAL_MACHINE).then(|| pin.machine.clone());
+        }
+        rows
     }
 
     /// Where the cursor is among `rows`: its node, else the shown session.
@@ -564,8 +649,8 @@ mod tests {
         }
     }
 
-    fn chat(id: &str, machine: Option<&str>, workspace: &str, in_code: bool) -> Session {
-        Session { workspace: Some(workspace.into()), chat: true, in_code, ..session(id, machine, None, vec![term(&format!("{id}-agent"), Some("idle"))]) }
+    fn chat(id: &str, machine: Option<&str>, workspace: &str) -> Session {
+        Session { workspace: Some(workspace.into()), chat: true, ..session(id, machine, None, vec![term(&format!("{id}-agent"), Some("idle"))]) }
     }
 
     fn workspace(id: &str, name: &str, machine: Option<&str>) -> Workspace {
@@ -575,7 +660,7 @@ mod tests {
     #[test]
     fn the_chats_tree_lists_workspaces_with_their_chats_and_keeps_an_empty_one() {
         let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("local/workspace/orchestrator", "orchestrator", None)];
-        let chats = [chat("fix-dns", None, "local/workspace/homelab", false), chat("plan", None, "local/workspace/homelab", true)];
+        let chats = [chat("fix-dns", None, "local/workspace/homelab"), chat("plan", None, "local/workspace/homelab")];
         let rows = TreeState::default().workspace_rows(&chats, &workspaces);
         assert_eq!(outline(&rows), ["v homelab [idle]", "  v fix-dns [idle]", "    fix-dns-agent [idle]", "  v plan [idle]", "    plan-agent [idle]", "orchestrator"]);
         assert_eq!(rows[5].expanded, None, "nothing to fold in an empty workspace");
@@ -585,7 +670,7 @@ mod tests {
     #[test]
     fn a_second_machine_adds_a_machine_level_to_the_chats_tree_and_its_workspace_keeps_its_own_chats() {
         let workspaces = [workspace("local/workspace/homelab", "homelab", None), workspace("box/workspace/homelab", "homelab", Some("box"))];
-        let chats = [chat("a", Some("box"), "box/workspace/homelab", false)];
+        let chats = [chat("a", Some("box"), "box/workspace/homelab")];
         let rows = TreeState::default().workspace_rows(&chats, &workspaces);
         let heads: Vec<_> = rows.iter().filter(|r| !matches!(r.id, NodeId::Terminal { .. })).map(|r| (r.depth, r.label.as_str(), r.count)).collect();
         assert_eq!(heads, [(0, "This computer", 0), (1, "homelab", 0), (0, "box", 1), (1, "homelab", 1), (2, "a", 1)]);
@@ -593,36 +678,58 @@ mod tests {
 
     #[test]
     fn a_chat_whose_workspace_left_the_list_keeps_a_row_under_the_workspaces_name() {
-        let rows = TreeState::default().workspace_rows(&[chat("orphan", None, "local/workspace/gone", false)], &[]);
+        let rows = TreeState::default().workspace_rows(&[chat("orphan", None, "local/workspace/gone")], &[]);
         assert_eq!(outline(&rows)[0], "v gone [idle]");
     }
 
     #[test]
-    fn a_workspace_row_toggles_on_click_and_the_chats_stay_out_of_the_code_tree_until_in_code() {
-        let chats = [chat("hidden", None, "local/workspace/w", false), chat("shown", None, "local/workspace/w", true)];
+    fn a_workspace_row_toggles_on_click_and_the_chats_stay_out_of_the_sessions_tree() {
+        let chats = [chat("fix-dns", None, "local/workspace/w"), chat("plan", None, "local/workspace/w")];
         let code = session("coding", None, Some("app"), vec![]);
-        let listed: Vec<_> = chats.iter().cloned().chain([code]).filter(Session::in_code_tree).map(|s| s.id).collect();
-        assert_eq!(listed, ["shown", "coding"]);
+        let listed: Vec<_> = chats.iter().cloned().chain([code]).filter(Session::in_sessions_tree).map(|s| s.id).collect();
+        assert_eq!(listed, ["coding"]);
         let mut state = TreeState::default();
         let rows = state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)]);
         assert_eq!(state.click(&rows[0]), None);
         assert_eq!(outline(&state.workspace_rows(&chats, &[workspace("local/workspace/w", "w", None)])), ["> w [idle]"]);
     }
 
+    fn pin(machine: &str, kind: PinKind, target: &str) -> PinEntry {
+        PinEntry { kind, machine: machine.into(), target: target.into() }
+    }
+
     #[test]
-    fn chats_shown_in_code_head_their_own_chats_group_in_every_order_and_it_goes_when_the_last_one_does() {
-        let shown = chat("orc-port", None, "local/workspace/w", true);
-        let code = session("coding", None, Some("app"), vec![]);
-        for order in Order::ALL {
-            let mut state = TreeState::new(order);
-            let rows = state.rows(&[code.clone(), shown.clone()]);
-            assert_eq!((&rows[0].label[..], rows[0].count, rows[0].depth), ("Chats", 1, 0), "{order:?}");
-            assert_eq!((&rows[1].label[..], rows[1].depth), ("orc-port", 1), "{order:?}");
-            assert_eq!(rows.iter().filter(|r| r.label == "orc-port").count(), 1, "{order:?}: the chat is in no other group");
-            state.toggle(&rows[0]);
-            assert!(!state.rows(&[code.clone(), shown.clone()]).iter().any(|r| r.label == "orc-port"), "{order:?}: the group folds");
-            assert!(!state.rows(std::slice::from_ref(&code)).iter().any(|r| r.label == "Chats"), "{order:?}");
-        }
+    fn pinned_rows_follow_pin_order_across_machines_and_a_missing_target_is_dimmed() {
+        let orchestrator = chat("s-1", None, "local/workspace/w");
+        let mut remote = session("box/s-9", Some("box"), Some("app"), vec![]);
+        remote.terminals = vec![SessionTerminal { address: "box/t7".into(), pane: "p7".into(), label: "server".into(), ..Default::default() }];
+        let mut coding = session("s-2", None, Some("app"), vec![term("p2", Some("working"))]);
+        coding.terminals[0].address = "t2".into();
+        let loose = [LooseTerminal { terminal: SessionTerminal { address: "t9".into(), pane: "p9".into(), label: "lazygit".into(), ..Default::default() } }];
+        let pins = [
+            pin("local", PinKind::Terminal, "t2"),
+            pin("box", PinKind::Session, "s-9"),
+            pin("local", PinKind::Session, "s-1"),
+            pin("box", PinKind::Terminal, "t7"),
+            pin("local", PinKind::Terminal, "t9"),
+            pin("box", PinKind::Session, "s-gone"),
+        ];
+        let state = TreeState::folded();
+        let rows = state.pinned_rows(&pins, &[orchestrator.clone(), remote.clone(), coding.clone()], &loose);
+        let shape: Vec<_> = rows.iter().map(|r| (r.label.as_str(), r.machine.as_deref(), r.missing, r.depth)).collect();
+        assert_eq!(
+            shape,
+            [("s-2 \u{b7} p2", None, false, 0), ("box/s-9", Some("box"), false, 0), ("s-1", None, false, 0), ("box/s-9 \u{b7} server", Some("box"), false, 0), ("lazygit", None, false, 0), ("box/s-gone", Some("box"), true, 0)],
+            "pin order, the machine only for another machine, a terminal as session \u{b7} terminal, a loose terminal by its own name, and a pin with no target kept"
+        );
+        assert_eq!(rows[2].expanded, Some(false), "a pinned chat starts folded");
+        assert_eq!(rows[5].id, NodeId::Pin("session:box/s-gone".into()));
+
+        let mut state = TreeState::folded();
+        let open = state.pinned_rows(&pins[2..3], std::slice::from_ref(&orchestrator), &[]);
+        state.toggle(&open[0]);
+        let rows = state.pinned_rows(&pins[2..3], &[orchestrator], &[]);
+        assert_eq!(outline(&rows), ["v s-1 [idle]", "  s-1-agent [idle]"], "a pinned session unfolds into its own terminals");
     }
 
     fn outline(rows: &[Row]) -> Vec<String> {

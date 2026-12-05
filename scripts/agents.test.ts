@@ -26,7 +26,7 @@ test("legacy pins migrate once listed, retaining offline pins until the daemon s
   const local = { address: "t1", state: "live", labels: {} };
   agents.migratePins([local]);
   agents.migratePins([local]);
-  expect(writes).toEqual([["terminal.pin", { terminal: "t1", pinned: true }]]);
+  expect(writes).toEqual([["pin.add", { terminal: "t1" }]]);
   expect(JSON.parse(data.get("pins")!)).toEqual(["t1", "offline/t2"]);
   pinned.add("t1");
   agents.migratePins([local]);

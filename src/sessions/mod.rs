@@ -38,14 +38,12 @@ pub struct Session {
     pub chat: bool,
     /// A chat's workspace, as `workspace.list` has the id (`box/workspace/homelab`).
     pub workspace: Option<String>,
-    /// A chat the Code tree lists too ("Show in Code").
-    pub in_code: bool,
 }
 
 impl Session {
-    /// Whether the Code tree lists it: every code session, and a chat that was shown there.
-    pub fn in_code_tree(&self) -> bool {
-        !self.chat || self.in_code
+    /// Whether the Sessions tree lists it. A chat shows in Pinned or the Chats tree, never here.
+    pub fn in_sessions_tree(&self) -> bool {
+        !self.chat
     }
 }
 
@@ -303,7 +301,6 @@ impl SessionSource for DaemonSessions<'_> {
                     terminals,
                     chat: item["kind"] == "chat",
                     workspace: text(&item["workspace"]),
-                    in_code: item["in_code"] == true,
                 }
             })
             .collect()

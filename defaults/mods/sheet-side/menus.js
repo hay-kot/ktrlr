@@ -150,10 +150,10 @@ export class SidebarMenu {
         closeOverlay(props().overlay);
         run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
       } },
-      // The row menu says whether it is a chat and whether Code lists it, since the spaces list does not know.
-      ...(this.options.chat ? [this.options.in_code
-        ? { label: "Hide from Code", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("session.in_code", { id, on: false }); } }
-        : { label: "Show in Code", icon: "pin", action: () => { closeOverlay(props().overlay); run("session.in_code", { id, on: true }); } }] : []),
+      // The tree row says whether it is pinned, since the spaces list has no entry for a stopped session or chat.
+      ...(this.sessionState() ? [(this.options.pinned ?? spaces().find(s => s.id === id)?.pinned === true)
+        ? { label: "Unpin", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("pin.remove", { session: id }); } }
+        : { label: "Pin", icon: "pin", action: () => { closeOverlay(props().overlay); run("pin.add", { session: id }); } }] : []),
       ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
     ];
   }

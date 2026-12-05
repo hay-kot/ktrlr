@@ -12,6 +12,13 @@ function spaceOf(pane) {
   return tab && spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tab))?.id;
 }
 
+// Pin or Unpin for a terminal, by whether the panes list says it is pinned.
+function pinItem(address) {
+  return panes().find((pane) => pane.terminal === address)?.pinned === true
+    ? ["Unpin", "pin.remove", { terminal: address }]
+    : ["Pin", "pin.add", { terminal: address }];
+}
+
 function items(p) {
   p = p ?? {};
   const tg = p.target ?? {};
@@ -43,6 +50,7 @@ function items(p) {
               toProgram
                 ? ["Use Ktrlr right-click menu", "terminal.right_click", { terminal: term.address, to: "menu" }]
                 : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
+              pinItem(term.address),
             ]
           : []),
         ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
@@ -56,12 +64,16 @@ function items(p) {
         ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }],
       ];
-    case "tab":
+    case "tab": {
+      // A tab holding one terminal pins that terminal; a split tab has no single one to name.
+      const held = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
       return [
         ["Rename", "tab.rename", { id: tg.id }],
+        ...(held.length === 1 ? [pinItem(held[0].terminal)] : []),
         ["New tab", "tab.new", { space: tg.space }],
         ["Close", "tab.close", { id: tg.id }],
       ];
+    }
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
@@ -81,7 +93,7 @@ function items(p) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : "terminal";
+  const name = command === "pin.add" ? "pin" : command === "pin.remove" ? "pin-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 

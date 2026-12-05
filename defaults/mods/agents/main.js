@@ -129,7 +129,7 @@ export default class Agents extends View {
       if (pinned.has(address)) return false;
       if (!this.migratingPins.has(address)) {
         this.migratingPins.add(address);
-        run("terminal.pin", { terminal: address, pinned: true });
+        run("pin.add", { terminal: address });
       }
       return true;
     });
@@ -345,7 +345,7 @@ export default class Agents extends View {
         .tooltip(isPinned ? "Unpin" : "Pin to the top")
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          run("terminal.pin", { terminal: a.address, pinned: !isPinned });
+          run(isPinned ? "pin.remove" : "pin.add", { terminal: a.address });
           // The row moves away from under the pointer, and no hover-out comes.
           this.hovered = null;
           cx.notify();

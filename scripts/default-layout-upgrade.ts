@@ -101,7 +101,7 @@ try {
   run("layout.resize", { id: "panel", px: 411 });
   run("layout.resize", { id: "sidebar", px: 44 });
   await until(async () => assert.equal(JSON.parse((await store("agents")).changed)[first.terminal]?.s, "working"));
-  run("terminal.pin", { terminal: first.terminal, pinned: true });
+  run("pin.add", { terminal: first.terminal });
   await until(async () => {
     await hasPanel("changes");
     assertPinned(first.terminal);
@@ -156,7 +156,7 @@ try {
     assertPinned(pendingPin);
     assert.deepEqual(await pendingPins(), []);
   });
-  run("terminal.pin", { terminal: pendingPin, pinned: false });
+  run("pin.remove", { terminal: pendingPin });
   const pinLabel = () => JSON.parse(sandbox("hc", "get", pendingPin, "--json")).labels?.["ktrlr.pinned"];
   await until(async () => assert(!pinLabel()));
   start(candidate);

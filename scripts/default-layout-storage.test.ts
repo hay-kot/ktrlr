@@ -80,7 +80,7 @@ test("a pin click asks the app to pin and the row flips at once", async () => {
   const h = await harness();
   const list = h.agents();
   list.togglePin({ address: "cloud/t1", pinned: false }, h.cx);
-  expect(h.actions).toEqual([["terminal.pin", { terminal: "cloud/t1", pinned: true }]]);
+  expect(h.actions).toEqual([["pin.add", { terminal: "cloud/t1" }]]);
   expect(list.pendingPins.get("cloud/t1")).toEqual({ pinned: true });
 });
 
@@ -91,8 +91,8 @@ test("a second click follows the state the row shows, not the one the daemon las
   list.togglePin(agent, h.cx);
   list.togglePin(agent, h.cx);
   expect(h.actions).toEqual([
-    ["terminal.pin", { terminal: "cloud/t1", pinned: true }],
-    ["terminal.pin", { terminal: "cloud/t1", pinned: false }],
+    ["pin.add", { terminal: "cloud/t1" }],
+    ["pin.remove", { terminal: "cloud/t1" }],
   ]);
 });
 
@@ -104,5 +104,5 @@ test("feedback ends when the request expires, and a click then follows the agent
   h.expire(4000);
   expect(list.pendingPins.size).toBe(0);
   list.togglePin(agent, h.cx);
-  expect(h.actions.map(([, args]) => (args as { pinned: boolean }).pinned)).toEqual([false, false]);
+  expect(h.actions.map(([command]) => command)).toEqual(["pin.remove", "pin.remove"]);
 });

@@ -163,8 +163,8 @@ pub trait Backend: Send + Sync + 'static {
     fn workspaces(&self, machine: &str) -> Result<Vec<WorkspaceChoice>, Failure>;
     /// `session.create`; the session it made.
     fn create(&self, input: Value) -> Result<Value, Failure>;
-    /// `session.update`, for what a create cannot set (a chat's Show in Code).
-    fn update(&self, input: Value) -> Result<Value, Failure>;
+    /// `pin.add` for the session with this app id (`s-1`, `box/s-1`): a create has no field for it.
+    fn pin(&self, session: &str) -> Result<(), Failure>;
 }
 
 pub struct DaemonBackend;
@@ -233,8 +233,10 @@ impl Backend for DaemonBackend {
         Ok(crate::daemon::call("session.create", input)?)
     }
 
-    fn update(&self, input: Value) -> Result<Value, Failure> {
-        Ok(crate::daemon::call("session.update", input)?)
+    fn pin(&self, session: &str) -> Result<(), Failure> {
+        let (machine, target) = crate::daemon::pin_key(session);
+        crate::daemon::call("pin.add", json!({ "machine": machine, "kind": "session", "target": target }))?;
+        Ok(())
     }
 }
 
@@ -381,8 +383,8 @@ pub fn chat_input(workspace: &WorkspaceChoice, name: &str, prompt: &str) -> Valu
     input
 }
 
-/// Creates the chat unless `made` already did, then sets Show in Code. An error carries the chat's id once it exists.
-fn make_chat(backend: &dyn Backend, made: Option<String>, create: Value, in_code: bool) -> Result<String, (Option<String>, Failure)> {
+/// Creates the chat unless `made` already did, then pins it when asked. An error carries the chat's id once it exists.
+fn make_chat(backend: &dyn Backend, made: Option<String>, create: Value, pin: bool) -> Result<String, (Option<String>, Failure)> {
     let id = match made {
         Some(id) => id,
         None => {
@@ -390,8 +392,8 @@ fn make_chat(backend: &dyn Backend, made: Option<String>, create: Value, in_code
             session["id"].as_str().map(str::to_owned).ok_or_else(|| (None, Failure { message: "The daemon made the chat but sent no id.".into(), hint: String::new(), op_id: None }))?
         }
     };
-    if in_code {
-        backend.update(json!({ "id": id, "in_code": true })).map_err(|f| (Some(id.clone()), f))?;
+    if pin {
+        backend.pin(&id).map_err(|f| (Some(id.clone()), f))?;
     }
     Ok(id)
 }
@@ -427,7 +429,7 @@ enum Field {
     Name,
     Prompt,
     Agent,
-    InCode,
+    Pin,
 }
 
 #[derive(Clone, PartialEq)]
@@ -453,10 +455,10 @@ pub struct NewSession {
     /// The workspace id to start on: the `workspace` arg of `session.new`, until a list has it.
     want_workspace: Option<String>,
     chosen_workspace: Option<WorkspaceChoice>,
-    /// Show in Code, for a chat.
-    in_code: bool,
-    in_code_focus: FocusHandle,
-    /// A chat the daemon made whose Show in Code update failed: a retry sets only that.
+    /// Pin the new chat.
+    pin: bool,
+    pin_focus: FocusHandle,
+    /// A chat the daemon made whose pin failed: a retry only pins.
     made: Option<String>,
     repo: Entity<Select>,
     workspace: Entity<Select>,
@@ -544,8 +546,8 @@ impl NewSession {
             workspaces_load: Load::Loading,
             want_workspace: None,
             chosen_workspace: None,
-            in_code: false,
-            in_code_focus: cx.focus_handle(),
+            pin: false,
+            pin_focus: cx.focus_handle(),
             made: None,
             repo,
             workspace,
@@ -855,7 +857,7 @@ impl NewSession {
         let name = self.effective_name(cx);
         match self.mode {
             Mode::Code => check(self.chosen.as_ref(), &self.machine, &name, self.sessions.as_deref()),
-            // A made chat keeps its name: only the Show in Code update is left to retry.
+            // A made chat keeps its name: only the pin is left to retry.
             Mode::Chat if self.made.is_some() => Check::Ready,
             Mode::Chat if self.workspaces_load == Load::Ready && self.chosen_workspace.is_none() => Check::Problem(self.no_workspace_reason()),
             Mode::Chat => check_target(self.chosen_workspace.is_some(), &self.machine, &name, self.sessions.as_deref()),
@@ -892,15 +894,15 @@ impl NewSession {
         });
     }
 
-    /// Makes the chat, then sets Show in Code when asked: the create has no field for it. When the update fails the chat exists, so the next try only repeats the update.
+    /// Makes the chat, then pins it when asked: the create has no field for it. When the pin fails the chat exists, so the next try only repeats the pin.
     fn submit_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.chosen_workspace.clone() else { return };
         let create = chat_input(&workspace, &self.effective_name(cx), &self.prompt.read(cx).value());
-        let (in_code, made) = (self.in_code, self.made.clone());
+        let (pin, made) = (self.pin, self.made.clone());
         self.creating = true;
         self.failure = None;
         cx.notify();
-        self.load(window, cx, move |b| make_chat(b.as_ref(), made, create, in_code), |this, result, _, cx| {
+        self.load(window, cx, move |b| make_chat(b.as_ref(), made, create, pin), |this, result, _, cx| {
             this.creating = false;
             match result {
                 Ok(id) => cx.emit(NewSessionEvent::Created(Some(id))),
@@ -920,7 +922,7 @@ impl NewSession {
         }
         match self.mode {
             Mode::Code => fields.extend([Field::Repo, Field::Name, Field::Prompt, Field::Agent]),
-            Mode::Chat => fields.extend([Field::Workspace, Field::Name, Field::Prompt, Field::InCode]),
+            Mode::Chat => fields.extend([Field::Workspace, Field::Name, Field::Prompt, Field::Pin]),
         }
         fields
     }
@@ -929,7 +931,7 @@ impl NewSession {
         self.fields().into_iter().find(|f| match f {
             Field::Repo => self.repo.read(cx).has_focus(window, cx),
             Field::Workspace => self.workspace.read(cx).has_focus(window, cx),
-            Field::InCode => self.in_code_focus.is_focused(window),
+            Field::Pin => self.pin_focus.is_focused(window),
             Field::Machine => self.machines.read(cx).has_focus(window, cx),
             Field::Agent => self.agent.read(cx).has_focus(window, cx),
             Field::Name => self.name.read(cx).focus_handle(cx).is_focused(window),
@@ -947,7 +949,7 @@ impl NewSession {
         let handle = match field {
             Field::Repo => self.repo.read(cx).focus_handle().clone(),
             Field::Workspace => self.workspace.read(cx).focus_handle().clone(),
-            Field::InCode => self.in_code_focus.clone(),
+            Field::Pin => self.pin_focus.clone(),
             Field::Machine => self.machines.read(cx).focus_handle().clone(),
             Field::Agent => self.agent.read(cx).focus_handle().clone(),
             Field::Name => self.name.read(cx).focus_handle(cx),
@@ -987,8 +989,8 @@ impl NewSession {
                 self.move_focus(m.shift, window, cx);
                 return true;
             }
-            "space" | "enter" if self.in_code_focus.is_focused(window) => {
-                self.in_code = !self.in_code;
+            "space" | "enter" if self.pin_focus.is_focused(window) => {
+                self.pin = !self.pin;
                 cx.notify();
                 return true;
             }
@@ -1008,11 +1010,11 @@ impl NewSession {
 }
 
 impl NewSession {
-    /// "Show in Code": the chat also lists in the Code tab's tree.
-    fn in_code_row(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// "Pin": the chat is also pinned to the top of the Code sidebar.
+    fn pin_row(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("ns-in-code")
-            .track_focus(&self.in_code_focus)
+            .track_focus(&self.pin_focus)
             .flex()
             .items_center()
             .gap(z(10.0))
@@ -1023,13 +1025,13 @@ impl NewSession {
             .border_color(ui::form::ring(focused))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
-                this.in_code = !this.in_code;
-                this.in_code_focus.focus(window, cx);
+                this.pin = !this.pin;
+                this.pin_focus.focus(window, cx);
                 cx.notify();
             }))
-            .child(ui::filter::checkbox(self.in_code))
-            .child(div().text_size(z(13.0)).text_color(c("foreground")).child("Show in Code"))
-            .child(div().text_size(z(11.0)).text_color(c("dim")).child("Also list this chat in the Code tab"))
+            .child(ui::filter::checkbox(self.pin))
+            .child(div().text_size(z(13.0)).text_color(c("foreground")).child("Pin"))
+            .child(div().text_size(z(11.0)).text_color(c("dim")).child("Keep this chat in the Pinned list"))
     }
 }
 
@@ -1061,7 +1063,7 @@ impl Render for NewSession {
         } else {
             "Create session"
         };
-        let in_code_focused = self.in_code_focus.is_focused(window);
+        let pin_focused = self.pin_focus.is_focused(window);
         let keys = if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl↵" };
         let many_machines = self.many_machines();
         div().id("new-session").absolute().inset_0().track_focus(&self.focus).child(
@@ -1075,7 +1077,7 @@ impl Render for NewSession {
                 .child(if chat { form_field(WORKSPACE_LABEL, false, self.workspace.clone()) } else { form_field("Repository", false, self.repo.clone()) })
                 .child(text_field(if chat { "Chat name" } else { "Session name" }, false, &self.name, name_focused))
                 .child(text_area_field("Prompt", true, &self.prompt, prompt_focused, 150.0))
-                .child(if chat { self.in_code_row(in_code_focused, cx).into_any_element() } else { form_field("Agent", true, self.agent.clone()).into_any_element() })
+                .child(if chat { self.pin_row(pin_focused, cx).into_any_element() } else { form_field("Agent", true, self.agent.clone()).into_any_element() })
                 .error(band)
                 .actions(
                     Button::new("ns-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::Close))),
@@ -1191,14 +1193,14 @@ mod tests {
         machines: Vec<Value>,
         taken: Vec<SessionRef>,
         fail: Option<Failure>,
-        /// Each `session.update` input.
-        updated: Arc<Mutex<Vec<Value>>>,
-        fail_update: bool,
+        /// Each session `pin` was asked for.
+        pinned: Arc<Mutex<Vec<String>>>,
+        fail_pin: bool,
     }
 
     impl Fake {
         fn alone() -> Fake {
-            Fake { created: Default::default(), asked: Default::default(), machines: Vec::new(), taken: Vec::new(), fail: None, updated: Default::default(), fail_update: false }
+            Fake { created: Default::default(), asked: Default::default(), machines: Vec::new(), taken: Vec::new(), fail: None, pinned: Default::default(), fail_pin: false }
         }
 
         fn with_box() -> Fake {
@@ -1238,9 +1240,9 @@ mod tests {
             self.created.lock().unwrap().push(input);
             self.fail.clone().map_or(Ok(json!({ "id": "s-1" })), Err)
         }
-        fn update(&self, input: Value) -> Result<Value, Failure> {
-            self.updated.lock().unwrap().push(input);
-            if self.fail_update { Err(Failure { message: "box went away".into(), hint: String::new(), op_id: None }) } else { Ok(json!({})) }
+        fn pin(&self, session: &str) -> Result<(), Failure> {
+            self.pinned.lock().unwrap().push(session.to_owned());
+            if self.fail_pin { Err(Failure { message: "box went away".into(), hint: String::new(), op_id: None }) } else { Ok(()) }
         }
     }
 
@@ -1473,30 +1475,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_chat_is_created_with_its_workspace_and_shown_in_code_when_asked(cx: &mut TestAppContext) {
+    fn a_chat_is_created_with_its_workspace_and_pinned_when_asked(cx: &mut TestAppContext) {
         let backend = Fake::alone();
-        let (created, updated) = (backend.created.clone(), backend.updated.clone());
+        let (created, pinned) = (backend.created.clone(), backend.pinned.clone());
         let (dialog, cx) = open(cx, backend, None);
         dialog.update_in(cx, |d, window, cx| {
             d.set_mode(Mode::Chat, window, cx);
-            d.in_code = true;
+            d.pin = true;
         });
         cx.run_until_parked();
         dialog.update_in(cx, |d, window, cx| d.prompt.update(cx, |p, cx| p.set_value("Check the DNS", window, cx)));
         dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
         cx.run_until_parked();
         assert_eq!(*created.lock().unwrap(), vec![json!({ "name": "check-the-dns", "machine": "local", "workspace": "local/workspace/homelab", "prompt": "Check the DNS" })]);
-        assert_eq!(*updated.lock().unwrap(), vec![json!({ "id": "s-1", "in_code": true })]);
+        assert_eq!(*pinned.lock().unwrap(), ["s-1"]);
     }
 
     #[gpui::test]
-    fn a_failed_show_in_code_keeps_the_made_chat_and_a_retry_only_repeats_the_update(cx: &mut TestAppContext) {
-        let backend = Fake { fail_update: true, ..Fake::alone() };
-        let (created, updated) = (backend.created.clone(), backend.updated.clone());
+    fn a_failed_pin_keeps_the_made_chat_and_a_retry_only_repeats_the_pin(cx: &mut TestAppContext) {
+        let backend = Fake { fail_pin: true, ..Fake::alone() };
+        let (created, pinned) = (backend.created.clone(), backend.pinned.clone());
         let (dialog, cx) = open(cx, backend, None);
         dialog.update_in(cx, |d, window, cx| {
             d.set_mode(Mode::Chat, window, cx);
-            d.in_code = true;
+            d.pin = true;
         });
         cx.run_until_parked();
         for _ in 0..2 {
@@ -1504,7 +1506,7 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(created.lock().unwrap().len(), 1, "the chat is made once");
-        assert_eq!(updated.lock().unwrap().len(), 2);
+        assert_eq!(pinned.lock().unwrap().len(), 2);
         assert_eq!(cx.read(|cx| dialog.read(cx).failure.clone()).map(|f| f.message).as_deref(), Some("box went away"));
     }
 

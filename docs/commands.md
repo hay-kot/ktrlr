@@ -33,7 +33,7 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `session.new`
 
-Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, owner/repo, or a remote) preselects the repository, and machine the machine (default: this computer). Without them, a Code tab's filter gives its first machine: and repo:. kind chat opens the dialog on its Chats segment, which starts a chat instead: a workspace (an id from `ktrl workspace list`, which also sets the machine), a name, a prompt and Show in Code.
+Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, owner/repo, or a remote) preselects the repository, and machine the machine (default: this computer). Without them, a Code tab's filter gives its first machine: and repo:. kind chat opens the dialog on its Chats segment, which starts a chat instead: a workspace (an id from `ktrl workspace list`, which also sets the machine), a name, a prompt and Pin.
 
 | Argument | Required |
 |---|---|
@@ -59,15 +59,6 @@ Mark a session (default: the shown one) with a color: a theme token such as ansi
 |---|---|
 | `id` | no |
 | `color` | no |
-
-## `session.in_code`
-
-Show a chat in the Code tree as well as the Chats tree, or take it out again (id defaults to the shown session). Only chats have it: a code session is always in Code.
-
-| Argument | Required |
-|---|---|
-| `id` | no |
-| `on` | yes |
 
 ## `session.notify`
 
@@ -371,14 +362,34 @@ Where right-clicks in a terminal (default: the focused one) go when its program 
 | `to` | yes |
 | `terminal` | no |
 
-## `terminal.pin`
+## `pin.add`
 
-Pin an agent to the top of the agent lists (pinned true) or unpin it (false). The daemon keeps pins, so every Ktrlr client of it shows them.
+Pin a terminal (an address such as t7 or box/t7) or a session or chat (an id such as s-1 or box/s-1) to the Pinned list, at the end or before the pin named by before (`terminal:box/t7` or `session:s-1`). Pinning a pinned target changes nothing. The daemon keeps pins, so every Ktrlr client of it shows them.
 
 | Argument | Required |
 |---|---|
-| `terminal` | yes |
-| `pinned` | yes |
+| `terminal` | no |
+| `session` | no |
+| `before` | no |
+
+## `pin.remove`
+
+Unpin a terminal or a session or chat. It works for a pin whose target is gone.
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+| `session` | no |
+
+## `pin.move`
+
+Move a pin to the end of the Pinned list, or before the pin named by before (`terminal:box/t7` or `session:s-1`).
+
+| Argument | Required |
+|---|---|
+| `terminal` | no |
+| `session` | no |
+| `before` | no |
 
 ## `terminal.kill`
 
