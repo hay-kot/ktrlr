@@ -1561,6 +1561,35 @@ fn a_terminal_that_exits_and_restarts_keeps_its_pin() {
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
 }
 
+/// A terminal labeled `ktrlr.keep=0` is never kept, so core cannot restart it under its address: its exit ends the pin.
+#[test]
+fn a_terminal_that_opts_out_of_keep_loses_its_pin_when_it_exits() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    conn.call("session.list", json!({})).unwrap();
+    for t in ["t1", "t2", "t3"] {
+        conn.call("pin.add", json!({"kind": "terminal", "target": t})).unwrap();
+    }
+    sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
+    let unkept = |address: &str| {
+        let mut t = live(address);
+        t.labels.insert("ktrlr.keep".into(), "0".into());
+        t
+    };
+    h.changes.send(vec![Change::Snapshot(vec![unkept("t1"), live("t2"), live("t3")])]).unwrap();
+    let mut relabeled = live("t3");
+    relabeled.labels.insert("ktrlr.keep".into(), "0".into());
+    h.changes.send(vec![Change::Event(Event { seq: 1, terminal: "t3".into(), kind: EventKind::Labels { labels: relabeled.labels.clone(), record: Some(relabeled) } })]).unwrap();
+    h.changes.send(vec![finished("t1", 2), finished("t2", 3)]).unwrap();
+    let event = sub.event_until(|kind, _| kind == "pins");
+    let targets: Vec<&str> = event["pins"].as_array().unwrap().iter().map(|p| p["target"].as_str().unwrap()).collect();
+    assert_eq!(targets, ["t2", "t3"], "t1 opted out and exited; t2 is kept, so its exit keeps the pin");
+    h.changes.send(vec![finished("t3", 4)]).unwrap();
+    sub.event_until(|kind, data| kind == "pins" && data["pins"].as_array().unwrap().len() == 1);
+    assert_eq!(pins_of(&mut conn, json!({})), [local("t2")], "a label added after the snapshot counts too");
+}
+
 #[test]
 fn deleting_or_recycling_a_session_drops_its_pin() {
     let h = Harness::start();

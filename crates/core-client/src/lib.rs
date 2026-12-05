@@ -4,6 +4,7 @@
 pub mod compat;
 mod core;
 mod frame;
+pub mod labels;
 pub mod lines;
 pub mod pin;
 pub mod types;

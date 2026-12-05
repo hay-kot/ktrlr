@@ -57,6 +57,10 @@ Pins used to be the label `ktrlr.pinned=1`. The daemon keeps them now (`pin.add`
 
 In the desktop app, mods pin with `pin.add {terminal}` and `pin.remove {terminal}` and read `pinned` from `agents()`.
 
+## `ktrlr.keep=0`: show the terminal without keep
+
+Ktrlr turns on core keep for each terminal it shows in a pane, so a lost terminal or one a signal ended comes back as a login shell at the same address. A tool that watches its program's exit (a service runner, a test harness) labels the terminal `ktrlr.keep=0` before Ktrlr adopts it. Ktrlr then never turns keep on for it: when the program ends, the terminal finishes, its pane closes and the daemon drops its pin. Only the value `0` opts out. Ktrlr does not turn off a keep that is on already.
+
 ## Adding more
 
 Labels suit small values that change at human speed. Use the `ktrlr.`

@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use core_client::labels::labels_opt_out_of_keep;
 use core_client::types::Labels;
 use core_client::watch::{Change, EventKind};
 use ktrlr_ops::agent::pins::{PinAdd, PinAddIn, PinList, PinListIn, PinMove, PinMoveIn, PinRef, PinRemove, PinRemoveIn, PinsOut};
@@ -108,6 +109,8 @@ fn forget(state: &mut State, key: sessions::PinKey<'_>) {
 #[derive(Default)]
 pub(crate) struct SeenTerminals {
     live: BTreeSet<String>,
+    /// Live addresses labeled `ktrlr.keep=0`: core never restarts them, so their exit ends the pin.
+    unkept: BTreeSet<String>,
 }
 
 impl SeenTerminals {
@@ -118,16 +121,26 @@ impl SeenTerminals {
         for change in changes {
             match change {
                 Change::Snapshot(terminals) => {
-                    let listed: BTreeSet<String> = terminals.iter().filter(|t| is_local(&t.address)).map(|t| t.address.clone()).collect();
+                    let local = || terminals.iter().filter(|t| is_local(&t.address));
+                    let listed: BTreeSet<String> = local().map(|t| t.address.clone()).collect();
                     ended.extend(self.live.difference(&listed).cloned());
                     self.live = listed;
+                    self.unkept = local().filter(|t| labels_opt_out_of_keep(&t.labels)).map(|t| t.address.clone()).collect();
                 }
                 Change::Event(event) if is_local(&event.terminal) => match &event.kind {
                     EventKind::Created(t) | EventKind::Restarted(t) if is_local(&t.address) => {
                         self.live.insert(t.address.clone());
+                        self.label(&t.address, &t.labels);
                     }
-                    // Not Finished: a kept terminal holds its address after it exits and can be restarted, so its pin stays until core removes it.
+                    EventKind::Labels { labels, record } => {
+                        self.label(&event.terminal, record.as_ref().map_or(labels, |r| &r.labels));
+                    }
+                    // A kept terminal holds its address after it exits and can be restarted, so its pin stays until core removes it.
+                    EventKind::Finished { .. } if self.unkept.remove(&event.terminal) && self.live.remove(&event.terminal) => {
+                        ended.insert(event.terminal.clone());
+                    }
                     EventKind::Removed if self.live.remove(&event.terminal) => {
+                        self.unkept.remove(&event.terminal);
                         ended.insert(event.terminal.clone());
                     }
                     _ => {}
@@ -137,6 +150,14 @@ impl SeenTerminals {
         }
         ended.retain(|address| !self.live.contains(address));
         ended
+    }
+
+    fn label(&mut self, address: &str, labels: &Labels) {
+        if labels_opt_out_of_keep(labels) {
+            self.unkept.insert(address.to_owned());
+        } else {
+            self.unkept.remove(address);
+        }
     }
 
     /// Drops the pins of the terminals that ended in `changes`.

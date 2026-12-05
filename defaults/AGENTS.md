@@ -165,6 +165,10 @@ the highlighted line shows where it will land.
   Labels use ids local to that machine; remote ids shown by the app have a
   `<machine>/` prefix (strip it when writing labels on that machine). Adoption
   also enables core keep; `terminal.park` removes the pane and disables keep.
+  **`ktrlr.keep=0` opts a terminal out of keep**, from any tool: Ktrlr shows
+  it but never turns keep on, so a program a signal ends stays ended (no
+  shell takes its place), its pane closes and its pin goes.
+  `hc run --label ktrlr.space=<id> --label ktrlr.keep=0 -- my-service`.
   When a core change is needed, `terminal.keep` / `terminal.park` acknowledge
   with `pending: true`, then apply after the machine replies; failures show a toast.
   Normal quit waits for pending terminal changes and layout writes; remote waits are bounded.

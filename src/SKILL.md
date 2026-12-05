@@ -254,6 +254,9 @@ while the app home stays on Windows.
 
 A terminal started with hc opts into the window with `ktrlr.space=<id>`.
 `ktrlr.tab=<id>` chooses its tab; without it, Ktrlr creates a tab in that space.
+Ktrlr turns on core keep for every terminal it shows, so a program a signal ends
+comes back as a shell. Add `ktrlr.keep=0` to opt out: then the pane closes when
+the program ends, and its pin goes.
 Workers without a label or a pane stay hidden. Do not add labels just to run a
 background worker. Use app commands when the user wants to see a new tab or
 split, hc for orchestration that need not change the screen.

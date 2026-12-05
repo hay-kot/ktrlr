@@ -3598,15 +3598,7 @@ impl AppWindow {
             self.changing_terminals.insert(addr.clone());
             let core = self.core.clone();
             checks.push(cx.background_executor().spawn(async move {
-                let ready = (|| {
-                    let record = core.call("terminal.get", json!({"terminal":addr}))?;
-                    let machine = addr.split_once('/').map(|(m, _)| m);
-                    if !adoptable(&record, &space, tab.as_deref(), machine) { return Ok(false); }
-                    if record["keep"].as_bool() != Some(true) {
-                        core.call("terminal.keep", json!({"terminal":addr,"keep":true}))?;
-                    }
-                    anyhow::Ok(true)
-                })();
+                let ready = ready_to_adopt(|method, params| core.call(method, params), &addr, &space, tab.as_deref());
                 ((addr, space, tab), matches!(ready, Ok(true)))
             }));
         }
@@ -4121,11 +4113,7 @@ impl AppWindow {
                     changed = true;
                 }
             } else if self.model.address_of(&pane).as_deref() == Some(&addr) {
-                let closed = match result {
-                    Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed")),
-                    Err(e) => core_client::error_kind(&e) == Some("not_found"),
-                };
-                if closed {
+                if pane_terminal_closed(&result) {
                     self.notify_launch_failure(&addr, window, cx);
                     self.model.remove_pane(&pane);
                     changed = true;
@@ -4181,8 +4169,9 @@ impl AppWindow {
 
     fn start_terminal_change(&mut self, address: String, change: TerminalChange, window: &mut Window, cx: &mut Context<Self>) {
         let machine = address.split_once('/').map(|(m, _)| m);
+        let opted_out = self.live.get(&address).is_some_and(core_client::labels::opts_out_of_keep);
         let (keep, labels) = match &change {
-            TerminalChange::Keep { space, tab, .. } => (true, json!({
+            TerminalChange::Keep { space, tab, .. } => (!opted_out, json!({
                 "ktrlr.space":crate::mirror::local(space, machine), "ktrlr.tab":crate::mirror::local(tab, machine),
             })),
             TerminalChange::Park => (false, json!({"ktrlr.space":"","ktrlr.tab":""})),
@@ -8565,6 +8554,25 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
 /// Whether the core's record still puts a terminal in this space and tab and
 /// it still runs. A listing taken just before it ended still shows it running,
 /// and labels outlive the program: putting it back would show a dead pane.
+/// Whether a labeled orphan is still one to adopt. Turns on core's keep first,
+/// unless the terminal opts out (`ktrlr.keep=0`).
+fn ready_to_adopt(call: impl Fn(&str, Value) -> anyhow::Result<Value>, addr: &str, space: &str, tab: Option<&str>) -> anyhow::Result<bool> {
+    let record = call("terminal.get", json!({"terminal":addr}))?;
+    if !adoptable(&record, space, tab, addr.split_once('/').map(|(m, _)| m)) { return Ok(false); }
+    if record["keep"].as_bool() != Some(true) && !core_client::labels::opts_out_of_keep(&record) {
+        call("terminal.keep", json!({"terminal":addr,"keep":true}))?;
+    }
+    Ok(true)
+}
+
+/// Whether the `terminal.get` answer for a tab pane's terminal means it ended for good.
+fn pane_terminal_closed(result: &anyhow::Result<Value>) -> bool {
+    match result {
+        Ok(v) => matches!(v["reason"].as_str(), Some("exited" | "killed")),
+        Err(e) => core_client::error_kind(e) == Some("not_found"),
+    }
+}
+
 fn adoptable(record: &Value, space: &str, tab: Option<&str>, machine: Option<&str>) -> bool {
     let label = record.pointer("/labels/ktrlr.space").and_then(Value::as_str);
     let labeled_tab = record.pointer("/labels/ktrlr.tab").and_then(Value::as_str).filter(|s| !s.is_empty());
@@ -14828,6 +14836,32 @@ export default class Probe extends View { render() { return div().child("probe")
             super::adopt_layout(&mut local, "t2", "space", tab, || "/work".into());
             assert_eq!(expected, Document::capture(&local, None));
         }
+    }
+
+    /// `ktrlr.keep=0` is any tool's way to keep core from bringing a signal-ended program back as a shell.
+    #[test]
+    fn a_terminal_labeled_keep_0_is_adopted_without_keep_and_closes_when_a_signal_ends_it() {
+        use serde_json::json;
+        let adopt = |labels: serde_json::Value| {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let ready = super::ready_to_adopt(|method, params| {
+                calls.borrow_mut().push(method.to_owned());
+                Ok(match method {
+                    "terminal.get" => json!({"state": "live", "keep": false, "labels": labels.clone()}),
+                    _ => json!({}),
+                })
+            }, "t1", "space", None).unwrap();
+            assert!(ready);
+            calls.into_inner()
+        };
+        assert_eq!(adopt(json!({"ktrlr.space": "space"})), ["terminal.get", "terminal.keep"]);
+        assert_eq!(adopt(json!({"ktrlr.space": "space", "ktrlr.keep": "1"})), ["terminal.get", "terminal.keep"]);
+        assert_eq!(adopt(json!({"ktrlr.space": "space", "ktrlr.keep": "0"})), ["terminal.get"], "no keep for an opted-out terminal");
+
+        // What core 0.1.23 answers for an unkept program that SIGINT ended.
+        let interrupted = json!({"state": "finished", "reason": "exited", "signal": 2, "keep": false, "labels": {"ktrlr.keep": "0"}});
+        assert!(super::pane_terminal_closed(&Ok(interrupted)));
+        assert!(!super::pane_terminal_closed(&Ok(json!({"state": "live"}))));
     }
 
     #[test]

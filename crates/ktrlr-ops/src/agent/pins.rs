@@ -137,7 +137,7 @@ impl Op for PinAdd {
         toolset: TOOLSET,
         summary: "Pin a terminal or session to the Pinned list",
         guidance: "Answer with every pin after the change. Pinning a pinned target changes nothing and does not move it; use pin.move for that. \
-                   A pin of a terminal on this machine ends when core removes the terminal, because core reuses addresses; a terminal that exits and stays (kept) keeps its pin. A pin of a terminal on another machine stays until it is unpinned. A session pin stays until the session is deleted or recycled; a stopped session keeps it. A machine that is offline loses no pin.",
+                   A pin of a terminal on this machine ends when core removes the terminal, because core reuses addresses; a terminal that exits and stays (kept) keeps its pin, and one labeled `ktrlr.keep=0` loses it when it exits. A pin of a terminal on another machine stays until it is unpinned. A session pin stays until the session is deleted or recycled; a stopped session keeps it. A machine that is offline loses no pin.",
     };
     type In = PinAddIn;
     type Out = PinsOut;
