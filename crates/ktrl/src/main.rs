@@ -3,12 +3,13 @@
 
 use std::process::ExitCode;
 
-use clap::{Command, error::ErrorKind as ClapKind};
+use clap::{Arg, Command, error::ErrorKind as ClapKind};
 use ktrlr_daemon::client;
 use ktrlr_ops::{Catalog, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
+mod mcp;
 mod stdio;
 
 fn root() -> Command {
@@ -28,7 +29,18 @@ fn root() -> Command {
         .version(env!("CARGO_PKG_VERSION"))
         .subcommand_required(true)
         .arg_required_else_help(true)
-        .subcommand(daemon);
+        .subcommand(daemon)
+        .subcommand(
+            Command::new("mcp")
+                .about("Serve the ops as an MCP server on stdio")
+                .arg(
+                    Arg::new("tools")
+                        .long("tools")
+                        .value_delimiter(',')
+                        .value_name("TOOLSETS")
+                        .help("Serve only these toolsets or layers (default: every op)"),
+                ),
+        );
     cli::command(&Catalog::all(), root)
 }
 
@@ -73,11 +85,27 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         };
     }
     let catalog = Catalog::all();
-    let (op, input) =
-        cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     let caller = std::env::var("KTRLR_SESSION")
         .ok()
         .filter(|s| !s.is_empty());
+    if let Some(("mcp", mcp)) = matches.subcommand() {
+        let names: Vec<String> = mcp
+            .get_many::<String>("tools")
+            .map(|names| names.cloned().collect())
+            .unwrap_or_default();
+        let served = if names.is_empty() {
+            catalog
+        } else {
+            catalog.select(&names)?
+        };
+        let stdin = std::io::stdin().lock();
+        let stdout = std::io::stdout().lock();
+        return mcp::serve(served, paths, caller, stdin, stdout)
+            .map(|()| None)
+            .map_err(internal);
+    }
+    let (op, input) =
+        cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     client::connect(&paths, caller)?
         .call(op.spec.name, input)
         .map(Some)

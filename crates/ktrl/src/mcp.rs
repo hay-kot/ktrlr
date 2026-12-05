@@ -1,0 +1,299 @@
+//! `ktrl mcp`: an MCP server on stdio that proxies tool calls to the daemon.
+
+use std::io::{BufRead, Write};
+
+use ktrlr_daemon::client::{self, Client};
+use ktrlr_ops::{Catalog, mcp};
+use ktrlr_proto::{ErrorKind, Message, Paths, RpcError, read_line, reply, write_line};
+use serde_json::{Value, json};
+
+const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const LATEST_VERSION: &str = "2025-06-18";
+
+const INSTRUCTIONS: &str = "These tools are the ktrl daemon's op catalog, one tool per op. \
+Task ids start with t- and comment ids with tc-. Props are free-form client data: the daemon stores them and does not read them.";
+
+struct Server {
+    catalog: Catalog,
+    paths: Paths,
+    caller: Option<String>,
+    // Opened on the first tool call so `initialize` and `tools/list` work without a daemon.
+    client: Option<Client>,
+    version: String,
+}
+
+/// Serves JSON-RPC lines from `input` until end of input. Only protocol lines go to `output`.
+pub fn serve(
+    catalog: Catalog,
+    paths: Paths,
+    caller: Option<String>,
+    mut input: impl BufRead,
+    mut output: impl Write,
+) -> anyhow::Result<()> {
+    let mut server = Server {
+        catalog,
+        paths,
+        caller,
+        client: None,
+        version: LATEST_VERSION.to_string(),
+    };
+    let mut line = Vec::new();
+    while read_line(&mut input, &mut line)? {
+        let parsed = std::str::from_utf8(&line)
+            .map_err(|e| RpcError::new(ErrorKind::ParseError, e.to_string()))
+            .and_then(|text| {
+                if text.trim().is_empty() {
+                    Ok(None)
+                } else {
+                    Message::parse(text).map(Some)
+                }
+            });
+        let response = match parsed {
+            Ok(None) | Ok(Some(Message::Notification { .. } | Message::Response { .. })) => None,
+            Ok(Some(Message::Request { id, method, params })) => {
+                Some(reply(id, server.handle(&method, params)))
+            }
+            Err(e) => Some(reply(Value::Null, Err(e))),
+        };
+        if let Some(response) = response {
+            write_line(&mut output, &response)?;
+        }
+    }
+    Ok(())
+}
+
+impl Server {
+    fn handle(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match method {
+            "initialize" => Ok(self.initialize(&params)),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": mcp::tools(&self.catalog, &self.version) })),
+            "tools/call" => self.call_tool(&params),
+            other => Err(RpcError::new(
+                ErrorKind::UnknownMethod,
+                format!("unknown method {other}"),
+            )),
+        }
+    }
+
+    fn initialize(&mut self, params: &Value) -> Value {
+        self.version = params
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .filter(|v| SUPPORTED_VERSIONS.contains(v))
+            .unwrap_or(LATEST_VERSION)
+            .to_string();
+        json!({
+            "protocolVersion": self.version,
+            "capabilities": { "tools": { "listChanged": false } },
+            "serverInfo": { "name": "ktrl", "version": env!("CARGO_PKG_VERSION") },
+            "instructions": INSTRUCTIONS,
+        })
+    }
+
+    fn call_tool(&mut self, params: &Value) -> Result<Value, RpcError> {
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        // An unknown tool is a protocol error per the MCP spec; daemon errors are not.
+        let op = mcp::tool_op(&self.catalog, name).ok_or_else(|| {
+            RpcError::new(ErrorKind::InvalidParams, format!("unknown tool {name}"))
+        })?;
+        let arguments = match params.get("arguments") {
+            None | Some(Value::Null) => json!({}),
+            Some(arguments) => arguments.clone(),
+        };
+        let method = op.spec.name;
+        Ok(match self.call_daemon(method, arguments) {
+            Ok(result) => {
+                let mut content = json!({
+                    "content": [{ "type": "text", "text": result.to_string() }],
+                    "isError": false,
+                });
+                if self.version == LATEST_VERSION {
+                    content["structuredContent"] = result;
+                }
+                content
+            }
+            Err(e) => json!({
+                "content": [{ "type": "text", "text": format!("{}: {}", e.kind().as_str(), e.message) }],
+                "isError": true,
+            }),
+        })
+    }
+
+    /// A broken connection (daemon replaced or stopped between calls) shows up
+    /// as `unavailable`. One reconnect covers it and auto-starts the daemon.
+    fn call_daemon(&mut self, method: &str, arguments: Value) -> Result<Value, RpcError> {
+        match self.try_call(method, arguments.clone()) {
+            Err(e) if e.kind() == ErrorKind::Unavailable => {
+                self.client = None;
+                self.try_call(method, arguments)
+            }
+            other => other,
+        }
+    }
+
+    fn try_call(&mut self, method: &str, arguments: Value) -> Result<Value, RpcError> {
+        if self.client.is_none() {
+            self.client = Some(client::connect(&self.paths, self.caller.clone())?);
+        }
+        let client = self.client.as_mut().expect("connected above");
+        client.call(method, arguments)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(catalog: Catalog, requests: &[Value]) -> Vec<Value> {
+        let input: String = requests.iter().map(|r| format!("{r}\n")).collect();
+        let mut output = Vec::new();
+        serve(
+            catalog,
+            Paths::under(std::path::Path::new("/nonexistent/ktrl-mcp-test")),
+            None,
+            input.as_bytes(),
+            &mut output,
+        )
+        .unwrap();
+        String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn request(id: u64, method: &str, params: Value) -> Value {
+        ktrlr_proto::request(json!(id), method, params)
+    }
+
+    fn initialize(version: &str) -> Value {
+        request(1, "initialize", json!({ "protocolVersion": version }))
+    }
+
+    fn tasks() -> Catalog {
+        Catalog::all().select(&["tasks".to_string()]).unwrap()
+    }
+
+    #[test]
+    fn initialize_echoes_supported_versions() {
+        for version in SUPPORTED_VERSIONS {
+            let replies = run(tasks(), &[initialize(version)]);
+            let result = &replies[0]["result"];
+            assert_eq!(result["protocolVersion"], json!(version));
+            assert_eq!(result["capabilities"]["tools"]["listChanged"], json!(false));
+            assert_eq!(result["serverInfo"]["name"], json!("ktrl"));
+            assert!(result["instructions"].is_string());
+        }
+    }
+
+    #[test]
+    fn initialize_falls_back_to_the_latest_version() {
+        let replies = run(tasks(), &[initialize("1999-01-01")]);
+        assert_eq!(replies[0]["result"]["protocolVersion"], json!("2025-06-18"));
+    }
+
+    #[test]
+    fn tools_list_has_schemas_for_the_negotiated_version() {
+        let replies = run(
+            tasks(),
+            &[
+                initialize("2025-06-18"),
+                request(2, "tools/list", json!({})),
+            ],
+        );
+        let tools = replies[1]["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 6);
+        for tool in tools {
+            assert!(tool["inputSchema"].is_object(), "{tool}");
+            assert!(tool["outputSchema"].is_object(), "{tool}");
+            assert!(tool["title"].is_string(), "{tool}");
+        }
+
+        let replies = run(
+            tasks(),
+            &[
+                initialize("2024-11-05"),
+                request(2, "tools/list", json!({})),
+            ],
+        );
+        let tools = replies[1]["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 6);
+        for tool in tools {
+            assert!(tool["inputSchema"].is_object(), "{tool}");
+            assert!(tool.get("outputSchema").is_none(), "{tool}");
+            assert!(tool.get("title").is_none(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn ping_answers_an_empty_object() {
+        let replies = run(tasks(), &[request(7, "ping", json!({}))]);
+        assert_eq!(replies[0]["id"], json!(7));
+        assert_eq!(replies[0]["result"], json!({}));
+    }
+
+    #[test]
+    fn unknown_methods_get_a_method_error() {
+        let replies = run(tasks(), &[request(3, "resources/list", json!({}))]);
+        assert_eq!(replies[0]["id"], json!(3));
+        assert_eq!(replies[0]["error"]["code"], json!(-32601));
+    }
+
+    #[test]
+    fn notifications_get_no_reply() {
+        let replies = run(
+            tasks(),
+            &[
+                ktrlr_proto::notification("notifications/initialized", json!({})),
+                ktrlr_proto::notification("notifications/whatever", json!({})),
+                request(4, "ping", json!({})),
+            ],
+        );
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["id"], json!(4));
+    }
+
+    #[test]
+    fn unknown_tools_are_protocol_errors() {
+        let replies = run(
+            tasks(),
+            &[request(
+                5,
+                "tools/call",
+                json!({"name": "nope", "arguments": {}}),
+            )],
+        );
+        assert_eq!(replies[0]["error"]["code"], json!(-32602));
+        assert_eq!(replies[0]["error"]["message"], json!("unknown tool nope"));
+    }
+
+    #[test]
+    fn a_bad_line_gets_a_parse_error_and_the_server_keeps_going() {
+        let mut output = Vec::new();
+        let input = format!("not json\n{}\n", request(1, "ping", json!({})));
+        serve(
+            tasks(),
+            Paths::under(std::path::Path::new("/nonexistent/ktrl-mcp-test")),
+            None,
+            input.as_bytes(),
+            &mut output,
+        )
+        .unwrap();
+        let lines: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["error"]["code"], json!(-32700));
+        assert_eq!(lines[1]["result"], json!({}));
+    }
+
+    #[test]
+    fn an_unknown_toolset_fails_selection() {
+        let Err(err) = Catalog::all().select(&["nope".to_string()]) else {
+            panic!("nope is not a toolset");
+        };
+        assert_eq!(err.kind(), ErrorKind::Invalid);
+    }
+}
