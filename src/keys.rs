@@ -205,6 +205,7 @@ pub(crate) fn current(action: &str) -> String {
 fn gone_mod(action: &str) -> bool {
     let name = action.split_once(':').map_or(action, |(n, _)| n);
     crate::commands::find(name).is_none()
+        && !name.starts_with(crate::launchers::PREFIX)
         && name.split_once('.').is_some_and(|(m, _)| !m.starts_with("frame-") && !crate::mods::mods_dir().join(m).is_dir())
 }
 

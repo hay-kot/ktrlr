@@ -31,6 +31,14 @@ Make a space: its name (default: none, so it's called after where its first term
 | `machine` | no |
 | `focus` | no |
 
+## `session.new`
+
+Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, or a remote) preselects the repository.
+
+| Argument | Required |
+|---|---|
+| `repo` | no |
+
 ## `space.close`
 
 Close a space and end its terminals (asks first unless confirmed).
@@ -120,6 +128,14 @@ Close a pane and end its terminal.
 | Argument | Required |
 |---|---|
 | `pane` | no |
+
+## `launcher.open`
+
+Open a launcher from settings.json `launchers` in a popup terminal, in the focused terminal's folder and on its machine; it closes when the program ends. Each launcher is also the command launcher.<id>.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
 
 ## `terminal.open`
 
@@ -384,6 +400,12 @@ Search the focused terminal's screen and scrollback; the find bar and query stay
 
 No arguments.
 
+## `sessions.focus`
+
+Move the keyboard to the sessions tree in the sidebar: arrows move and open or close, Enter opens a session or terminal, Escape goes back.
+
+No arguments.
+
 ## `agent.focus`
 
 Show an agent (sub-agents too).
@@ -470,6 +492,14 @@ Hide a layout node.
 |---|---|
 | `id` | yes |
 
+## `layout.flip`
+
+Move a layout node to the other end of its row or column (a sidebar to the other side). Kept per layout, like a resize.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
 ## `layout.resize`
 
 Size a layout node.
@@ -539,11 +569,97 @@ No arguments.
 
 ## `app.settings`
 
-Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboard (macOS only).
+Open Settings. Sections are look, features, machines, alerts, updates, privacy, and keyboard (macOS only).
 
 | Argument | Required |
 |---|---|
 | `section` | no |
+
+## `feature.set`
+
+Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json. What it adds shows or goes at once.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `enabled` | yes |
+
+## `view.open`
+
+Open a view tab in a session and show it (viewKinds(): tasks, ...). The view replaces the session's terminal in the main area until you pick a terminal tab. space defaults to the shown one.
+
+| Argument | Required |
+|---|---|
+| `kind` | yes |
+| `space` | no |
+
+## `view.select`
+
+Show a session's view tab (spaces()[].views).
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `view.close`
+
+Close a session's view tab; the terminal shows again if it was the one shown.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `page.open`
+
+Open a page of a kind (pageKinds(): code, tasks, ...) and show it. A pinned kind shows its one tab; any other opens a new tab each time.
+
+| Argument | Required |
+|---|---|
+| `kind` | yes |
+
+## `page.select`
+
+Show the page tab with this id (pages()).
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `page.move`
+
+Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `index` | no |
+| `by` | no |
+
+## `page.close`
+
+Close a page tab. Pinned pages (Code, Chats, Inbox) don't close: turn their feature off.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `tasks.open`
+
+Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `view` | no |
+| `query` | no |
+
+## `feature.used`
+
+Say an agent used a feature: when it is off, the person is offered to turn it on (once per run).
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
 
 ## `app.check_updates`
 

@@ -417,6 +417,9 @@ struct Copy {
     error: Option<String>,
 }
 
+/// A launcher popup's overlay id: this, then its terminal's address.
+const LAUNCHER_OVERLAY: &str = "launcher:";
+
 #[derive(Clone, Copy, PartialEq)]
 enum OverlayKind {
     Dialog,
@@ -1201,6 +1204,7 @@ impl AppWindow {
             match loaded {
                 Ok(p) => {
                     self.option_projection_dirty = true;
+                    crate::launchers::publish(&p.launchers);
                     self.person = p;
                     let _ = std::fs::remove_file(file("settings.error"));
                 }
@@ -3563,6 +3567,11 @@ impl AppWindow {
             return json!({ "error": error });
         }
         let Some(command) = crate::commands::find(name) else {
+            if let Some(id) = name.strip_prefix(crate::launchers::PREFIX)
+                && self.person.launchers.contains_key(id)
+            {
+                return self.run_as("launcher.open", json!({ "id": id }), person, window, cx);
+            }
             // `<mod>.<command>` goes to that mod's nextCommand().
             if let Some((m, c)) = name.split_once('.')
                 && mods::send_command(m, c)
@@ -3988,6 +3997,11 @@ impl AppWindow {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
                 self.kill_tree(t, cx);
+            }
+            "launcher.open" => {
+                let id = Self::arg(a, "id").unwrap_or_default().to_owned();
+                let r = self.open_launcher(&id, window, cx);
+                self.answer(r);
             }
             "terminal.peek" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default();
@@ -4787,6 +4801,48 @@ impl AppWindow {
         cx.notify();
     }
 
+    /// A launcher's popup: its terminal alone over the window. The terminal has
+    /// no space or tab labels, so no space adopts it; its overlay closes when
+    /// the program ends (`terminal_closed`), and closing the overlay first ends
+    /// the program (`remove_overlay`).
+    fn open_launcher(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let Some(launcher) = self.person.launchers.get(id).cloned() else {
+            return Err(format!("no launcher {id:?}: add it to settings.json launchers"));
+        };
+        let focused = self.focused_terminal(window, cx).map(|t| t.address.clone());
+        let space = focused.as_deref().and_then(|a| self.model.pane_of(a)).and_then(|p| self.model.space_of(&p)).or_else(|| self.model.active_space());
+        // The focused terminal's machine, else the shown space's: launchers follow the work.
+        let on = match focused.as_deref() {
+            Some(a) => a.split_once('/').map(|(m, _)| m.to_owned()),
+            None => space.and_then(|s| s.machine.clone()),
+        };
+        let folder = space.map(|s| s.folder.clone());
+        let live = focused.as_deref().and_then(|a| self.cwds.get(a).cloned());
+        self.require_document(on.as_deref())?;
+        let remote = on.is_some();
+        let own = launcher.cwd.as_deref();
+        let cwd = crate::launchers::cwd(own, live.as_deref(), folder.as_deref(), &home(), remote);
+        // There, a launcher's own folder is changed to by its shell, where `~` is that machine's home.
+        let (cwd, cd) = if remote && own.is_some() { (String::new(), Some(cwd)) } else { (cwd, remote.then(String::new)) };
+        let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
+        let mut spec = core_client::types::RunSpec::new(crate::launchers::argv(&launcher.command, &shell(), login, cd.as_deref()));
+        spec.cwd = Some(cwd.clone()).filter(|c| !c.is_empty());
+        spec.on = on;
+        spec.env.extend(launcher.env.clone());
+        spec.labels.insert("ktrlr.launcher".into(), id.to_owned());
+        spec.keep = false;
+        spec.display = crate::terminal::initial_display(window);
+        let address = self.core.run(&spec).map_err(|e| format!("cannot start {}: {e:#}", launcher.label(id)))?;
+        let overlay = format!("{LAUNCHER_OVERLAY}{address}");
+        self.open_overlay(overlay.clone(), json!({
+            "kind": "dialog",
+            "width": 0.9,
+            "height": 0.9,
+            "layout": { "type": "block", "id": format!("{overlay}-term"), "content": { "terminal": address } }
+        }), window, cx);
+        Ok(json!({ "terminal": address, "cwd": cwd, "overlay": overlay }))
+    }
+
     fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_overlay("terminal-peek", window, cx);
         self.open_overlay("terminal-peek".into(), json!({
@@ -4832,6 +4888,10 @@ impl AppWindow {
     fn remove_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(i) = self.overlays.iter().position(|o| o.id == id) {
             let o = self.overlays.remove(i);
+            // A launcher lives only in its popup.
+            if let Some(address) = o.id.strip_prefix(LAUNCHER_OVERLAY).filter(|a| self.live.contains_key(*a)) {
+                self.kill(vec![address.to_owned()], cx);
+            }
             if self.win_drag.as_ref().is_some_and(|d| d.id == o.id) {
                 self.win_drag = None;
             }

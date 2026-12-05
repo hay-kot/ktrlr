@@ -175,7 +175,9 @@ function entries(mods = []) {
   const named = new Set(NAMED.map(([n]) => n));
   for (const c of known.values()) {
     if (named.has(c.name) || HIDDEN.has(c.name) || c.args.some((a) => a.required && a.name !== "name")) continue;
-    list.push({ name: c.name, args: {}, ...titleOf(c.name), words: c.about });
+    // A launcher (settings.json) brings its own name.
+    const naming = c.title ? { group: "Launcher", title: c.title } : titleOf(c.name);
+    list.push({ name: c.name, args: {}, ...naming, words: c.about });
   }
   const all = list.map((e) => ({ ...e, id: `${e.name}:${JSON.stringify(e.args)}` }));
   if (!mods.length) return all;

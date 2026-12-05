@@ -425,8 +425,9 @@ export function modEnabled(name: string): boolean;
 export function nodeEnabled(id: string): boolean;
 
 /** Every command the app runs: its name, arguments and what it does (as `ktrlr commands`).
- *  Mods' own `<mod>.<command>`s aren't listed. */
-export function commands(): { name: string; args: { name: string; required: boolean }[]; about: string }[];
+ *  Mods' own `<mod>.<command>`s aren't listed. Each launcher in settings.json is
+ *  `launcher.<id>`, with its label as `title`. */
+export function commands(): { name: string; title?: string; args: { name: string; required: boolean }[]; about: string }[];
 
 /** Live state of the window. With `"titlebar": "none"`, layouts draw their own title bar.
  *  When `buttons` is true, draw window controls using `window.minimize`, `window.maximize`

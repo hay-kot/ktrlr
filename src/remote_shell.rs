@@ -9,6 +9,12 @@ pub fn launch(command: Vec<String>) -> Vec<String> {
     in_shell("\"$@\"; exec \"$0\" -li", "command $argv[2..]; exec $argv[1] -li", "\"$@\"; exec \"${SHELL:-sh}\" -i", command)
 }
 
+/// A shell command line (a launcher's), run by that machine's own shell with
+/// its profiles loaded. No shell stays when it ends.
+pub fn run_line(line: &str) -> Vec<String> {
+    in_shell("eval \"$1\"", "eval $argv[2]", "eval \"$1\"", vec![line.to_owned()])
+}
+
 /// Select the shell there, not the viewer's shell. The core may have started
 /// with only the SSH session's minimal PATH; load login and interactive profiles
 /// before checking or launching. Only our fixed scripts become shell source.

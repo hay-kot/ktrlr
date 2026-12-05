@@ -1555,6 +1555,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                     let args: Vec<Value> = c.args.iter().map(|a| json!({ "name": a.name, "required": a.required })).collect();
                     json!({ "name": c.name, "args": args, "about": c.about })
                 })
+                .chain(crate::launchers::commands().into_iter().map(|(name, title, about)| json!({ "name": name, "title": title, "args": [], "about": about })))
                 .collect();
             Ok(to_host(&Value::Array(list)))
         })

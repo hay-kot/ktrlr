@@ -1,0 +1,148 @@
+//! Popup launchers (settings.json `launchers`): a TUI such as lazygit in a
+//! large terminal over the window, started where the focused terminal works
+//! and gone when the program ends. Each is the command `launcher.<id>`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const PREFIX: &str = "launcher.";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Launcher {
+    /// For people (the palette); the id when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// A shell command line, run by the person's shell on that machine.
+    pub command: String,
+    /// Where it runs instead of the focused terminal's folder; `~` is that machine's home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+}
+
+impl Launcher {
+    pub fn label<'a>(&'a self, id: &'a str) -> &'a str {
+        self.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(id)
+    }
+}
+
+/// Where a launcher starts on its machine. Its own `cwd` wins, then the
+/// focused terminal's live folder, then its space's folder, else the machine's
+/// home (empty). Here, a leading `~` becomes `home`; on another machine the
+/// path goes as written and [`argv`] changes to it there.
+pub fn cwd(own: Option<&str>, live: Option<&str>, space: Option<&str>, home: &str, remote: bool) -> String {
+    let nonempty = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    if let Some(own) = nonempty(own) {
+        if remote {
+            return own;
+        }
+        return match own.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+            _ => own,
+        };
+    }
+    nonempty(live).or_else(|| nonempty(space)).unwrap_or_else(|| if remote { String::new() } else { home.to_owned() })
+}
+
+/// The program to start: the command line in `shell`'s interactive (login on
+/// macOS) form, so it finds what the person's profile puts on PATH. It ends
+/// with the command: no shell stays behind to keep the popup open. On another
+/// machine, `dir` (the launcher's own cwd) is changed to there, where `~` means
+/// that machine's home.
+pub fn argv(command: &str, shell: &str, login: bool, remote: Option<&str>) -> Vec<String> {
+    if let Some(dir) = remote {
+        let line = match dir {
+            "" => command.to_owned(),
+            dir => format!("cd {} && {command}", remote_dir(dir)),
+        };
+        return crate::remote_shell::run_line(&line);
+    }
+    // Both separators: a Windows shell path reads the same on any host.
+    let name = shell.rsplit(['/', '\\']).next().unwrap_or_default();
+    if name.eq_ignore_ascii_case("pwsh.exe") || name.eq_ignore_ascii_case("powershell.exe") {
+        return vec![shell.to_owned(), "-NoLogo".into(), "-Command".into(), command.to_owned()];
+    }
+    vec![shell.to_owned(), if login { "-lic" } else { "-ic" }.into(), command.to_owned()]
+}
+
+/// A folder for `cd` on a POSIX shell: quoted, with a leading `~` kept as `$HOME`.
+fn remote_dir(dir: &str) -> String {
+    let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    match dir.strip_prefix('~') {
+        Some("") => "\"$HOME\"".into(),
+        Some(rest) if rest.starts_with('/') => format!("\"$HOME\"{}", quote(rest)),
+        _ => quote(dir),
+    }
+}
+
+/// The ids of `launcher.<id>` commands, for keys and the palette.
+pub fn command_name(id: &str) -> String {
+    format!("{PREFIX}{id}")
+}
+
+// The window's launchers (settings.json), for mods' `commands()`, which run
+// off the window and must not read the file on every render.
+static CURRENT: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn publish(all: &BTreeMap<String, Launcher>) {
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = all.iter().map(|(id, l)| (id.clone(), l.label(id).to_owned())).collect();
+}
+
+/// `launcher.<id>`, its label and what it does, for each launcher now.
+pub fn commands() -> Vec<(String, String, String)> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .map(|(id, label)| (command_name(id), label.clone(), format!("Open {label} in a popup terminal, in the focused terminal's folder.")))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launcher_starts_in_its_own_folder_then_the_terminals_then_the_spaces_then_home() {
+        let home = "/Users/me";
+        assert_eq!(cwd(Some("~/.config/dtop/local"), Some("/src/app"), None, home, false), "/Users/me/.config/dtop/local");
+        assert_eq!(cwd(Some("~"), None, None, home, false), "/Users/me");
+        assert_eq!(cwd(Some("~other/x"), None, None, home, false), "~other/x", "only the person's own home expands");
+        assert_eq!(cwd(None, Some("/src/app/sub"), Some("/src/app"), home, false), "/src/app/sub");
+        assert_eq!(cwd(None, Some("  "), Some("/src/app"), home, false), "/src/app");
+        assert_eq!(cwd(None, None, None, home, false), home);
+        assert_eq!(cwd(None, None, None, home, true), "", "another machine's core starts in its own home");
+        assert_eq!(cwd(Some("~/x"), None, None, home, true), "~/x", "kept for argv to cd to there");
+    }
+
+    #[test]
+    fn a_launcher_runs_in_the_persons_shell_and_leaves_no_shell_behind() {
+        assert_eq!(argv("lazygit", "/bin/zsh", true, None), ["/bin/zsh", "-lic", "lazygit"]);
+        assert_eq!(argv("dtop", "/usr/bin/fish", false, None), ["/usr/bin/fish", "-ic", "dtop"]);
+        assert_eq!(argv("lazygit", r"C:\Program Files\PowerShell\7\pwsh.exe", false, None)[1..], ["-NoLogo", "-Command", "lazygit"]);
+    }
+
+    #[test]
+    fn on_another_machine_a_launcher_changes_to_its_folder_there() {
+        let line = |dir| argv("dtop", "/bin/zsh", true, Some(dir)).last().cloned().unwrap();
+        assert_eq!(line(""), "dtop");
+        assert_eq!(line("~/.config/dtop/all"), "cd \"$HOME\"'/.config/dtop/all' && dtop");
+        assert_eq!(line("/srv/it's"), "cd '/srv/it'\\''s' && dtop");
+    }
+
+    #[test]
+    fn settings_read_hayden_s_launchers() {
+        let raw = r#"{
+            "lazygit": { "label": "Lazygit", "icon": "git-branch", "command": "lazygit" },
+            "dtop-local": { "cwd": "~/.config/dtop/local", "command": "dtop" },
+            "dtop-all": { "cwd": "~/.config/dtop/all", "command": "dtop", "env": { "DTOP": "1" } }
+        }"#;
+        let all: BTreeMap<String, Launcher> = serde_json::from_str(raw).unwrap();
+        assert_eq!(all["lazygit"].label("lazygit"), "Lazygit");
+        assert_eq!(all["dtop-local"].label("dtop-local"), "dtop-local");
+        assert_eq!(all["dtop-all"].env["DTOP"], "1");
+        assert!(serde_json::from_str::<Launcher>(r#"{"command":"x","comand":"y"}"#).is_err(), "a typo is an error, not ignored");
+        assert_eq!(command_name("lazygit"), "launcher.lazygit");
+    }
+}

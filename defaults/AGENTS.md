@@ -851,6 +851,7 @@ The main ones:
   pane or `ktrlr.space` label; core still applies parent-lifetime rules),
   `terminal.keep {terminal, place?}`, `terminal.park {terminal}`,
   `terminal.peek {terminal}` (peek over the tab, with keep-as-tab and close),
+  `launcher.open {id}` (a launcher from settings.json `launchers` in a popup),
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
@@ -989,6 +990,22 @@ What's about the user, never a look:
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Ktrlr keeps the
   distro running after the window closes and releases it when you switch environments.
+- `launchers`: popup terminals for TUIs, by id. Each one is the command
+  `launcher.<id>` (bind it in keys.json, e.g. `"alt-g": "launcher.lazygit"`;
+  the palette lists it under Launcher by its `label`):
+  ```json
+  "launchers": {
+    "lazygit": { "label": "Lazygit", "icon": "git-branch", "command": "lazygit" },
+    "dtop-local": { "cwd": "~/.config/dtop/local", "command": "dtop" }
+  }
+  ```
+  `command` is a command line for the person's shell (loaded as for agents),
+  `cwd` (optional, `~` is that machine's home) replaces the folder, and `env`
+  (optional) adds variables. It runs on the focused terminal's machine, in that
+  terminal's live folder, else its space's folder, else home. It opens in a
+  popup over 90% of the window that keeps every key, Esc included, and closes
+  when the program ends; closing the popup another way ends the program. It
+  belongs to no space or tab. `launcher.open {id}` does the same. Applied live.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.ktrlr/worktrees`. Use an absolute path or
