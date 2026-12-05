@@ -238,6 +238,7 @@ impl TreeState {
                 tags: Vec::new(),
                 stopped: false,
                 note: None,
+                offline: list.iter().map(|s| s.offline.clone()).collect::<Option<Vec<_>>>().and_then(|o| o.into_iter().next()),
                 depth: 0,
                 id,
             });
