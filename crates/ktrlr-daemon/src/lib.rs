@@ -19,6 +19,7 @@ mod rules_copy;
 mod rules_handlers;
 mod run_service;
 mod session_runs;
+mod session_setup;
 mod session_token;
 mod skills;
 #[cfg(unix)]

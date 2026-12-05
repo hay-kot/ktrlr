@@ -195,9 +195,13 @@ pub struct DaemonSessions<'a> {
     pub focused_pane: Option<&'a str>,
 }
 
+/// The daemon's create step for the rules' setup commands (crates/ktrlr-daemon/src/session_setup.rs).
+const SETUP_STEP: &str = "Setup commands";
+
 /// What a session without a checkout yet shows in its branch's place: the
 /// step its create run is on while it works, "failed" with the run's headline
-/// for a tooltip once it stopped. `runs` are the daemon's, by id.
+/// for a tooltip once it stopped. An active session whose setup commands
+/// failed says so too: the daemon starts it anyway. `runs` are the daemon's, by id.
 pub fn run_notes(sessions: &mut [Session], items: &std::collections::BTreeMap<String, serde_json::Value>, runs: &crate::daemon::Runs) {
     for session in sessions {
         let Some(item) = items.get(&session.id) else { continue };
@@ -210,6 +214,15 @@ pub fn run_notes(sessions: &mut [Session], items: &std::collections::BTreeMap<St
             Some("failed") => {
                 let headline = run_id.as_deref().and_then(|r| runs.run(r)).and_then(|r| r["error"].as_str()).map(str::to_owned);
                 Some(Note { text: "failed".into(), failed: true, tip: headline, run_id, ..Note::default() })
+            }
+            Some("active") if session.note.is_none() => {
+                let Some(run) = run_id else { continue };
+                let Some(step) = runs.steps(&run).iter().find(|s| s["title"] == SETUP_STEP && s["status"] == "failed") else { continue };
+                let tip = match step["exit_code"].as_i64() {
+                    Some(code) => format!("Setup commands failed with exit code {code}"),
+                    None => "Setup commands failed".to_owned(),
+                };
+                Some(Note { text: "setup failed".into(), failed: true, tip: Some(tip), run_id: Some(run), ..Note::default() })
             }
             _ => continue,
         };
@@ -518,11 +531,14 @@ mod tests {
         let items = std::collections::BTreeMap::from([
             ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/w", "run_id": "r-1", "terminals": []})),
             ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "bad", "state": "failed", "path": "/w2", "run_id": "r-2", "branch": "main", "terminals": []})),
-            ("s-3".to_owned(), serde_json::json!({"id": "s-3", "name": "ok", "state": "active", "path": "/w3", "terminals": []})),
+            ("s-3".to_owned(), serde_json::json!({"id": "s-3", "name": "ok", "state": "active", "path": "/w3", "run_id": "r-3", "terminals": []})),
+            ("s-4".to_owned(), serde_json::json!({"id": "s-4", "name": "unset", "state": "active", "path": "/w4", "run_id": "r-4", "terminals": []})),
         ]);
         let facts = HashMap::new();
         let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions();
         let mut runs = crate::daemon::Runs::default();
+        runs.insert(serde_json::json!({"run": {"id": "r-3", "status": "succeeded"}, "steps": [{"idx": 0, "title": "Setup commands", "status": "succeeded", "exit_code": 0}]}));
+        runs.insert(serde_json::json!({"run": {"id": "r-4", "status": "succeeded"}, "steps": [{"idx": 0, "title": "Setup commands", "status": "failed", "exit_code": 7}, {"idx": 1, "title": "Start terminals", "status": "succeeded"}]}));
         runs.insert(serde_json::json!({"run": {"id": "r-1", "status": "running"}, "steps": [{"idx": 0, "title": "Clone", "status": "succeeded"}, {"idx": 1, "title": "Start terminals", "status": "running"}]}));
         runs.insert(serde_json::json!({"run": {"id": "r-2", "status": "failed", "error": "fatal: repository not found"}, "steps": [{"idx": 0, "title": "Clone", "status": "failed"}]}));
         run_notes(&mut sessions, &items, &runs);
@@ -530,6 +546,7 @@ mod tests {
         assert_eq!(notes[0], Some(Note { text: "Start terminals".into(), busy: true, run_id: Some("r-1".into()), ..Note::default() }));
         assert_eq!(notes[1], Some(Note { text: "failed".into(), failed: true, tip: Some("fatal: repository not found".into()), run_id: Some("r-2".into()), ..Note::default() }));
         assert_eq!(notes[2], None);
+        assert_eq!(notes[3], Some(Note { text: "setup failed".into(), failed: true, tip: Some("Setup commands failed with exit code 7".into()), run_id: Some("r-4".into()), ..Note::default() }), "an active session still shows its failed setup");
         assert_eq!(sessions[1].branch.as_deref(), Some("main"), "the branch is the session's own");
         let mut runless = sessions.clone();
         run_notes(&mut runless, &items, &crate::daemon::Runs::default());

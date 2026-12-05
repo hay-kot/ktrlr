@@ -26,6 +26,7 @@ use sessions::{Launch, Session, SessionError, State as SessionState, remote, wor
 use crate::chats;
 use crate::rules::{self, BranchParts};
 use crate::rules_copy::copy_matching;
+use crate::session_setup;
 use crate::agent_sessions::{self, DEFAULT_SHELL, added_worktree, main_folder, agent_name as agent_name_of, kill_terminals, live_terminals, owned_clone_folder, publish, refuse_at_risk, remove_worktree, resolve, session_error, spawn_terminals, update_record, worktree_branch, wrong_state};
 use crate::run_service::{ExecError, RunHandle, RunSpec, StepHandle, start};
 use crate::{Inner, lock};
@@ -506,7 +507,7 @@ impl Create {
         let session = self.load()?;
         self.create_branch(run, &session)?;
         self.copy_files(run, &session)?;
-        self.show_setup(run)?;
+        self.run_setup(run, &session)?;
         let terminals = self.start_terminals(run, &session)?;
         if run.is_cancelled() {
             if let Err(e) = kill_terminals(&self.inner, &session) {
@@ -576,16 +577,14 @@ impl Create {
         }
     }
 
-    /// Lists the setup commands that matched. They are not run yet.
-    fn show_setup(&self, run: &RunHandle) -> Result<(), RpcError> {
+    /// Runs the rules' setup commands in a `setup` terminal and waits for them, so the agent never starts before them.
+    /// A failed command fails its step only: the session still goes active.
+    fn run_setup(&self, run: &RunHandle, session: &Session) -> Result<(), RpcError> {
         if self.rules.setup.is_empty() {
             return Ok(());
         }
-        let step = run.step("Setup commands");
-        step.log("setup commands are listed, not run: running them is not built yet");
-        self.rules.setup.iter().for_each(|command| step.log(&format!("$ {command}")));
-        step.finish(StepStatus::Skipped);
-        Ok(())
+        check_cancel(run)?;
+        session_setup::run(&self.inner, run, session, &self.rules.setup, matches!(self.checkout, Checkout::Adopt))
     }
 
     fn check_out_clone(&self, run: &RunHandle, session: &Session, reuse: Option<&Session>) -> Result<(), RpcError> {

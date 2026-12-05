@@ -29,6 +29,19 @@ struct Core {
     env: BTreeMap<String, Labels>,
     sent: Vec<(String, String)>,
     keys: Vec<(String, Vec<String>)>,
+    screens: BTreeMap<String, String>,
+}
+
+/// What the fake does with a `setup` terminal when it starts one.
+#[derive(Clone, Copy, Default)]
+enum Setup {
+    /// The commands end with exit code 0 at once.
+    #[default]
+    Pass,
+    /// Command `command` (1-based) fails with `code`, and the terminal prints what the real script prints.
+    Fail { command: usize, code: i32 },
+    /// The commands run until the test ends the terminal.
+    Hold,
 }
 
 /// A core in memory. `watch` hands out one stream that the test feeds.
@@ -37,6 +50,7 @@ struct Fake {
     stream: Mutex<Option<Receiver<Vec<Change>>>>,
     /// While set, starting a terminal waits: a session create stays in its last step.
     hold: AtomicBool,
+    setup: Mutex<Setup>,
 }
 
 struct Stream(Receiver<Vec<Change>>);
@@ -50,11 +64,30 @@ impl ChangeStream for Stream {
 impl Fake {
     fn new() -> (Arc<Fake>, Sender<Vec<Change>>) {
         let (tx, rx) = channel();
-        (Arc::new(Fake { core: Mutex::default(), stream: Mutex::new(Some(rx)), hold: AtomicBool::new(false) }), tx)
+        (Arc::new(Fake { core: Mutex::default(), stream: Mutex::new(Some(rx)), hold: AtomicBool::new(false), setup: Mutex::default() }), tx)
     }
 
     fn terminals(&self) -> Vec<Terminal> {
         self.core.lock().unwrap().terminals.values().cloned().collect()
+    }
+
+    /// Waits for a terminal with this name, as a held setup terminal appears while its create waits.
+    fn terminal_named(&self, name: &str) -> Terminal {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(t) = self.terminals().into_iter().find(|t| t.labels.get("ktrlr.terminal").is_some_and(|n| n == name)) {
+                return t;
+            }
+            assert!(Instant::now() < deadline, "no terminal {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Ends a held terminal's program with `code`.
+    fn exit(&self, address: &str, code: i32) {
+        let mut core = self.core.lock().unwrap();
+        let t = core.terminals.get_mut(address).unwrap();
+        (t.state, t.exit_code) = ("finished".into(), Some(code));
     }
 }
 
@@ -70,21 +103,32 @@ impl Terminals for Fake {
         let mut core = self.core.lock().unwrap();
         core.next += 1;
         let address = format!("t{}", core.next);
-        let terminal = Terminal { address: address.clone(), state: "live".into(), cwd: spec.cwd.clone().unwrap_or_default(), argv: spec.argv.clone(), labels: spec.labels.clone(), ..Terminal::default() };
+        let mut terminal = Terminal { address: address.clone(), state: "live".into(), cwd: spec.cwd.clone().unwrap_or_default(), argv: spec.argv.clone(), labels: spec.labels.clone(), ..Terminal::default() };
+        if spec.labels.get("ktrlr.terminal").is_some_and(|name| name == "setup") {
+            match *self.setup.lock().unwrap() {
+                Setup::Pass => (terminal.state, terminal.exit_code) = ("finished".into(), Some(0)),
+                Setup::Fail { command, code } => {
+                    (terminal.state, terminal.exit_code) = ("finished".into(), Some(code));
+                    core.screens.insert(address.clone(), format!("$ first\nktrlr-setup: command {command} failed with exit code {code}\n"));
+                }
+                Setup::Hold => {}
+            }
+        }
         core.terminals.insert(address.clone(), terminal);
         core.env.insert(address.clone(), spec.env.clone());
         Ok(address)
     }
 
-    fn list(&self, labels: &Labels, _all: bool) -> Result<Vec<Terminal>, RpcError> {
+    fn list(&self, labels: &Labels, all: bool) -> Result<Vec<Terminal>, RpcError> {
         let core = self.core.lock().unwrap();
-        Ok(core.terminals.values().filter(|t| labels.iter().all(|(k, v)| t.labels.get(k) == Some(v))).cloned().collect())
+        Ok(core.terminals.values().filter(|t| (all || t.state == "live") && labels.iter().all(|(k, v)| t.labels.get(k) == Some(v))).cloned().collect())
     }
 
     fn read(&self, terminal: &str, lines: usize) -> Result<ReadResult, RpcError> {
         let core = self.core.lock().unwrap();
         let t = core.terminals.get(terminal).ok_or_else(|| missing(terminal))?;
-        Ok(ReadResult { text: format!("{} says hi ({lines})", t.labels["ktrlr.terminal"]), complete: true, how: "screen".into(), why: None })
+        let text = core.screens.get(terminal).cloned().unwrap_or_else(|| format!("{} says hi ({lines})", t.labels["ktrlr.terminal"]));
+        Ok(ReadResult { text, complete: true, how: "screen".into(), why: None })
     }
 
     fn send(&self, terminal: &str, text: &str, _options: &SendOptions) -> Result<SendResult, RpcError> {
@@ -2155,7 +2199,7 @@ fn a_create_applies_the_agent_profile_branch_copies_and_terminals_of_the_matchin
     let detail = wait_for_run(&mut conn, view["run_id"].as_str().unwrap());
     assert_eq!(step_titles(&detail), ["Apply rules", "Clone", "Create branch me/fix-menu", "Copy files", "Setup commands", "Start terminals"]);
     let setup = detail["steps"].as_array().unwrap().iter().find(|s| s["title"] == "Setup commands").unwrap();
-    assert_eq!(setup["status"], "skipped", "setup commands are listed, not run");
+    assert_eq!((setup["status"].as_str(), setup["exit_code"].as_i64()), (Some("succeeded"), Some(0)), "setup commands ran");
     let log = log_lines(&mut conn, view["run_id"].as_str().unwrap()).join("\n");
     for line in ["#0 (all), #1 */*", "agent: pi from agents.default: K='a b' pi --fast", "copied .env", "no file matches missing.txt", "$ echo one", "$ echo two"] {
         assert!(log.contains(line), "{line:?} in:\n{log}");
@@ -2198,4 +2242,83 @@ fn a_restarted_session_keeps_the_rule_terminals_it_was_created_with() {
     assert_eq!(names(&started), [("dev".into(), "shell".into())]);
     let dev = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.terminal"] == "dev").unwrap();
     assert!(dev.argv.iter().any(|a| a.starts_with("make dev ")), "{:?}", dev.argv);
+}
+
+fn setup_rule(h: &Harness, commands: Value) {
+    let mut sub = config_sub(h);
+    set_config(h, &mut sub, json!({"rules": [{"pattern": "", "setup": commands}]}));
+}
+
+fn step<'a>(detail: &'a Value, title: &str) -> &'a Value {
+    detail["steps"].as_array().unwrap().iter().find(|s| s["title"] == title).unwrap_or_else(|| panic!("no step {title}: {detail}"))
+}
+
+#[test]
+fn the_agent_starts_only_after_the_setup_terminal_ends() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    setup_rule(&h, json!(["mise trust", "bun install"]));
+    *h.fake.setup.lock().unwrap() = Setup::Hold;
+
+    let created = conn.call("session.create", json!({"name": "s", "path": h.folder("work"), "terminal": ["dev"]})).unwrap();
+    let run_id = created["run_id"].as_str().unwrap().to_owned();
+    let setup = h.fake.terminal_named("setup");
+    assert_eq!(setup.cwd, created["path"].as_str().unwrap(), "setup runs in the session's checkout");
+    let line = setup.argv.last().unwrap();
+    assert!(line.find("mise trust").unwrap() < line.find("bun install").unwrap(), "the commands run in order: {line}");
+    assert_eq!(setup.labels["ktrlr.space"], created["id"].as_str().unwrap(), "it opens in the session's space");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(h.fake.terminals().len(), 1, "the agent and the shells wait for setup");
+    assert_eq!(conn.call("session.show", json!({"session": "s"})).unwrap()["state"], "creating");
+
+    h.fake.exit(&setup.address, 0);
+    let view = wait_for_state(&mut conn, "s", "active");
+    assert_eq!(names(&view), [("claude".into(), "agent".into()), ("dev".into(), "shell".into())], "the setup terminal is not part of the launch");
+    let detail = wait_for_run(&mut conn, &run_id);
+    assert_eq!(step_titles(&detail), ["Apply rules", "Setup commands", "Start terminals"]);
+    assert_eq!((step(&detail, "Setup commands")["status"].as_str(), step(&detail, "Setup commands")["exit_code"].as_i64()), (Some("succeeded"), Some(0)));
+    assert_eq!(h.fake.terminal_named("setup").state, "finished", "the setup terminal stays for reading");
+
+    conn.call("session.stop", json!({"session": "s"})).unwrap();
+    let started = conn.call("session.start", json!({"session": "s"})).unwrap();
+    assert_eq!(names(&started), [("claude".into(), "agent".into()), ("dev".into(), "shell".into())]);
+    assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.terminal"] != "setup"), "a restart does not run setup again");
+}
+
+#[test]
+fn a_failed_setup_fails_only_its_step() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    setup_rule(&h, json!(["mise trust", "bun install", "echo never"]));
+    *h.fake.setup.lock().unwrap() = Setup::Fail { command: 2, code: 7 };
+
+    let view = create(&mut conn, json!({"name": "s", "path": h.folder("work")})).unwrap();
+    assert_eq!(view["state"], "active", "the session still goes active");
+    assert_eq!(names(&view), [("claude".into(), "agent".into()), ("shell".into(), "shell".into())], "and its agent starts");
+    let run_id = view["run_id"].as_str().unwrap().to_owned();
+    let detail = wait_for_run(&mut conn, &run_id);
+    assert_eq!(detail["run"]["status"], "succeeded");
+    let setup = step(&detail, "Setup commands");
+    assert_eq!((setup["status"].as_str(), setup["exit_code"].as_i64()), (Some("failed"), Some(7)), "{detail}");
+    assert_eq!(step(&detail, "Start terminals")["status"], "succeeded");
+    let log = log_lines(&mut conn, &run_id).join("\n");
+    assert!(log.contains("setup command 2 failed with exit code 7: bun install"), "{log}");
+}
+
+#[test]
+fn cancelling_the_run_during_setup_ends_the_setup_terminal() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    setup_rule(&h, json!(["sleep 100"]));
+    *h.fake.setup.lock().unwrap() = Setup::Hold;
+
+    let created = conn.call("session.create", json!({"name": "s", "path": h.folder("work")})).unwrap();
+    let run_id = created["run_id"].as_str().unwrap().to_owned();
+    h.fake.terminal_named("setup");
+    conn.call("run.cancel", json!({"run": run_id})).unwrap();
+
+    wait_for_state(&mut conn, "s", "failed");
+    let detail = wait_for_run(&mut conn, &run_id);
+    assert_eq!((detail["run"]["status"].as_str(), step(&detail, "Setup commands")["status"].as_str()), (Some("cancelled"), Some("cancelled")));
+    assert!(h.fake.terminals().is_empty(), "the setup terminal ended and the agent never started");
 }

@@ -2121,8 +2121,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `{name}`, `{owner}` and `{repo}`. `copy` globs are relative to the repo's
   main folder (the `path` of its `repos` entry, else a checkout under
   `workspaces`) and copy into the new checkout, never over a file that
-  exists and never outside it. `setup` commands are listed in the create run
-  but not run yet. Edits apply live; a bad edit keeps the last good
+  exists and never outside it. `setup` commands run in order in a `setup`
+  terminal in the session's space, before the agent starts, and stop at the
+  first failure. A failed setup fails only its run step: the session still
+  starts, and its row says "setup failed". The `setup` terminal stays open
+  for reading, and a restart does not run it again. Edits apply live; a bad
+  edit keeps the last good
   config, writes the reason to `daemon.error` and sends a `config.invalid`
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the

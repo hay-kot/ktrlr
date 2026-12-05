@@ -1,5 +1,5 @@
 //! A session through `ktrl` on a real herdr-core: create, live status, read,
-//! send, recycle. The agent is a script that reports status with OSC 7501 the
+//! send, recycle, and the rules' setup commands. The agent is a script that reports status with OSC 7501 the
 //! way Claude Code and Codex do. Without the pinned core the test prints why
 //! and passes; `KTRLR_REQUIRE_CORE=1` makes that a failure.
 
@@ -72,13 +72,18 @@ impl Run<'_> {
     }
 }
 
-#[test]
-fn a_session_runs_its_agent_in_core_and_reports_its_status() {
-    let Some(hc) = pinned_hc() else {
+fn core_or_skip() -> Option<PathBuf> {
+    let hc = pinned_hc();
+    if hc.is_none() {
         assert!(std::env::var("KTRLR_REQUIRE_CORE").as_deref() != Ok("1"), "KTRLR_REQUIRE_CORE=1 but there is no pinned core");
         eprintln!("skipping: no pinned herdr-core");
-        return;
-    };
+    }
+    hc
+}
+
+#[test]
+fn a_session_runs_its_agent_in_core_and_reports_its_status() {
+    let Some(hc) = core_or_skip() else { return };
     let scratch = Scratch::new();
     let core = CoreSession { hc, name: format!("tks{}", std::process::id()) };
     let run = Run { scratch: &scratch, core: &core };
@@ -108,4 +113,26 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     assert_eq!(recycled["state"], "recycled");
     let left = run.json(&["terminal", "list", "--label", &format!("ktrlr.session={}", created["id"].as_str().unwrap())]);
     assert_eq!(left["terminals"].as_array().unwrap().len(), 0);
+}
+
+/// The fake core in the daemon tests cannot show what core reports when a kept terminal's program ends; this does.
+#[test]
+fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
+    let Some(hc) = core_or_skip() else { return };
+    let scratch = Scratch::new();
+    let core = CoreSession { hc, name: format!("tku{}", std::process::id()) };
+    let run = Run { scratch: &scratch, core: &core };
+    scratch.write_daemon_json(&serde_json::json!({"rules": [{"pattern": "", "setup": ["echo one", "exit 7", "echo never"]}]}));
+
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+    let created = run.json(&["session", "create", "demo", "--path", folder.to_str().unwrap(), "--agent", "sh", "--wait"]);
+    assert_eq!(created["state"], "active", "{created}");
+
+    let detail = run.json(&["run", "show", created["run_id"].as_str().unwrap()]);
+    let setup = detail["steps"].as_array().unwrap().iter().find(|s| s["title"] == "Setup commands").unwrap_or_else(|| panic!("{detail}"));
+    assert_eq!((setup["status"].as_str(), setup["exit_code"].as_i64()), (Some("failed"), Some(7)), "{detail}");
+    let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["sh", "shell"], "the agent starts after a failed setup");
 }

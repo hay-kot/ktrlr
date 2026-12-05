@@ -451,6 +451,11 @@ impl StepHandle {
         }
     }
 
+    /// Records the exit code of a process that ran outside the step, such as a command in a terminal.
+    pub(crate) fn set_exit_code(&self, code: i32) {
+        lock(&self.step).exit_code = Some(code);
+    }
+
     /// Ends the step with `status`. The step's log is written first.
     pub(crate) fn finish(&self, status: StepStatus) {
         if self.ended.swap(true, Ordering::SeqCst) {
