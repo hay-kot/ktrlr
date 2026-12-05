@@ -547,6 +547,11 @@ struct Watched {
     features: Option<SystemTime>,
 }
 
+/// What of the daemon's state the published model is built from: the sessions' change count and the pins' seq.
+fn published_daemon_state() -> (u64, u64) {
+    (crate::daemon::with_sessions(|d| d.changes), crate::daemon::with_pins(|p| p.seq))
+}
+
 pub struct AppWindow {
     core: Arc<Core>,
     runtime: Option<Rc<ShellRuntime>>,
@@ -717,6 +722,9 @@ pub struct AppWindow {
     failures: HashMap<String, crate::sessions::pending::Failure>,
     /// Sessions a recycle or delete removed whose space the window still holds.
     gone_sessions: HashSet<String>,
+    /// The daemon's sessions and pins as of the last published model. The spaces and panes mods read carry
+    /// session props (notify, color, state) and pins, so a change to either publishes again.
+    sessions_published: (u64, u64),
     session_calls: std::sync::Arc<dyn crate::sessions::calls::SessionCalls>,
     /// A space to show once it exists: a created session's terminals reach
     /// the app later than session.create answers, and adoption makes its space.
@@ -882,6 +890,7 @@ impl AppWindow {
             pending: HashMap::new(),
             failures: HashMap::new(),
             gone_sessions: HashSet::new(),
+            sessions_published: (0, 0),
             session_calls: std::sync::Arc::new(crate::sessions::calls::DaemonCalls),
             pending_space: None,
             empty_session: None,
@@ -2969,6 +2978,7 @@ impl AppWindow {
     }
 
     fn publish_model(&mut self, cx: &mut Context<Self>) {
+        self.sessions_published = published_daemon_state();
         self.sync_terminal_padding(cx);
         let model = &self.model;
         self.gone_sessions.retain(|id| model.space(id).is_some());
@@ -4443,13 +4453,14 @@ impl AppWindow {
         self.pending.get(id).is_some_and(|p| p.verb.removes()) || self.gone_sessions.contains(id)
     }
 
-    /// Lets the daemon's state retire what the window assumed while a call ran.
+    /// Lets the daemon's state retire what the window assumed while a call ran, and publishes the
+    /// model again when the daemon's sessions changed, so a session.update shows in the next menu.
     fn settle_sessions(&mut self, cx: &mut Context<Self>) {
         let before = (self.pending.len(), self.failures.len());
         let removed = crate::daemon::with_sessions(|d| {
             crate::sessions::pending::settle(&mut self.pending, &mut self.failures, |id| d.items.get(id).and_then(|s| s["state"].as_str()).map(str::to_owned))
         });
-        let changed = !removed.is_empty() || before != (self.pending.len(), self.failures.len());
+        let changed = !removed.is_empty() || before != (self.pending.len(), self.failures.len()) || published_daemon_state() != self.sessions_published;
         self.gone_sessions.extend(removed);
         if changed {
             self.publish_model(cx);
@@ -10441,6 +10452,42 @@ mod tests {
             this.run("session.tags", json!({ "id": "s-nope" }), window, cx);
             assert!(this.session_tags.is_none(), "a session that is not the daemon's has no tags");
         });
+    }
+
+    #[test]
+    fn a_session_update_republishes_the_spaces_at_once() {
+        in_own_process("session_update_republishes");
+    }
+
+    /// hc-vwcpr824: Notify me, Color and the like are session props the spaces list carries. A
+    /// `session.updated` event must publish the model again, or a reopened menu shows the old state.
+    #[gpui::test]
+    fn session_update_republishes(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("session_update_republishes") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {}, "terminals": []})]);
+        view.update_in(cx, |this, _, cx| {
+            this.settle_sessions(cx);
+            assert_eq!(this.sessions_published, super::published_daemon_state(), "a snapshot publishes");
+        });
+        let before = view.update(cx, |this, _| this.sessions_published);
+        crate::daemon::apply_session_event_for_test(2, json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {crate::sessions::notify::SESSION_PROP: true}, "terminals": []}));
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.sessions_published.0 > before.0, "the daemon's change wakes the window, and it publishes again");
+            assert!(this.session_notifies("s-1"), "what the next menu reads has the new state");
+        });
+        crate::daemon::apply_session_event_for_test(2, json!({"id": "s-1", "name": "chat", "state": "active", "path": "/d/c", "props": {}, "terminals": []}));
+        let unchanged = view.update(cx, |this, _| this.sessions_published);
+        view.update_in(cx, |this, _, cx| this.settle_sessions(cx));
+        assert_eq!(view.update(cx, |this, _| this.sessions_published), unchanged, "an old seq changes nothing, so nothing publishes");
+
+        let pins = view.update(cx, |this, _| this.sessions_published.1);
+        crate::daemon::apply_event_for_test(json!({"seq": pins + 1, "machine": "local", "type": "pins", "data": {"pins": [{"machine": "local", "terminal": "t7", "pinned_at": "2026-12-05T10:00:00Z"}]}}));
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.sessions_published.1), pins + 1, "a pin publishes again too");
     }
 
     #[test]

@@ -137,12 +137,15 @@ pub struct Sessions {
     pub items: BTreeMap<String, Value>,
     /// Sessions seen going from creating to failed, until `take_failed_creates` hands them out. Only events count: a snapshot that already holds a failure is not news.
     failed_creates: Vec<String>,
+    /// Goes up with every change to `items`, so a reader can tell that what it built from them is out of date.
+    pub changes: u64,
 }
 
 impl Sessions {
     /// Replaces one machine's sessions with its snapshot. The rows of the other machines stay.
     fn replace(&mut self, machine: &str, seq: u64, items: Vec<Value>) {
         self.loaded = true;
+        self.changes += 1;
         self.seqs.insert(machine.to_owned(), seq);
         self.items.retain(|_, item| machine_of(item) != machine);
         self.items.extend(items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))));
@@ -154,6 +157,7 @@ impl Sessions {
         }
         self.seqs.insert(machine.to_owned(), seq);
         let Some(id) = data["id"].as_str().map(str::to_owned) else { return };
+        self.changes += 1;
         if matches!(data["state"].as_str(), Some("active" | "stopped" | "creating" | "failed")) {
             let was_creating = self.items.get(&id).is_some_and(|old| old["state"] == "creating");
             if was_creating && data["state"] == "failed" {
@@ -167,6 +171,7 @@ impl Sessions {
 
     /// Shows a machine whose link is down from the hub's last copy of its sessions (`session.list` marks them `stale`). The next snapshot of that machine replaces them.
     fn replace_stale(&mut self, machine: &str, as_of: Option<&str>, items: Vec<Value>) {
+        self.changes += 1;
         self.items.retain(|_, item| machine_of(item) != machine);
         self.seqs.remove(machine);
         for mut item in items {
@@ -179,11 +184,13 @@ impl Sessions {
 
     /// Drops every session of another machine, for a stream that starts again: its snapshots follow.
     fn forget_remote(&mut self) {
+        self.changes += 1;
         self.items.retain(|_, item| machine_of(item) == LOCAL_MACHINE);
         self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
     }
 
     fn forget(&mut self, machine: &str) {
+        self.changes += 1;
         self.items.retain(|_, item| machine_of(item) != machine);
         self.seqs.remove(machine);
     }
