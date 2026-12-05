@@ -17,7 +17,7 @@ These are Hayden's standing rules. `.hive/design-docs/hayden-preferences.md` kee
 
 ## Delivery
 
-ktrlr is in rapid-iteration mode. There are no PRs, and GitHub Actions is disabled.
+ktrlr is in rapid-iteration mode. There are no PRs, and GitHub Actions runs release builds only.
 
 1. Work on `main` and commit.
 2. Run `git pull --rebase origin main`.
@@ -31,7 +31,7 @@ Builds share one machine with other sessions. Several checkouts that built at on
 - Run cargo through `just` (`just build`, `just test`, `just cargo <args>`), never bare. The recipes cap jobs at 6 (`CARGO_BUILD_JOBS`, also set in `mise.toml`) and run under `nice -n 10`.
 - Subagents never build or test in their own git worktree. Builds and tests run only in the session's main checkout, where cargo's build lock queues them.
 
-Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. Do not enable Actions. Commits are signed.
+Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. It is disabled on GitHub (`gh workflow disable ci`): Actions runs only `release-ktrl-linux.yml`, which adds static Linux ktrl to each published release and to its `latest.json` (Hayden, #181). Add no workflow that runs on push or pull requests, and do not enable `ci`. Commits are signed.
 
 Releases: `KTRLR_RELEASE_NOTES=<file> just release <version>` on an Apple Silicon Mac cuts one on GitHub (README, "Release"). The notes are for people: `### Features`, `### Fixes`, `### Improvements`, plain sentences, internal chores left out. It pushes a `chore: release v<version>` commit to main and a tag. Installed apps update from the latest release.
 

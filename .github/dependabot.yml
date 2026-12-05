@@ -5,6 +5,8 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Actions run for release builds only (#181): no pull requests, so no pin-update PRs either.
+    open-pull-requests-limit: 0
     groups:
       actions:
         patterns: ["*"]

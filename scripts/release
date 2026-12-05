@@ -18,6 +18,10 @@
 #    manifest), changelog.md (the version's CHANGELOG.md entry) and install.sh.
 # 5. Creates the GitHub release with those files, or uploads them again with
 #    --clobber when the release exists but is incomplete.
+# 6. Publishing starts .github/workflows/release-ktrl-linux.yml on GitHub,
+#    which adds static Linux ktrl (ktrl-linux-x86_64, ktrl-linux-aarch64) and
+#    merges them into latest.json under "ktrl". The rerun path in step 5 only
+#    touches a release that is not complete, so it runs before that workflow.
 #
 # With <sha>, the release is that commit plus the version commit, so a gate
 # that tested <sha> can release it after main moved on. The version commit
