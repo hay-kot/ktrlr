@@ -36,8 +36,10 @@ esac
 "#;
 
 /// A herdr-core that holds no terminals: it answers hello, then `terminal.list` with an empty list and every other call with an error.
-/// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails.
-const FAKE_CORE: &str = r#"import json, struct, sys
+/// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails,
+/// unless the scratch folder holds a file named `allow-run`: then `terminal.run` answers the address t1 and starts nothing.
+const FAKE_CORE: &str = r#"import json, os, struct, sys
+marker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "allow-run")
 out, src = sys.stdout.buffer, sys.stdin.buffer
 src.readline()
 out.write(b'{"jsonrpc":"2.0","id":0,"result":{"version":"fake"}}\n')
@@ -53,6 +55,8 @@ while True:
     request = json.loads(payload)
     if request.get("method") == "terminal.list":
         reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": []}}
+    elif request.get("method") == "terminal.run" and os.path.exists(marker):
+        reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"address": "t1"}}
     else:
         reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": "the fake core holds no terminals"}}
     body = json.dumps(reply).encode()

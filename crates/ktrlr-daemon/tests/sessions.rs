@@ -159,6 +159,7 @@ impl Harness {
     fn serve(paths: &Paths, fake: &Arc<Fake>) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
         options.terminals = Some(fake.clone());
+        options.claude_config_dir = Some(paths.data_home.join("claude"));
         let daemon = Daemon::open(options).unwrap();
         let listener = UnixListener::bind(&paths.socket).unwrap();
         let serving = daemon.clone();
@@ -1519,4 +1520,213 @@ fn workspace_ops_read_the_root_and_refuse_a_bare_or_unlinked_id() {
     let library = conn.call("workspace.library", json!({"machine": "local"})).unwrap();
     assert!(library["mcps"].as_array().unwrap().iter().any(|m| m["id"] == "playwright" && m["shipped"] == true && m["transport"] == "stdio"), "{library}");
     assert!(library["presets"].as_array().unwrap().iter().any(|p| p["id"] == "claude-auto"));
+}
+
+const CHAT_COMMAND: &str = "claude --strict-mcp-config --mcp-config {{ .MCPConfig | shq }} {{ if .Resume }}--resume{{ else }}--session-id{{ end }} {{ .SessionID }} {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+
+/// A harness whose workspace root already holds the workspace `home`.
+fn chat_harness() -> Harness {
+    Harness::start_seeded(|paths, _| {
+        let dir = paths.config_home.join("workspaces/home");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n", json!(CHAT_COMMAND))).unwrap();
+    })
+}
+
+fn chat_folder(h: &Harness) -> String {
+    h.paths.config_home.join("workspaces/home").to_string_lossy().into_owned()
+}
+
+fn chat_terminals(h: &Harness) -> Vec<Terminal> {
+    h.fake.terminals().into_iter().filter(|t| t.labels.get("ktrlr.role").is_some_and(|r| r == "agent")).collect()
+}
+
+fn argv_flag(terminal: &Terminal, flag: &str) -> String {
+    let line = terminal.argv.last().unwrap();
+    let rest = line.split_once(&format!("{flag} ")).unwrap_or_else(|| panic!("no {flag} in {line}")).1;
+    rest.split_whitespace().next().unwrap().to_owned()
+}
+
+#[test]
+fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let folder = chat_folder(&h);
+    let view = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home", "prompt": "it's \"hot\""})).unwrap();
+    let id = view["id"].as_str().unwrap().to_owned();
+    assert_eq!((view["kind"].as_str(), view["state"].as_str(), view["owned"].as_bool(), view["path"].as_str(), view["remote"].as_str(), view["in_code"].as_bool()), (Some("chat"), Some("active"), Some(false), Some(folder.as_str()), Some(""), Some(false)), "{view}");
+    assert_eq!(view["workspace"], "local/workspace/home", "clients see the workspace id");
+    assert_eq!(names(&view), [("claude".into(), "agent".into())]);
+    assert!(view.get("token_hash").is_none());
+
+    let agents = chat_terminals(&h);
+    assert_eq!((h.fake.terminals().len(), agents.len()), (1, 1), "a chat has no shell behind the agent");
+    let agent = &agents[0];
+    assert_eq!(agent.cwd, folder);
+    assert_eq!(agent.labels["ktrlr.session"], id);
+    assert_eq!(agent.argv.len(), 3, "the login shell runs the one command line: {:?}", agent.argv);
+    assert!(agent.argv[1].ends_with('c'), "{:?}", agent.argv);
+    let line = agent.argv.last().unwrap();
+    let uuid = argv_flag(agent, "--session-id");
+    assert_eq!(uuid.len(), 36, "{line}");
+    assert!(line.contains(&format!("--mcp-config '{folder}/.mcp.json'")), "{line}");
+    assert!(line.ends_with(r#"-- 'it'\''s "hot"'"#), "the prompt is shell quoted: {line}");
+    assert!(std::path::Path::new(&folder).join(".mcp.json").is_file(), "the agent files are regenerated on create");
+    let stored = h.fake.core.lock().unwrap().env[&agent.address].clone();
+    assert_eq!(stored["KTRLR_SESSION"], id);
+
+    let shown = conn.call("session.show", json!({"session": &id})).unwrap();
+    assert_eq!(shown["agent_session_id"], uuid.as_str());
+    let listed = conn.call("session.list", json!({})).unwrap();
+    assert_eq!(listed["sessions"][0]["kind"], "chat");
+    let workspace = conn.call("workspace.show", json!({"workspace": "local/workspace/home"})).unwrap();
+    assert_eq!(workspace["chats"], 1);
+    assert_eq!(conn.call("workspace.list", json!({})).unwrap()["workspaces"][0]["chats"], 1);
+
+    let taken = conn.call("session.create", json!({"name": "plan IT", "workspace": "local/workspace/home"})).unwrap_err();
+    assert_eq!(kind(&taken), "conflict", "a chat shares the slug space of code sessions");
+}
+
+#[test]
+fn a_chat_create_that_cannot_work_saves_nothing() {
+    let h = chat_harness();
+    std::fs::create_dir_all(h.paths.config_home.join("workspaces/broken")).unwrap();
+    std::fs::write(h.paths.config_home.join("workspaces/broken/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+    let mut conn = h.conn();
+    let deadline = Instant::now() + TIMEOUT;
+    while workspace_ids(&mut conn).len() < 2 {
+        assert!(Instant::now() < deadline, "the watcher never saw the folders");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let folder = h.folder("code");
+
+    let missing = conn.call("session.create", json!({"name": "a", "workspace": "local/workspace/nope"})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found");
+    assert!(missing["message"].as_str().unwrap().contains("local/workspace/nope"), "{missing}");
+    let broken = conn.call("session.create", json!({"name": "b", "workspace": "local/workspace/broken"})).unwrap_err();
+    assert_eq!(kind(&broken), "invalid");
+    assert!(broken["message"].as_str().unwrap().contains("local/workspace/broken"), "{broken}");
+    for (field, value) in [("remote", json!("git@host:a/b.git")), ("path", json!(folder)), ("agent", json!("codex")), ("no_agent", json!(true)), ("terminal", json!(["x"])), ("clone", json!("full"))] {
+        let mut params = json!({"name": "c", "workspace": "local/workspace/home"});
+        params[field] = value;
+        let refused = conn.call("session.create", params).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "{field}");
+        assert!(refused["message"].as_str().unwrap().contains(field), "{refused}");
+    }
+    let other_machine = conn.call("session.create", json!({"name": "d", "workspace": "local/workspace/home", "machine": "box"})).unwrap_err();
+    assert_eq!(kind(&other_machine), "invalid");
+    assert_eq!(kind(&conn.call("session.create", json!({"name": "e", "workspace": "home"})).unwrap_err()), "invalid", "a bare key names no machine");
+
+    assert!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().is_empty());
+    assert!(h.fake.terminals().is_empty());
+}
+
+#[test]
+fn a_stopped_chat_resumes_only_when_the_agent_holds_its_conversation() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let first = created["agent_session_id"].as_str().unwrap().to_owned();
+
+    assert_eq!(kind(&conn.call("session.start", json!({"session": &id})).unwrap_err()), "conflict", "an active chat is already running");
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    let projects = h.paths.data_home.join("claude/projects/-work");
+    std::fs::create_dir_all(&projects).unwrap();
+
+    // The agent wrote nothing, so there is no conversation to resume.
+    let fresh = conn.call("session.start", json!({"session": &id})).unwrap();
+    let second = fresh["agent_session_id"].as_str().unwrap().to_owned();
+    assert_ne!(second, first);
+    assert!(fresh["props"]["ktrlr.note"].as_str().unwrap().contains("new conversation"), "{fresh}");
+    let agents = chat_terminals(&h);
+    assert_eq!(agents.len(), 1);
+    assert_eq!(argv_flag(&agents[0], "--session-id"), second);
+    assert!(!agents[0].argv.last().unwrap().contains("--resume"));
+
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    std::fs::write(projects.join(format!("{second}.jsonl")), "{}").unwrap();
+    let resumed = conn.call("session.start", json!({"session": &id})).unwrap();
+    assert_eq!(resumed["agent_session_id"], second.as_str());
+    assert!(resumed["props"].get("ktrlr.note").is_none(), "{resumed}");
+    assert_eq!(argv_flag(&chat_terminals(&h)[0], "--resume"), second);
+}
+
+#[test]
+fn a_chat_whose_workspace_is_gone_does_not_start() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    std::fs::remove_dir_all(chat_folder(&h)).unwrap();
+    let error = conn.call("session.start", json!({"session": &id})).unwrap_err();
+    assert_eq!(kind(&error), "not_found");
+    assert!(error["message"].as_str().unwrap().contains("local/workspace/home"), "{error}");
+    let after = conn.call("session.show", json!({"session": &id})).unwrap();
+    assert_eq!((after["state"].as_str(), after["path"].as_str()), (Some("stopped"), Some(chat_folder(&h).as_str())), "nothing changed");
+    assert!(h.fake.terminals().is_empty());
+}
+
+#[test]
+fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let folder = chat_folder(&h);
+    std::fs::write(std::path::Path::new(&folder).join("notes.md"), "keep").unwrap();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions", "workspaces"]})).unwrap();
+
+    let deleted = conn.call("session.delete", json!({"session": &id})).unwrap();
+    assert_eq!((deleted["id"].as_str(), deleted["removed"].as_bool()), (Some(id.as_str()), Some(false)));
+    assert!(h.fake.terminals().is_empty());
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&folder).join("notes.md")).unwrap(), "keep");
+    assert_eq!(kind(&conn.call("session.show", json!({"session": &id})).unwrap_err()), "not_found");
+    assert_eq!(conn.call("workspace.show", json!({"workspace": "local/workspace/home"})).unwrap()["chats"], 0);
+    let changed = sub.event_until(|kind, data| kind == "workspace.changed" && data["workspaces"][0]["chats"] == 0);
+    assert_eq!(changed["ids"], json!(["local/workspace/home"]));
+
+    let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"}));
+    assert!(again.is_ok(), "deleting frees the name");
+    let recycle = conn.call("session.recycle", json!({"session": again.unwrap()["id"]})).unwrap_err();
+    assert_eq!(kind(&recycle), "conflict", "a chat has no clone to recycle");
+}
+
+#[test]
+fn showing_a_chat_in_code_is_saved_and_published() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let id = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"})).unwrap()["id"].as_str().unwrap().to_owned();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    let updated = conn.call("session.update", json!({"id": &id, "in_code": true})).unwrap();
+    assert_eq!(updated["in_code"], true);
+    let event = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["in_code"] == true);
+    assert_eq!(event["kind"], "chat");
+    assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["in_code"], true);
+
+    let renamed = conn.call("session.update", json!({"id": &id, "name": "Renamed", "in_code": false})).unwrap();
+    assert_eq!((renamed["name"].as_str(), renamed["in_code"].as_bool()), (Some("Renamed"), Some(false)));
+
+    let folder = h.folder("code");
+    let code = create(&mut conn, json!({"name": "code one", "path": folder, "no_agent": true})).unwrap();
+    let refused = conn.call("session.update", json!({"id": code["id"], "in_code": true})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+}
+
+#[test]
+fn a_batch_may_hold_chats() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let folder = h.folder("code");
+    let out = conn.call("session.create", json!({"sessions": [{"name": "chat one", "workspace": "local/workspace/home"}, {"name": "code one", "path": folder, "no_agent": true}], "wait": true})).unwrap();
+    let results = out["results"].as_array().unwrap();
+    assert_eq!(results.iter().map(|r| r["status"].as_str().unwrap()).collect::<Vec<_>>(), ["active", "active"], "{out}");
+    assert_eq!((results[0]["session"]["kind"].as_str(), results[0]["run_id"].is_null()), (Some("chat"), true));
+    assert_eq!(results[1]["session"]["kind"], "code");
+
+    let bad = conn.call("session.create", json!({"sessions": [{"name": "x", "workspace": "local/workspace/nope"}, {"name": "y", "path": folder, "no_agent": true}]})).unwrap_err();
+    assert_eq!(kind(&bad), "invalid");
+    assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len(), 2, "a bad entry creates none");
 }

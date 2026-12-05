@@ -1832,10 +1832,23 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
   `KTRLR_SESSION=<id>` and the `ktrlr.space` label, so the window shows
   the session as a space, and the sidebar tree lists it.
+- A chat is a session of kind `chat`: one agent terminal in an agent
+  workspace folder, with no repository and no clone.
+  `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`
+  starts the workspace's command on that machine (ids come from
+  `ktrl workspace list`; `workspace` names the machine, so leave `--machine`
+  out). `workspace` cannot be combined with `--remote`, `--path`, `--clone`,
+  `--agent`, `--no-agent` or `--terminal`. The agent is the whole chat: when it
+  exits the chat is `stopped`, and `ktrl session start` runs it again with
+  `--resume` when the agent has the conversation, else as a new one (the
+  session's `ktrlr.note` prop says so). `ktrl session delete` ends a chat and
+  never touches the workspace folder. `ktrl session update <id> --in-code true`
+  shows a chat in the Code tree too. Session rows carry `kind`, `workspace`
+  and `in_code`, and `workspace list` counts a workspace's `chats`.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
   fields as the flags (`name`, `remote` or `path`, `clone`, `agent`,
-  `prompt`, `terminal`, `props`, `tags`). Every entry is checked before anything is
+  `prompt`, `terminal`, `props`, `tags`, `workspace`). Every entry is checked before anything is
   made: a bad one fails the call with `invalid` and lists the bad indexes.
   Then they are made in order, and after 3 failures the rest are skipped.
   The answer is `{batch_id, results: [{index, name, status, session,

@@ -22,6 +22,7 @@ use sessions::git::{self, GitRunner, SYSTEM};
 use sessions::view::SessionView;
 use sessions::{Launch, Session, SessionError, State as SessionState, remote, worktree};
 
+use crate::chats;
 use crate::agent_sessions::{self, DEFAULT_AGENT, DEFAULT_SHELL, added_worktree, agent_name, kill_terminals, live_terminals, owned_clone_folder, publish, refuse_at_risk, remove_worktree, resolve, session_error, spawn_terminals, update_record, worktree_branch, wrong_state};
 use crate::run_service::{ExecError, RunHandle, RunSpec, StepHandle, start};
 use crate::{Inner, lock};
@@ -205,6 +206,9 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
         return create_batch(inner, specs, wait).map(SessionCreateOut::Batch);
     }
     let spec = specs.remove(0);
+    if spec.workspace.is_some() {
+        return chats::create(inner, &spec).map(|view| SessionCreateOut::One(Box::new(view)));
+    }
     let plan = plan(inner, &spec)?;
     let Accepted { created, pipeline, handle } = accept(inner, spec, plan, None)?;
     let outcome = spawn(pipeline, handle)?;
@@ -228,19 +232,32 @@ struct Entry {
 /// One entry's turn in the batch thread.
 struct Job {
     name: String,
-    accepted: Result<(Create, RunHandle), String>,
+    work: Work,
+}
+
+enum Work {
+    /// A code session: its create runs in the batch thread.
+    Run(Create, RunHandle),
+    /// A chat: it finished when the batch accepted it, so it has no create to run.
+    Started(String),
+    Rejected(String),
 }
 
 const MAX_BATCH_FAILURES: usize = 3;
 const SKIPPED: &str = "skipped: the batch stopped after 3 failures";
 
 /// Checks every entry before anything is made: each entry as a single create is checked, its name is free, and no two entries share a slug.
-fn check_entries(inner: &Arc<Inner>, specs: &[SessionSpec]) -> Result<Vec<Plan>, RpcError> {
+/// A chat has no checkout to plan, so its plan is None.
+fn check_entries(inner: &Arc<Inner>, specs: &[SessionSpec]) -> Result<Vec<Option<Plan>>, RpcError> {
     let mut bad: Vec<(usize, String)> = Vec::new();
     let mut plans = Vec::with_capacity(specs.len());
     let mut slugs: HashMap<String, usize> = HashMap::new();
     for (index, spec) in specs.iter().enumerate() {
-        let planned = spec.validate().and_then(|()| plan(inner, spec)).map_err(|e| e.message).and_then(|p| inner.state().sessions.claim_name(&spec.name, None).map(|_| p).map_err(|e| session_error(e).message));
+        let planned = if spec.workspace.is_some() {
+            spec.validate().and_then(|()| chats::check(inner, spec)).map(|()| None).map_err(|e| e.message)
+        } else {
+            spec.validate().and_then(|()| plan(inner, spec)).map_err(|e| e.message).and_then(|p| inner.state().sessions.claim_name(&spec.name, None).map(|_| Some(p)).map_err(|e| session_error(e).message))
+        };
         match planned {
             Ok(planned) => plans.push(planned),
             Err(message) => bad.push((index, message)),
@@ -264,14 +281,27 @@ fn create_batch(inner: &Arc<Inner>, specs: Vec<SessionSpec>, wait: bool) -> Resu
     let mut jobs = Vec::with_capacity(count);
     for (spec, plan) in specs.into_iter().zip(plans) {
         let name = spec.name.trim().to_owned();
+        let Some(plan) = plan else {
+            match chats::create(inner, &spec) {
+                Ok(view) => {
+                    entries.push(Entry { name: name.clone(), session_id: Some(view.session.id.clone()), run_id: None, accept_error: None });
+                    jobs.push(Job { name, work: Work::Started(view.session.id) });
+                }
+                Err(e) => {
+                    entries.push(Entry { name: name.clone(), session_id: None, run_id: None, accept_error: Some(e.message.clone()) });
+                    jobs.push(Job { name, work: Work::Rejected(e.message) });
+                }
+            }
+            continue;
+        };
         match accept(inner, spec, plan, Some(&batch_id)) {
             Ok(Accepted { created, pipeline, handle }) => {
                 entries.push(Entry { name: name.clone(), session_id: Some(created.session.id.clone()), run_id: Some(handle.run().id.clone()), accept_error: None });
-                jobs.push(Job { name, accepted: Ok((pipeline, handle)) });
+                jobs.push(Job { name, work: Work::Run(pipeline, handle) });
             }
             Err(e) => {
                 entries.push(Entry { name: name.clone(), session_id: None, run_id: None, accept_error: Some(e.message.clone()) });
-                jobs.push(Job { name, accepted: Err(e.message) });
+                jobs.push(Job { name, work: Work::Rejected(e.message) });
             }
         }
     }
@@ -302,13 +332,17 @@ fn run_batch(inner: &Arc<Inner>, batch: RunHandle, jobs: Vec<Job>) {
     let mut failures = 0;
     for job in jobs {
         let step = batch.step(&format!("Create {}", job.name));
-        match job.accepted {
-            Err(message) => {
+        match job.work {
+            Work::Rejected(message) => {
                 step.log(&format!("not created: {message}"));
                 step.finish(StepStatus::Failed);
                 failures += 1;
             }
-            Ok((pipeline, handle)) if failures >= MAX_BATCH_FAILURES => {
+            Work::Started(session_id) => {
+                step.log(&format!("chat {session_id} started"));
+                step.finish(StepStatus::Succeeded);
+            }
+            Work::Run(pipeline, handle) if failures >= MAX_BATCH_FAILURES => {
                 step.log(&format!("session {}, run {}: {SKIPPED}", pipeline.session_id, handle.run().id));
                 fail_session(inner, &pipeline.session_id);
                 let skipped = handle.step("Skipped");
@@ -317,7 +351,7 @@ fn run_batch(inner: &Arc<Inner>, batch: RunHandle, jobs: Vec<Job>) {
                 handle.cancel();
                 step.finish(StepStatus::Skipped);
             }
-            Ok((pipeline, handle)) => {
+            Work::Run(pipeline, handle) => {
                 step.log(&format!("session {}, run {}", pipeline.session_id, handle.run().id));
                 match pipeline.run(handle) {
                     Ok(()) => step.finish(StepStatus::Succeeded),
@@ -580,6 +614,9 @@ pub(crate) fn recycle(inner: &Arc<Inner>, reference: &str, force: bool) -> Resul
     let session = resolve(&inner.state(), reference)?;
     if !matches!(session.state, SessionState::Active | SessionState::Stopped) {
         return Err(wrong_state(&session));
+    }
+    if session.kind == sessions::Kind::Chat {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is a chat: it has no clone to recycle", session.id)).hint(format!("end it with `ktrl session delete {}`", session.id)));
     }
     refuse_at_risk(&session, force)?;
     let handle = start(inner, RunSpec { kind: RECYCLE_KIND.to_owned(), title: format!("Recycle session {}", session.name), links: Links { session_id: Some(session.id.clone()), ..Links::default() } })?;

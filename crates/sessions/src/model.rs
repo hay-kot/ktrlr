@@ -61,6 +61,34 @@ impl State {
     }
 }
 
+/// What a session is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A checkout with an agent and shells.
+    #[default]
+    Code,
+    /// An agent in an agent workspace folder: no repository, no clone, and no shell behind the agent.
+    Chat,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Code => "code",
+            Kind::Chat => "chat",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        match s {
+            "code" => Some(Kind::Code),
+            "chat" => Some(Kind::Chat),
+            _ => None,
+        }
+    }
+}
+
 /// What a session was started with, so `session.start` can start it again. The prompt is not kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Launch {
@@ -103,6 +131,21 @@ pub struct Session {
     pub tags: Vec<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    #[serde(default)]
+    pub kind: Kind,
+    /// A chat's workspace on this machine: the folder name under the root, or the absolute path of an external workspace.
+    /// Clients see it as `<machine>/workspace/<key>`, which the daemon and the hub write into the view.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// The id the agent keeps its conversation under (`--session-id`, `--resume`). Only chats have one.
+    #[serde(default)]
+    pub agent_session_id: Option<String>,
+    /// A chat shown in the Code tree as well as the Chats tree.
+    #[serde(default)]
+    pub in_code: bool,
+    /// SHA-256 of the session's `KTRLR_TOKEN`. It never leaves the daemon.
+    #[serde(skip)]
+    pub token_hash: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]

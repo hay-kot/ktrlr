@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Launch, Pin, Session, SessionError, State, Timestamp};
+use crate::model::{Kind, Launch, Pin, Session, SessionError, State, Timestamp};
 use crate::name;
 use crate::tags::{self, TagChanges};
 
@@ -69,9 +69,17 @@ CREATE TABLE machine_snapshots (
 CREATE TABLE pins (
   machine TEXT NOT NULL, terminal TEXT NOT NULL, pinned_at INTEGER NOT NULL,
   PRIMARY KEY (machine, terminal));
+",
+// Chats: a session of kind 'chat' lives in an agent workspace folder and keeps its agent's conversation id.
+"
+ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'code' CHECK (kind IN ('code','chat'));
+ALTER TABLE sessions ADD COLUMN workspace TEXT;
+ALTER TABLE sessions ADD COLUMN agent_session_id TEXT;
+ALTER TABLE sessions ADD COLUMN in_code INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions ADD COLUMN token_hash TEXT;
 "];
 
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags";
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags, kind, workspace, agent_session_id, in_code, token_hash";
 
 /// The session records of one machine.
 pub struct SessionStore {
@@ -145,8 +153,8 @@ impl SessionStore {
     /// Inserts or replaces the record with this id.
     pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, encode_tags(&s.tags)],
+            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, encode_tags(&s.tags), s.kind.as_str(), s.workspace, s.agent_session_id, s.in_code, s.token_hash],
         )?;
         Ok(())
     }
@@ -157,8 +165,8 @@ impl SessionStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         tx.execute(
-            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine, encode_tags(&next.tags)],
+            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine, encode_tags(&next.tags), next.kind.as_str(), next.workspace, next.agent_session_id, next.in_code, next.token_hash],
         )?;
         tx.commit()?;
         Ok(())
@@ -316,7 +324,22 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
         tags: Vec::new(),
         created_at: now,
         updated_at: now,
+        kind: Kind::Code,
+        workspace: None,
+        agent_session_id: None,
+        in_code: false,
+        token_hash: None,
     }
+}
+
+/// A random UUID (version 4), for the id an agent keeps a conversation under.
+pub fn new_agent_session_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
 fn encode_props(props: &Map<String, Value>) -> String {
@@ -337,6 +360,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let props: String = row.get(8)?;
     let launch: String = row.get(11)?;
     let tags: String = row.get(13)?;
+    let kind: String = row.get(14)?;
     Ok(Session {
         id: row.get(0)?,
         machine: row.get(12)?,
@@ -352,6 +376,11 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         tags: serde_json::from_str(&tags).map_err(|e| bad(13, e.to_string()))?,
         created_at: Timestamp(row.get(9)?),
         updated_at: Timestamp(row.get(10)?),
+        kind: Kind::parse(&kind).ok_or_else(|| bad(14, format!("unknown kind {kind:?}")))?,
+        workspace: row.get(15)?,
+        agent_session_id: row.get(16)?,
+        in_code: row.get(17)?,
+        token_hash: row.get(18)?,
     })
 }
 
@@ -622,5 +651,48 @@ mod tests {
         old.tags = vec!["x".into()];
         store.save(&old).unwrap();
         assert_eq!(store.get("s-old").unwrap().tags, ["x"]);
+    }
+
+    #[test]
+    fn a_version_seven_database_upgrades_with_code_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..7] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 7).unwrap();
+            conn.execute("INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '/w', 'active', 1, 1)", []).unwrap();
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        let old = store.get("s-old").unwrap();
+        assert_eq!((old.kind, old.workspace.clone(), old.agent_session_id.clone(), old.in_code, old.token_hash.clone()), (Kind::Code, None, None, false, None));
+        let mut chat = session("s-chat", "Chat", State::Active, 2);
+        chat.kind = Kind::Chat;
+        chat.workspace = Some("homelab".into());
+        chat.agent_session_id = Some(new_agent_session_id());
+        chat.in_code = true;
+        chat.token_hash = Some("abc".into());
+        store.save(&chat).unwrap();
+        assert_eq!(store.get("s-chat").unwrap(), chat);
+    }
+
+    #[test]
+    fn an_agent_session_id_is_a_version_four_uuid() {
+        let id = new_agent_session_id();
+        let parts: Vec<&str> = id.split('-').collect();
+        assert_eq!(parts.iter().map(|p| p.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
+        assert!(parts[2].starts_with('4') && matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'), "{id}");
+        assert_ne!(id, new_agent_session_id());
+    }
+
+    #[test]
+    fn the_token_hash_stays_out_of_json() {
+        let mut s = session("s-a", "a", State::Active, 1);
+        s.token_hash = Some("secret".into());
+        let value = serde_json::to_value(&s).unwrap();
+        assert!(value.get("token_hash").is_none());
+        assert_eq!(value["kind"], "code");
     }
 }

@@ -193,7 +193,8 @@ fn reload_with(inner: &Arc<Inner>, publish: bool) {
     let mut state = inner.state();
     state.workspace_rows.clone_from(&values);
     if publish && !changed.is_empty() {
-        state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": changed, "workspaces": values }));
+        let with_chats = snapshot(&state);
+        state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": changed, "workspaces": with_chats }));
     }
 }
 
@@ -208,7 +209,64 @@ pub(crate) fn start(inner: &Arc<Inner>) {
 }
 
 pub(crate) fn snapshot(state: &State) -> Vec<Value> {
-    state.workspace_rows.clone()
+    let mut values = state.workspace_rows.clone();
+    set_chat_counts(state, &mut values);
+    values
+}
+
+/// Chats per workspace key on this machine. The sessions table is the one source, so a row's count is read when it is sent, not cached with it.
+fn chat_counts(state: &State) -> BTreeMap<String, u32> {
+    let mut counts = BTreeMap::new();
+    for chat in state.sessions.list().unwrap_or_default().into_iter().filter(|s| s.kind == sessions::Kind::Chat) {
+        *counts.entry(chat.workspace.unwrap_or_default()).or_default() += 1;
+    }
+    counts
+}
+
+fn set_chat_counts(state: &State, rows: &mut [Value]) {
+    let counts = chat_counts(state);
+    for row in rows {
+        let count = row.get("key").and_then(Value::as_str).and_then(|key| counts.get(key)).copied().unwrap_or(0);
+        row["chats"] = json!(count);
+    }
+}
+
+/// Tells subscribers that `key` has another chat count.
+pub(crate) fn chats_changed(inner: &Arc<Inner>, key: &str) {
+    let mut state = inner.state();
+    let values = snapshot(&state);
+    state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": [WorkspaceId::new(LOCAL, key).to_string()], "workspaces": values }));
+}
+
+/// What a chat needs from its workspace: the folder and the agent command this machine runs there.
+pub(crate) struct ChatWorkspace {
+    pub dir: PathBuf,
+    pub command: String,
+}
+
+/// The workspace a chat starts in. With `generate`, its agent files are rewritten first, so a chat always starts on the current manifest.
+/// Nothing is written when the workspace is missing or broken.
+pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, generate: bool) -> Result<ChatWorkspace, RpcError> {
+    let id = WorkspaceId::new(LOCAL, key);
+    let service = lock(&inner.workspaces.service);
+    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
+    let status = store.status(key).ok_or_else(|| not_found(&id))?;
+    let Some(workspace) = &status.workspace else {
+        let why = status.error.as_deref().unwrap_or("its manifest cannot be read");
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is not usable: {why}")));
+    };
+    let command = settings.override_for(status).and_then(|o| o.command.clone()).unwrap_or_else(|| workspace.command.clone());
+    let dir = status.path.clone();
+    if !dir.is_dir() {
+        return Err(RpcError::new(ErrorKind::NotFound, format!("the folder of workspace {id} is gone: {}", dir.display())));
+    }
+    if generate {
+        let outcome = store.open(key, &inner.workspaces.shipped).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("workspace {id} cannot be opened: {e}")))?;
+        for problem in &outcome.problems {
+            tracing::warn!(workspace = %id, %problem, "workspace opened with a problem");
+        }
+    }
+    Ok(ChatWorkspace { dir, command })
 }
 
 fn relevant(roots: &[PathBuf], event: &notify::Event) -> bool {
@@ -272,11 +330,14 @@ fn not_found(id: &WorkspaceId) -> RpcError {
 
 fn show(inner: &Arc<Inner>, input: &WorkspaceRef) -> Result<WorkspaceDetail, RpcError> {
     let id = local_id(&input.workspace)?;
+    let chats = chat_counts(&inner.state()).get(&id.key).copied().unwrap_or(0);
     let service = lock(&inner.workspaces.service);
     let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Err(not_found(&id)) };
     let status = store.status(&id.key).ok_or_else(|| not_found(&id))?;
     let missing = if status.workspace.is_some() { store.missing(&id.key).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))? } else { Default::default() };
-    Ok(WorkspaceDetail { row: row(status, store, settings), context: status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default(), missing_mcps: missing.mcps, missing_packages: missing.packages })
+    let mut row = row(status, store, settings);
+    row.chats = chats;
+    Ok(WorkspaceDetail { row, context: status.workspace.as_ref().map(|w| w.context.clone()).unwrap_or_default(), missing_mcps: missing.mcps, missing_packages: missing.packages })
 }
 
 fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, RpcError> {
@@ -298,7 +359,9 @@ fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, Rpc
 
 pub fn workspace_handlers(router: &mut Router) {
     router.bind_free::<WorkspaceList>(|inner, _, _| {
-        let workspaces = lock(&inner.workspaces.service).rows.clone();
+        let mut workspaces = lock(&inner.workspaces.service).rows.clone();
+        let counts = chat_counts(&inner.state());
+        workspaces.iter_mut().for_each(|w| w.chats = counts.get(&w.key).copied().unwrap_or(0));
         Ok(WorkspaceListOut { workspaces, machines: Vec::new() })
     });
     router.bind_free::<WorkspaceShow>(|inner, _, input| show(inner, &input));

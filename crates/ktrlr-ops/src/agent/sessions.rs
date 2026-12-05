@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 use sessions::Risk;
 use sessions::view::SessionView;
 
+use super::workspaces::WorkspaceId;
 use crate::core::machines::MachineStatus;
 use crate::core::tasks::{is_false, parse_props};
 use crate::core::terminals::{SendText, SentOut};
@@ -40,6 +41,9 @@ pub struct SessionSpec {
     /// How to check out remote: `full` or `worktree`. Default: the `clone` of the repository's entry in daemon.json, else full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone: Option<CloneStrategy>,
+    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, agent, no_agent or terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// The agent command, run by the login shell in the checkout. Default: claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -63,6 +67,9 @@ pub struct SessionSpec {
 impl SessionSpec {
     pub fn validate(&self) -> Result<(), RpcError> {
         sessions::name::validate(&self.name).map_err(invalid)?;
+        if let Some(workspace) = &self.workspace {
+            return self.validate_chat(workspace);
+        }
         match (&self.remote, &self.path) {
             (Some(_), Some(_)) => return Err(invalid("give remote or path, not both")),
             (None, None) => return Err(invalid("give remote (a repository to clone) or path (a folder to use)")),
@@ -84,6 +91,23 @@ impl SessionSpec {
         let mut seen = std::collections::HashSet::new();
         if let Some(twice) = self.terminals.iter().find(|t| !seen.insert(t.as_str())) {
             return Err(invalid(format!("terminal {twice:?} is named twice")));
+        }
+        sessions::tags::check(&self.tags).map_err(|e| invalid(e.to_string()))?;
+        Ok(())
+    }
+
+    /// A chat's command, folder and machine come from its workspace, so every field that would set one of them is an error, not a silent drop.
+    fn validate_chat(&self, workspace: &str) -> Result<(), RpcError> {
+        let id = WorkspaceId::parse(workspace)?;
+        let clashes: Vec<&str> = [("remote", self.remote.is_some()), ("path", self.path.is_some()), ("clone", self.clone.is_some()), ("agent", self.agent.is_some()), ("no_agent", self.no_agent), ("terminal", !self.terminals.is_empty())]
+            .into_iter()
+            .filter_map(|(field, given)| given.then_some(field))
+            .collect();
+        if !clashes.is_empty() {
+            return Err(invalid(format!("workspace starts a chat, so it cannot be combined with {}", clashes.join(", "))).hint("the workspace's own command decides the agent, and its folder is the chat's folder"));
+        }
+        if let Some(machine) = self.machine.as_deref().filter(|m| *m != id.machine) {
+            return Err(invalid(format!("machine {machine:?} is not the workspace's machine {:?}", id.machine)).hint("a workspace id names its machine, so leave machine out"));
         }
         sessions::tags::check(&self.tags).map_err(|e| invalid(e.to_string()))?;
         Ok(())
@@ -120,6 +144,10 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub clone: Option<CloneStrategy>,
+    /// An agent workspace to start a chat in, as workspace.list shows its id (`box/workspace/homelab`). The chat runs on the workspace's machine, in the workspace's folder, with the workspace's agent command. It cannot be combined with remote, path, clone, agent, no_agent or terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub workspace: Option<String>,
     /// The agent command, run by the login shell in the checkout. Default: claude.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -163,7 +191,7 @@ impl SessionCreateIn {
             Some(list) => Ok((list.clone(), true)),
             None => {
                 let name = self.name.clone().ok_or_else(|| invalid("give the session's name, or sessions to create several"))?;
-                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone() };
+                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, workspace: self.workspace.clone(), agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone(), tags: self.tags.clone() };
                 Ok((vec![single], false))
             }
         }
@@ -176,6 +204,7 @@ impl SessionCreateIn {
             ("remote", self.remote.is_some()),
             ("path", self.path.is_some()),
             ("clone", self.clone.is_some()),
+            ("workspace", self.workspace.is_some()),
             ("agent", self.agent.is_some()),
             ("no_agent", self.no_agent),
             ("prompt", self.prompt.is_some()),
@@ -289,6 +318,9 @@ impl Op for SessionCreate {
                    For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. \
                    From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. \
                    Flags still work for one session. \
+                   With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command, and the call answers with the active session (kind chat). \
+                   The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. \
+                   workspace cannot be combined with remote, path, clone, agent, no_agent or terminal. \
                    Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
                    Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. \
@@ -428,12 +460,16 @@ pub struct SessionUpdateIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "remove-tag", value_name = "TAG")]
     pub remove_tags: Vec<String>,
+    /// Show a chat in the Code tree as well as the Chats tree. Only chats have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub in_code: Option<bool>,
 }
 
 impl Validate for SessionUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.name.is_none() && self.props.is_none() && self.add_tags.is_empty() && self.remove_tags.is_empty() {
-            return Err(invalid("give name, props, add_tags or remove_tags to change"));
+        if self.name.is_none() && self.props.is_none() && self.add_tags.is_empty() && self.remove_tags.is_empty() && self.in_code.is_none() {
+            return Err(invalid("give name, props, add_tags, remove_tags or in_code to change"));
         }
         sessions::tags::check(&self.add_tags).map_err(|e| invalid(e.to_string()))?;
         if let Some(name) = &self.name {
@@ -451,9 +487,10 @@ impl Op for SessionUpdate {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Rename a coding session or change its props or tags",
+        summary: "Rename a coding session or chat, or change its props, tags or Code-tree pin",
         guidance: "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. \
                    Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
+                   in_code shows a chat in the Code tree too; a code session is always there, so in_code on one is invalid. \
                    Answer with the session as session.show shows it.",
     };
     type In = SessionUpdateIn;

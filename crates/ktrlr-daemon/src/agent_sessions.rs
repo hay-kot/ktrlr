@@ -15,14 +15,17 @@ use std::time::Duration;
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
+use ktrlr_ops::agent::workspaces::WorkspaceId;
+use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut, SessionList, SessionListOut, SessionOpen, SessionOpenIn, SessionOpenOut, OpenRole, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
-use sessions::{Risk, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
+use sessions::{Kind, Risk, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
 
+use crate::chats;
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
 use crate::{Inner, Router, State, lock};
@@ -34,9 +37,9 @@ pub(crate) const DEFAULT_SHELL: &str = "shell";
 #[derive(Default)]
 pub struct LiveSessions {
     /// By session id. Empty until the first core snapshot or listing.
-    terminals: BTreeMap<String, Vec<Terminal>>,
+    pub(crate) terminals: BTreeMap<String, Vec<Terminal>>,
     /// The last view sent for each session, so an unchanged one is not sent again.
-    published: BTreeMap<String, SessionView>,
+    pub(crate) published: BTreeMap<String, SessionView>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }
@@ -75,7 +78,10 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     } else {
         Vec::new()
     };
-    let mut view = SessionView::new(session.clone(), git::branch(Path::new(&session.path)), terminals);
+    // Clients address a workspace by its id; the record keeps the bare key so a moved root keeps its chats.
+    let mut record = session.clone();
+    record.workspace = record.workspace.map(|key| WorkspaceId::new(LOCAL, key).to_string());
+    let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals);
     view.run_id = state.runs.latest_for_session(&session.id, &SESSION_RUN_KINDS).unwrap_or_else(|e| {
         tracing::error!(session = %session.id, error = %e, "cannot look up a session's run");
         None
@@ -238,6 +244,16 @@ pub(crate) fn agent_argv(shell: &str, agent: &str, prompt: Option<&str>) -> Vec<
     argv
 }
 
+/// The login shell's argv that runs `command` and nothing after it: when the command exits, so does the terminal.
+/// `agent_argv` keeps a shell open behind the agent; a chat is the agent, so it uses this.
+pub(crate) fn command_argv(shell: &str, command: &str) -> Vec<String> {
+    let name = Path::new(shell).file_name().and_then(|s| s.to_str()).unwrap_or_default();
+    match name {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" => vec![shell.into(), "-lic".into(), command.into()],
+        _ => vec!["/bin/sh".into(), "-lc".into(), command.into()],
+    }
+}
+
 /// The terminal name an agent command goes by: its program's file name.
 pub(crate) fn agent_name(agent: &str) -> String {
     let program = agent.split_whitespace().find(|w| !w.contains('=')).unwrap_or(DEFAULT_AGENT);
@@ -302,7 +318,7 @@ pub(crate) fn fail_leftovers(store: &mut sessions::SessionStore) {
     }
 }
 
-fn login_shell() -> String {
+pub(crate) fn login_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into())
 }
 
@@ -441,6 +457,9 @@ fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
     if session.state != SessionState::Stopped {
         return Err(wrong_state(&session));
     }
+    if session.kind == Kind::Chat {
+        return chats::start(inner, &session);
+    }
     if !Path::new(&session.path).is_dir() {
         return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path)).hint(format!("delete the session with `ktrl session delete {}`", session.id)));
     }
@@ -473,6 +492,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         (unique_name(&taken, terminal), role, input.argv.clone())
     } else {
         let (name, implied, argv) = match terminal {
+            "agent" if session.kind == Kind::Chat => return Err(RpcError::new(ErrorKind::Invalid, format!("chat {} runs its workspace's command; session.start starts it", session.id))),
             "agent" => {
                 let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
                 (agent_name(agent), Role::Agent, agent_argv(&login_shell(), agent, None))
@@ -527,6 +547,10 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
         let run = view(&inner.state(), &session).run_id;
         let hint = run.map_or_else(|| "wait for it to end".to_owned(), |run| format!("cancel its run first: `ktrl run cancel {run}`"));
         return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is still being created", session.id)).hint(hint));
+    }
+    if session.kind == Kind::Chat {
+        chats::delete(inner, &session)?;
+        return Ok(SessionDeleteOut { id: session.id, removed: false });
     }
     refuse_at_risk(&session, force)?;
     kill_terminals(inner, &session)?;
@@ -620,7 +644,14 @@ pub fn session_handlers(router: &mut Router) {
 
     router.bind_free::<SessionUpdate>(|inner, _, input| {
         let mut state = inner.state();
-        let updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
+        if input.in_code.is_some() && state.sessions.get(&input.id).map_err(session_error)?.kind != Kind::Chat {
+            return Err(RpcError::new(ErrorKind::Invalid, format!("session {} is a code session, which the Code tree always shows", input.id)).hint("in_code applies to chats"));
+        }
+        let mut updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
+        if let Some(in_code) = input.in_code {
+            updated.in_code = in_code;
+            state.sessions.save(&updated).map_err(session_error)?;
+        }
         Ok(publish(&mut state, &updated, "session.updated"))
     });
 

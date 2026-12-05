@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use ktrlr_ops::agent::repos::RepoListIn;
 use ktrlr_ops::agent::sessions::SessionListIn;
+use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
 use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, RunListIn};
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -126,9 +127,32 @@ fn unreachable(inner: &Inner, machine: &str, changes: bool) -> RpcError {
     RpcError::new(ErrorKind::Unavailable, message).hint(format!("ktrl machine connect {machine} retries now"))
 }
 
+/// The machine an entry names. A workspace id names its machine, which wins over `machine`; an id that does not parse is left for validation to refuse.
+fn entry_machine(value: &Value) -> String {
+    let workspace = value["workspace"].as_str().and_then(|id| WorkspaceId::parse(id).ok());
+    workspace.map_or_else(|| value["machine"].as_str().unwrap_or(LOCAL).to_owned(), |id| id.machine)
+}
+
+/// The first entry that names a workspace on one machine and another machine in `machine`.
+fn workspace_machine_clash(params: &Value) -> Option<String> {
+    let entries = params.get("sessions").and_then(Value::as_array).map_or_else(|| vec![params], |list| list.iter().collect());
+    entries.into_iter().find_map(|entry| {
+        let id = WorkspaceId::parse(entry["workspace"].as_str()?).ok()?;
+        let machine = entry["machine"].as_str().filter(|m| *m != id.machine)?;
+        Some(format!("machine {machine:?} is not the workspace's machine {:?}", id.machine))
+    })
+}
+
+/// A forwarded entry names its workspace by this machine's own key.
+fn make_workspace_local(entry: &mut Value) {
+    if let Some(id) = entry["workspace"].as_str().and_then(|id| WorkspaceId::parse(id).ok()) {
+        entry["workspace"] = json!(WorkspaceId::new(LOCAL, id.key).to_string());
+    }
+}
+
 /// The machines a create names: the top-level `machine`, or each entry's.
 fn create_machines(params: &Value) -> Vec<String> {
-    let name = |value: &Value| value["machine"].as_str().unwrap_or(LOCAL).to_owned();
+    let name = entry_machine;
     match params.get("sessions").and_then(Value::as_array) {
         Some(entries) => entries.iter().map(name).collect(),
         None => vec![name(params)],
@@ -136,6 +160,9 @@ fn create_machines(params: &Value) -> Vec<String> {
 }
 
 fn create(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    if let Some(message) = workspace_machine_clash(&params) {
+        return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, message).hint("a workspace id names its machine, so leave machine out")));
+    }
     let named: BTreeSet<String> = create_machines(&params).into_iter().collect();
     let remote: Vec<&String> = named.iter().filter(|m| *m != LOCAL).collect();
     if remote.is_empty() {
@@ -150,11 +177,20 @@ fn create(inner: &Arc<Inner>, mut params: Value) -> Routed {
         return Routed::Done(Err(not_connected(&machine)));
     }
     if let Some(entries) = params.get_mut("sessions").and_then(Value::as_array_mut) {
-        entries.iter_mut().for_each(|entry| entry["machine"] = json!(LOCAL));
+        entries.iter_mut().for_each(|entry| {
+            entry["machine"] = json!(LOCAL);
+            make_workspace_local(entry);
+        });
     } else {
         params["machine"] = json!(LOCAL);
+        make_workspace_local(&mut params);
     }
-    Routed::Done(forward(inner, &machine, "session.create", params, Duration::ZERO))
+    let workspace_prefix = format!("{LOCAL}/workspace/");
+    // The remote names a workspace as its own `local`; the caller knows it by the machine's name.
+    Routed::Done(forward(inner, &machine, "session.create", params, Duration::ZERO).map_err(|mut e| {
+        e.message = e.message.replace(&workspace_prefix, &format!("{machine}/workspace/"));
+        e
+    }))
 }
 
 fn not_connected(machine: &str) -> RpcError {

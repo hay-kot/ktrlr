@@ -33,6 +33,10 @@ fn qualify_address(machine: &str, address: &mut String) {
 pub(crate) fn session_view(machine: &str, view: &mut Value) {
     qualify_field(machine, view, "id");
     qualify_field(machine, view, "run_id");
+    if let Some(Value::String(id)) = view.get_mut("workspace") {
+        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
+        *id = qualify(machine, &rest);
+    }
     if let Some(slot) = view.get_mut("machine") {
         *slot = Value::String(machine.to_owned());
     }

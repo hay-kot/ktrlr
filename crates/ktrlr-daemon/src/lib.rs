@@ -4,6 +4,7 @@
 
 mod agent_sessions;
 mod agent_workspaces;
+mod chats;
 pub mod config;
 mod events;
 mod logging;
@@ -71,11 +72,13 @@ pub struct DaemonOptions {
     pub machines: Option<Arc<dyn MachineCatalog>>,
     /// Puts ktrl on a machine for `machine.add`. Unset: copy over ssh.
     pub installer: Option<Arc<dyn Installer>>,
+    /// Where claude keeps its conversations, for the check that decides whether a restarted chat can resume. Unset: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
+    pub claude_config_dir: Option<PathBuf>,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None }
     }
 }
 

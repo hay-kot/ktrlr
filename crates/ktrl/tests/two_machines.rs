@@ -1141,3 +1141,34 @@ fn two_machines_workspace_library() {
     assert!(!ids(&here).contains(&"only-box".to_owned()) && ids(&here).contains(&"playwright".to_owned()), "{here}");
     assert_eq!(local.run(&["workspace", "library", "--machine", "nowhere"]).status.code(), Some(3));
 }
+
+#[test]
+fn two_machines_session_create_with_a_workspace_starts_the_chat_on_that_machine_only() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    for scratch in [local, remote] {
+        scratch.write_file("allow-run", "");
+    }
+    let there = local.json(&["session", "create", "Planning", "--workspace", "box/workspace/same"]);
+    assert_eq!((there["kind"].as_str(), there["machine"].as_str(), there["state"].as_str()), (Some("chat"), Some(REMOTE), Some("active")), "{there}");
+    assert_eq!(there["workspace"], "box/workspace/same", "{there}");
+    assert!(there["id"].as_str().is_some_and(|id| id.starts_with("box/")), "{there}");
+
+    let on_remote = remote.json(&["session", "list"]);
+    let rows = on_remote["sessions"].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["kind"].as_str(), rows[0]["workspace"].as_str(), rows[0]["path"].as_str()), (1, Some("chat"), Some("local/workspace/same"), Some(remote.path("config/workspaces/same").to_str().unwrap())), "{on_remote}");
+    assert!(local.json(&["session", "list", "--machine", "local"])["sessions"].as_array().unwrap().is_empty(), "the local machine got no chat");
+    assert_eq!(remote.json(&["workspace", "show", "local/workspace/same"])["chats"], 1);
+    assert_eq!(local.json(&["workspace", "show", "local/workspace/same"])["chats"], 0);
+
+    let here = local.json(&["session", "create", "Planning", "--workspace", "local/workspace/same"]);
+    assert_eq!((here["machine"].as_str(), here["workspace"].as_str()), (Some("local"), Some("local/workspace/same")), "{here}");
+    assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "the remote still has only its own chat");
+
+    let clash = local.run(&["session", "create", "Third", "--workspace", "box/workspace/same", "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "a machine that is not the workspace's is invalid: {}", stderr(&clash));
+    let missing = local.run(&["session", "create", "Fourth", "--workspace", "box/workspace/nope"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("box/workspace/nope"), "the error names the machine: {}", stderr(&missing));
+    assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "a refused create leaves nothing");
+}
