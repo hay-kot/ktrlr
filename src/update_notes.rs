@@ -15,10 +15,28 @@ pub struct Note {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Item {
-    pub headline: String,
-    pub detail: String,
+    /// The `###` heading the item is under (Features, Fixes, Improvements), empty before any.
+    pub section: String,
+    /// The item as Markdown, with its indented lines (a nested list, a second paragraph).
+    pub markdown: String,
+    /// A leading `[CLI only]`, `[Backend only]` or `[UI coming]`, without its brackets: the app
+    /// shows it as a badge, never as text.
+    pub marker: Option<String>,
     pub fixed: bool,
     pub media: Vec<Media>,
+}
+
+/// What the release gate may put in front of an item with no UI yet (`scripts/release`).
+const MARKERS: [&str; 3] = ["CLI only", "Backend only", "UI coming"];
+
+/// Splits a leading known marker off an item's text.
+fn marker(text: &str) -> (Option<String>, &str) {
+    for marker in MARKERS {
+        if let Some(rest) = text.strip_prefix('[').and_then(|t| t.strip_prefix(marker)).and_then(|t| t.strip_prefix(']')) {
+            return (Some(marker.to_owned()), rest.trim_start());
+        }
+    }
+    (None, text)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -35,35 +53,61 @@ pub fn parse(text: &str) -> Vec<Note> {
 fn parse_for_os(text: &str, os: &str) -> Vec<Note> {
     let mut notes: Vec<Note> = Vec::new();
     let mut fixed = false;
+    let mut section = String::new();
     let mut item_visible = true;
+    // Indented lines after an item belong to it; a blank line between them is kept once one follows.
+    let mut in_item = false;
+    let mut blank = false;
     let applies = |platforms: &str| {
         platforms.trim().is_empty() || platforms.split_whitespace().any(|platform| platform == os)
     };
-    let mut lines = text.lines().map(str::trim).peekable();
-    while let Some(line) = lines.next() {
+    let mut lines = text.lines().peekable();
+    while let Some(raw) = lines.next() {
+        let line = raw.trim();
+        let indented = raw.starts_with([' ', '\t']) && !line.is_empty();
+        if line.is_empty() {
+            blank = in_item;
+            continue;
+        }
+        if in_item && indented && !line.starts_with("<!--") && !line.starts_with("![") {
+            if item_visible && let Some(item) = notes.last_mut().and_then(|n| n.items.last_mut()) {
+                let dedented = raw.strip_prefix("  ").or_else(|| raw.strip_prefix('\t')).unwrap_or(raw);
+                item.markdown.push_str(if blank { "\n\n" } else { "\n" });
+                item.markdown.push_str(dedented.trim_end());
+            }
+            blank = false;
+            continue;
+        }
+        blank = false;
+        if !line.starts_with("<!--") && !line.starts_with("![") {
+            in_item = false;
+        }
         if let Some(heading) = line.strip_prefix("## [") {
             if let Some((version, date)) = heading.split_once("] - ") {
                 notes.push(Note { version: version.into(), date: date.into(), ..Note::default() });
                 fixed = false;
+                section.clear();
             }
         } else if let Some(note) = notes.last_mut() {
             if let Some(platforms) = line.strip_prefix("<!-- spotlight ").and_then(|s| s.strip_suffix("-->")) {
                 note.spotlight |= applies(platforms);
-            } else if line.starts_with("### ") {
-                fixed = matches!(line, "### Fixes" | "### Fixed");
+            } else if let Some(heading) = line.strip_prefix("### ") {
+                fixed = matches!(heading, "Fixes" | "Fixed");
+                section = if fixed { "Fixes".to_owned() } else { heading.trim().to_owned() };
             } else if let Some(url) = line.strip_prefix("![").and_then(|s| s.split_once("](")).and_then(|(_, s)| s.strip_suffix(')')) {
                 if item_visible && url.starts_with("https://") && let Some(item) = note.items.last_mut() {
                     item.media.push(Media { path: url.into(), ..Media::default() });
                 }
             } else if let Some(text) = line.strip_prefix("- ") {
+                in_item = true;
                 item_visible = lines.peek()
+                    .map(|line| line.trim())
                     .and_then(|line| line.strip_prefix("<!-- only "))
                     .and_then(|line| line.strip_suffix("-->"))
                     .is_none_or(applies);
                 if !item_visible { continue; }
-                let (headline, detail) = text.strip_prefix("**").and_then(|s| s.split_once("**"))
-                    .map_or(("", text), |(headline, detail)| (headline, detail.trim()));
-                note.items.push(Item { headline: headline.into(), detail: detail.into(), fixed, ..Item::default() });
+                let (marker, text) = marker(text);
+                note.items.push(Item { section: section.clone(), markdown: text.into(), marker, fixed, ..Item::default() });
             }
         }
     }
@@ -294,8 +338,7 @@ mod tests {
             for os in ["macos", "linux", "windows"] {
                 let notes = parse_for_os(&text, os);
                 assert_eq!(notes[0].spotlight, platforms.is_empty() || platforms.split_whitespace().any(|p| p == os), "{platforms:?} on {os}");
-                assert_eq!(notes[0].items[0].headline, "New thing.");
-                assert_eq!(notes[0].items[0].detail, "Still visible.");
+                assert_eq!(notes[0].items[0].markdown, "**New thing.** Still visible.");
                 assert!(!notes[1].spotlight);
                 let launch = from(Some("1.7.0"), "1.8.0", false);
                 assert_eq!(launch.range(&notes, None).len(), 1);
@@ -316,19 +359,19 @@ mod tests {
             let notes = parse_for_os(text, os);
             let items = &notes[0].items;
             assert!(notes[0].spotlight);
-            assert_eq!(items.iter().map(|item| item.detail.as_str()).collect::<Vec<_>>(), ["Main layout", extra, "General fix"]);
+            assert_eq!(items.iter().map(|item| item.markdown.as_str()).collect::<Vec<_>>(), ["Main layout", extra, "General fix"]);
             assert!(items[0].media.is_empty());
             assert_eq!(items[1].media.len(), usize::from(os == "windows"));
             assert_eq!(items[1].fixed, os != "windows");
             assert!(items[2].fixed);
-            assert_eq!(notes[1].items[0].detail, "Previous release");
+            assert_eq!(notes[1].items[0].markdown, "Previous release");
         }
     }
     #[test]
     fn item_platform_filter_requires_its_own_comment_after_the_item() {
         for marker in ["<!-- onlywindows -->", "<!-- only windows", "<!-- only windows --> extra", "\n<!-- only windows -->", "<!-- only -->"] {
             let text = format!("## [1.8.0] - 2026-10-23\n- Still visible\n{marker}\n");
-            assert_eq!(parse_for_os(&text, "linux")[0].items[0].detail, "Still visible");
+            assert_eq!(parse_for_os(&text, "linux")[0].items[0].markdown, "Still visible");
         }
     }
     #[test]
@@ -423,16 +466,28 @@ mod tests {
     #[test]
     fn sections_and_item_media() {
         let notes = parse("## [1.8.0] - 2026-10-23\n### New\n- **A headline.** Its detail.\n![demo](https://example.com/demo.png)\n- **Another headline.** More detail.\n![bad](http://example.com/no.png)\n### Fixed\n- A short fix.\n## [1.7.0] - 2026-10-22\n- Plain item.\n");
+        assert_eq!(notes[0].items.iter().map(|i| i.section.as_str()).collect::<Vec<_>>(), ["New", "New", "Fixes"], "Fixed reads as Fixes");
+        assert_eq!(notes[1].items[0].section, "");
         let items = &notes[0].items;
-        assert_eq!(items[0].headline, "A headline.");
-        assert_eq!(items[0].detail, "Its detail.");
+        assert_eq!(items[0].markdown, "**A headline.** Its detail.");
         assert_eq!(items[0].media[0].path, "https://example.com/demo.png");
         assert!(items[1].media.is_empty());
         assert!(items[2].fixed);
-        assert_eq!(items[2].detail, "A short fix.");
+        assert_eq!(items[2].markdown, "A short fix.");
         assert!(!notes[1].items[0].fixed);
-        assert_eq!(notes[1].items[0].detail, "Plain item.");
+        assert_eq!(notes[1].items[0].markdown, "Plain item.");
     }
+    #[test]
+    fn a_leading_marker_becomes_a_badge_and_indented_lines_stay_with_their_item() {
+        let text = "## [0.1.38] - 2026-12-05\n### Features\n- [Backend only] The daemon announces changes. Try it: `ktrl events`.\n- Plain item with steps:\n  - one\n  - two\n\n  A second paragraph.\n- [Mystery] stays text.\n### Fixes\n- [UI coming] A fix.\n";
+        let items = &parse(text)[0].items;
+        assert_eq!(items.iter().map(|i| i.marker.as_deref()).collect::<Vec<_>>(), [Some("Backend only"), None, None, Some("UI coming")]);
+        assert_eq!(items[0].markdown, "The daemon announces changes. Try it: `ktrl events`.");
+        assert_eq!(items[1].markdown, "Plain item with steps:\n- one\n- two\n\nA second paragraph.");
+        assert_eq!(items[2].markdown, "[Mystery] stays text.", "only the known markers are badges");
+        assert_eq!((items[3].section.as_str(), items[3].fixed), ("Fixes", true));
+    }
+
     #[test]
     fn fixes_and_fixed_both_mark_fixes() {
         let notes = parse("## [1.9.0] - 2026-12-05\n### Features\n- A feature.\n### Fixes\n- A fix.\n### Improvements\n- A polish.\n## [1.8.0] - 2026-10-23\n### Fixed\n- An older fix.\n");
@@ -446,8 +501,7 @@ mod tests {
         let notes = fixture();
         assert!(notes[0].spotlight);
         assert_eq!(notes[0].items[0].media[0].path, "https://releases.herdr.dev/demo.png");
-        assert_eq!(notes[1].items[0].detail, "Another thing");
-        assert!(notes[1].items[0].headline.is_empty());
+        assert_eq!(notes[1].items[0].markdown, "Another thing");
         assert!(!notes[1].items[0].fixed);
         assert_eq!(parse(include_str!("../CHANGELOG.md"))[0].version, env!("CARGO_PKG_VERSION"));
     }

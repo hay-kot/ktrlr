@@ -1,6 +1,10 @@
+// Release notes read like a document: each `###` section as a heading, its
+// items as Markdown in the same text view the Drive reader uses, and the
+// gate's marker for work with no UI yet ([CLI only], [Backend only],
+// [UI coming]) as a quiet chip in front of the item, never as brackets.
 import { div, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { settings } from "ktrlr";
+import { v_flex, h_flex, TextView } from "gpui-base";
+import { settings, Chip, SectionLabel } from "ktrlr";
 
 export function versionHeader(t, note) {
   const [year, month, day] = note.date.split("-");
@@ -12,30 +16,41 @@ export function versionHeader(t, note) {
     .child(div().text_size(12).text_color(t.dim).child(date));
 }
 
-export function releaseItems(t, note, { collapsed = false, width = 0, onSizeChange } = {}) {
-  const body = v_flex().id(`release-items-${note.version}`).gap(collapsed ? 8 : 16);
-  if (onSizeChange && !collapsed) body.on_size_change(onSizeChange);
-  const mediaWidth = width / settings().zoom;
-  const highlights = note.items.filter(item => !item.fixed);
-  for (const item of highlights) {
-    const card = v_flex().w_full().rounded(10).border_1().border_color(t.border).overflow_hidden();
-    if (!collapsed) for (const media of item.media) {
-      card.child(image(media.path).w_full().h(Math.max(1, mediaWidth - 2) * media.height / media.width).flex_none());
-    }
-    const text = v_flex().p(collapsed ? 10 : 14).gap(5);
-    if (item.headline) text.child(div().text_size(collapsed ? 12 : 14).font_semibold().text_color(t.foreground).child(item.headline));
-    if (item.detail && (!collapsed || !item.headline)) text.child(div().text_size(collapsed ? 12 : 13).line_height("20px").text_color(t.muted).child(item.detail));
-    body.child(card.child(text));
+/** The items in their sections, in the order the notes give the sections. */
+function sections(items) {
+  const order = [];
+  const by = new Map();
+  for (const item of items) {
+    const name = item.section || "";
+    if (!by.has(name)) { by.set(name, []); order.push(name); }
+    by.get(name).push(item);
   }
-  const fixes = note.items.filter(item => item.fixed);
-  if (fixes.length && !collapsed) {
-    const list = v_flex().gap(5)
-      .child(div().mb(3).text_size(11).font_medium().text_color(t.dim).child("Also fixed"));
-    for (const item of fixes) {
-      list.child(div().text_size(12).line_height("17px").text_color(t.muted).child(`• ${[item.headline, item.detail].filter(Boolean).join(" ")}`));
-      for (const media of item.media) list.child(image(media.path).w_full().h(Math.max(1, mediaWidth) * media.height / media.width));
-    }
-    body.child(list);
+  return order.map(name => [name, by.get(name)]);
+}
+
+function item(t, note, it, index, mediaWidth) {
+  const id = `rn-${note.version}-${index}`;
+  const line = h_flex().items_start().gap(8)
+    .child(div().flex_none().mt(1).text_size(13).text_color(t.dim).child("•"));
+  if (it.marker) line.child(div().flex_none().mt(1).child(Chip.new(`${id}-marker`, { label: it.marker, tone: "outline" })));
+  line.child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(TextView.markdown(id, it.markdown)));
+  const block = v_flex().gap(8).child(line);
+  for (const media of it.media) {
+    block.child(image(media.path).ml(16).rounded(8).w_full().h(Math.max(1, mediaWidth - 16) * media.height / media.width).flex_none());
+  }
+  return block;
+}
+
+export function releaseItems(t, note, { width = 0, onSizeChange } = {}) {
+  const body = v_flex().id(`release-items-${note.version}`).gap(18);
+  if (onSizeChange) body.on_size_change(onSizeChange);
+  const mediaWidth = width / settings().zoom;
+  let index = 0;
+  for (const [name, items] of sections(note.items)) {
+    const section = v_flex().gap(10);
+    if (name) section.child(SectionLabel.new(`rn-${note.version}-${name}`, { text: name }));
+    for (const it of items) section.child(item(t, note, it, index++, mediaWidth));
+    body.child(section);
   }
   return body;
 }

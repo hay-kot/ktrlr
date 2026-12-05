@@ -1683,8 +1683,8 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     let notes = json!([
-        {"version":"1.8.0","date":"2026-10-26","items":[{"headline":"Newest headline","detail":"Newest details","fixed":false,"media":[]},{"headline":"","detail":"Newest fix","fixed":true,"media":[]}],"spotlight":true},
-        {"version":"1.7.0","date":"2026-10-25","items":[{"headline":"Older headline","detail":"Older details","fixed":false,"media":[]},{"headline":"Another older headline","detail":"Hidden detail","fixed":false,"media":[]}],"spotlight":true}
+        {"version":"1.8.0","date":"2026-10-26","items":[{"section":"Features","markdown":"**Newest headline** Newest details","marker":null,"fixed":false,"media":[]},{"section":"Features","markdown":"The daemon sends events. Try it: `ktrl events`","marker":"Backend only","fixed":false,"media":[]},{"section":"Fixes","markdown":"Newest fix","marker":null,"fixed":true,"media":[]}],"spotlight":true},
+        {"version":"1.7.0","date":"2026-10-25","items":[{"section":"Features","markdown":"**Older headline** Older details","marker":null,"fixed":false,"media":[]},{"section":"Features","markdown":"Another older headline","marker":null,"fixed":false,"media":[]}],"spotlight":true}
     ]);
     let mut update = updates("ready", "current");
     update["notes"] = notes.clone();
@@ -1697,7 +1697,8 @@ fn settings_keep_notes_in_the_whats_new_window(cx: &mut TestAppContext) {
     p["notes"] = notes;
     let tree = describe(cx, &staged, "frame/whatsnew", true, p, update, None).unwrap();
     assert!(tree.contains("Newest details") && tree.contains("Older details"));
-    assert!(tree.contains("Also fixed") && tree.contains("Newest fix"));
+    assert!(tree.contains("Fixes") && tree.contains("Newest fix") && tree.contains("Features"), "each section is a heading");
+    assert!(tree.contains("Backend only") && !tree.contains("[Backend only]"), "a marker is a chip, not brackets");
     assert!(tree.contains("Oct 26") && !tree.contains("2026-10-26"));
 }
 
