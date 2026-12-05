@@ -1,0 +1,305 @@
+//! Mechanical checks for the multi-machine rule (AGENTS.md, "Where code
+//! goes"; `.claude/skills/multi-machine/SKILL.md`). Each check has a list of
+//! known exceptions. A home-only entry says why the thing belongs to one
+//! machine; a violation entry names the hc item that fixes it. A new op,
+//! table, git call or file that touches the disk fails here until it either
+//! follows the rule or is classified in these lists.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files(&path, ext, out);
+        } else if path.extension().is_some_and(|e| e == ext) {
+            out.push(path);
+        }
+    }
+}
+
+fn relative(path: &Path) -> String {
+    path.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/")
+}
+
+/// The source without its unit tests: test fixtures may use the disk and git freely.
+fn without_tests(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    if name.ends_with("_tests.rs") || name == "tests.rs" {
+        return None;
+    }
+    let mut text = read(path);
+    // Only an inline test module is cut; `#[cfg(test)] mod x;` declares one elsewhere.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("#[cfg(test)]\nmod ").map(|at| at + from) {
+        let line_end = text[at + 13..].find('\n').map_or(text.len(), |end| at + 13 + end);
+        if text[at..line_end].trim_end().ends_with('{') {
+            text.truncate(at);
+            break;
+        }
+        from = line_end;
+    }
+    Some(text)
+}
+
+// ---- 1. Every op names its machine -------------------------------------------
+
+/// Ops whose target address already carries the machine (`box/t7`).
+const ADDRESSED: &[(&str, &str)] = &[
+    ("terminal.keys", "the terminal address carries the machine; core routes it"),
+    ("terminal.list", "lists every machine's terminals with their address"),
+    ("terminal.read", "the terminal address carries the machine; core routes it"),
+    ("terminal.send", "the terminal address carries the machine; core routes it"),
+];
+
+/// Ops that take neither a machine nor a qualified target yet.
+const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
+    ("run.cancel", "hc-aceg60lv: run ids are bare"),
+    ("run.logs", "hc-aceg60lv: run ids are bare"),
+    ("run.retry", "hc-aceg60lv: run ids are bare"),
+    ("run.show", "hc-aceg60lv: run ids are bare"),
+    ("session.delete", "hc-aceg60lv: session ids are bare"),
+    ("session.list", "hc-aceg60lv: no machine filter or merge"),
+    ("session.read", "hc-aceg60lv: session ids are bare"),
+    ("session.recycle", "hc-aceg60lv: session ids are bare"),
+    ("session.risk", "hc-aceg60lv: session ids are bare"),
+    ("session.send", "hc-aceg60lv: session ids are bare"),
+    ("session.show", "hc-aceg60lv: session ids are bare"),
+    ("session.start", "hc-aceg60lv: session ids are bare"),
+    ("session.stop", "hc-aceg60lv: session ids are bare"),
+    ("session.update", "hc-aceg60lv: session ids are bare"),
+    ("task.comment", "hc-aceg60lv: task ids are bare"),
+    ("task.create", "hc-aceg60lv: no machine input"),
+    ("task.list", "hc-aceg60lv: no machine filter or merge"),
+    ("task.next", "hc-aceg60lv: no machine input"),
+    ("task.show", "hc-aceg60lv: task ids are bare"),
+    ("task.update", "hc-aceg60lv: task ids are bare"),
+];
+
+#[test]
+fn every_op_takes_a_machine_or_a_machine_qualified_target() {
+    let catalog: serde_json::Value = serde_json::from_str(&read(&root().join("api/ktrl-ops.json"))).unwrap();
+    let known: BTreeMap<&str, &str> = ADDRESSED.iter().chain(OPS_WITHOUT_MACHINE).copied().collect();
+    let mut problems = Vec::new();
+    let mut names = Vec::new();
+    for op in catalog["ops"].as_array().unwrap() {
+        let name = op["name"].as_str().unwrap();
+        names.push(name.to_owned());
+        let takes_machine = op["input_schema"]["properties"].get("machine").is_some();
+        match (takes_machine, known.contains_key(name)) {
+            (true, true) => problems.push(format!("{name} takes a machine now: remove it from the exception list")),
+            (false, false) => problems.push(format!(
+                "{name} takes no machine. Add a `machine` input (default local), make its target id machine-qualified, \
+                 or classify it in tests/multi_machine.rs with a reason"
+            )),
+            _ => {}
+        }
+    }
+    for name in known.keys() {
+        if !names.iter().any(|n| n == name) {
+            problems.push(format!("{name} is listed but no longer in the catalog"));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+// ---- 2. Every record names its machine ---------------------------------------
+
+/// Tables whose rows belong to a parent row and so to its machine.
+const CHILD_TABLES: &[(&str, &str)] = &[
+    ("log_lines", "lines of a run"),
+    ("steps", "steps of a run"),
+    ("task_blockers", "links between two task items"),
+    ("task_comments", "comments on a task item"),
+];
+
+const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
+    ("sessions", "hc-aceg60lv"),
+    ("task_items", "hc-aceg60lv"),
+];
+
+/// The newest definition of every table in the store crates. A migration's
+/// `<name>_next` replaces `<name>`.
+fn tables() -> BTreeMap<String, String> {
+    let mut sources = Vec::new();
+    files(&root().join("crates"), "rs", &mut sources);
+    sources.sort();
+    let mut tables = BTreeMap::new();
+    for source in sources {
+        let text = read(&source);
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("CREATE TABLE ") {
+            rest = &rest[at + "CREATE TABLE ".len()..];
+            let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
+            let body = &rest[..rest.find(");").unwrap_or(rest.len())];
+            tables.insert(name.trim_end_matches("_next").to_owned(), body.to_owned());
+        }
+    }
+    tables
+}
+
+#[test]
+fn every_persisted_record_has_a_machine() {
+    let children: BTreeMap<_, _> = CHILD_TABLES.iter().copied().collect();
+    let without: BTreeMap<_, _> = TABLES_WITHOUT_MACHINE.iter().copied().collect();
+    let tables = tables();
+    assert!(tables.contains_key("sessions") && tables.contains_key("runs"), "found no store tables: {tables:?}");
+    let mut problems = Vec::new();
+    for (name, body) in &tables {
+        let has_machine = body.split([',', '(', '\n']).any(|column| column.trim().starts_with("machine "));
+        if children.contains_key(name.as_str()) {
+            continue;
+        }
+        match (has_machine, without.contains_key(name.as_str())) {
+            (true, true) => problems.push(format!("{name} has a machine column now: remove it from the exception list")),
+            (false, false) => problems.push(format!(
+                "table {name} has no `machine` column. Every record names its machine; \
+                 a table whose rows belong to a parent row goes in CHILD_TABLES"
+            )),
+            _ => {}
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+// ---- 3. The app reaches domain data only through the daemon ------------------
+
+/// Crates that open a domain store. The app talks to the daemon instead.
+const STORE_CRATES: &[&str] = &["ktrlr-daemon", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces", "rusqlite"];
+
+#[test]
+fn the_app_links_no_domain_store() {
+    let manifest = read(&root().join("Cargo.toml"));
+    let mut section = "";
+    let mut problems = Vec::new();
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+            continue;
+        }
+        if !section.contains("dependencies") || section.starts_with("[workspace") {
+            continue;
+        }
+        let name = line.split(['=', ' ', '.']).next().unwrap_or("");
+        if STORE_CRATES.contains(&name) {
+            problems.push(format!("{section} {name}: the app reads domain data through daemon ops, never a store"));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// Files that run git, with how many calls each may have.
+const GIT_CALLS: &[(&str, usize, &str)] = &[
+    ("defaults/mods/changes/main.js", 6, "hc-b988hobu: git status and diff become daemon ops"),
+    ("defaults/mods/files/main.js", 2, "hc-b988hobu"),
+    ("defaults/mods/menu/main.js", 2, "hc-b988hobu"),
+    ("defaults/mods/sheet-side/menus.js", 2, "hc-b988hobu"),
+    ("defaults/mods/sheet-side/spaces.js", 4, "hc-b988hobu"),
+    ("defaults/mods/spaces/main.js", 4, "hc-b988hobu"),
+    ("defaults/mods/worktree/main.js", 2, "hc-b988hobu"),
+    ("src/files.rs", 2, "home-only: watchFolder watches a folder on this computer"),
+    ("src/window.rs", 3, "hc-b988hobu: folder_info"),
+];
+
+fn git_calls(text: &str) -> usize {
+    ["Command::new(\"git\")", "command(\"git\"", "\"git\", args", "exec(\"git\""]
+        .iter()
+        .map(|pattern| text.matches(pattern).count())
+        .sum()
+}
+
+#[test]
+fn the_app_and_shipped_mods_run_git_only_where_listed() {
+    let mut sources = Vec::new();
+    files(&root().join("src"), "rs", &mut sources);
+    files(&root().join("defaults"), "js", &mut sources);
+    let allowed: BTreeMap<&str, (usize, &str)> = GIT_CALLS.iter().map(|(f, n, why)| (*f, (*n, *why))).collect();
+    let mut problems = Vec::new();
+    for source in sources {
+        let Some(text) = without_tests(&source) else { continue };
+        let name = relative(&source);
+        let calls = git_calls(&text);
+        let limit = allowed.get(name.as_str()).map_or(0, |(n, _)| *n);
+        if calls > limit {
+            problems.push(format!(
+                "{name} runs git {calls} times ({limit} allowed). Domain git (status, branch, diff, worktrees) is a \
+                 daemon op on the session's machine, not a call from the app or a mod"
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+/// App files that may use std::fs or spawn processes, and why.
+const DISK_AND_PROCESS: &[(&str, &str)] = &[
+    ("src/bench.rs", "app state: bench log"),
+    ("src/control.rs", "app state: the app's control socket"),
+    ("src/core_bin.rs", "home-only: installs the local core binary"),
+    ("src/core_bin/cli_link.rs", "home-only: links the local hc"),
+    ("src/desktop_notify.rs", "home-only: notifications on the computer the user sits at"),
+    ("src/features.rs", "app state: features.json"),
+    ("src/files.rs", "home-only: watchFolder for mods, this computer only"),
+    ("src/keys.rs", "app state: keys.json"),
+    ("src/links.rs", "home-only: opens links on this computer; guarded for remote terminals"),
+    ("src/macos_check.rs", "home-only: the app's launchd job"),
+    ("src/mod_files.rs", "app state: mods' own storage"),
+    ("src/mods.rs", "app state: installs shipped mods; exec routes by `on` through core"),
+    ("src/pages.rs", "app state: layouts"),
+    ("src/persist.rs", "app state: atomic writes for app files"),
+    ("src/place.rs", "app state: window placement"),
+    ("src/process_cwd.rs", "home-only: cwd of a local terminal's process"),
+    ("src/programs.rs", "app state: programs.json"),
+    ("src/record.rs", "home-only: records this window"),
+    ("src/remote_shell.rs", "home-only: scratch shells for tests of remote terminals"),
+    ("src/settings.rs", "app state: settings, themes, fonts"),
+    ("src/sound.rs", "app state: sound files"),
+    ("src/spawn.rs", "helper for the listed callers"),
+    ("src/telemetry.rs", "app state: telemetry queue"),
+    ("src/terminal.rs", "home-only: drop and paste staging on this computer"),
+    ("src/update.rs", "app state: self-update of the app bundle"),
+    ("src/update_notes.rs", "app state: notes cache"),
+    ("src/window.rs", "app state: layouts; hc-b988hobu: folder_info runs git"),
+    ("src/window/movable.rs", "app state: movable window state"),
+    ("src/wsl.rs", "home-only: the Windows host"),
+];
+
+#[test]
+fn the_app_touches_the_disk_and_processes_only_in_classified_files() {
+    let mut sources = Vec::new();
+    files(&root().join("src"), "rs", &mut sources);
+    let allowed: BTreeMap<&str, &str> = DISK_AND_PROCESS.iter().copied().collect();
+    let mut problems = Vec::new();
+    let mut seen = Vec::new();
+    for source in sources {
+        let Some(text) = without_tests(&source) else { continue };
+        let name = relative(&source);
+        let touches = ["std::fs", "fs::", "process::Command", "Command::new", "spawn::command"].iter().any(|p| text.contains(p));
+        if !touches {
+            continue;
+        }
+        seen.push(name.clone());
+        if !allowed.contains_key(name.as_str()) {
+            problems.push(format!(
+                "{name} uses the disk or spawns a process. Domain data (sessions, tasks, repos, diffs, Drive, domain \
+                 config) goes through daemon ops. If this is app state or home-only, classify it in DISK_AND_PROCESS"
+            ));
+        }
+    }
+    for name in allowed.keys() {
+        if !seen.iter().any(|s| s == name) {
+            problems.push(format!("{name} no longer uses the disk: remove it from DISK_AND_PROCESS"));
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
