@@ -64,6 +64,13 @@ const SORTS = [
   { id: "grouped", label: "Grouped by session", icon: "layers" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
+// The Sessions section opens this same menu (props.sortMenu === "sessions").
+const SESSION_SORTS = [
+  { id: "priority", label: "Priority", icon: "clock" },
+  { id: "repo", label: "Grouped by repository", icon: "git-branch" },
+  { id: "machine", label: "Grouped by machine", icon: "server" },
+  { id: "tag", label: "Grouped by tag", icon: "layers" },
+];
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
@@ -141,14 +148,17 @@ export default class Agents extends View {
   }
 
   sortMenu(t) {
-    const on = sortOf().id;
+    const sessions = props().sortMenu === "sessions";
+    const sorts = sessions ? SESSION_SORTS : SORTS;
+    const on = sessions ? (shared("sessions.sort") ?? "repo") : sortOf().id;
+    const pick = sessions ? (id) => run("sessions.sort", { by: id }) : (id) => setShared("agents.sort", id);
     return v_flex()
       .w_full()
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
-      .children(SORTS.map((s) => h_flex()
+      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child(sessions ? "Sort sessions" : "Sort agents"))
+      .children(sorts.map((s) => h_flex()
         .id(`sort-${s.id}`)
         .h(31)
         .px(8)
@@ -158,7 +168,7 @@ export default class Agents extends View {
         .text_color(t.foreground)
         .hover((el) => el.bg(t.hover))
         .on_click(() => {
-          setShared("agents.sort", s.id);
+          pick(s.id);
           closeOverlay(props().overlay);
         })
         .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))

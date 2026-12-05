@@ -97,6 +97,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("terminal.search", &[], "Search the focused terminal's screen and scrollback; the find bar and query stay with that terminal."),
     cmd("sessions.focus", &[], "Move the keyboard to the sessions tree in the sidebar: arrows move and open or close, Enter opens a session or terminal, Escape goes back."),
     cmd("agent.focus", &[req("terminal")], "Show an agent (sub-agents too)."),
+    cmd("sessions.sort", &[opt("by")], "Order the Sessions section: by priority, repo (default), machine or tag. Without by, open its sort menu."),
     cmd("nav.back", &[], "Go back to what this page showed before: the task selected or the session shown (mouse back button too). Each page tab keeps its own history."),
     cmd("nav.forward", &[], "Go forward again after nav.back (mouse forward button too)."),
     cmd("agent.next", &[], "Show the next agent, in the order the agents list shows them."),

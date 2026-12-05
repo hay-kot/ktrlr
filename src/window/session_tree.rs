@@ -209,7 +209,7 @@ impl AppWindow {
             .hover(|s| s.text_color(c("foreground")))
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
             .child(div().flex().items_center().gap(z(4.0)).child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))).child("Sessions").when(count > 0, |d| d.child(div().ml(z(2.0)).text_color(c("dim")).opacity(0.8).child(count.to_string()))))
-            .child(
+            .child(div().flex().items_center().gap(z(2.0)).child(self.sort_button(cx)).child(
                 div()
                     .id("sessions-new")
                     .size(z(22.0))
@@ -223,7 +223,26 @@ impl AppWindow {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.run("session.new", json!({}), window, cx)))
                     .child("+"),
-            )
+            ))
+    }
+
+    /// The heading's sort menu, the one the Agents section has (`sessions.sort`).
+    fn sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::sessions::tree::Order;
+        let order = self.session_tree.order;
+        div()
+            .id("sessions-sort")
+            .size(z(22.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(6.0))
+            .hover(|s| s.bg(c("hover")))
+            .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| Tip(format!("Sort sessions: {}", order.label()).into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.run("sessions.sort", json!({}), window, cx)))
+            .child(icon(if order == Order::Priority { Icon::List } else { Icon::Layers }, 14.0, c("dim")))
     }
 
     /// The sidebar's section picker, the same popup the sheet-side headers open.
@@ -266,7 +285,7 @@ impl AppWindow {
                 cx.notify();
             }));
         let el = match &row.id {
-            NodeId::Machine(_) | NodeId::Repo { .. } => self.group_row(el, row, cx),
+            NodeId::Machine(_) | NodeId::Repo { .. } | NodeId::Group(_) => self.group_row(el, row, cx),
             NodeId::Session(_) => {
                 let el = self.session_row(el, row, cx);
                 self.row_actions(el, row, cx)

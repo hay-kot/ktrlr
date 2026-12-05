@@ -11,6 +11,48 @@ pub enum NodeId {
     Repo { machine: Option<String>, repo: Option<String> },
     Session(String),
     Terminal { session: String, pane: String },
+    /// A heading of another grouping (`Order::Tag`): `tag\0<name>`, `tag\0` for none.
+    Group(String),
+}
+
+/// How the Sessions section lists sessions (its sort menu, `sessions.sort`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    /// Machine (when several) > repository > session: the tree as it was.
+    #[default]
+    Repo,
+    /// One flat list, the session that needs the person most first.
+    Priority,
+    /// Machine > session.
+    Machine,
+    /// Tag > session; a session with several tags shows under each.
+    Tag,
+}
+
+impl Order {
+    pub const ALL: [Order; 4] = [Order::Priority, Order::Repo, Order::Machine, Order::Tag];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Order::Repo => "repo",
+            Order::Priority => "priority",
+            Order::Machine => "machine",
+            Order::Tag => "tag",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Order> {
+        Order::ALL.into_iter().find(|o| o.key() == key)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Order::Repo => "Grouped by repository",
+            Order::Priority => "Priority",
+            Order::Machine => "Grouped by machine",
+            Order::Tag => "Grouped by tag",
+        }
+    }
 }
 
 /// Case-insensitive natural order: runs of digits compare as numbers, so
@@ -60,6 +102,7 @@ impl NodeId {
             NodeId::Repo { machine, repo } => format!("r\0{}\0{}", m(machine), repo.clone().unwrap_or_default()),
             NodeId::Session(id) => format!("s\0{id}"),
             NodeId::Terminal { pane, .. } => format!("t\0{pane}"),
+            NodeId::Group(key) => format!("g\0{key}"),
         }
     }
 }
@@ -99,6 +142,7 @@ pub struct Row {
 pub struct TreeState {
     overrides: HashMap<String, bool>,
     pub cursor: Option<NodeId>,
+    pub order: Order,
 }
 
 /// What a key or click asks for.
@@ -120,6 +164,10 @@ pub enum Key {
 }
 
 impl TreeState {
+    pub fn new(order: Order) -> Self {
+        TreeState { order, ..TreeState::default() }
+    }
+
     fn is_expanded(&self, id: &NodeId) -> bool {
         self.overrides.get(&id.key()).copied().unwrap_or(true)
     }
@@ -130,7 +178,77 @@ impl TreeState {
         }
     }
 
+    /// The visible rows of `sessions` in the chosen order.
     pub fn rows(&self, sessions: &[Session]) -> Vec<Row> {
+        match self.order {
+            Order::Repo => self.repo_rows(sessions),
+            Order::Priority => {
+                let mut list: Vec<&Session> = sessions.iter().collect();
+                list.sort_by(|a, b| crate::model::priority(b.status()).cmp(&crate::model::priority(a.status())).then_with(|| natural(&a.name, &b.name)));
+                let mut rows = Vec::new();
+                for s in list {
+                    self.session_rows(s, 0, &mut rows);
+                }
+                rows
+            }
+            Order::Machine => {
+                let mut machines: BTreeMap<Option<String>, Vec<&Session>> = BTreeMap::new();
+                for s in sessions {
+                    machines.entry(s.machine.clone()).or_default().push(s);
+                }
+                let groups = machines.into_iter().map(|(m, list)| (NodeId::Machine(m.clone()), m.unwrap_or_else(|| "This computer".into()), list));
+                self.grouped(groups.collect())
+            }
+            Order::Tag => {
+                // Keyed (untagged, name): sessions with no tag come last.
+                let mut tags: BTreeMap<(bool, String), (String, Vec<&Session>)> = BTreeMap::new();
+                for s in sessions {
+                    if s.tags.is_empty() {
+                        tags.entry((true, String::new())).or_insert_with(|| ("No tag".into(), Vec::new())).1.push(s);
+                    }
+                    for t in &s.tags {
+                        tags.entry((false, t.to_lowercase())).or_insert_with(|| (t.clone(), Vec::new())).1.push(s);
+                    }
+                }
+                let groups = tags.into_iter().map(|((_, key), (label, list))| (NodeId::Group(format!("tag\0{key}")), label, list));
+                self.grouped(groups.collect())
+            }
+        }
+    }
+
+    /// A heading row per group, then its sessions A-Z under it while it is open.
+    fn grouped(&self, groups: Vec<(NodeId, String, Vec<&Session>)>) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (id, label, mut list) in groups {
+            list.sort_by(|a, b| natural(&a.name, &b.name));
+            let open = self.is_expanded(&id);
+            rows.push(Row {
+                label,
+                detail: None,
+                status: rollup(list.iter().map(|s| s.status())),
+                count: list.len(),
+                expanded: Some(open),
+                active: false,
+                last: false,
+                agent: false,
+                icon: None,
+                color: None,
+                tags: Vec::new(),
+                stopped: false,
+                note: None,
+                depth: 0,
+                id,
+            });
+            if open {
+                for s in list {
+                    self.session_rows(s, 1, &mut rows);
+                }
+            }
+        }
+        rows
+    }
+
+    fn repo_rows(&self, sessions: &[Session]) -> Vec<Row> {
         let mut machines: BTreeMap<Option<String>, BTreeMap<Option<(String, String)>, Vec<&Session>>> = BTreeMap::new();
         for s in sessions {
             let repo = s.repo.as_ref().map(|r| (r.name.to_lowercase() + "\0" + &r.key, r.name.clone()));
@@ -454,5 +572,29 @@ mod tests {
         assert_eq!(rows[state.cursor_at(&rows).unwrap()].label, "api");
         state.key(Key::Down, &rows);
         assert_eq!(state.cursor, Some(NodeId::Terminal { session: "api".into(), pane: "p1".into() }));
+    }
+
+    #[test]
+    fn the_sort_menu_orders_by_priority_machine_or_tag() {
+        let mut busy = session("web", Some("box"), Some("a/web"), vec![term("w1", Some("working"))]);
+        busy.tags = vec!["ui".into()];
+        let mut needs = session("api", None, Some("a/api"), vec![term("a1", Some("blocked"))]);
+        needs.tags = vec!["UI".into(), "watched".into()];
+        let calm = session("zeta", None, Some("a/api"), vec![term("z1", Some("idle"))]);
+        let all = [calm.clone(), busy.clone(), needs.clone()];
+        let shown = |order| {
+            let mut tree = TreeState::new(order);
+            let rows = tree.rows(&all);
+            for r in rows.iter().filter(|r| matches!(r.id, NodeId::Session(_))) {
+                tree.overrides.insert(r.id.key(), false);
+            }
+            tree.rows(&all).iter().map(|r| format!("{}{}", "  ".repeat(r.depth), r.label)).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(Order::Priority), ["api", "web", "zeta"], "blocked, then working, then idle");
+        assert_eq!(shown(Order::Machine), ["This computer", "  api", "  zeta", "box", "  web"]);
+        assert_eq!(shown(Order::Tag), ["ui", "  api", "  web", "watched", "  api", "No tag", "  zeta"], "tags ignore case; untagged last");
+        assert_eq!(shown(Order::Repo)[..2], ["This computer".to_owned(), "  a/api".to_owned()], "the tree as before");
+        assert_eq!(Order::from_key("tag"), Some(Order::Tag));
+        assert_eq!(Order::from_key("nope"), None);
     }
 }

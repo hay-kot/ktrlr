@@ -852,7 +852,8 @@ impl AppWindow {
             _place: None,
             place_write: None,
             _visibility: None,
-            session_tree: Default::default(),
+            // The sort the Sessions section's menu picked, kept like agents.sort.
+            session_tree: crate::sessions::tree::TreeState::new(crate::mods::shared("sessions.sort").and_then(|v| v.as_str().and_then(crate::sessions::tree::Order::from_key)).unwrap_or_default()),
             histories: HashMap::new(),
             session_tree_focus: cx.focus_handle(),
             code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
@@ -4944,6 +4945,21 @@ impl AppWindow {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
                 self.focus_agent(&t);
+            }
+            "sessions.sort" => {
+                use crate::sessions::tree::Order;
+                let Some(by) = Self::arg(a, "by") else {
+                    let spec = json!({ "mod": "agents", "kind": "popup", "width": 220, "height": 170, "props": { "sortMenu": "sessions" } });
+                    self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+                    return;
+                };
+                let Some(order) = Order::from_key(by) else {
+                    return self.fail(format!("sessions.sort by {by:?}: priority, repo, machine or tag"));
+                };
+                self.session_tree.order = order;
+                crate::mods::set_shared("sessions.sort".into(), json!(order.key()));
+                cx.notify();
+                return;
             }
             "nav.back" | "nav.forward" => {
                 self.navigate(name == "nav.back", window, cx);
