@@ -45,6 +45,22 @@ pub struct Space {
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
+/// The local id of the space that holds plain terminals, ones no session owns.
+/// Each machine has its own (`box/terminals`). It is made by the first plain
+/// terminal and goes away with its last tab, like any space.
+pub const TERMINALS_SPACE: &str = "terminals";
+
+pub fn terminals_space(machine: Option<&str>) -> String {
+    crate::mirror::qualify(TERMINALS_SPACE, machine)
+}
+
+impl Space {
+    /// Whether this is a machine's space for plain terminals, which is not a session.
+    pub fn holds_plain_terminals(&self) -> bool {
+        crate::mirror::local(&self.id, self.machine.as_deref()) == TERMINALS_SPACE
+    }
+}
+
 /// A closed space, so opening it again doesn't ask for its name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recent {
@@ -294,6 +310,25 @@ impl Model {
     /// Adds a space without showing it; with no space shown yet, it is shown.
     pub fn add_space_unshown(&mut self, id: &str, name: &str, folder: &str, ctx: Tab) {
         self.insert_space(id, name, folder, ctx, false);
+    }
+
+    /// Adds a tab to a space, or makes the plain terminals space with it when that
+    /// space is the target and does not exist yet. False: no such space.
+    pub fn place_tab(&mut self, space: &str, ctx: Tab, folder: &str, focus: bool) -> bool {
+        if self.space(space).is_none() {
+            if space != terminals_space(None) {
+                return false;
+            }
+            self.insert_space(space, "Terminals", folder, ctx, focus);
+            return true;
+        }
+        if focus {
+            self.add_tab(space, ctx);
+            self.active = Some(space.to_owned());
+            true
+        } else {
+            self.add_tab_unselected(space, ctx)
+        }
     }
 
     fn insert_space(&mut self, id: &str, name: &str, folder: &str, ctx: Tab, show: bool) {
@@ -739,6 +774,20 @@ mod tests {
         assert_eq!(names.iter().map(String::as_str).collect::<Vec<_>>(), ["1", "review", "3"]);
         m.space_mut("p1").unwrap().name = "api".into();
         assert_eq!(m.space_name(m.space("p1").unwrap(), "/home/me"), "api");
+    }
+
+    #[test]
+    fn place_tab_makes_only_the_plain_terminals_space() {
+        let mut m = Model::default();
+        assert!(!m.place_tab("p1", Tab::new("c0", "", "x0", "t0"), "/home/me", true), "an unknown session space is not made");
+        assert!(m.place_tab(TERMINALS_SPACE, Tab::new("c1", "", "x1", "t1"), "/home/me", true));
+        assert!(m.place_tab(TERMINALS_SPACE, Tab::new("c2", "", "x2", "t2"), "/home/me", false));
+        let space = m.space(TERMINALS_SPACE).unwrap();
+        assert!(space.holds_plain_terminals());
+        assert_eq!((m.spaces.len(), space.tabs.len(), space.active.as_deref()), (1, 2, Some("c1")));
+        let mut remote = space.clone();
+        (remote.id, remote.machine) = (terminals_space(Some("box")), Some("box".into()));
+        assert!(remote.holds_plain_terminals());
     }
 
     #[test]

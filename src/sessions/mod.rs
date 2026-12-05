@@ -154,6 +154,7 @@ impl SessionSource for ModelSessions<'_> {
         let m = self.model;
         m.spaces
             .iter()
+            .filter(|space| !space.holds_plain_terminals())
             .map(|space| {
                 let active = m.active.as_deref() == Some(space.id.as_str());
                 let mut terminals = Vec::new();

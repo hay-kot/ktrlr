@@ -3153,43 +3153,38 @@ impl AppWindow {
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
     fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
-        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
-        if self.model.space(&space).is_none() {
-            return Err(format!("no space {space:?}"));
-        }
+        let space = self.tab_target(space)?;
         let follow = folder.is_none();
         let folder = folder.unwrap_or_else(|| self.folder_for(&space));
         let on = self.machine_of(&space);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
-        self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
+        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        self.model.place_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), &folder, focus);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
 
-    /// Adds a new tab to its space and shows it, or (focus false) leaves what is shown as it is.
-    fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
-        if focus {
-            self.model.add_tab(space, tab);
-            self.model.active = Some(space.to_owned());
-        } else {
-            self.model.add_tab_unselected(space, tab);
+    /// Where a new tab goes: the named space, else the shown one, else this
+    /// machine's plain terminals space (made with the tab).
+    fn tab_target(&self, space: Option<String>) -> Result<String, String> {
+        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).unwrap_or_else(|| model::terminals_space(None));
+        if self.model.space(&space).is_none() && space != model::terminals_space(None) {
+            return Err(format!("no space {space:?}"));
         }
+        Ok(space)
     }
 
     /// A tab whose only pane is a mod (a file, a board), shown at once unless focus is false.
     fn new_mod_tab(&mut self, space: Option<String>, name: &str, m: String, props: Value, focus: bool) -> Result<Value, String> {
-        let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
-        if self.model.space(&space).is_none() {
-            return Err(format!("no space {space:?}"));
-        }
+        let space = self.tab_target(space)?;
         if self.view_mod(&m).is_none() {
             return Err(format!("no mod {m:?} in mods/"));
         }
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
         let (ctx, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
-        self.add_new_tab(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })), focus);
+        let folder = self.folder_for(&space);
+        self.model.place_tab(&space, Tab::with_pane(&ctx, name.trim(), Node::block(pane.clone(), Content::Mod { name: m, props })), &folder, focus);
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
@@ -3663,10 +3658,6 @@ impl AppWindow {
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let r = match Self::owned(a, "mod") {
                     Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
-                    // A person's new tab with no space open starts one, as space.new does.
-                    None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
-                        self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, window)
-                    }
                     None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
                 };
                 self.answer(r);
@@ -8895,6 +8886,41 @@ export default class TestSettings extends Settings {
         let shown_now = new_tab(json!({ "space": "s2", "mod": "board" }), cx);
         let tab = shown_now["tab"].as_str().unwrap().to_owned();
         assert_eq!(shown(cx), ("s2".into(), tab));
+    }
+
+    #[test]
+    fn new_tabs_with_no_space_go_to_the_plain_terminals_space() {
+        in_own_process("tab_new_with_no_space");
+    }
+
+    /// With no space open, `tab.new` (a person's or an agent's) lands in this
+    /// machine's plain terminals space instead of failing, and that space is no
+    /// session in the sidebar.
+    #[gpui::test]
+    fn tab_new_with_no_space(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tab_new_with_no_space") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "board", "", json!({
+            "id": "main", "type": "block", "content": { "tab": "active" }
+        }));
+        for person in [true, false] {
+            let made = cx.update(|window, cx| view.update(cx, |this, cx| {
+                this.documents.entry(String::new()).or_default().available = true;
+                this.run_as("tab.new", json!({ "mod": "board" }), person, window, cx)
+            }));
+            assert_eq!(made["space"], crate::model::TERMINALS_SPACE, "{made}");
+        }
+        let (spaces, tabs, active, sessions) = cx.update(|_, cx| view.read_with(cx, |this, cx| {
+            let space = this.model.space(crate::model::TERMINALS_SPACE).unwrap();
+            (this.model.spaces.len(), space.tabs.len(), this.model.active.clone(), this.sessions(cx).len())
+        }));
+        assert_eq!((spaces, tabs), (1, 2), "the second tab joins the first");
+        assert_eq!(active.as_deref(), Some(crate::model::TERMINALS_SPACE));
+        assert_eq!(sessions, 0, "plain terminals are not a session");
+        let refused = cx.update(|window, cx| view.update(cx, |this, cx| this.run_as("tab.new", json!({ "space": "nope", "mod": "board" }), false, window, cx)));
+        assert!(refused["error"].as_str().is_some_and(|e| e.contains("no space")), "{refused}");
     }
 
     #[test]
