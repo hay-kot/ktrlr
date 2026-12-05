@@ -12,7 +12,9 @@ function label(tab, lead) {
   const base = tab.named ? tab.name : prog ?? "Terminal";
   if (!lead?.program?.agent || tab.named) return base;
   const live = clean(lead.title);
-  return live && live !== lead.terminal && live !== prog && !/^[~/]/.test(live) ? live : base;
+  // A title that only restates the program ("Claude Code" for Claude) says nothing new.
+  const restates = prog && live.toLowerCase().startsWith(prog.toLowerCase());
+  return live && live !== lead.terminal && !restates && !/^[~/]/.test(live) ? live : base;
 }
 
 export default class SessionTabs extends View {
