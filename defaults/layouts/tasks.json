@@ -16,14 +16,32 @@
   "children": [
     {
       "id": "topbar",
-      "type": "block",
+      "type": "row",
       "size": {
         "px": 40
       },
+      "resizable": false,
       "window_drag": true,
-      "content": {
-        "mod": "page-bar"
-      }
+      "children": [
+        {
+          "id": "page-tabs",
+          "type": "block",
+          "size": {
+            "weight": 1
+          },
+          "window_drag": true,
+          "content": {
+            "mod": "page-bar"
+          }
+        },
+        {
+          "id": "status",
+          "type": "block",
+          "content": {
+            "slot": "status"
+          }
+        }
+      ]
     },
     {
       "id": "page",

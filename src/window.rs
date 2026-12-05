@@ -1236,6 +1236,15 @@ impl AppWindow {
         self.feature_tree.as_ref().unwrap_or_else(|| self.option_projection.as_ref().map_or(&self.chrome, |projection| &projection.tree))
     }
 
+    /// The mods that fill a layout slot: shown mods whose feature is on, by name.
+    fn slot_mods(&self, slot: &str) -> Vec<(String, f32)> {
+        self.folders
+            .iter()
+            .filter(|(name, f)| f.has_view && f.hint.slot.as_deref() == Some(slot) && crate::features::mod_enabled(name))
+            .map(|(name, f)| (name.clone(), f.hint.slot_size.filter(|px| px.is_finite() && *px > 0.0).unwrap_or(mods::SLOT_SIZE)))
+            .collect()
+    }
+
     fn hide_features(&self, tree: &Node) -> Option<Node> {
         let mod_off = |name: &str| !crate::features::mod_enabled(name);
         let node_off = |id: &str| !crate::features::node_enabled(id);
@@ -1269,6 +1278,8 @@ impl AppWindow {
         let next_tree = next.as_ref();
         let effects_changed = crate::layout::Projection::effects_changed(previous, next_tree);
         let feature_tree = self.hide_features(next_tree.map_or(&self.chrome, |p| &p.tree));
+        let slotted = feature_tree.as_ref().unwrap_or_else(|| next_tree.map_or(&self.chrome, |p| &p.tree)).expand_slots(&|slot| self.slot_mods(slot));
+        let feature_tree = slotted.or(feature_tree);
         let changed = effects_changed || next_tree.map(|p| &p.tree) != previous.map(|p| &p.tree) || feature_tree != self.feature_tree;
         if effects_changed {
             // A terminal launched during sync must wait for the next measured context.
@@ -2251,6 +2262,12 @@ impl AppWindow {
                     let (slot, i) = float_mod(&f.id, name, props);
                     out.insert(slot, i);
                 }
+            }
+        }
+        // Slot mods exist only in the shown tree, where the slot was expanded.
+        for n in self.shown_chrome().walk() {
+            if let Some(Content::Mod { name, props }) = n.content() {
+                out.entry(n.id.clone()).or_insert_with(|| inst(name, props));
             }
         }
         // The layout's pane header, shown or not (`pane_frame` says what's drawn now).
@@ -6494,7 +6511,10 @@ impl AppWindow {
         let removed = self.folders.keys().any(|k| !found.contains_key(k));
         self.mod_stamps.borrow_mut().retain(|name, _| found.contains_key(name));
         self.link_errors.retain(|name, _| found.contains_key(name) && !edited.contains(name));
-        let view_changed = edited.iter().any(|name| self.folders[name].has_view != found[name].has_view);
+        let view_changed = edited.iter().any(|name| {
+            let (old, new) = (&self.folders[name], &found[name]);
+            old.has_view != new.has_view || old.hint.slot != new.hint.slot || old.hint.slot_size != new.hint.slot_size
+        });
         self.folders = found;
         if added || removed || view_changed {
             self.option_projection_dirty = true;
@@ -6887,6 +6907,8 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
+            // Expanded into its mods before the window draws; a slot inside a tab never is.
+            Content::Slot { .. } => div().into_any_element(),
             Content::View { view, .. } => {
                 let id = n.id.clone();
                 // A view pane in a tab takes the pane focus on a click, as a terminal does.
@@ -10386,6 +10408,71 @@ mod tests {
         assert_eq!(shows_cursor(&view, cx).1, false, "the next click hides it again");
         view.update_in(cx, |this, window, cx| this.run("sessions.focus", json!({}), window, cx));
         assert_eq!(shows_cursor(&view, cx), (true, true), "sessions.focus is the keyboard's way in");
+    }
+
+    #[test]
+    fn a_status_slot_shows_every_mod_that_fills_it() {
+        in_own_process("status_slot");
+    }
+
+    /// hc-nodhzioi: `{ "slot": "status" }` in a layout shows each mod whose mod.json
+    /// says `"slot": "status"`, at its `slot_size`, with props `{ slot }`; a slot
+    /// nothing fills takes no room, and a mod whose feature is off leaves it.
+    #[gpui::test]
+    fn status_slot(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("status_slot") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+import { props, setShared } from "ktrlr";
+export default class Pill extends View {
+  render() {
+    setShared("pill.props", props());
+    return div().w(20).h(20);
+  }
+}
+"#;
+        let layout = json!({
+            "id":"root", "type":"column",
+            "children":[
+                {"id":"topbar","type":"row","size":{"px":40},"children":[
+                    {"id":"title","type":"block","size":{"weight":1},"content":{"terminal":"none"}},
+                    {"id":"status","type":"block","content":{"slot":"status"}}
+                ]},
+                {"id":"page","type":"block","content":{"terminal":"none"}}
+            ]
+        });
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let (view, cx) = open_window(cx, "pill", script, layout);
+        let status = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| {
+            let node = this.shown_chrome().find("status").unwrap().clone();
+            let copies: Vec<String> = this.copies.keys().filter(|k| k.starts_with("status-")).cloned().collect();
+            (node, copies)
+        });
+        let (empty, copies) = status(&view, cx);
+        assert!(empty.hidden && copies.is_empty(), "nothing fills it: no room taken");
+        assert!(matches!(view.update(cx, |this, _| this.chrome.find("status").unwrap().content().cloned()), Some(crate::layout::Content::Slot { .. })), "the layout keeps its slot");
+
+        let pill = crate::mods::mods_dir().join("pill");
+        std::fs::write(pill.join("mod.json"), r#"{ "place": "none", "slot": "status", "slot_size": 52, "feature": "tasks" }"#).unwrap();
+        view.update_in(cx, |this, window, cx| { this.sync_folders(window, cx); this.sync(window, cx); });
+        cx.run_until_parked();
+        let (filled, copies) = status(&view, cx);
+        assert!(!filled.hidden);
+        assert_eq!(filled.size, Some(crate::layout::Size::Px { px: 52.0 }));
+        assert_eq!(copies, ["status-pill"]);
+        assert_eq!(crate::mods::shared("pill.props"), Some(json!({"slot":"status"})));
+
+        std::fs::write(crate::features::path(), r#"{ "tasks": false }"#).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            this.watched.features = None;
+            this.reload_config(window, cx);
+        });
+        cx.run_until_parked();
+        let (off, copies) = status(&view, cx);
+        assert!(off.hidden && copies.is_empty(), "its feature is off: {off:?} {copies:?}");
     }
 
     #[test]

@@ -40,6 +40,10 @@ pub enum Content {
         #[serde(default, skip_serializing_if = "Value::is_null")]
         props: Value,
     },
+    /// A place mods fill: every mod whose `mod.json` names this slot shows here
+    /// side by side, each its own `slot_size` wide (`"status"`: the title bar's
+    /// right end). Expanded when the layout is shown, never written back.
+    Slot { slot: String },
 }
 
 /// Which side of its node a floating block sits on. Left/right make it
@@ -921,6 +925,39 @@ impl Node {
     /// This tree as shown with disabled features (features.rs): their mods'
     /// blocks and floats and their nodes hidden, and containers they left with
     /// nothing to show hidden too. None when nothing is hidden.
+    /// The tree with each slot block turned into a row of the mods that fill it
+    /// (`fill(slot)`: name and width, in order), as wide as they are together.
+    /// A slot nothing fills is hidden. None when the tree has no slot.
+    pub fn expand_slots(&self, fill: &dyn Fn(&str) -> Vec<(String, f32)>) -> Option<Node> {
+        fn visit(node: &mut Node, fill: &dyn Fn(&str) -> Vec<(String, f32)>, changed: &mut bool) {
+            if let Some(Content::Slot { slot }) = node.content() {
+                let slot = slot.clone();
+                let mods = fill(&slot);
+                let width: f32 = mods.iter().map(|(_, px)| px).sum();
+                let children = mods
+                    .into_iter()
+                    .map(|(name, px)| {
+                        let mut block = Node::block(format!("{}-{name}", node.id), Content::Mod { name, props: serde_json::json!({ "slot": slot }) });
+                        block.size = Some(Size::Px { px });
+                        block
+                    })
+                    .collect::<Vec<_>>();
+                node.hidden |= children.is_empty();
+                node.kind = Kind::Row { children };
+                node.size = Some(Size::Px { px: width });
+                *changed = true;
+            } else if let Some(children) = node.children_mut() {
+                for child in children {
+                    visit(child, fill, changed);
+                }
+            }
+        }
+        let mut tree = self.clone();
+        let mut changed = false;
+        visit(&mut tree, fill, &mut changed);
+        changed.then_some(tree)
+    }
+
     pub fn hide_features(&self, mod_off: &dyn Fn(&str) -> bool, node_off: &dyn Fn(&str) -> bool) -> Option<Node> {
         fn mod_name(content: &Content) -> Option<&str> {
             match content {
@@ -1074,6 +1111,28 @@ pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_slot_becomes_a_row_of_the_mods_that_fill_it() {
+        let tree: Node = serde_json::from_value(serde_json::json!({
+            "id": "top", "type": "row", "children": [
+                { "id": "bar", "type": "block", "size": { "weight": 1 }, "content": { "mod": "page-bar" } },
+                { "id": "status", "type": "block", "content": { "slot": "status" } }
+            ]
+        })).unwrap();
+        assert!(matches!(tree.find("status").unwrap().content(), Some(Content::Slot { slot }) if slot == "status"));
+        let filled = tree.expand_slots(&|slot| if slot == "status" { vec![("approvals".into(), 40.0), ("docker".into(), 36.0)] } else { vec![] }).unwrap();
+        let status = filled.find("status").unwrap();
+        assert_eq!(status.size, Some(Size::Px { px: 76.0 }));
+        assert!(!status.hidden);
+        let kids: Vec<_> = status.children().iter().map(|c| (c.id.clone(), c.content().cloned(), c.size)).collect();
+        assert_eq!(kids, [
+            ("status-approvals".to_owned(), Some(Content::Mod { name: "approvals".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 40.0 })),
+            ("status-docker".to_owned(), Some(Content::Mod { name: "docker".into(), props: serde_json::json!({"slot":"status"}) }), Some(Size::Px { px: 36.0 })),
+        ]);
+        assert!(tree.expand_slots(&|_| vec![]).unwrap().find("status").unwrap().hidden, "nothing fills it");
+        assert!(filled.find("bar").is_some() && tree.find("bar").unwrap().expand_slots(&|_| vec![]).is_none(), "no slot, no copy");
+    }
+
     use super::*;
 
     #[test]

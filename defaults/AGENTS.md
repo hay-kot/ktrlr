@@ -292,6 +292,11 @@ A layout is a tree of nodes. Four types:
   with `props: {part: "terminals"}` lists the terminals of every other space
   (`spaces()[i].session` false: the plain terminals space, and spaces that
   `space.new` made) under Terminals, with a + for a new one.
+  `{ "slot": "status" }` is a place mods fill: every mod whose mod.json says
+  `"slot": "status"` shows there side by side, by name, each `slot_size` px wide
+  (default 40), and the block is as wide as they are together (hidden when none
+  does). Code, Chats, Inbox, Runs and Tasks have one at the right end of the page
+  bar (`topbar` is a row of `page-tabs` and `status`).
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
   `"header"` (a mod that draws tabs, or `"tabs"` for a plain built-in strip).
@@ -1451,6 +1456,17 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   as a pane. Its props get `machine` and, in a session, `scope` (`repo:<slug>`).
   `where` works as for built-in kinds (empty: every space); a kind name the
   app already has stays the app's.
+
+- `"slot": "status"` in `mod.json` (with `"slot_size": <px>`, default 40) shows
+  the mod in every layout's status slot, the right end of the page bar: a pill
+  with a count, like Approvals. Its props are `{ "slot": "status" }`. A copy
+  runs while its page shows and starts again on another page, so keep what
+  must survive (ids already announced) in `localStorage`, and paint the last
+  known value at once. Keep its width fixed and never return nothing: with
+  nothing to say, fade it (`opacity(0.4)`) so the bar never shifts. Open its
+  detail with `run("mod.open", { name })` and `"overlay": { "kind": "popup" }`
+  in mod.json, so a click on the pill and the palette open one popup, hung
+  from the pill.
 
 - `"focusable": true` in `mod.json` lets `pane.go` give a shown copy the keyboard.
   It gets `"focus"` from `nextCommand()`: focus your own handle then

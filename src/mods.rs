@@ -478,7 +478,16 @@ pub struct Hint {
     /// View kinds it draws as a pane (`viewKinds()`, `tab.new {view}`).
     #[serde(default)]
     pub views: Vec<crate::features::SessionView>,
+    /// The layout slot it fills (`"status"`), wherever a layout has one.
+    #[serde(default)]
+    pub slot: Option<String>,
+    /// Its width in that slot, in px.
+    #[serde(default)]
+    pub slot_size: Option<f32>,
 }
+
+/// A slotted mod's width when its mod.json gives none.
+pub const SLOT_SIZE: f32 = 40.0;
 
 fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
     let manifest: Value = match source {
