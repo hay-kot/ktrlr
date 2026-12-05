@@ -1,0 +1,220 @@
+//! What the Drive view reads from the daemon (`drive.projects`, `drive.list`,
+//! `drive.read`). Every call blocks, so the view runs them on the background
+//! executor; tests supply their own `Backend`.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Project {
+    /// `<machine>/drive/<project>`.
+    pub id: String,
+    pub machine: String,
+    pub name: String,
+    pub documents: u64,
+}
+
+impl Project {
+    fn from_json(v: &Value) -> Option<Project> {
+        Some(Project {
+            id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+            machine: v["machine"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+            name: v["name"].as_str().unwrap_or_default().to_owned(),
+            documents: v["documents"].as_u64().unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Dir,
+    Markdown,
+    Html,
+    Other,
+}
+
+impl Kind {
+    fn parse(text: &str) -> Kind {
+        match text {
+            "dir" => Kind::Dir,
+            "markdown" => Kind::Markdown,
+            "html" => Kind::Html,
+            _ => Kind::Other,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// Relative to the project, `/` between folders.
+    pub path: String,
+    pub kind: Kind,
+    pub title: Option<String>,
+}
+
+impl Entry {
+    fn from_json(v: &Value) -> Option<Entry> {
+        Some(Entry { path: v["path"].as_str().filter(|s| !s.is_empty())?.to_owned(), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned) })
+    }
+
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    pub fn depth(&self) -> usize {
+        self.path.matches('/').count()
+    }
+
+    /// The title for a document, else its file name.
+    pub fn label(&self) -> &str {
+        match self.kind {
+            Kind::Dir => self.name(),
+            _ => self.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or(self.name()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Document {
+    pub project: String,
+    pub path: String,
+    pub kind: Kind,
+    pub title: Option<String>,
+    pub front_matter: Option<Value>,
+    pub body: String,
+}
+
+impl Document {
+    fn from_json(v: &Value) -> Document {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+        Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body") }
+    }
+}
+
+/// `drive.projects`: every machine's projects, and each machine that could not answer with why.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Projects {
+    pub projects: Vec<Project>,
+    pub unreachable: Vec<(String, String)>,
+}
+
+pub trait Backend: Send + Sync + 'static {
+    fn projects(&self) -> Result<Projects, String>;
+    fn list(&self, project: &str) -> Result<Vec<Entry>, String>;
+    fn read(&self, project: &str, path: &str) -> Result<Document, String>;
+}
+
+pub struct DaemonBackend;
+
+fn call(method: &str, params: Value) -> Result<Value, String> {
+    crate::daemon::call(method, params).map_err(|e| e.message)
+}
+
+impl Backend for DaemonBackend {
+    fn projects(&self) -> Result<Projects, String> {
+        let reply = call("drive.projects", json!({}))?;
+        let projects = reply["projects"].as_array().into_iter().flatten().filter_map(Project::from_json).collect();
+        let unreachable = reply["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| Some((m["name"].as_str()?.to_owned(), m["error"].as_str().filter(|e| !e.is_empty())?.to_owned())))
+            .collect();
+        Ok(Projects { projects, unreachable })
+    }
+
+    fn list(&self, project: &str) -> Result<Vec<Entry>, String> {
+        let reply = call("drive.list", json!({ "project": project }))?;
+        Ok(reply["entries"].as_array().into_iter().flatten().filter_map(Entry::from_json).collect())
+    }
+
+    fn read(&self, project: &str, path: &str) -> Result<Document, String> {
+        call("drive.read", json!({ "project": project, "path": path })).map(|v| Document::from_json(&v))
+    }
+}
+
+/// For window tests, which have no daemon.
+pub struct NoDaemon;
+
+impl Backend for NoDaemon {
+    fn projects(&self) -> Result<Projects, String> {
+        Ok(Projects::default())
+    }
+
+    fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
+        Ok(Vec::new())
+    }
+
+    fn read(&self, project: &str, path: &str) -> Result<Document, String> {
+        Err(format!("no {path} in {project}"))
+    }
+}
+
+/// The rows the tree shows: folders first at each level, then files, by name; nothing under a
+/// folder that is folded. The daemon lists folders first by path, which puts `a/b/c.md` after
+/// `z/`, so the order is rebuilt here.
+pub fn tree_rows<'a>(entries: &'a [Entry], folded: &HashSet<String>) -> Vec<&'a Entry> {
+    let mut sorted: Vec<&Entry> = entries.iter().collect();
+    sorted.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    sorted.into_iter().filter(|e| !ancestors(&e.path).any(|dir| folded.contains(dir))).collect()
+}
+
+/// Each segment as (is a file, lowercase name), so a folder sorts before a file beside it and its
+/// children follow it.
+fn sort_key(entry: &Entry) -> Vec<(bool, String)> {
+    let parts: Vec<&str> = entry.path.split('/').collect();
+    let last = parts.len() - 1;
+    parts.iter().enumerate().map(|(i, part)| (i == last && entry.kind != Kind::Dir, part.to_lowercase())).collect()
+}
+
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(move |(i, _)| &path[..i])
+}
+
+/// Groups projects by machine for the picker: `local` first, then the others by name.
+pub fn by_machine(projects: &[Project]) -> Vec<&Project> {
+    let mut sorted: Vec<&Project> = projects.iter().collect();
+    sorted.sort_by(|a, b| (a.machine != crate::daemon::LOCAL_MACHINE, &a.machine).cmp(&(b.machine != crate::daemon::LOCAL_MACHINE, &b.machine)));
+    sorted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, kind: Kind) -> Entry {
+        Entry { path: path.into(), kind, title: None }
+    }
+
+    #[test]
+    fn the_tree_puts_folders_first_under_their_parent_and_hides_folded_ones() {
+        let entries = vec![entry("plans", Kind::Dir), entry("research", Kind::Dir), entry("README.md", Kind::Markdown), entry("plans/b.md", Kind::Markdown), entry("plans/old", Kind::Dir), entry("plans/old/a.md", Kind::Markdown), entry("research/x.md", Kind::Markdown)];
+        let paths = |folded: &[&str]| tree_rows(&entries, &folded.iter().map(|s| s.to_string()).collect()).iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&[]), ["plans", "plans/old", "plans/old/a.md", "plans/b.md", "research", "research/x.md", "README.md"]);
+        assert_eq!(paths(&["plans"]), ["plans", "research", "research/x.md", "README.md"]);
+        assert_eq!(paths(&["plans/old"]), ["plans", "plans/old", "plans/b.md", "research", "research/x.md", "README.md"]);
+    }
+
+    #[test]
+    fn a_document_shows_its_title_and_a_folder_its_name() {
+        let mut doc = entry("plans/2026-12-05-runs.md", Kind::Markdown);
+        assert_eq!((doc.label(), doc.depth()), ("2026-12-05-runs.md", 1));
+        doc.title = Some("Runs".into());
+        assert_eq!(doc.label(), "Runs");
+        assert_eq!(entry("plans", Kind::Dir).label(), "plans");
+    }
+
+    #[test]
+    fn replies_parse_into_records_with_their_machine() {
+        let p = Project::from_json(&json!({"id": "box/drive/shared", "machine": "box", "name": "shared", "documents": 3})).unwrap();
+        assert_eq!(p, Project { id: "box/drive/shared".into(), machine: "box".into(), name: "shared".into(), documents: 3 });
+        assert_eq!(Project::from_json(&json!({"id": "shared", "name": "shared"})), None, "a project without its machine is not guessed as local");
+        let d = Document::from_json(&json!({"project": "local/drive/shared", "path": "a.md", "kind": "markdown", "title": "A", "front_matter": null, "body": "# A"}));
+        assert_eq!((d.kind, d.front_matter, d.body.as_str()), (Kind::Markdown, None, "# A"));
+        let local = Project { machine: "local".into(), ..p.clone() };
+        let both = [p.clone(), local];
+        let order: Vec<&str> = by_machine(&both).iter().map(|p| p.machine.as_str()).collect();
+        assert_eq!(order, ["local", "box"]);
+    }
+}

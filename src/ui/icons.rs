@@ -31,6 +31,7 @@ pub enum Icon {
     Play,
     Code,
     Chat,
+    Document,
     Folder,
     StatusOpen,
     StatusInProgress,
@@ -65,6 +66,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Play => r#"<path d="M4.5 3 12.5 8 4.5 13Z"/>"#,
         Icon::Code => r#"<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>"#,
         Icon::Chat => r#"<path d="M2.5 3h8v6h-4l-2.5 2.2V9h-1.5Z"/><path d="M11 6h2.5v6h-1.5v1.8L9.8 12H7"/>"#,
+        Icon::Document => r#"<path d="M4 2h5l3 3v9H4Z"/><path d="M9 2v3h3M6 8.5h4M6 11h4"/>"#,
         Icon::Folder => r#"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/>"#,
         Icon::StatusOpen => r#"<circle cx="8" cy="8" r="5.8"/>"#,
         Icon::StatusInProgress => r##"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.6a3.4 3.4 0 0 1 0 6.8Z" fill="#000"/>"##,
@@ -73,7 +75,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 28] = [
+const ALL: [Icon; 29] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -97,6 +99,7 @@ const ALL: [Icon; 28] = [
     Icon::Play,
     Icon::Code,
     Icon::Chat,
+    Icon::Document,
     Icon::Folder,
     Icon::StatusOpen,
     Icon::StatusInProgress,

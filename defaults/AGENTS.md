@@ -895,6 +895,17 @@ The main ones:
   (`ktrl run show box/r-k3j9x0ab`, `ktrl run exec --machine box <argv>`).
   `ktrl repo list` also lists every machine's repositories. A daemon session's row menu has Runs, which
   does the same. A layout shows the page anywhere with `{ "view": "runs" }`.
+  `drive.open {project?, path?}` shows the Drive page (the drive feature, off
+  by default; the `drive` page kind, one tab): a project picker over every
+  machine's Drive projects (the machine shows beside each when more than one
+  has them), the project's folders and documents as a tree (folders first; a
+  click folds a folder), and the open document read as Markdown. `project` is
+  an id from `ktrl drive projects`; `path` opens that document in it. With no
+  project the page opens the first one, this machine's first. The page and the
+  open document read again when `drive.changed` names them. Drive also opens
+  in a pane from the + menu (`{ "view": "drive", "props": { "project", "path" } }`),
+  which keeps its document across restarts and titles its tab after it. HTML
+  documents don't show yet.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive

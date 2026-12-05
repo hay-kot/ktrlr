@@ -176,6 +176,10 @@ impl AppWindow {
             "pinned" => self.render_pinned(block, cx),
             crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
+            crate::drive_view::VIEW => match self.drive_views.get(block).or(self.drive_page.as_ref()) {
+                Some((drive, _)) => drive.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::workspace_view::VIEW => match self.workspace_views.get(block) {
                 Some((editor, _)) => editor.clone().into_any_element(),
                 None => div().into_any_element(),

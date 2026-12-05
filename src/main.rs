@@ -47,6 +47,7 @@ mod spawn;
 mod sprites;
 mod run_view;
 mod workspace_view;
+mod drive_view;
 mod runs_view;
 mod tasks_view;
 mod ui;

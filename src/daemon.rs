@@ -531,12 +531,15 @@ struct Shared {
     pins: Pins,
     /// How many `schedule.changed` events each workspace (by its id on the machine that owns it) has had: a view refetches its schedules when its count moves.
     schedule_changes: HashMap<String, u64>,
+    /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
+    /// project list: a Drive view reads again when the count it last saw moves.
+    drive_changes: HashMap<Option<String>, u64>,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), schedule_changes: HashMap::new(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -569,6 +572,8 @@ impl Shared {
             self.workspaces.apply(&machine, seq, &data);
         } else if kind == "schedule.changed" {
             self.apply_schedule_changed(&machine, &data);
+        } else if kind == "drive.changed" {
+            *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
         } else if kind == "pins" {
@@ -699,6 +704,17 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 }
 
 /// Reads the workspace state under the lock.
+/// How many `drive.changed` events named `project`; `None` counts the ones that can change the project list.
+pub fn drive_changes(project: Option<&str>) -> u64 {
+    shared().drive_changes.get(&project.map(str::to_owned)).copied().unwrap_or_default()
+}
+
+/// Counts a `drive.changed` without waking the watchers, which belong to views in other tests on other threads.
+#[cfg(test)]
+pub fn count_drive_change_for_test(project: Option<&str>) {
+    *shared().drive_changes.entry(project.map(str::to_owned)).or_default() += 1;
+}
+
 pub fn with_workspaces<T>(f: impl FnOnce(&Workspaces) -> T) -> T {
     f(&shared().workspaces)
 }
@@ -901,7 +917,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.

@@ -1,0 +1,476 @@
+//! The Drive view (`{ "view": "drive" }`, owned by the drive feature): a project picker over
+//! every machine's projects, the project's folders and documents as a tree, and the open
+//! document in the reader. It is the Drive page and can open in any pane. Reads go through the
+//! `drive.*` ops on the background executor, and `drive.changed` (counted in `daemon.rs`) reads
+//! the open project and document again.
+
+pub mod data;
+pub mod reader;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::TextViewState;
+use serde_json::Value;
+
+use crate::settings::{color as c, z};
+use crate::ui::{self, Icon, Select, SelectEvent, SelectItem};
+pub use data::{Backend, DaemonBackend, NoDaemon};
+use data::{Document, Entry, Kind, Projects};
+
+pub const VIEW: &str = "drive";
+
+const TREE_WIDTH: f32 = 260.0;
+const ROW_HEIGHT: f32 = 26.0;
+
+/// What the view tells the window: the document it shows, so a pane keeps it across a restart.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DriveEvent {
+    Opened { project: String, path: Option<String>, title: Option<String> },
+}
+
+impl EventEmitter<DriveEvent> for DriveView {}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Load<T> {
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+pub struct DriveView {
+    backend: Arc<dyn Backend>,
+    projects: Load<Projects>,
+    project: Option<String>,
+    entries: Load<Vec<Entry>>,
+    folded: HashSet<String>,
+    path: Option<String>,
+    document: Option<Load<Document>>,
+    markdown: Option<Entity<TextViewState>>,
+    picker: Entity<Select>,
+    /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
+    seen: (u64, u64),
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+    _watch: Task<()>,
+}
+
+impl DriveView {
+    /// `props` is the pane's: `project` and `path` to open, both optional.
+    pub fn new(backend: Arc<dyn Backend>, props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let picker = cx.new(|cx| {
+            let mut select = Select::new("drive-project", window, cx);
+            select.set_placeholder("Pick a project", cx);
+            select.set_empty_text("No Drive projects yet", cx);
+            select.set_leading_icon(Some(Icon::Folder));
+            select.set_compact(true);
+            select.searchable("Search projects", None, window, cx);
+            select
+        });
+        let weak = cx.entity().downgrade();
+        let subscriptions = vec![
+            cx.subscribe_in(&picker, window, |this, _, event: &SelectEvent, window, cx| {
+                let SelectEvent::Change(item) = event;
+                this.open(Some(item.value.to_string()), None, window, cx);
+            }),
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(this) = weak.upgrade() else { return };
+                let picker = this.read(cx).picker.clone();
+                if picker.read(cx).has_focus(window, cx) && picker.update(cx, |s, cx| s.handle_key(&event.keystroke, window, cx)) {
+                    cx.stop_propagation();
+                }
+            }),
+        ];
+        // The daemon state is one per process: under test, a change another test makes would wake this view from that
+        // test's thread, which the test scheduler refuses. Tests call `changed` themselves.
+        let watch = if cfg!(test) {
+            Task::ready(())
+        } else {
+            let changes = crate::daemon::watch();
+            cx.spawn_in(window, async move |this, cx| {
+                while changes.recv().await.is_ok() {
+                    if this.update_in(cx, |this, window, cx| this.changed(window, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        let mut view = DriveView {
+            backend,
+            projects: Load::Loading,
+            project: props["project"].as_str().map(str::to_owned),
+            entries: Load::Loading,
+            folded: HashSet::new(),
+            path: None,
+            document: None,
+            markdown: None,
+            picker,
+            seen: (0, 0),
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+            _watch: watch,
+        };
+        view.load_projects(window, cx);
+        if let Some(project) = view.project.clone() {
+            view.open(Some(project), props["path"].as_str().map(str::to_owned), window, cx);
+        }
+        view
+    }
+
+    fn load<T: Send + 'static>(&self, window: &Window, cx: &mut Context<Self>, work: impl FnOnce(Arc<dyn Backend>) -> T + Send + 'static, done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static) {
+        let backend = self.backend.clone();
+        let fetch = cx.background_executor().spawn(async move { work(backend) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = fetch.await;
+            this.update_in(cx, |this, window, cx| done(this, result, window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn load_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.seen.0 = crate::daemon::drive_changes(None);
+        self.load(window, cx, |b| b.projects(), |this, result, window, cx| {
+            this.projects = match result {
+                Ok(projects) => Load::Ready(projects),
+                Err(e) => Load::Failed(e),
+            };
+            this.fill_picker(cx);
+            // With no project asked for, the first one opens, so the page never starts empty.
+            if this.project.is_none()
+                && let Load::Ready(p) = &this.projects
+                && let Some(first) = data::by_machine(&p.projects).first().map(|p| p.id.clone())
+            {
+                this.open(Some(first), None, window, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    fn fill_picker(&mut self, cx: &mut Context<Self>) {
+        let Load::Ready(projects) = &self.projects else { return };
+        let many = projects.projects.iter().any(|p| p.machine != crate::daemon::LOCAL_MACHINE);
+        let items: Vec<SelectItem> = data::by_machine(&projects.projects)
+            .into_iter()
+            .map(|p| {
+                let count = format!("{} {}", p.documents, if p.documents == 1 { "document" } else { "documents" });
+                let detail = if many { format!("{} · {count}", p.machine) } else { count };
+                SelectItem::new(p.id.clone(), p.name.clone()).detail(detail).keywords([p.machine.clone()])
+            })
+            .collect();
+        let selected = self.project.as_ref().and_then(|id| items.iter().find(|i| i.value.as_ref() == id).cloned());
+        self.picker.update(cx, |s, cx| {
+            s.set_items(items, cx);
+            s.set_selected(selected, cx);
+        });
+    }
+
+    /// Shows `project` (else the one shown) and opens `path` in it, if given. What `drive.open` asks for.
+    pub fn open(&mut self, project: Option<String>, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let project = project.or_else(|| self.project.clone());
+        let Some(project) = project else { return };
+        if self.project.as_deref() != Some(&project) || matches!(self.entries, Load::Failed(_)) {
+            self.project = Some(project.clone());
+            self.folded.clear();
+            self.path = None;
+            self.document = None;
+            self.markdown = None;
+            self.fill_picker(cx);
+            self.load_entries(window, cx);
+        }
+        match path {
+            Some(path) => self.read(path, window, cx),
+            None => {
+                cx.emit(DriveEvent::Opened { project, path: self.path.clone(), title: self.title() });
+                cx.notify();
+            }
+        }
+    }
+
+    fn load_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project.clone() else { return };
+        self.seen.1 = crate::daemon::drive_changes(Some(&project));
+        if !matches!(self.entries, Load::Ready(_)) {
+            self.entries = Load::Loading;
+        }
+        let asked = project.clone();
+        self.load(window, cx, move |b| b.list(&project), move |this, result, _, cx| {
+            if this.project.as_deref() != Some(&asked) {
+                return;
+            }
+            this.entries = match result {
+                Ok(entries) => Load::Ready(entries),
+                Err(e) => Load::Failed(e),
+            };
+            cx.notify();
+        });
+    }
+
+    fn read(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project.clone() else { return };
+        if self.path.as_deref() != Some(&path) {
+            self.document = Some(Load::Loading);
+        }
+        self.path = Some(path.clone());
+        let (asked_project, asked_path) = (project.clone(), path.clone());
+        self.load(window, cx, move |b| b.read(&project, &path), move |this, result, _, cx| {
+            if this.project.as_deref() != Some(&asked_project) || this.path.as_deref() != Some(&asked_path) {
+                return;
+            }
+            match result {
+                Ok(doc) => {
+                    match &this.markdown {
+                        Some(state) => state.update(cx, |s, cx| s.set_text(&doc.body, cx)),
+                        None => this.markdown = Some(reader::state(&doc.body, cx)),
+                    }
+                    this.document = Some(Load::Ready(doc));
+                }
+                Err(e) => this.document = Some(Load::Failed(e)),
+            }
+            cx.emit(DriveEvent::Opened { project: asked_project, path: Some(asked_path), title: this.title() });
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// A `drive.changed` (or any daemon change) came in: read again what it touched.
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root_moved = crate::daemon::drive_changes(None) != self.seen.0;
+        if root_moved || matches!(self.projects, Load::Failed(_)) {
+            self.load_projects(window, cx);
+        }
+        let Some(project) = self.project.clone() else { return };
+        // A read that failed (the daemon was still starting, a machine was offline) is tried again on the next change.
+        let failed = matches!(self.entries, Load::Failed(_)) || matches!(self.document, Some(Load::Failed(_)));
+        if failed || crate::daemon::drive_changes(Some(&project)) != self.seen.1 || root_moved {
+            self.load_entries(window, cx);
+            if let Some(path) = self.path.clone() {
+                self.read(path, window, cx);
+            }
+        }
+    }
+
+    fn title(&self) -> Option<String> {
+        match &self.document {
+            Some(Load::Ready(doc)) => doc.title.clone().or_else(|| doc.path.rsplit('/').next().map(str::to_owned)),
+            _ => None,
+        }
+    }
+
+    fn toggle(&mut self, dir: &str, cx: &mut Context<Self>) {
+        if !self.folded.remove(dir) {
+            self.folded.insert(dir.to_owned());
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn shown(&self) -> (Option<&str>, Option<&str>, Vec<String>) {
+        let rows = match &self.entries {
+            Load::Ready(entries) => data::tree_rows(entries, &self.folded).iter().map(|e| e.path.clone()).collect(),
+            _ => Vec::new(),
+        };
+        (self.project.as_deref(), self.path.as_deref(), rows)
+    }
+
+    #[cfg(test)]
+    pub fn body(&self) -> Option<&str> {
+        match &self.document {
+            Some(Load::Ready(doc)) if self.markdown.is_some() => Some(&doc.body),
+            _ => None,
+        }
+    }
+
+    fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let entries = match &self.entries {
+            Load::Ready(entries) => entries,
+            Load::Loading => return note("Loading…").into_any_element(),
+            Load::Failed(e) => return note(e.clone()).into_any_element(),
+        };
+        if self.project.is_none() {
+            return note("Pick a project").into_any_element();
+        }
+        if entries.is_empty() {
+            return note("No documents in this project").into_any_element();
+        }
+        let rows = data::tree_rows(entries, &self.folded);
+        div()
+            .id("drive-tree")
+            .flex()
+            .flex_col()
+            .py(z(4.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .children(rows.into_iter().map(|entry| self.render_row(entry, cx)))
+            .into_any_element()
+    }
+
+    fn render_row(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
+        let path = entry.path.clone();
+        let selected = self.path.as_deref() == Some(entry.path.as_str());
+        let dir = entry.kind == Kind::Dir;
+        let leading = if dir {
+            ui::icon(if self.folded.contains(&entry.path) { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"))
+        } else {
+            ui::icon(Icon::Document, 13.0, c("dim"))
+        };
+        let row = div()
+            .id(SharedString::from(format!("drive-row-{path}")))
+            .flex()
+            .items_center()
+            .gap(z(6.0))
+            .h(z(ROW_HEIGHT))
+            .pl(z(12.0 + 14.0 * entry.depth() as f32))
+            .pr(z(10.0))
+            .text_size(z(12.5))
+            .text_color(if entry.kind == Kind::Other { c("dim") } else { c("foreground") })
+            .cursor_pointer()
+            .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
+            .child(div().flex_none().child(leading))
+            .child(div().flex_1().min_w_0().truncate().when(dir, |d| d.font_weight(FontWeight::MEDIUM)).child(entry.label().to_owned()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if dir {
+                    this.toggle(&path, cx);
+                } else {
+                    this.read(path.clone(), window, cx);
+                }
+            }));
+        if selected { ui::quiet_selection(row) } else { row }.into_any_element()
+    }
+
+    fn render_reader(&self) -> AnyElement {
+        let Some(document) = &self.document else {
+            return note("Pick a document").into_any_element();
+        };
+        let doc = match document {
+            Load::Loading => return note("Loading…").into_any_element(),
+            Load::Failed(e) => return note(e.clone()).into_any_element(),
+            Load::Ready(doc) => doc,
+        };
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(z(2.0))
+            .pb(z(12.0))
+            .mb(z(12.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .when_some(self.title().filter(|t| !starts_with_heading(&doc.body, t)), |d, title| d.child(div().text_size(z(18.0)).font_weight(FontWeight::SEMIBOLD).child(title)))
+            .child(div().text_size(z(11.0)).text_color(c("dim")).child(doc.path.clone()));
+        let body = match (&doc.kind, &self.markdown) {
+            (Kind::Html, _) => note("HTML documents show here once ktrlr has a web view.").into_any_element(),
+            (_, Some(state)) => reader::view(state).size_full().into_any_element(),
+            (_, None) => div().into_any_element(),
+        };
+        div().flex().flex_col().size_full().px(z(28.0)).pt(z(20.0)).child(header).child(div().flex_1().min_h_0().max_w(z(760.0)).child(body)).into_any_element()
+    }
+}
+
+/// Whether the body opens with `title` as its first heading, which then names the document on its own.
+fn starts_with_heading(body: &str, title: &str) -> bool {
+    body.lines().find(|l| !l.trim().is_empty()).and_then(|l| l.strip_prefix("# ")).is_some_and(|h| h.trim() == title.trim())
+}
+
+fn note(text: impl Into<SharedString>) -> Div {
+    div().p(z(16.0)).text_size(z(12.0)).text_color(c("dim")).child(text.into())
+}
+
+impl Render for DriveView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let unreachable = match &self.projects {
+            Load::Ready(p) => p.unreachable.iter().map(|(m, e)| format!("{m}: {e}")).collect::<Vec<_>>(),
+            Load::Failed(e) => vec![e.clone()],
+            Load::Loading => Vec::new(),
+        };
+        let side = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(z(TREE_WIDTH))
+            .h_full()
+            .border_r_1()
+            .border_color(c("border"))
+            .bg(c("chrome"))
+            .child(div().flex_none().p(z(8.0)).child(self.picker.clone()))
+            .children(unreachable.into_iter().map(|line| div().px(z(12.0)).pb(z(6.0)).text_size(z(11.0)).text_color(c("dim")).truncate().child(line)))
+            .child(div().flex_1().min_h_0().child(self.render_tree(cx)));
+        div().id("drive-view").flex().size_full().bg(c("background")).text_color(c("foreground")).child(side).child(div().flex_1().min_w_0().h_full().child(self.render_reader()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::json;
+
+    use super::data::{Document, Project};
+    use super::{Arc, Backend, DriveView, Entry, Kind, Projects};
+
+    struct Fake {
+        entries: Mutex<Vec<Entry>>,
+        body: Mutex<String>,
+    }
+
+    impl Backend for Fake {
+        fn projects(&self) -> Result<Projects, String> {
+            let project = |id: &str, machine: &str| Project { id: id.into(), machine: machine.into(), name: id.rsplit("/drive/").next().unwrap().into(), documents: 2 };
+            Ok(Projects { projects: vec![project("box/drive/shared", "box"), project("local/drive/hay-kot/ktrlr", "local")], unreachable: vec![] })
+        }
+
+        fn list(&self, project: &str) -> Result<Vec<Entry>, String> {
+            if project.starts_with("box/") {
+                return Ok(vec![]);
+            }
+            Ok(self.entries.lock().unwrap().clone())
+        }
+
+        fn read(&self, project: &str, path: &str) -> Result<Document, String> {
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone() })
+        }
+    }
+
+    #[test]
+    fn the_header_leaves_the_title_to_a_body_that_opens_with_it() {
+        assert!(super::starts_with_heading("\n# Runs\nbody", "Runs"));
+        assert!(!super::starts_with_heading("intro\n# Runs", "Runs"));
+        assert!(!super::starts_with_heading("## Runs", "Runs"));
+    }
+
+    fn entry(path: &str, kind: Kind) -> Entry {
+        Entry { path: path.into(), kind, title: None }
+    }
+
+    #[gpui::test]
+    fn the_view_opens_the_first_local_project_reads_a_document_and_follows_drive_changed(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("plans", Kind::Dir), entry("plans/runs.md", Kind::Markdown)]), body: Mutex::new("# Runs\n".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.shown(), (Some("local/drive/hay-kot/ktrlr"), None, vec!["plans".into(), "plans/runs.md".into()]), "local comes first"));
+
+        view.update_in(cx, |v, window, cx| v.read("plans/runs.md".into(), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| assert_eq!((v.title().as_deref(), v.body()), (Some("Runs"), Some("# Runs\n"))));
+
+        view.update(cx, |v, cx| v.toggle("plans", cx));
+        view.update(cx, |v, _| assert_eq!(v.shown().2, ["plans"], "a folded folder hides what is in it"));
+        view.update(cx, |v, cx| v.toggle("plans", cx));
+
+        fake.entries.lock().unwrap().push(entry("plans/new.md", Kind::Markdown));
+        *fake.body.lock().unwrap() = "# Runs\nedited\n".into();
+        crate::daemon::count_drive_change_for_test(Some("local/drive/hay-kot/ktrlr"));
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert_eq!(v.shown().2, ["plans", "plans/new.md", "plans/runs.md"], "the tree reads again");
+            assert_eq!(v.body(), Some("# Runs\nedited\n"), "and so does the open document");
+        });
+
+        view.update_in(cx, |v, window, cx| v.open(Some("box/drive/shared".into()), None, window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!(v.shown(), (Some("box/drive/shared"), None, vec![]), "another machine's project, and the document closes"));
+    }
+}

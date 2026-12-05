@@ -165,6 +165,7 @@ const LAYOUTS: &[(&str, &str)] = &[
     ("chats", include_str!("../defaults/layouts/chats.json")),
     ("tasks", include_str!("../defaults/layouts/tasks.json")),
     ("runs", include_str!("../defaults/layouts/runs.json")),
+    ("drive", include_str!("../defaults/layouts/drive.json")),
     ("inbox", include_str!("../defaults/layouts/inbox.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
@@ -705,6 +706,10 @@ pub struct AppWindow {
     /// A Runs view per Runs pane in a tab, narrowed to the session the pane's props name.
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
     workspace_views: HashMap<String, (Entity<crate::workspace_view::WorkspaceView>, Subscription)>,
+    /// Drive panes in tabs, by pane id.
+    drive_views: HashMap<String, (Entity<crate::drive_view::DriveView>, Subscription)>,
+    /// The Drive page's view: made the first time a page shows it, and kept, so switching pages keeps its place.
+    drive_page: Option<(Entity<crate::drive_view::DriveView>, Subscription)>,
     /// The Runs page (`{ "view": "runs" }`): one per window, as the page has a single tab.
     runs_view: Entity<crate::runs_view::RunsView>,
     /// Sessions whose create failed, waiting for their run to say why before the toast opens.
@@ -891,6 +896,8 @@ impl AppWindow {
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
             workspace_views: HashMap::new(),
+            drive_views: HashMap::new(),
+            drive_page: None,
             runs_view: Self::new_runs_view(window, cx),
             failed_creates: Vec::new(),
             new_session: None,
@@ -1703,6 +1710,67 @@ impl AppWindow {
             });
             self.workspace_views.insert(pane, (view, subscription));
         }
+        self.sync_drive_views(window, cx);
+    }
+
+    fn drive_backend() -> std::sync::Arc<dyn crate::drive_view::Backend> {
+        if cfg!(test) { std::sync::Arc::new(crate::drive_view::NoDaemon) } else { std::sync::Arc::new(crate::drive_view::DaemonBackend) }
+    }
+
+    fn sync_drive_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_drive = |n: &Node| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW);
+        let panes: Vec<(String, Value)> = self
+            .model
+            .tabs()
+            .flat_map(|t| t.root.panes())
+            .filter_map(|n| match n.content() {
+                Some(Content::View { view, props }) if view == crate::drive_view::VIEW => Some((n.id.clone(), props.clone())),
+                _ => None,
+            })
+            .collect();
+        self.drive_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
+        for (pane, props) in panes {
+            if self.drive_views.contains_key(&pane) {
+                continue;
+            }
+            let view = cx.new(|cx| crate::drive_view::DriveView::new(Self::drive_backend(), &props, window, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::drive_view::DriveEvent, window, cx| {
+                let Some(pane) = this.drive_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                let crate::drive_view::DriveEvent::Opened { project, path, title } = event;
+                this.drive_pane_opened(&pane, project, path.as_deref(), title.as_deref(), window, cx);
+            });
+            self.drive_views.insert(pane, (view, subscription));
+        }
+        if self.drive_page.is_none() && self.shown_chrome().visible_blocks().iter().any(|n| is_drive(n)) {
+            self.ensure_drive_page(window, cx);
+        }
+    }
+
+    fn ensure_drive_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::drive_view::DriveView> {
+        if let Some((view, _)) = &self.drive_page {
+            return view.clone();
+        }
+        let view = cx.new(|cx| crate::drive_view::DriveView::new(Self::drive_backend(), &Value::Null, window, cx));
+        let subscription = cx.subscribe(&view, |_, _, _: &crate::drive_view::DriveEvent, _| {});
+        self.drive_page = Some((view.clone(), subscription));
+        view
+    }
+
+    /// A Drive pane opened a document: the pane names it, so a restart reopens it, and its tab takes the document's title.
+    fn drive_pane_opened(&mut self, pane: &str, project: &str, path: Option<&str>, title: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
+        let Some(tab) = self.model.tab_mut(&tab) else { return };
+        let want = json!({ "project": project, "path": path });
+        let Some(props) = tab.root.find_mut(pane).and_then(Node::view_props_mut) else { return };
+        let name = title.unwrap_or("Drive");
+        if *props == want && tab.name == name {
+            return;
+        }
+        *props = want;
+        tab.name = name.to_owned();
+        self.flush_documents(false, window, cx);
+        self.publish_model(cx);
+        cx.notify();
     }
 
     /// A workspace pane made or renamed its workspace: the pane now names it, so a restart reopens the editor on it, and its tab carries its name.
@@ -4927,6 +4995,18 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("run.open needs id") };
                 let r = self.open_run(&id, window, cx);
                 self.answer(r);
+            }
+            "drive.open" => {
+                let (project, path) = (Self::owned(a, "project"), Self::owned(a, "path"));
+                if path.is_some() && project.is_none() {
+                    return self.fail("drive.open needs project with path (see drive.projects)");
+                }
+                let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW));
+                if !shown {
+                    self.run("layout.switch", json!({ "name": "drive" }), window, cx);
+                }
+                let page = self.ensure_drive_page(window, cx);
+                page.update(cx, |view, cx| view.open(project, path, window, cx));
             }
             "runs.open" => {
                 let (id, session) = (Self::owned(a, "id"), Self::owned(a, "session"));

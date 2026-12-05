@@ -188,6 +188,15 @@ Start an ended run again (a failed session create repeats itself on the same ses
 |---|---|
 | `id` | yes |
 
+## `drive.open`
+
+Show the Drive page: a project picker over every machine's Drive projects, the project's folders and documents, and the open document. project (an id from drive.projects, like local/drive/hay-kot/ktrlr) shows that project; path opens that document in it. A Drive pane in a tab (the + menu) reads the same way and keeps its document across restarts.
+
+| Argument | Required |
+|---|---|
+| `project` | no |
+| `path` | no |
+
 ## `runs.open`
 
 Show the Runs page: every run the daemon has, newest first, with a status and a kind filter and the selected run's steps and log beside the list. id selects that run (the filters clear so it shows); session narrows the list to the runs of that session. Cancel and Retry in the page act on the selected run.
