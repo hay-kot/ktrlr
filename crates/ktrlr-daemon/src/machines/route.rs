@@ -11,16 +11,19 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ktrlr_ops::agent::sessions::{MachineStatus, SessionListIn};
-use ktrlr_ops::core::machines::{LOCAL, LinkState};
+use ktrlr_ops::agent::repos::RepoListIn;
+use ktrlr_ops::agent::sessions::SessionListIn;
+use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
+use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, RunListIn};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_tasks::Timestamp;
+use runs::Run;
 use serde_json::{Value, json};
 use sessions::view::SessionView;
 
 use super::conn::Deadline;
 use super::qualify;
-use super::remote::cached_sessions;
+use super::remote::{cached_repos, cached_runs, cached_sessions, save_rows, saved_topic};
 use super::tasks;
 use crate::{Inner, State};
 
@@ -28,7 +31,9 @@ use crate::{Inner, State};
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "workspace.list", "workspace.show", "workspace.library"];
+const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library"];
+/// Ops whose target is a run id under `run`.
+const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
 const DEFAULT_SEND_WAIT: f64 = 180.0;
 /// How long a call waits for a daemon that has just started to read core's machine list.
@@ -45,6 +50,10 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&str>, method: &str, para
         "session.list" => list(inner, caller, params),
         "session.create" => create(inner, params),
         "session.update" => by_reference(inner, method, "id", params),
+        "run.list" => list_runs(inner, caller, params),
+        "repo.list" => list_repos(inner, caller, params),
+        "run.exec" => exec(inner, params),
+        _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
         _ if method.starts_with("workspace.") => super::workspace_route::route(inner, caller, method, params),
@@ -138,7 +147,7 @@ fn create(inner: &Arc<Inner>, mut params: Value) -> Routed {
     }
     let machine = remote[0].clone();
     if !linked(inner, &machine) {
-        return Routed::Done(Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("ktrl machine list shows the machines this daemon links to")));
+        return Routed::Done(Err(not_connected(&machine)));
     }
     if let Some(entries) = params.get_mut("sessions").and_then(Value::as_array_mut) {
         entries.iter_mut().for_each(|entry| entry["machine"] = json!(LOCAL));
@@ -146,6 +155,86 @@ fn create(inner: &Arc<Inner>, mut params: Value) -> Routed {
         params["machine"] = json!(LOCAL);
     }
     Routed::Done(forward(inner, &machine, "session.create", params, Duration::ZERO))
+}
+
+fn not_connected(machine: &str) -> RpcError {
+    RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("ktrl machine list shows the machines this daemon links to")
+}
+
+/// `run.exec` with `machine: box` starts the command on box, in a folder of box.
+fn exec(inner: &Arc<Inner>, mut params: Value) -> Routed {
+    let machine = match params["machine"].as_str() {
+        None | Some(LOCAL) => return Routed::Here(params),
+        Some(machine) => machine.to_owned(),
+    };
+    if !linked(inner, &machine) {
+        return Routed::Done(Err(not_connected(&machine)));
+    }
+    params["machine"] = json!(LOCAL);
+    Routed::Done(forward(inner, &machine, "run.exec", params, Duration::ZERO))
+}
+
+/// The one machine a list is narrowed to by its `machine` filter and the machine parts of the ids it filters by, if any.
+fn only_machine(inner: &Inner, wanted: Option<&str>, references: &[Option<&str>]) -> Result<Option<String>, RpcError> {
+    let mut only: Option<String> = wanted.map(str::to_owned);
+    for reference in references.iter().flatten() {
+        let machine = match split(inner, reference) {
+            (Target::Here, _) => LOCAL.to_owned(),
+            (Target::There(machine), _) => machine,
+        };
+        match &only {
+            Some(other) if *other != machine => return Err(RpcError::new(ErrorKind::Invalid, format!("the filters name two machines, {other} and {machine}")).hint("a run and the session or batch it belongs to are on one machine")),
+            _ => only = Some(machine),
+        }
+    }
+    Ok(only)
+}
+
+/// `run.list`: the runs of every machine, newest first. A remote is asked for its whole list, which the hub keeps for when the machine is offline, and the hub applies the filters and the limit to the merge.
+fn list_runs(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<RunListIn>(params.clone()) else { return Routed::Here(params) };
+    inner.machines.await_first_sync(FIRST_SYNC_WAIT);
+    let only = match only_machine(inner, input.machine.as_deref(), &[input.session.as_deref(), input.batch.as_deref()]) {
+        Ok(only) => only,
+        Err(e) => return Routed::Done(Err(e)),
+    };
+    // A reference to a run's session or batch as the merged rows hold it: bare for this daemon's own, qualified for another machine's.
+    let as_held = |reference: &Option<String>| reference.as_deref().map(|reference| if split(inner, reference).0 == Target::Here { split(inner, reference).1.to_owned() } else { reference.to_owned() });
+    let (session, batch) = (as_held(&input.session), as_held(&input.batch));
+    let limit = input.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+    let mut local_params = params;
+    local_params["machine"] = json!(LOCAL);
+    local_params["limit"] = json!(limit);
+    for (key, held) in [("session", &session), ("batch", &batch)] {
+        if let Some(held) = held {
+            local_params[key] = json!(held);
+        }
+    }
+    let remote_params = json!({ "machine": LOCAL, "limit": MAX_LIST_LIMIT });
+    let keep = |_: &Value| true;
+    let how = Merge { method: "run.list", key: "runs", qualify_row: qualify::run_row, cached: cached_runs, keep: &keep };
+    let merged = merged(inner, caller, only.as_deref(), &local_params, &remote_params, &how);
+    Routed::Done(merged.map(|(mut runs, machines)| {
+        runs.retain(|row| run_wanted(row, session.as_deref(), batch.as_deref(), &input));
+        runs.sort_by(|a, b| (b["created_at"].as_str(), b["id"].as_str()).cmp(&(a["created_at"].as_str(), a["id"].as_str())));
+        runs.truncate(limit);
+        json!({ "runs": runs, "machines": machines })
+    }))
+}
+
+/// A run row against the list's filters, as the run store applies them.
+fn run_wanted(row: &Value, session: Option<&str>, batch: Option<&str>, input: &RunListIn) -> bool {
+    let Ok(run) = serde_json::from_value::<Run>(row.clone()) else { return true };
+    session.is_none_or(|id| run.links.session_id.as_deref() == Some(id)) && batch.is_none_or(|id| run.links.batch_id.as_deref() == Some(id)) && input.kind.as_ref().is_none_or(|kind| run.kind == *kind) && input.status.is_none_or(|status| run.status == status.status())
+}
+
+/// `repo.list`: the repositories of every machine. Each machine's list is kept for when it is offline.
+fn list_repos(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<RepoListIn>(params.clone()) else { return Routed::Here(params) };
+    let own = json!({ "machine": LOCAL });
+    let keep = |_: &Value| true;
+    let how = Merge { method: "repo.list", key: "repos", qualify_row: qualify::repo_row, cached: cached_repos, keep: &keep };
+    Routed::Done(merged(inner, caller, input.machine.as_deref(), &own, &own, &how).map(|(repos, machines)| json!({ "repos": repos, "machines": machines })))
 }
 
 fn list(inner: &Arc<Inner>, caller: Option<&str>, params: Value) -> Routed {
@@ -209,6 +298,9 @@ fn list_machine(inner: &Arc<Inner>, name: &str, how: &Merge, params: &Value, dea
                 Some(Value::Array(rows)) => rows,
                 _ => Vec::new(),
             };
+            if let Some(topic) = saved_topic(how.method) {
+                save_rows(&mut inner.state(), name, topic, &rows);
+            }
             rows.iter_mut().for_each(|row| (how.qualify_row)(name, row));
             return (rows, MachineStatus { name: name.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false });
         }

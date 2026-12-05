@@ -136,7 +136,6 @@ impl RunView {
                 let page = cx.background_executor().spawn({ let id = id.clone(); async move { daemon::call("run.logs", json!({ "run": id, "after": after, "limit": PAGE })) } }).await;
                 let page = match page {
                     Ok(page) => page,
-                    // A remote run's log may answer not_found until the hub routes run.logs (remote machines slice 3).
                     Err(e) => {
                         let _ = this.update(cx, |this, cx| {
                             this.error = Some(e.message);

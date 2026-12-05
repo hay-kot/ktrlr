@@ -208,6 +208,18 @@ impl Scratch {
         store.update("t-same0001", ItemUpdate { status: Some(status), ..ItemUpdate::default() }).unwrap();
     }
 
+    /// A finished `command` run of this daemon with one step and one log line, written before the daemon starts.
+    pub fn seed_run(&self, id: &str, title: &str, cwd: &str, status: runs::Status, at: i64) {
+        std::fs::create_dir_all(self.path("data")).unwrap();
+        let mut store = runs::RunStore::open(&self.path("data/runs.db")).unwrap();
+        let now = runs::Timestamp(at);
+        let run = runs::Run { id: id.into(), machine: "local".into(), kind: "command".into(), title: title.into(), status, links: runs::Links::default(), error: None, created_at: now, started_at: Some(now), ended_at: Some(now) };
+        store.insert_run(&run).unwrap();
+        let step = runs::Step { run_id: id.into(), idx: 0, title: title.into(), command: Some(vec!["echo".into(), title.into()]), cwd: Some(cwd.into()), env: Default::default(), status: runs::StepStatus::Succeeded, exit_code: Some(0), started_at: Some(now), ended_at: Some(now) };
+        store.save_step(&step).unwrap();
+        store.append_lines(id, &[runs::NewLine { step: 0, stream: runs::Stream::Stdout, text: format!("line of {}", self.path("data").display()), at: now }]).unwrap();
+    }
+
     /// Lists `name` in the fake core's machine list.
     pub fn list_machine_in_core(&self, name: &str) {
         let machine = serde_json::json!({"name": name, "target": format!("{name}.example"), "host": format!("{name}.example"), "state": "connected", "version": "0.1.23"});

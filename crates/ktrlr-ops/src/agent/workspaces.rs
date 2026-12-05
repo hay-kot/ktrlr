@@ -7,7 +7,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::sessions::MachineStatus;
+use crate::core::machines::MachineStatus;
 use crate::core::machines::LOCAL;
 use crate::{Effect, Layer, Op, Spec, Validate};
 

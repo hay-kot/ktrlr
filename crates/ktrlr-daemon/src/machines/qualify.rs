@@ -71,18 +71,23 @@ pub(crate) fn task_comment(machine: &str, comment: &mut Value) {
     qualify_id_field(machine, comment, "item_id");
 }
 
-/// A run as `run.show` has it: `{run, steps}`.
+/// A run row, as `run.list` and the run inside a detail have it.
+pub(crate) fn run_row(machine: &str, run: &mut Value) {
+    qualify_field(machine, run, "id");
+    if let Some(slot) = run.get_mut("machine") {
+        *slot = Value::String(machine.to_owned());
+    }
+    if let Some(links) = run.get_mut("links") {
+        for key in ["session_id", "retry_of", "batch_id"] {
+            qualify_field(machine, links, key);
+        }
+    }
+}
+
+/// A run as `run.show` has it: `{run, steps}`. The answers of `run.cancel`, `run.retry` and `run.exec` have no `steps`.
 pub(crate) fn run_detail(machine: &str, detail: &mut Value) {
     if let Some(run) = detail.get_mut("run") {
-        qualify_field(machine, run, "id");
-        if let Some(slot) = run.get_mut("machine") {
-            *slot = Value::String(machine.to_owned());
-        }
-        if let Some(links) = run.get_mut("links") {
-            for key in ["session_id", "retry_of", "batch_id"] {
-                qualify_field(machine, links, key);
-            }
-        }
+        run_row(machine, run);
     }
     if let Some(Value::Array(steps)) = detail.get_mut("steps") {
         for step in steps {
@@ -98,6 +103,22 @@ pub(crate) fn workspace_row(machine: &str, row: &mut Value) {
         *id = qualify(machine, &rest);
     }
     if let Some(slot) = row.get_mut("machine") {
+        *slot = Value::String(machine.to_owned());
+    }
+}
+
+/// Log lines name their run.
+fn log_lines(machine: &str, lines: &mut Value) {
+    if let Some(Value::Array(lines)) = lines.get_mut("lines") {
+        for line in lines {
+            qualify_field(machine, line, "run_id");
+        }
+    }
+}
+
+/// A repository row. A remote names its own machine `local`.
+pub(crate) fn repo_row(machine: &str, repo: &mut Value) {
+    if let Some(slot) = repo.get_mut("machine") {
         *slot = Value::String(machine.to_owned());
     }
 }
@@ -125,7 +146,10 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     match kind {
         "session.deleted" => qualify_field(machine, data, "id"),
         k if k.starts_with("session.") => session_view(machine, data),
-        "run.log" => qualify_field(machine, data, "run_id"),
+        "run.log" => {
+            qualify_field(machine, data, "run_id");
+            log_lines(machine, data);
+        }
         "workspace.changed" => {
             if let Some(Value::Array(ids)) = data.get_mut("ids") {
                 for id in ids {
@@ -212,6 +236,8 @@ pub(crate) fn session_reply(machine: &str, method: &str, reply: &mut Value) {
                 rows.iter_mut().for_each(|row| session_view(machine, row));
             }
         }
+        "run.show" | "run.cancel" | "run.retry" | "run.exec" => run_detail(machine, reply),
+        "run.logs" => log_lines(machine, reply),
         "session.create" => {
             if reply.get("results").is_some() {
                 qualify_field(machine, reply, "batch_id");
@@ -311,5 +337,18 @@ mod tests {
         session_reply("box", "session.create", &mut reply);
         assert_eq!(reply["batch_id"], "box/r-9");
         assert_eq!((reply["results"][0]["session"]["id"].as_str(), reply["results"][0]["run_id"].as_str()), (Some("box/s-1"), Some("box/r-1")));
+    }
+
+    #[test]
+    fn a_run_op_reply_and_its_log_lines_name_their_machine() {
+        let mut shown = json!({"run": {"id": "r-1", "machine": "local", "links": {"retry_of": "r-0"}}, "steps": []});
+        reply("box", "run.retry", &mut shown);
+        assert_eq!((shown["run"]["id"].as_str(), shown["run"]["links"]["retry_of"].as_str()), (Some("box/r-1"), Some("box/r-0")));
+        let mut logs = json!({"lines": [{"id": 4, "run_id": "r-1"}], "next": 4, "finished": false});
+        reply("box", "run.logs", &mut logs);
+        assert_eq!(logs["lines"][0]["run_id"], "box/r-1");
+        let mut event = json!({"run_id": "r-1", "lines": [{"id": 4, "run_id": "r-1"}]});
+        event_data("box", "run.log", &mut event);
+        assert_eq!((event["run_id"].as_str(), event["lines"][0]["run_id"].as_str()), (Some("box/r-1"), Some("box/r-1")));
     }
 }

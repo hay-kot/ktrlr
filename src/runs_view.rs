@@ -101,8 +101,7 @@ impl RunsView {
         cx.spawn(async move |_, cx| {
             let listed = cx.background_executor().spawn(async { daemon::call("run.list", json!({ "limit": LISTED })) }).await;
             if let Ok(listed) = listed {
-                let runs = listed["runs"].as_array().cloned().unwrap_or_default();
-                daemon::update_runs(|r| r.merge_listed(runs));
+                daemon::apply_listed_runs(&listed);
             }
         })
         .detach();

@@ -573,9 +573,6 @@ fn retry_command(inner: &Arc<Inner>, old: &Run) -> Result<Run, RpcError> {
 }
 
 fn exec(inner: &Arc<Inner>, input: RunExecIn) -> Result<RunOut, RpcError> {
-    if let Some(machine) = input.machine.as_deref().filter(|m| *m != sessions::LOCAL_MACHINE) {
-        return Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("only local runs can start until remote daemons land"));
-    }
     let title = input.title.map(|t| t.trim().to_owned()).unwrap_or_else(|| input.argv.join(" "));
     spawn_command(inner, title, input.argv, input.cwd, None).map(|run| RunOut { run })
 }
@@ -608,7 +605,7 @@ fn retry(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
 pub fn run_handlers(router: &mut Router) {
     router.bind::<RunList>(|ctx, input| {
         let filter = RunFilter { session: input.session, batch: input.batch, kind: input.kind, status: input.status.map(|s| s.status()), machine: input.machine, limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)) };
-        Ok(RunListOut { runs: ctx.state.runs.list(&filter).map_err(run_error)? })
+        Ok(RunListOut { runs: ctx.state.runs.list(&filter).map_err(run_error)?, machines: Vec::new() })
     });
 
     router.bind::<RunShow>(|ctx, input| {

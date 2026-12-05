@@ -288,8 +288,7 @@ A layout is a tree of nodes. Four types:
   front, like `box/s-k3j9x0ab`: pass it to `session.*` commands as it is shown.
   When the machine's link is down its rows stay, dimmed, from the hub's last
   copy (the tooltip says when it was last seen); Start, the + button and the
-  row menu stay visible, faded, and do nothing until the link is back. A
-  remote run's log may answer not found until the hub routes run logs. `sheet-side`
+  row menu stay visible, faded, and do nothing until the link is back. `sheet-side`
   with `props: {part: "terminals"}` lists the terminals of every other space
   (`spaces()[i].session` false: the plain terminals space, and spaces that
   `space.new` made) under Terminals, with a + for a new one.
@@ -865,7 +864,11 @@ The main ones:
   chip narrows it to one session's runs (`links.session_id`) and its X clears it.
   The selected run shows beside the list as in the `run.open` tab, with Cancel and
   Retry. `id` selects that run and clears the filters so it shows; `session`
-  narrows the list to that session. A daemon session's row menu has Runs, which
+  narrows the list to that session. The page lists the runs of every linked
+  machine; a run on another machine has an id with the machine in front, like
+  `box/r-k3j9x0ab`, and Cancel, Retry and the log act on that machine
+  (`ktrl run show box/r-k3j9x0ab`, `ktrl run exec --machine box <argv>`).
+  `ktrl repo list` also lists every machine's repositories. A daemon session's row menu has Runs, which
   does the same. A layout shows the page anywhere with `{ "view": "runs" }`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an

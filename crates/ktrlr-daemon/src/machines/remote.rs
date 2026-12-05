@@ -21,6 +21,8 @@ use crate::{Inner, State};
 const SESSIONS: &str = "sessions";
 const TASKS: &str = "tasks";
 const WORKSPACES: &str = "workspaces";
+const RUNS: &str = "runs";
+const REPOS: &str = "repos";
 
 /// The topics the hub asks every machine for.
 pub(super) const TOPICS: [&str; 4] = ["sessions", "runs", "tasks", "workspaces"];
@@ -35,7 +37,7 @@ fn cached_rows(state: &State, machine: &str, topic: &str) -> Option<(Timestamp, 
     }
 }
 
-fn save_rows(state: &mut State, machine: &str, topic: &str, rows: &[Value]) {
+pub(super) fn save_rows(state: &mut State, machine: &str, topic: &str, rows: &[Value]) {
     let stored = serde_json::to_string(rows).map_err(|e| e.to_string()).and_then(|payload| state.sessions.put_snapshot(machine, topic, Timestamp::now(), &payload).map_err(|e| e.to_string()));
     if let Err(e) = stored {
         tracing::error!(machine, topic, error = %e, "cannot cache a machine's rows");
@@ -45,6 +47,42 @@ fn save_rows(state: &mut State, machine: &str, topic: &str, rows: &[Value]) {
 /// The remote's cached session views and when they were true.
 pub(crate) fn cached_sessions(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
     cached_rows(state, machine, SESSIONS)
+}
+
+/// The remote's cached run rows and when they were true.
+pub(crate) fn cached_runs(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
+    cached_rows(state, machine, RUNS)
+}
+
+/// The remote's cached repositories and when they were true.
+pub(crate) fn cached_repos(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
+    cached_rows(state, machine, REPOS)
+}
+
+/// The cache topic whose rows each live answer of `method` replaces whole. Sessions and tasks are kept by their events instead.
+pub(super) fn saved_topic(method: &str) -> Option<&'static str> {
+    match method {
+        "run.list" => Some(RUNS),
+        "repo.list" => Some(REPOS),
+        _ => None,
+    }
+}
+
+/// Puts run rows into the cached run list, newest first and no longer than a list can be.
+/// `start_one` makes the cache from these rows when the machine has none: a snapshot carries only the runs that have not ended, which beats nothing for a machine that never listed.
+fn upsert_runs(state: &mut State, machine: &str, rows: Vec<Value>, start_one: bool) {
+    let mut cached = match cached_rows(state, machine, RUNS) {
+        Some((_, cached)) => cached,
+        None if start_one => Vec::new(),
+        None => return,
+    };
+    for row in rows.into_iter().filter(|row| row["id"].is_string()) {
+        cached.retain(|old| old["id"] != row["id"]);
+        cached.push(row);
+    }
+    cached.sort_by(|a, b| (b["created_at"].as_str(), b["id"].as_str()).cmp(&(a["created_at"].as_str(), a["id"].as_str())));
+    cached.truncate(ktrlr_ops::core::runs::MAX_LIST_LIMIT);
+    save_rows(state, machine, RUNS, &cached);
 }
 
 /// The remote's cached tasks and epics and when they were true.
@@ -116,6 +154,9 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     if let Some(rows) = &snapshot.workspaces {
         save_rows(&mut state, machine, WORKSPACES, rows);
     }
+    if let Some(details) = &snapshot.runs {
+        upsert_runs(&mut state, machine, details.iter().map(|detail| detail["run"].clone()).collect(), true);
+    }
     let line = notification(method, serde_json::to_value(Missed { seq, snapshot: qualified(machine, snapshot) }).expect("a snapshot is JSON"));
     state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces], line);
 }
@@ -162,6 +203,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
                 save_rows(&mut state, machine, WORKSPACES, rows);
             }
         }
+        Topic::Runs if event.kind != "run.log" => upsert_runs(&mut state, machine, vec![event.data["run"].clone()], false),
         _ => {}
     }
     qualify::event_data(machine, &event.kind, &mut event.data);

@@ -886,7 +886,7 @@ fn repos_and_sessions_name_their_machine_and_other_machines_are_unavailable() {
     assert_eq!(view["machine"], "local");
     let repos = conn.call("repo.list", json!({})).unwrap()["repos"].clone();
     assert!(repos.as_array().unwrap().iter().all(|r| r["machine"] == "local"), "{repos}");
-    assert_eq!(conn.call("repo.list", json!({"machine": "box"})).unwrap()["repos"], json!([]));
+    assert_eq!(kind(&conn.call("repo.list", json!({"machine": "box"})).unwrap_err()), "not_found", "a machine core does not list is not an empty list");
     assert_eq!(kind(&create(&mut conn, json!({"name": "t", "path": folder, "machine": "box"})).unwrap_err()), "unavailable");
 }
 

@@ -479,6 +479,29 @@ impl Shared {
         }
     }
 
+    /// Holds the runs of a `run.list` reply under what the stream said. A machine the hub listed from its copy (`stale`) marks its rows; one whose link is connected in the store is skipped, as its stream is newer than the reply.
+    fn apply_listed_runs(&mut self, reply: &Value) {
+        let stale: Vec<&str> = reply["machines"].as_array().into_iter().flatten().filter(|m| m["stale"] == true).filter_map(|m| m["name"].as_str()).collect();
+        let connected = |name: &str| self.machines.items.get(name).is_some_and(|m| m["link"] == "connected");
+        let rows: Vec<Value> = reply["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let machine = machine_of(row);
+                if !stale.contains(&machine) {
+                    return Some(row.clone());
+                }
+                (!connected(machine)).then(|| {
+                    let mut row = row.clone();
+                    row["stale"] = json!(true);
+                    row
+                })
+            })
+            .collect();
+        self.runs.merge_listed(rows);
+    }
+
     /// Applies the machines of a `session.list` reply that are listed from the hub's copy. A machine whose link is connected in the store is skipped: its snapshot is newer than the reply may be.
     fn apply_listed(&mut self, reply: &Value) {
         let rows = reply["sessions"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -554,6 +577,11 @@ pub fn set_pins_for_test(pins: Vec<Value>) {
 /// Reads the run state under the lock.
 pub fn with_runs<T>(f: impl FnOnce(&Runs) -> T) -> T {
     f(&shared().runs)
+}
+
+/// Holds the runs a `run.list` reply names.
+pub fn apply_listed_runs(reply: &Value) {
+    change(|s| s.apply_listed_runs(reply));
 }
 
 /// Changes the run state and wakes the watchers: what a run view does with a `run.show` or `run.logs` answer.
@@ -886,6 +914,29 @@ mod tests {
         let ids: Vec<i64> = runs.lines_of("r-1").iter().map(|l| l["id"].as_i64().unwrap()).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5], "a catch-up and the events overlap without doubling or reordering");
         assert_eq!(runs.last_line("r-1"), Some(5));
+    }
+
+    #[test]
+    fn a_run_list_holds_the_same_run_id_of_two_machines_as_two_runs() {
+        let mut s = Shared::new();
+        let row = |id: &str, machine: &str| json!({"id": id, "machine": machine, "status": "failed", "created_at": "2026-12-05T00:00:00Z"});
+        s.apply_listed_runs(&json!({"runs": [row("r-1", "local"), row("box/r-1", "box")], "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "connected"}]}));
+        assert_eq!(s.runs.items.keys().collect::<Vec<_>>(), ["box/r-1", "r-1"]);
+        assert_eq!(s.runs.run("box/r-1").unwrap().get("stale"), None);
+    }
+
+    #[test]
+    fn runs_of_an_offline_machine_are_marked_stale_and_a_connected_machines_stale_rows_are_skipped() {
+        let mut s = Shared::new();
+        let reply = |name: &str| json!({"runs": [{"id": "box/r-1", "machine": "box", "status": "failed"}], "machines": [{"name": name, "state": "offline", "stale": true}]});
+        s.machines.replace(1, vec![json!({"name": "box", "link": "offline"})]);
+        s.apply_listed_runs(&reply("box"));
+        assert_eq!(s.runs.run("box/r-1").unwrap()["stale"], json!(true));
+
+        let mut s = Shared::new();
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_listed_runs(&reply("box"));
+        assert!(s.runs.items.is_empty(), "the link came back while the list was on its way");
     }
 
     #[test]

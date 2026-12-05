@@ -595,7 +595,7 @@ fn list_repos(inner: &Inner, machine: Option<&str>) -> Result<RepoListOut, RpcEr
     let configured = config.repos.iter().map(|r| discover::config_repo(&r.remote, r.path.as_deref().map(|p| expand_home(p).to_string_lossy().into_owned()))).collect();
     let mut repos = discover::merge(configured, scan.repos, &stored);
     repos.retain(|r| machine.is_none_or(|m| r.machine == m));
-    Ok(RepoListOut { repos })
+    Ok(RepoListOut { repos, machines: Vec::new() })
 }
 
 pub fn session_handlers(router: &mut Router) {

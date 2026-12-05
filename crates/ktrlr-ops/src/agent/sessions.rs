@@ -3,11 +3,10 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use ktrlr_tasks::Timestamp;
 use sessions::Risk;
 use sessions::view::SessionView;
 
-use crate::core::machines::LinkState;
+use crate::core::machines::MachineStatus;
 use crate::core::tasks::{is_false, parse_props};
 use crate::core::terminals::{SendText, SentOut};
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -361,23 +360,6 @@ pub struct SessionListOut {
     /// Every machine the list asked, so a machine that is missing never looks like no rows.
     #[serde(default)]
     pub machines: Vec<MachineStatus>,
-}
-
-/// How one machine took part in a merged list.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct MachineStatus {
-    pub name: String,
-    /// The link's state: connected, offline, and so on.
-    pub state: LinkState,
-    /// When the rows of this machine were true. Set for rows that came from the hub's cache.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub as_of: Option<Timestamp>,
-    /// Why the machine gave no live rows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// The rows of this machine come from the hub's cache, not from the machine.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub stale: bool,
 }
 
 pub struct SessionList;

@@ -32,13 +32,6 @@ const PENDING: &[(&str, &str)] = &[
     ("machine.update", "acts on this hub's machine list and the install on the machine; covered in tests/machines.rs"),
     ("agent.pin", "hc-jtfeobb8"),
     ("agent.pins", "hc-jtfeobb8"),
-    ("repo.list", "hc-jtfeobb8"),
-    ("run.cancel", "hc-jtfeobb8"),
-    ("run.exec", "hc-jtfeobb8"),
-    ("run.list", "hc-jtfeobb8"),
-    ("run.logs", "hc-jtfeobb8"),
-    ("run.retry", "hc-jtfeobb8"),
-    ("run.show", "hc-jtfeobb8"),
     ("session.read", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
     ("session.send", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
     ("session.open", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
@@ -357,6 +350,266 @@ fn an_unknown_machine_part_is_part_of_a_session_name() {
     let f = Fixture::new(State::Active, State::Stopped);
     let missing = f.machines.local.run(&["session", "show", "elsewhere/s-same0001"]);
     assert_eq!(missing.status.code(), Some(3), "{}", String::from_utf8_lossy(&missing.stderr));
+}
+
+// ---- run and repo ops through the hub ---------------------------------------
+//
+// Both machines hold a run with the same id, title and folder, in different
+// states, and a log line that names each machine's own data folder.
+
+const SAME_RUN: &str = "r-same0001";
+const SAME_TITLE: &str = "Same run";
+const OLDER: i64 = 1_700_000_000_000_000_000;
+const NEWER: i64 = 1_700_000_100_000_000_000;
+
+struct RunFixture {
+    machines: Machines,
+    folder: tempfile::TempDir,
+}
+
+impl RunFixture {
+    /// The local machine's run has status `here`, the remote's `there`, and the hub is linked.
+    fn new(here: runs::Status, there: runs::Status) -> RunFixture {
+        let machines = Machines::new();
+        let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+        let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+        machines.local.seed_run(SAME_RUN, SAME_TITLE, &path, here, OLDER);
+        machines.remote.seed_run(SAME_RUN, SAME_TITLE, &path, there, NEWER);
+        machines.link(json!({}));
+        RunFixture { machines, folder }
+    }
+
+    fn path(&self) -> String {
+        self.folder.path().canonicalize().unwrap().to_string_lossy().into_owned()
+    }
+
+    fn qualified() -> String {
+        format!("{REMOTE}/{SAME_RUN}")
+    }
+
+    fn here(&self) -> Value {
+        self.machines.local.json(&["run", "show", &format!("local/{SAME_RUN}")])
+    }
+
+    fn there(&self) -> Value {
+        self.machines.remote.json(&["run", "show", SAME_RUN])
+    }
+}
+
+/// Waits until `scratch`'s own `ktrl` says the run has `status`.
+fn wait_for_run(scratch: &Scratch, id: &str, status: &str) {
+    common::wait_for(&format!("run {id} to be {status}"), || scratch.json(&["run", "show", id])["run"]["status"] == status);
+}
+
+#[test]
+fn two_machines_run_show() {
+    let f = RunFixture::new(runs::Status::Failed, runs::Status::Succeeded);
+    let shown = f.machines.local.json(&["run", "show", &RunFixture::qualified()]);
+    let run = &shown["run"];
+    assert_eq!((run["id"].as_str(), run["machine"].as_str(), run["status"].as_str(), run["title"].as_str()), (Some("box/r-same0001"), Some(REMOTE), Some("succeeded"), Some(SAME_TITLE)), "{shown}");
+    assert_eq!(shown["steps"][0]["run_id"], "box/r-same0001", "{shown}");
+    assert_eq!(shown["steps"][0]["cwd"], f.path().as_str());
+    assert_eq!(f.there()["run"]["status"], "succeeded");
+    assert_eq!((f.here()["run"]["id"].as_str(), f.here()["run"]["status"].as_str()), (Some(SAME_RUN), Some("failed")), "the local run is not the remote's");
+
+    let missing = f.machines.local.run(&["run", "show", "box/r-nothere"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", String::from_utf8_lossy(&missing.stderr));
+}
+
+#[test]
+fn two_machines_run_logs() {
+    let f = RunFixture::new(runs::Status::Failed, runs::Status::Succeeded);
+    let logs = f.machines.local.json(&["run", "logs", &RunFixture::qualified()]);
+    let own = f.machines.remote.json(&["run", "logs", SAME_RUN]);
+    assert_eq!(logs["lines"][0]["text"], own["lines"][0]["text"], "the lines are the remote's: {logs}");
+    assert_ne!(logs["lines"][0]["text"], f.machines.local.json(&["run", "logs", SAME_RUN])["lines"][0]["text"]);
+    assert_eq!(logs["lines"][0]["run_id"], "box/r-same0001", "{logs}");
+    assert_eq!((logs["next"].clone(), logs["finished"].clone()), (own["next"].clone(), json!(true)), "the cursor is the remote's own");
+    let after = f.machines.local.json(&["run", "logs", &RunFixture::qualified(), "--after", &own["next"].to_string()]);
+    assert_eq!(after["lines"].as_array().unwrap().len(), 0, "{after}");
+}
+
+#[test]
+fn two_machines_run_exec() {
+    let machines = Machines::new();
+    machines.link(json!({}));
+    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+
+    let there = machines.local.json(&["run", "exec", "--title", SAME_TITLE, "--cwd", &path, "--machine", REMOTE, "sh", "-c", "pwd"]);
+    let here = machines.local.json(&["run", "exec", "--title", SAME_TITLE, "--cwd", &path, "sh", "-c", "pwd"]);
+    let id = there["run"]["id"].as_str().unwrap().strip_prefix("box/").expect("a run on box starts with box/").to_owned();
+    assert_eq!(there["run"]["machine"], REMOTE, "{there}");
+    assert_eq!(here["run"]["machine"], "local", "{here}");
+
+    wait_for_run(&machines.remote, &id, "succeeded");
+    let on_remote = machines.remote.json(&["run", "list"]);
+    let rows = on_remote["runs"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the local run must not be on the remote: {on_remote}");
+    assert_eq!((rows[0]["id"].as_str(), rows[0]["title"].as_str(), rows[0]["machine"].as_str()), (Some(id.as_str()), Some(SAME_TITLE), Some("local")), "{on_remote}");
+    let steps = machines.remote.json(&["run", "show", &id]);
+    assert_eq!(steps["steps"][0]["cwd"], path.as_str(), "{steps}");
+    let own = machines.local.json(&["run", "list", "--machine", "local"]);
+    assert_eq!(own["runs"].as_array().unwrap().len(), 1, "{own}");
+    assert_ne!(own["runs"][0]["id"].as_str(), Some(id.as_str()));
+
+    let nowhere = machines.local.run(&["run", "exec", "--machine", "nowhere", "true"]);
+    assert_eq!(nowhere.status.code(), Some(5), "{}", String::from_utf8_lossy(&nowhere.stderr));
+}
+
+#[test]
+fn two_machines_run_cancel() {
+    let machines = Machines::new();
+    machines.link(json!({}));
+    let there = machines.local.json(&["run", "exec", "--title", SAME_TITLE, "--machine", REMOTE, "sleep", "60"]);
+    let here = machines.local.json(&["run", "exec", "--title", SAME_TITLE, "sleep", "60"]);
+    let qualified = there["run"]["id"].as_str().unwrap().to_owned();
+    let id = qualified.strip_prefix("box/").unwrap().to_owned();
+    let own = here["run"]["id"].as_str().unwrap().to_owned();
+
+    let cancelled = machines.local.json(&["run", "cancel", &qualified]);
+    assert_eq!(cancelled["run"]["id"], qualified.as_str(), "{cancelled}");
+    wait_for_run(&machines.remote, &id, "cancelled");
+    assert_eq!(machines.local.json(&["run", "show", &own])["run"]["status"], "running", "the local run must go on");
+
+    let again = machines.local.run(&["run", "cancel", &qualified]);
+    assert_eq!(again.status.code(), Some(4), "a run that ended is a conflict: {}", String::from_utf8_lossy(&again.stderr));
+    machines.local.json(&["run", "cancel", &own]);
+}
+
+#[test]
+fn two_machines_run_retry() {
+    let f = RunFixture::new(runs::Status::Failed, runs::Status::Failed);
+    let retried = f.machines.local.json(&["run", "retry", &RunFixture::qualified()]);
+    let new_id = retried["run"]["id"].as_str().unwrap().to_owned();
+    assert!(new_id.starts_with("box/r-") && new_id != RunFixture::qualified(), "a retry on box is a box run: {retried}");
+    assert_eq!((retried["run"]["machine"].as_str(), retried["run"]["links"]["retry_of"].as_str()), (Some(REMOTE), Some("box/r-same0001")), "{retried}");
+
+    let bare = new_id.strip_prefix("box/").unwrap();
+    wait_for_run(&f.machines.remote, bare, "succeeded");
+    assert_eq!(f.machines.remote.json(&["run", "show", bare])["run"]["links"]["retry_of"], SAME_RUN);
+    assert_eq!(f.machines.remote.json(&["run", "list"])["runs"].as_array().unwrap().len(), 2);
+    assert_eq!(f.machines.local.json(&["run", "list", "--machine", "local"])["runs"].as_array().unwrap().len(), 1, "the local run was not retried");
+    assert_eq!(f.here()["run"]["status"], "failed");
+}
+
+#[test]
+fn two_machines_run_list() {
+    let f = RunFixture::new(runs::Status::Failed, runs::Status::Succeeded);
+    let listed = f.machines.local.json(&["run", "list"]);
+    let rows: Vec<(&str, &str, &str)> = listed["runs"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("box/r-same0001", REMOTE, "succeeded"), ("r-same0001", "local", "failed")], "newest first, across machines: {listed}");
+    let machines: Vec<(&str, &str, bool)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap(), m["stale"].as_bool().unwrap_or(false))).collect();
+    assert_eq!(machines, [("local", "connected", false), (REMOTE, "connected", false)], "{listed}");
+
+    let only_box = f.machines.local.json(&["run", "list", "--machine", REMOTE]);
+    assert_eq!(only_box["runs"].as_array().unwrap().len(), 1, "{only_box}");
+    assert_eq!(only_box["machines"].as_array().unwrap().len(), 1, "{only_box}");
+    let none = f.machines.local.run(&["run", "list", "--machine", "nowhere"]);
+    assert_eq!(none.status.code(), Some(3), "{}", String::from_utf8_lossy(&none.stderr));
+
+    // The filters reach every machine, and the limit applies to the merged list.
+    let failed = f.machines.local.json(&["run", "list", "--status", "failed"]);
+    assert_eq!(failed["runs"].as_array().unwrap().len(), 1, "{failed}");
+    assert_eq!(failed["runs"][0]["id"], SAME_RUN);
+    let limited = f.machines.local.json(&["run", "list", "--limit", "1"]);
+    assert_eq!(limited["runs"].as_array().unwrap().len(), 1, "{limited}");
+    assert_eq!(limited["runs"][0]["id"], "box/r-same0001");
+    let by_kind = f.machines.local.json(&["run", "list", "--kind", "session.create"]);
+    assert!(by_kind["runs"].as_array().unwrap().is_empty(), "{by_kind}");
+    let by_session = f.machines.local.json(&["run", "list", "--session", "box/s-none"]);
+    assert!(by_session["runs"].as_array().unwrap().is_empty() && by_session["machines"].as_array().unwrap().len() == 1, "{by_session}");
+    let mixed = f.machines.local.run(&["run", "list", "--session", "box/s-a", "--batch", "r-b"]);
+    assert_eq!(mixed.status.code(), Some(2), "{}", String::from_utf8_lossy(&mixed.stderr));
+}
+
+#[test]
+fn two_machines_repo_list() {
+    let machines = Machines::new();
+    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let repos = json!([{"remote": "https://example.com/acme/same.git", "path": path}]);
+    machines.remote.write_daemon_json(&json!({"repos": repos}));
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"repos": repos, "machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let listed = machines.local.json(&["repo", "list"]);
+    let rows: Vec<(&str, &str, &str)> = listed["repos"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["name"].as_str().unwrap(), r["path"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("local", "acme/same", path.as_str()), (REMOTE, "acme/same", path.as_str())], "{listed}");
+    let states: Vec<(&str, &str)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{listed}");
+
+    let there = machines.remote.json(&["repo", "list"]);
+    assert_eq!((there["repos"].as_array().unwrap().len(), there["repos"][0]["machine"].as_str()), (1, Some("local")), "the remote names itself local: {there}");
+    let only_box = machines.local.json(&["repo", "list", "--machine", REMOTE]);
+    assert_eq!(only_box["repos"].as_array().unwrap().len(), 1, "{only_box}");
+    assert_eq!(only_box["repos"][0]["machine"], REMOTE);
+    let only_here = machines.local.json(&["repo", "list", "--machine", "local"]);
+    assert_eq!(only_here["repos"][0]["machine"], "local", "{only_here}");
+    assert_eq!(only_here["machines"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_remote_session_whose_create_failed_opens_its_run_by_the_qualified_run_id() {
+    let machines = Machines::new();
+    machines.link(json!({}));
+    let created = machines.local.json(&["session", "create", "Doomed", "--remote", "file:///nonexistent-for-ktrl-test/x.git", "--no-agent", "--machine", REMOTE]);
+    let run_id = created["run_id"].as_str().unwrap().to_owned();
+    assert!(run_id.starts_with("box/r-"), "{created}");
+    let bare = run_id.strip_prefix("box/").unwrap();
+    wait_for_run(&machines.remote, bare, "failed");
+
+    let shown = machines.local.json(&["run", "show", &run_id]);
+    assert_eq!((shown["run"]["id"].as_str(), shown["run"]["status"].as_str(), shown["run"]["kind"].as_str()), (Some(run_id.as_str()), Some("failed"), Some("session.create")), "{shown}");
+    let session = created["id"].as_str().unwrap();
+    assert_eq!(shown["run"]["links"]["session_id"], session, "the link names the same machine: {shown}");
+    let logs = machines.local.json(&["run", "logs", &run_id]);
+    assert!(!logs["lines"].as_array().unwrap().is_empty(), "{logs}");
+    let listed = machines.local.json(&["run", "list", "--session", session]);
+    assert_eq!(listed["runs"].as_array().unwrap().len(), 1, "{listed}");
+}
+
+#[test]
+fn following_the_logs_of_a_remote_run_streams_its_live_lines() {
+    let machines = Machines::new();
+    machines.link(json!({}));
+    let started = machines.local.json(&["run", "exec", "--machine", REMOTE, "sh", "-c", "echo first; sleep 1; echo second"]);
+    let id = started["run"]["id"].as_str().unwrap();
+
+    let output = machines.local.run(&["run", "logs", id, "--follow"]);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let lines: Vec<Value> = String::from_utf8(output.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let texts: Vec<&str> = lines.iter().map(|l| l["text"].as_str().unwrap()).collect();
+    assert_eq!(&texts[..2], ["first", "second"], "{texts:?}");
+    assert!(lines.iter().all(|l| l["run_id"] == id), "{lines:?}");
+}
+
+#[test]
+fn an_offline_run_list_is_stale_within_the_deadline() {
+    let f = RunFixture::new(runs::Status::Failed, runs::Status::Succeeded);
+    let live = f.machines.local.json(&["run", "list"]);
+    assert_eq!(live["runs"].as_array().unwrap().len(), 2, "{live}");
+
+    assert_eq!(f.machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    f.machines.local.wait_for_link(REMOTE, "offline");
+
+    let started = Instant::now();
+    let listed = f.machines.local.json(&["run", "list"]);
+    assert!(started.elapsed() < Duration::from_secs(3), "an offline machine must not hold the list: {:?}", started.elapsed());
+    let ids: Vec<(&str, &str)> = listed["runs"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap())).collect();
+    assert_eq!(ids, [("box/r-same0001", REMOTE), ("r-same0001", "local")], "{listed}");
+    let status = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).unwrap();
+    assert_eq!((status["state"].as_str(), status["stale"].as_bool()), (Some("offline"), Some(true)), "{status}");
+    assert!(status["as_of"].is_string() && status["error"].is_string(), "{status}");
+
+    let started = Instant::now();
+    let write = f.machines.local.run(&["run", "retry", &RunFixture::qualified()]);
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    assert_eq!(write.status.code(), Some(5), "{}", String::from_utf8_lossy(&write.stderr));
+    assert!(String::from_utf8_lossy(&write.stderr).contains("box is offline; nothing changed"), "{}", String::from_utf8_lossy(&write.stderr));
+    let read = f.machines.local.run(&["run", "show", &RunFixture::qualified()]);
+    assert_eq!(read.status.code(), Some(5), "a read of an offline machine is unavailable too");
 }
 
 // ---- events -------------------------------------------------------------------

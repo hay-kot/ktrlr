@@ -42,6 +42,23 @@ fn check_new_name(name: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// How one machine took part in a merged list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineStatus {
+    pub name: String,
+    /// The link's state: connected, offline, and so on.
+    pub state: LinkState,
+    /// When the rows of this machine were true. Set for rows that came from the hub's cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<Timestamp>,
+    /// Why the machine gave no live rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The rows of this machine come from the hub's cache, not from the machine.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stale: bool,
+}
+
 /// The state of the daemon's link to a machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -7,6 +7,7 @@ use runs::{LogLine, Run, RunDetail, Status};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "runs";
@@ -59,7 +60,7 @@ pub struct RunListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub status: Option<StatusFilter>,
-    /// Only runs on this machine.
+    /// Only runs on this machine. Default: every machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
@@ -84,8 +85,11 @@ fn check_limit(limit: Option<usize>, max: usize) -> Result<(), RpcError> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RunListOut {
-    /// Newest first.
+    /// Newest first, across machines. Runs of another machine have qualified ids (`box/r-77aa`).
     pub runs: Vec<Run>,
+    /// Every machine the list asked, so a machine that is missing never looks like no rows.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
 }
 
 pub struct RunList;
@@ -98,7 +102,8 @@ impl Op for RunList {
         toolset: TOOLSET,
         summary: "List runs, newest first",
         guidance: "A run is one piece of background work the daemon does, such as a command or a session checkout. \
-                   The daemon keeps the newest 200 finished runs. session, batch, kind, status and machine narrow the list.",
+                   The daemon keeps the newest 200 finished runs. session, batch, kind, status and machine narrow the list. \
+                   Every linked machine answers; machines says which did, and a machine that is offline lists from the daemon's copy of its runs, marked stale.",
     };
     type In = RunListIn;
     type Out = RunListOut;
@@ -106,7 +111,7 @@ impl Op for RunList {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct RunShowIn {
-    /// The run's id.
+    /// The run's id. A run of another machine has a machine part: `box/r-77aa`.
     #[arg(index = 1)]
     pub run: String,
 }
@@ -244,7 +249,7 @@ pub struct RunExecIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub cwd: Option<String>,
-    /// The machine to run on. Default: local, the daemon's own machine.
+    /// The machine to run on. Default: local, the daemon's own machine. `cwd` is a folder on that machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,

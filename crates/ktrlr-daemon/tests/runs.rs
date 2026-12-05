@@ -337,7 +337,6 @@ fn run_list_filters_by_session_kind_status_and_machine() {
         b.ended_at = Some(Timestamp(4));
         let mut c = old_run("r-c", "session.create", Status::Succeeded, 5, Some("s-2"));
         c.ended_at = Some(Timestamp(6));
-        c.machine = "box".into();
         for run in [&a, &b, &c] {
             store.insert_run(run).unwrap();
         }
@@ -354,7 +353,8 @@ fn run_list_filters_by_session_kind_status_and_machine() {
     assert_eq!(ids(&mut conn, json!({"kind": "session.create"})), ["r-c", "r-a"]);
     assert_eq!(ids(&mut conn, json!({"status": "failed"})).len(), 2);
     assert_eq!(ids(&mut conn, json!({"status": "succeeded", "kind": "command"})), [ok["id"].as_str().unwrap()]);
-    assert_eq!(ids(&mut conn, json!({"machine": "box"})), ["r-c"]);
+    assert_eq!(conn.call("run.list", json!({"machine": "box"})).unwrap_err()["data"]["kind"], "not_found", "a machine core does not list is not an empty list");
+    assert_eq!(ids(&mut conn, json!({"machine": "local"})).len(), 5);
     assert_eq!(ids(&mut conn, json!({"machine": "local", "kind": "command"})).len(), 2);
     assert_eq!(ids(&mut conn, json!({"limit": 2})).len(), 2);
     assert_eq!(ids(&mut conn, json!({"session": "s-9"})), Vec::<String>::new());
