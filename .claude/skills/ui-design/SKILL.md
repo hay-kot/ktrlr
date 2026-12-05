@@ -48,6 +48,15 @@ When in doubt, match Hive: Linear-style tasks, Hive's sidebar, tabs, session tre
 
 Build forms and dialogs from `src/ui/mod.rs`, in Hive's style: `field`, `search_field`, `text_area`, `control` (a select), `menu`, `chip`, `icon_button`, `segmented`. Keep them compact. Use a select, not a segmented row, for a list that can grow. The primary action is an accent button with its key hint. A dialog has a header with an X. No list stays open by default.
 
+The form widgets and the dialog are in `src/ui/`, and `src/new_session.rs` is the worked example:
+
+- `Dialog` (`ui/dialog.rs`): scrim and a 520px panel, a header (icon tile, title, `.trailing()` controls, X), the body, an `.error()` band and a `.footer()` band. Esc and a click on the scrim call `.on_dismiss()`.
+- `Select` (`ui/select.rs`): a closed control that opens a popover list. `.searchable()` adds a search box that typing on the closed control opens. Rows can carry a quiet `.detail()` line and a `.disabled(note)`. The owning form forwards keys to `handle_key` from a keystroke interceptor, because inputs take Esc, Tab, Enter and the arrows as actions.
+- `form_field`, `text_field`, `text_area_field` (`ui/form.rs`): a label with an optional "(optional)" suffix, and the warm focus ring.
+- `Button` (`ui/button.rs`): `Primary` (warm accent, full width with `.grow()`, a `.kbd()` chip) or `Secondary` (outlined). Disabled buttons fade.
+- Text sizes: title 14, labels 12, field text 13, row details 11. Hive's dialog is the reference (`.hive/reference/new-session-side-by-side.png`).
+- Put data loading behind a trait so a `#[gpui::test]` can drive the keys with a fake.
+
 ## Text areas where people write
 
 Comments, prompts and other free text get a multi-line text area: Enter types a newline, Cmd+Enter (Ctrl+Enter off macOS) sends, and the hint says so. See `ui::text_area` in `src/tasks_view/detail.rs`.
