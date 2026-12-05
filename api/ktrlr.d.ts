@@ -295,7 +295,8 @@ export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`) or a view pane: then `mod` or
    *  `view` names it, and only those, pane, tab, title, name, focused, zoomed
-   *  and movable are set (and `icon` for a view). */
+   *  and movable are set (and `icon` for a view). A mod pane of a kind its
+   *  mod.json declares has both `mod` and `view`, and the kind's title and icon. */
   terminal: string | null;
   mod?: string;
   /** A view pane's kind (`viewKinds()`), such as `tasks`; its title is the kind's. */

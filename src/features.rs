@@ -61,16 +61,22 @@ pub struct Adds {
     pub views: Vec<SessionView>,
 }
 
-/// A kind of view tab a session can open (the + menu's Views group).
+/// A kind of view a pane can show (the + menu's Views group): from the
+/// registry, drawn in Rust, or from a mod's mod.json `views`, drawn by it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionView {
     pub kind: String,
     pub title: String,
     /// An icon name the tab bar knows (`mods/page-bar/<icon>.svg`).
+    #[serde(default)]
     pub icon: String,
-    /// The `{ "view": ... }` content id the session's main area renders.
+    /// The `{ "view": ... }` content id the app renders; empty for a mod's kind.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub view: String,
+    /// The mod that draws it, as a mod pane (`Content::Mod`); set from its folder name.
+    #[serde(default, rename = "mod", skip_serializing_if = "Option::is_none")]
+    pub mod_name: Option<String>,
     /// The spaces it belongs in: `sessions` (coding sessions), `terminals`
     /// (every other space: the plain terminals and spaces no session owns). Empty: both.
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
@@ -129,6 +135,8 @@ struct State {
     chosen: BTreeMap<String, bool>,
     /// Mods that name their feature in mod.json, by mod.
     manifest_owners: BTreeMap<String, String>,
+    /// The view kinds mods declare in mod.json.
+    mod_views: Vec<SessionView>,
 }
 
 thread_local! {
@@ -216,6 +224,15 @@ pub fn set_manifest_owners(owners: BTreeMap<String, String>) -> bool {
     STATE.with_borrow_mut(|s| std::mem::replace(&mut s.manifest_owners, owners) != s.manifest_owners)
 }
 
+/// The view kinds mods declare in mod.json, from the latest scan.
+pub fn set_mod_views(views: Vec<SessionView>) -> bool {
+    STATE.with_borrow_mut(|s| {
+        let changed = serde_json::to_value(&views).ok() != serde_json::to_value(&s.mod_views).ok();
+        s.mod_views = views;
+        changed
+    })
+}
+
 /// The feature a mod belongs to: the registry's word wins over the mod's own.
 pub fn mod_owner(name: &str) -> Option<String> {
     let name = name.strip_prefix("frame-").unwrap_or(name);
@@ -285,8 +302,16 @@ pub fn pages(layouts: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<V
 }
 
 /// The session view kinds offered now: each enabled feature's, in registry order.
+/// Every view kind that can open now: the registry's, then the mods' (a
+/// kind already taken keeps its first owner; a mod whose feature is off adds none).
 pub fn views() -> Vec<SessionView> {
-    registry().iter().filter(|f| enabled(&f.id)).flat_map(|f| f.adds.views.iter().cloned()).collect()
+    let mut out: Vec<SessionView> = registry().iter().filter(|f| enabled(&f.id)).flat_map(|f| f.adds.views.iter().cloned()).collect();
+    for v in STATE.with_borrow(|s| s.mod_views.clone()) {
+        if !out.iter().any(|o| o.kind == v.kind) && v.mod_name.as_deref().is_none_or(mod_enabled) {
+            out.push(v);
+        }
+    }
+    out
 }
 
 /// Why a mod or command can't run now, if a disabled feature owns it.

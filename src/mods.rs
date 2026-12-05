@@ -467,6 +467,9 @@ pub struct Hint {
     /// The feature it belongs to (features.rs); none: always shown.
     #[serde(default)]
     pub feature: Option<String>,
+    /// View kinds it draws as a pane (`viewKinds()`, `tab.new {view}`).
+    #[serde(default)]
+    pub views: Vec<crate::features::SessionView>,
 }
 
 fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
@@ -923,6 +926,11 @@ impl LiveReads {
 #[cfg(test)]
 pub fn spaces_for_test() -> Value {
     SNAPSHOT.with(|s| s.borrow().spaces.clone())
+}
+
+#[cfg(test)]
+pub fn panes_for_test() -> Value {
+    SNAPSHOT.with(|s| s.borrow().panes.clone())
 }
 
 fn read_value(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> Value {

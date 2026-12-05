@@ -244,6 +244,15 @@ fn pick_start(saved: Option<&str>, pages: &[String]) -> String {
     saved.filter(|s| *s != "main").or(pages.first().map(String::as_str)).unwrap_or("main").to_owned()
 }
 
+/// The view kind a pane shows: a view by its kind, a mod pane by the kind its mod declares.
+fn view_kind_of<'a>(kinds: &'a [crate::features::SessionView], content: &Content) -> Option<&'a crate::features::SessionView> {
+    match content {
+        Content::View { view, .. } => kinds.iter().find(|k| k.mod_name.is_none() && &k.kind == view),
+        Content::Mod { name, .. } => kinds.iter().find(|k| k.mod_name.as_deref() == Some(name.as_str())),
+        _ => None,
+    }
+}
+
 fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{name}.json"))
 }
@@ -1376,12 +1385,18 @@ impl AppWindow {
         self.ask(&format!("Turn on {title}?"), &detail, "Turn on", "feature.set", json!({ "id": id, "enabled": true }), window, cx);
     }
 
-    /// Mods that name their feature in mod.json. Returns whether that changed.
+    /// Mods that name their feature, or declare view kinds, in mod.json.
+    /// Returns whether that changed.
     fn sync_feature_owners(&self) -> bool {
         let owners = self.folders.iter()
             .filter_map(|(name, found)| Some((name.clone(), found.hint.feature.clone()?)))
             .collect();
-        crate::features::set_manifest_owners(owners)
+        let views = self.folders.iter()
+            .filter(|(_, found)| found.has_view)
+            .flat_map(|(name, found)| found.hint.views.iter().map(|v| crate::features::SessionView { mod_name: Some(name.clone()), view: String::new(), ..v.clone() }))
+            .collect();
+        let owners_changed = crate::features::set_manifest_owners(owners);
+        crate::features::set_mod_views(views) || owners_changed
     }
 
     /// What's shown follows the features that are on: the layout is projected
@@ -1680,6 +1695,12 @@ impl AppWindow {
             && let Some(slug) = crate::daemon::with_sessions(|d| d.items.get(space).and_then(|s| s["repo"].as_str().filter(|r| !r.is_empty()).map(str::to_owned)))
         {
             props["scope"] = json!(format!("repo:{slug}"));
+        }
+        if let Some(name) = kind.mod_name {
+            if self.view_mod(&name).is_none() {
+                return Err(format!("{} needs the mod {name:?}, which is not in mods/", kind.title));
+            }
+            return Ok(Content::Mod { name, props });
         }
         Ok(Content::View { view: view.to_owned(), props })
     }
@@ -2691,8 +2712,7 @@ impl AppWindow {
                 for (tab, out) in p.tabs.iter().zip(json["tabs"].as_array_mut().into_iter().flatten()) {
                     let only = tab.root.panes();
                     if let [pane] = only.as_slice()
-                        && let Some(Content::View { view, .. }) = pane.content()
-                        && let Some(kind) = view_kinds.iter().find(|k| &k.kind == view)
+                        && let Some(kind) = pane.content().and_then(|c| view_kind_of(&view_kinds, c))
                     {
                         out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
                     }
@@ -2722,8 +2742,12 @@ impl AppWindow {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
-                    if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                    if let Some(content @ Content::Mod { name, .. }) = p.content() {
+                        let kind = view_kind_of(&view_kinds, content);
+                        panes.push(json!({
+                            "pane": p.id, "terminal": null, "mod": name, "view": kind.map(|k| k.kind.clone()), "icon": kind.map(|k| k.icon.clone()), "tab": ctx.id,
+                            "title": kind.map_or(name.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id),
+                        }));
                         continue;
                     }
                     // A view pane: its kind's title and icon, so a pane header names it as a tab does.
@@ -9104,6 +9128,48 @@ mod tests {
             assert!(!this.pane_views.contains_key(&split), "closing the pane drops its view");
             assert!(this.pane_views.contains_key(&pane));
         });
+    }
+
+    #[test]
+    fn a_mod_registers_a_view_kind_that_opens_as_a_pane() {
+        in_own_process("mod_view_kinds");
+    }
+
+    /// hc-8pn9wuyc slice 3: a mod declares a view kind in mod.json; it joins
+    /// viewKinds() and opens through tab.new and pane.split as a mod pane.
+    #[gpui::test]
+    fn mod_view_kinds(cx: &mut gpui::TestAppContext) {
+        use crate::layout::Content;
+        use serde_json::json;
+        if !running_alone("mod_view_kinds") { return; }
+        let home = crate::mods::app_dir();
+        let notes = home.join("mods/notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("mod.json"), r#"{ "place": "none", "views": [{ "kind": "notes", "title": "Notes", "icon": "code", "where": ["sessions"] }] }"#).unwrap();
+        std::fs::write(notes.join("main.js"), "export default () => null;").unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("terminals", "", "/", crate::model::Tab::new("tt", "", "pt", "t9"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let kind = crate::features::views().into_iter().find(|k| k.kind == "notes").expect("the mod's kind is listed");
+            assert_eq!((kind.title.as_str(), kind.mod_name.as_deref()), ("Notes", Some("notes")));
+            let tab = this.run_as("tab.new", json!({ "space": "s-1", "view": "notes" }), false, window, cx);
+            let pane = tab["pane"].as_str().unwrap_or_else(|| panic!("a pane: {tab}")).to_owned();
+            assert!(matches!(this.model.tab(tab["tab"].as_str().unwrap()).unwrap().root.find(&pane).and_then(|n| n.content()), Some(Content::Mod { name, props }) if name == "notes" && props["scope"] == "repo:a/app"));
+            let split = this.run_as("pane.split", json!({ "direction": "down", "pane": "pa", "view": "notes" }), false, window, cx);
+            assert!(split["pane"].is_string(), "{split}");
+            let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "notes" }), false, window, cx);
+            assert!(plain["error"].as_str().is_some_and(|e| e.contains("only in a coding session")), "its where holds: {plain}");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let panes = view.update(cx, |_, _| crate::mods::panes_for_test());
+        let shown = panes.as_array().unwrap().iter().filter(|p| p["mod"] == "notes").collect::<Vec<_>>();
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|p| p["view"] == "notes" && p["title"] == "Notes" && p["icon"] == "code"), "a header names it as its kind: {shown:?}");
     }
 
     #[test]
