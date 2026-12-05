@@ -1313,3 +1313,101 @@ fn two_machines_session_create_with_a_workspace_starts_the_chat_on_that_machine_
     assert!(stderr(&missing).contains("box/workspace/nope"), "the error names the machine: {}", stderr(&missing));
     assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "a refused create leaves nothing");
 }
+
+// ---- schedule ops through the hub ---------------------------------------------
+//
+// Both machines hold a workspace with the same key and a schedule with the same id,
+// with different names, so every call shows which machine it reached.
+
+struct Scheduled {
+    machines: Machines,
+}
+
+impl Scheduled {
+    fn new() -> Scheduled {
+        let machines = Machines::new();
+        for (scratch, name, cron) in [(&machines.local, "Here daily", "0 8 * * *"), (&machines.remote, "There daily", "0 9 * * *")] {
+            let dir = scratch.path("config/workspaces/same");
+            std::fs::create_dir_all(&dir).unwrap();
+            let command = "claude {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+            std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Same\ncommand: {}\nschedules:\n  - id: daily\n    name: {name}\n    cron: \"{cron}\"\n    prompt: hello\n", json!(command))).unwrap();
+            scratch.write_file("allow-run", "");
+        }
+        machines.link(json!({}));
+        Scheduled { machines }
+    }
+}
+
+#[test]
+fn two_machines_schedule_list() {
+    let f = Scheduled::new();
+    let local = &f.machines.local;
+    let listed = local.json(&["schedule", "list"]);
+    let rows: Vec<(&str, &str, &str)> = listed["schedules"].as_array().unwrap().iter().map(|r| (r["workspace"].as_str().unwrap(), r["machine"].as_str().unwrap(), r["name"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("local/workspace/same", "local", "Here daily"), ("box/workspace/same", REMOTE, "There daily")], "{listed}");
+    assert_eq!(listed["schedules"][1]["next"].as_array().unwrap().len(), 3, "{listed}");
+    let machines: Vec<(&str, &str)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(machines, [("local", "connected"), (REMOTE, "connected")], "{listed}");
+
+    let only_box = local.json(&["schedule", "list", "--machine", REMOTE]);
+    assert_eq!((only_box["schedules"].as_array().unwrap().len(), only_box["schedules"][0]["name"].as_str()), (1, Some("There daily")), "{only_box}");
+    assert_eq!(local.json(&["schedule", "list", "--machine", "local"])["schedules"][0]["name"], "Here daily");
+    assert_eq!(local.run(&["schedule", "list", "--machine", "nowhere"]).status.code(), Some(3));
+    assert_eq!(f.machines.remote.json(&["schedule", "list"])["schedules"][0]["workspace"], "local/workspace/same", "the remote names itself local");
+}
+
+#[test]
+fn two_machines_schedule_pause() {
+    let f = Scheduled::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = local.json(&["schedule", "pause", "--workspace", "box/workspace/same", "--schedule", "daily"]);
+    assert_eq!((there["workspace"].as_str(), there["paused"].as_bool(), there["name"].as_str()), (Some("box/workspace/same"), Some(true), Some("There daily")), "{there}");
+    let paused = |scratch: &Scratch| scratch.json(&["schedule", "list", "--machine", "local"])["schedules"][0]["paused"].clone();
+    assert_eq!((paused(remote), paused(local)), (json!(true), json!(false)), "only box paused");
+
+    let bare = local.run(&["schedule", "pause", "--workspace", "same", "--schedule", "daily"]);
+    assert_eq!(bare.status.code(), Some(2), "{}", stderr(&bare));
+    let missing = local.run(&["schedule", "pause", "--workspace", "box/workspace/same", "--schedule", "nope"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("box/workspace/same"), "the error names the machine: {}", stderr(&missing));
+    let nowhere = local.run(&["schedule", "pause", "--workspace", "nowhere/workspace/same", "--schedule", "daily"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
+}
+
+#[test]
+fn two_machines_schedule_resume() {
+    let f = Scheduled::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    for target in ["box/workspace/same", "local/workspace/same"] {
+        local.json(&["schedule", "pause", "--workspace", target, "--schedule", "daily"]);
+    }
+    let there = local.json(&["schedule", "resume", "--workspace", "box/workspace/same", "--schedule", "daily"]);
+    assert_eq!((there["workspace"].as_str(), there["paused"].as_bool()), (Some("box/workspace/same"), Some(false)), "{there}");
+    let paused = |scratch: &Scratch| scratch.json(&["schedule", "list", "--machine", "local"])["schedules"][0]["paused"].clone();
+    assert_eq!((paused(remote), paused(local)), (json!(false), json!(true)), "only box resumed");
+    let missing = local.run(&["schedule", "resume", "--workspace", "box/workspace/same", "--schedule", "nope"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
+fn two_machines_schedule_run() {
+    let f = Scheduled::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = local.json(&["schedule", "run", "--workspace", "box/workspace/same", "--schedule", "daily"]);
+    assert!(there["session"].as_str().is_some_and(|id| id.starts_with("box/")) && there["run_id"].as_str().is_some_and(|id| id.starts_with("box/")), "ids name the machine: {there}");
+
+    let on_remote = remote.json(&["session", "list"]);
+    let rows = on_remote["sessions"].as_array().unwrap();
+    assert_eq!((rows.len(), rows[0]["kind"].as_str(), rows[0]["props"]["ktrlr.schedule"].as_str()), (1, Some("chat"), Some("daily")), "{on_remote}");
+    assert!(local.json(&["session", "list", "--machine", "local"])["sessions"].as_array().unwrap().is_empty(), "the local machine started nothing");
+    let last = &local.json(&["schedule", "list", "--machine", REMOTE])["schedules"][0]["last"];
+    assert_eq!(last["session"], there["session"], "{last}");
+
+    let again = local.run(&["schedule", "run", "--workspace", "box/workspace/same", "--schedule", "daily"]);
+    assert_eq!(again.status.code(), Some(4), "a second run in the minute is a conflict: {}", stderr(&again));
+    let here = local.json(&["schedule", "run", "--workspace", "local/workspace/same", "--schedule", "daily"]);
+    assert!(here["session"].as_str().is_some_and(|id| !id.contains('/')), "{here}");
+    assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "the remote still has only its own chat");
+    let missing = local.run(&["schedule", "run", "--workspace", "box/workspace/nope", "--schedule", "daily"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}

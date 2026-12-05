@@ -164,6 +164,10 @@ impl Catalog {
                 info::<agent::workspaces::WorkspaceUpdate>(),
                 info::<agent::workspaces::WorkspaceDelete>(),
                 info::<agent::workspaces::WorkspaceAdd>(),
+                info::<agent::schedules::ScheduleList>(),
+                info::<agent::schedules::SchedulePause>(),
+                info::<agent::schedules::ScheduleResume>(),
+                info::<agent::schedules::ScheduleRun>(),
             ],
         }
     }

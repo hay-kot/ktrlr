@@ -56,6 +56,7 @@ impl Daemon {
     pub fn stop(&self) {
         let inner = &self.inner;
         inner.stopping.store(true, Ordering::SeqCst);
+        crate::scheduler::wake(inner);
         crate::run_service::cancel_all(inner);
         if let Some(socket) = lock(&inner.socket).clone() {
             let _ = UnixStream::connect(socket);

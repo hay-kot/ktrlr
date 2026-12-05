@@ -16,6 +16,31 @@ pub struct Pin {
     pub pinned_at: Timestamp,
 }
 
+/// What this machine's scheduler remembers of one schedule of an agent workspace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleState {
+    /// The machine whose scheduler owns the row: `local` for the daemon's own.
+    pub machine: String,
+    /// The workspace key on that machine.
+    pub workspace: String,
+    pub schedule_id: String,
+    pub paused: bool,
+    /// The newest due time (Unix seconds) the scheduler has dealt with, whether it fired, skipped or suppressed it.
+    pub last_due: i64,
+    /// The newest fire the scheduler tried: when, how it went (`started` or `failed`), the chat and run it made, and why it failed.
+    pub last_at: Option<Timestamp>,
+    pub last_status: Option<String>,
+    pub last_session: Option<String>,
+    pub last_run: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl ScheduleState {
+    pub fn new(machine: &str, workspace: &str, schedule_id: &str, last_due: i64) -> Self {
+        ScheduleState { machine: machine.to_owned(), workspace: workspace.to_owned(), schedule_id: schedule_id.to_owned(), paused: false, last_due, last_at: None, last_status: None, last_session: None, last_run: None, last_error: None }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {

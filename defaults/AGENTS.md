@@ -2090,9 +2090,42 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   machine's overrides for external workspaces, are `agent_workspaces` in
   `daemon.json` (see below). Every machine's daemon reads its own root and ships
   one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.
+- Schedules are the `schedules:` of a workspace manifest (`id`, `name`, `cron`,
+  `prompt`, `disabled`, `on_missed: run|skip`). Each machine's daemon fires the
+  schedules of the workspaces it serves: when one comes due it starts a chat in
+  the workspace with the prompt, framed as a scheduled task that ends with
+  `ktrl session end`, and records a `chat.schedule` run linked to the chat (it
+  has no retry; run now is the retry). A due time is skipped while the schedule
+  is paused or `disabled`, while the chat of its previous fire is still active,
+  and while `agent_workspaces.schedules` is false on the machine (an external
+  workspace's override wins). After any downtime it fires once for the newest
+  missed time (`on_missed: run`) or waits for the next one (`skip`). A schedule
+  the daemon sees for the first time starts from that moment and fires for no
+  earlier time; times that pass while it is paused are dropped, not made up.
+  Two machines that share one workspace folder (an iCloud root) both serve it,
+  so before a fire the daemon creates the claim file
+  `<workspace>/.ktrlr/claims/<schedule>@<due unix time>` with the daemon's
+  machine id; if it exists, another daemon already fired that time and this one
+  skips. Claims older than 30 days are deleted. This is best effort: the folder
+  syncs late, so two machines awake in the same minute can both fire. Set
+  `agent_workspaces.schedules` to false on one of them when that matters.
+  `ktrl schedule list [--machine box]` lists every machine's schedules with
+  `workspace`, `id`, `paused`, `next` (three times) and `last` (`at`, `status`
+  running, ended or failed, `session`, `run_id`, `error`); a machine that is
+  offline has no rows (schedules are not cached; `machines` says it did not
+  answer). `ktrl schedule pause --workspace <machine>/workspace/<key> --schedule <id>`
+  and `ktrl schedule resume ...` change the pause on the machine that holds the
+  workspace; the pause is that machine's own and is not in the manifest.
+  `ktrl schedule run --workspace <id> --schedule <id>` starts the chat now even
+  when the schedule is paused, disabled or has an active chat, and answers
+  `{session, run_id}`; it claims `<schedule>@manual-<unix minute>`, so a second
+  call in the same minute fails with `conflict`. Set a schedule through
+  `workspace update` (`schedules`). `schedule.changed` is sent on the
+  `workspaces` topic when a schedule is paused, resumed or fires.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`;
-  `workspace.changed` carries `machine`, the changed `ids` and the whole list).
+  `workspace.changed` carries `machine`, the changed `ids` and the whole list;
+  `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are

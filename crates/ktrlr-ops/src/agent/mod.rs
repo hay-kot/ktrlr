@@ -5,5 +5,6 @@
 pub mod pins;
 pub mod repos;
 pub mod rules;
+pub mod schedules;
 pub mod sessions;
 pub mod workspaces;

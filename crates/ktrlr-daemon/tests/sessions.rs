@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use jiff::ZonedDateTime;
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Status, Terminal};
 use core_client::watch::{Change, Event, EventKind};
 use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, Terminals};
@@ -169,12 +170,19 @@ impl Terminals for Fake {
     }
 }
 
+/// A time in UTC, which the scheduler tests read cron expressions in.
+fn at(stamp: &str) -> ZonedDateTime {
+    format!("{stamp}+00:00[UTC]").parse().unwrap()
+}
+
 struct Harness {
     dir: tempfile::TempDir,
     paths: Paths,
     daemon: Daemon,
     fake: Arc<Fake>,
     changes: Sender<Vec<Change>>,
+    /// The time the daemon's scheduler reads. It rests at `at("2026-12-05T08:59:30")`; tests that tick pass their own times.
+    clock: Arc<Mutex<ZonedDateTime>>,
 }
 
 impl Harness {
@@ -198,12 +206,15 @@ impl Harness {
         drop(store);
         let (fake, changes) = Fake::new();
         fake.core.lock().unwrap().terminals.extend(terminals.into_iter().map(|t| (t.address.clone(), t)));
-        let daemon = Self::serve(&paths, &fake);
-        Harness { dir, paths, daemon, fake, changes }
+        let clock = Arc::new(Mutex::new(at("2026-12-05T08:59:30")));
+        let daemon = Self::serve(&paths, &fake, &clock);
+        Harness { dir, paths, daemon, fake, changes, clock }
     }
 
-    fn serve(paths: &Paths, fake: &Arc<Fake>) -> Daemon {
+    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
+        let clock = Arc::clone(clock);
+        options.clock = Arc::new(move || clock.lock().unwrap().clone());
         options.terminals = Some(fake.clone());
         options.claude_config_dir = Some(paths.data_home.join("claude"));
         let trash = paths.data_home.join("fake-trash");
@@ -222,7 +233,7 @@ impl Harness {
     fn restart(&mut self) {
         self.daemon.stop();
         std::fs::remove_file(&self.paths.socket).ok();
-        self.daemon = Self::serve(&self.paths, &self.fake);
+        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock);
     }
 
     fn conn(&self) -> Conn {
@@ -2321,4 +2332,273 @@ fn cancelling_the_run_during_setup_ends_the_setup_terminal() {
     let detail = wait_for_run(&mut conn, &run_id);
     assert_eq!((detail["run"]["status"].as_str(), step(&detail, "Setup commands")["status"].as_str()), (Some("cancelled"), Some("cancelled")));
     assert!(h.fake.terminals().is_empty(), "the setup terminal ended and the agent never started");
+}
+
+// ---- schedules -------------------------------------------------------------------
+
+/// The `home` workspace with the given `schedules:` block.
+fn schedule_harness(schedules: &str) -> Harness {
+    Harness::start_seeded(|paths, _| write_home(&paths.config_home.join("workspaces"), schedules))
+}
+
+fn write_home(root: &Path, schedules: &str) {
+    let dir = root.join("home");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("agent-workspace.yaml"), format!("version: 6\nname: Home\ncommand: {}\n{schedules}", json!(CHAT_COMMAND))).unwrap();
+}
+
+const DAILY: &str = "schedules:\n  - id: daily\n    name: Daily check\n    cron: \"0 9 * * *\"\n    prompt: do the thing\n";
+const DAILY_SKIP: &str = "schedules:\n  - id: daily\n    name: Daily check\n    cron: \"0 9 * * *\"\n    prompt: do the thing\n    on_missed: skip\n";
+const HOME: &str = "local/workspace/home";
+
+/// Ticks once at the harness's resting time, so the scheduler has seen every schedule before a test moves time.
+fn settle(h: &Harness) {
+    assert_eq!(h.daemon.tick_schedules(&h.clock.lock().unwrap().clone()), 0);
+}
+
+fn tick(h: &Harness, stamp: &str) -> usize {
+    h.daemon.tick_schedules(&at(stamp))
+}
+
+fn scheduled_chats(conn: &mut Conn) -> Vec<Value> {
+    let listed = conn.call("session.list", json!({"state": "all"})).unwrap();
+    listed["sessions"].as_array().unwrap().iter().filter(|s| s["kind"] == "chat").cloned().collect()
+}
+
+fn schedule_row(conn: &mut Conn, id: &str) -> Value {
+    let listed = conn.call("schedule.list", json!({})).unwrap();
+    listed["schedules"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no schedule {id} in {listed}")).clone()
+}
+
+fn schedule_ref(id: &str) -> Value {
+    json!({"workspace": HOME, "schedule": id})
+}
+
+#[test]
+fn a_due_schedule_starts_one_framed_chat_and_a_run_linked_to_it() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    assert_eq!(tick(&h, "2026-12-05T08:59:50"), 0, "nothing is due before nine");
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 1);
+    assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the same due time fires once");
+
+    let chats = scheduled_chats(&mut conn);
+    assert_eq!(chats.len(), 1, "{chats:?}");
+    let chat = &chats[0];
+    assert_eq!((chat["kind"].as_str(), chat["state"].as_str(), chat["name"].as_str(), chat["workspace"].as_str()), (Some("chat"), Some("active"), Some("Daily check 2026-12-05 09:00"), Some(HOME)), "{chat}");
+    assert_eq!(chat["props"]["ktrlr.schedule"], "daily");
+    let line = chat_terminals(&h)[0].argv.last().unwrap().clone();
+    assert!(line.contains("scheduled task") && line.contains("Daily check") && line.contains("\"Home\" workspace") && line.contains("do the thing") && line.contains("ktrl session end"), "{line}");
+
+    let runs = conn.call("run.list", json!({"kind": "chat.schedule"})).unwrap();
+    let run = &runs["runs"][0];
+    assert_eq!((runs["runs"].as_array().unwrap().len(), run["status"].as_str(), run["links"]["session_id"].as_str()), (1, Some("succeeded"), chat["id"].as_str()), "{runs}");
+    let retry = conn.call("run.retry", json!({"run": run["id"]})).unwrap_err();
+    assert_eq!(kind(&retry), "invalid", "a fire is not retried, Run now is: {retry}");
+
+    let row = schedule_row(&mut conn, "daily");
+    assert_eq!((row["workspace"].as_str(), row["machine"].as_str(), row["last"]["status"].as_str(), row["last"]["session"].as_str(), row["last"]["run_id"].as_str()), (Some(HOME), Some("local"), Some("running"), chat["id"].as_str(), run["id"].as_str()), "{row}");
+    let next: Vec<&str> = row["next"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+    // The daemon's clock rests at 08:59:30, so the first of the three is today's.
+    assert_eq!(next, ["2026-12-05T09:00:00.000000000Z", "2026-12-06T09:00:00.000000000Z", "2026-12-07T09:00:00.000000000Z"], "{row}");
+}
+
+#[test]
+fn a_schedule_the_scheduler_first_sees_does_not_fire_for_times_before_it() {
+    let h = schedule_harness("");
+    let mut conn = h.conn();
+    *h.clock.lock().unwrap() = at("2026-12-05T14:30:00");
+    write_home(&h.paths.config_home.join("workspaces"), "schedules:\n  - id: hourly\n    cron: \"0 * * * *\"\n    prompt: tick\n");
+    let deadline = Instant::now() + TIMEOUT;
+    while conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the watcher never saw the schedule");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(tick(&h, "2026-12-05T14:30:30"), 0, "14:00 passed before the schedule existed");
+    assert_eq!(tick(&h, "2026-12-05T15:00:05"), 1);
+}
+
+#[test]
+fn after_a_long_gap_a_schedule_fires_once_or_not_at_all() {
+    let run = schedule_harness(DAILY);
+    settle(&run);
+    assert_eq!(tick(&run, "2026-12-09T14:00:00"), 1, "four missed days fire once");
+    assert_eq!(scheduled_chats(&mut run.conn()).len(), 1);
+    assert_eq!(tick(&run, "2026-12-09T14:01:00"), 0);
+
+    let skip = schedule_harness(DAILY_SKIP);
+    settle(&skip);
+    assert_eq!(tick(&skip, "2026-12-09T14:00:00"), 0, "on_missed skip waits for the next time");
+    assert!(scheduled_chats(&mut skip.conn()).is_empty());
+    assert_eq!(tick(&skip, "2026-12-10T09:00:10"), 1, "and fires on it");
+}
+
+#[test]
+fn a_schedule_is_skipped_while_the_chat_of_its_previous_fire_is_active() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 1);
+    assert_eq!(tick(&h, "2026-12-06T09:00:10"), 0, "yesterday's chat is still active");
+    let id = scheduled_chats(&mut conn)[0]["id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": &id})).unwrap();
+    assert_eq!(schedule_row(&mut conn, "daily")["last"]["status"], "ended");
+    assert_eq!(tick(&h, "2026-12-06T09:00:30"), 0, "the skipped time is not made up");
+    assert_eq!(tick(&h, "2026-12-07T09:00:10"), 1);
+    assert_eq!(scheduled_chats(&mut conn).len(), 2);
+}
+
+#[test]
+fn a_paused_or_disabled_schedule_does_not_fire_and_a_resume_makes_up_nothing() {
+    let h = schedule_harness(&format!("{DAILY}  - id: off\n    cron: \"0 9 * * *\"\n    prompt: never\n    disabled: true\n"));
+    let mut conn = h.conn();
+    settle(&h);
+    assert_eq!(schedule_row(&mut conn, "off")["next"], json!([]), "a disabled schedule has no next time");
+
+    let paused = conn.call("schedule.pause", schedule_ref("daily")).unwrap();
+    assert_eq!((paused["paused"].as_bool(), paused["id"].as_str()), (Some(true), Some("daily")));
+    assert_eq!(tick(&h, "2026-12-06T09:00:10"), 0);
+    let resumed = conn.call("schedule.resume", schedule_ref("daily")).unwrap();
+    assert_eq!(resumed["paused"], false);
+    assert_eq!(tick(&h, "2026-12-06T09:00:20"), 0, "the time that passed while paused is dropped");
+    assert_eq!(tick(&h, "2026-12-07T09:00:10"), 1, "only the daily one: the disabled one never fires");
+    assert_eq!(scheduled_chats(&mut conn).len(), 1);
+
+    assert_eq!(kind(&conn.call("schedule.pause", schedule_ref("nope")).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("schedule.pause", json!({"workspace": "home", "schedule": "daily"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("schedule.pause", json!({"workspace": "box/workspace/home", "schedule": "daily"})).unwrap_err()), "not_found", "box is no linked machine");
+}
+
+#[test]
+fn schedules_false_in_daemon_json_stops_firing_live_and_true_starts_it_again() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    settle(&h);
+    assert_eq!(schedule_row(&mut conn, "daily")["enabled_here"], true);
+
+    let file = h.paths.config_home.join("daemon.json");
+    std::fs::write(&file, json!({"agent_workspaces": {"schedules": false}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(schedule_row(&mut conn, "daily")["enabled_here"], false);
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "this machine does not run schedules");
+    assert!(scheduled_chats(&mut conn).is_empty());
+
+    std::fs::write(&file, json!({"agent_workspaces": {"schedules": true}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(schedule_row(&mut conn, "daily")["enabled_here"], true);
+    assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the time that passed while it was off is not made up");
+    assert_eq!(tick(&h, "2026-12-06T09:00:10"), 1);
+
+    let outside = h.dir.path().join("outside");
+    std::fs::create_dir_all(outside.join("gtm")).unwrap();
+    std::fs::write(outside.join("gtm/agent-workspace.yaml"), format!("version: 6\nname: GTM\ncommand: {}\n{DAILY}", json!(CHAT_COMMAND))).unwrap();
+    conn.call("workspace.add", json!({"path": outside.join("gtm").to_str().unwrap()})).unwrap();
+    std::fs::write(&file, json!({"agent_workspaces": {"external": {"gtm": {"schedules": false}}}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    let rows = conn.call("schedule.list", json!({})).unwrap();
+    let enabled: Vec<(bool, bool)> = rows["schedules"].as_array().unwrap().iter().map(|r| (r["workspace"].as_str().unwrap().ends_with("gtm"), r["enabled_here"].as_bool().unwrap())).collect();
+    assert!(enabled.contains(&(true, false)) && enabled.contains(&(false, true)), "an external override wins for its workspace only: {rows}");
+}
+
+fn shared_root_harness(first: &Harness) -> Harness {
+    let root = first.paths.config_home.join("workspaces");
+    Harness::start_seeded(move |paths, _| {
+        std::fs::create_dir_all(&paths.config_home).unwrap();
+        std::fs::write(paths.config_home.join("daemon.json"), json!({"agent_workspaces": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    })
+}
+
+#[test]
+fn two_daemons_on_one_root_never_both_fire_the_same_due_time() {
+    let first = schedule_harness(DAILY);
+    let second = shared_root_harness(&first);
+    let mut on_second = second.conn();
+    let deadline = Instant::now() + TIMEOUT;
+    while on_second.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the second daemon never read the shared root");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    settle(&first);
+    settle(&second);
+
+    let claims = first.paths.config_home.join("workspaces/home/.ktrlr/claims");
+    std::fs::create_dir_all(&claims).unwrap();
+    let old = claims.join("daily@1");
+    std::fs::write(&old, "ancient\n").unwrap();
+    std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(40 * 24 * 3600)).unwrap();
+
+    assert_eq!(tick(&first, "2026-12-05T09:00:10"), 1);
+    assert_eq!(tick(&second, "2026-12-05T09:00:20"), 0, "the first daemon claimed 09:00");
+    assert!(scheduled_chats(&mut on_second).is_empty());
+    let claim = std::fs::read_to_string(claims.join("daily@1796461200")).unwrap();
+    let first_id = std::fs::read_to_string(first.paths.data_home.join("machine_id")).unwrap();
+    let second_id = std::fs::read_to_string(second.paths.data_home.join("machine_id")).unwrap();
+    assert_eq!(claim, first_id, "the claim names the daemon that fired");
+    assert_ne!(first_id, second_id);
+    assert!(!old.exists(), "a claim older than 30 days is pruned");
+
+    assert_eq!(tick(&second, "2026-12-06T09:00:10"), 1, "the next due time is nobody's yet");
+    assert_eq!(tick(&first, "2026-12-06T09:00:20"), 0);
+    assert_eq!(scheduled_chats(&mut first.conn()).len(), 1);
+    assert_eq!(scheduled_chats(&mut on_second).len(), 1);
+}
+
+#[test]
+fn run_now_starts_the_chat_at_once_claims_the_minute_and_ignores_pause_and_an_active_chat() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    conn.call("schedule.pause", schedule_ref("daily")).unwrap();
+
+    let started = conn.call("schedule.run", schedule_ref("daily")).unwrap();
+    let session = started["session"].as_str().unwrap().to_owned();
+    let chat = conn.call("session.show", json!({"session": &session})).unwrap();
+    assert_eq!((chat["kind"].as_str(), chat["state"].as_str(), chat["props"]["ktrlr.schedule"].as_str()), (Some("chat"), Some("active"), Some("daily")), "{chat}");
+    let run = conn.call("run.show", json!({"run": started["run_id"]})).unwrap();
+    assert_eq!((run["run"]["kind"].as_str(), run["run"]["links"]["session_id"].as_str()), (Some("chat.schedule"), Some(session.as_str())), "{run}");
+    assert!(std::fs::read_dir(h.paths.config_home.join("workspaces/home/.ktrlr/claims")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("daily@manual-")));
+
+    let again = conn.call("schedule.run", schedule_ref("daily")).unwrap_err();
+    assert_eq!(kind(&again), "conflict", "a double click starts one chat: {again}");
+    assert_eq!(scheduled_chats(&mut conn).len(), 1);
+    assert_eq!(kind(&conn.call("schedule.run", schedule_ref("nope")).unwrap_err()), "not_found");
+    assert_eq!(schedule_row(&mut conn, "daily")["last"]["session"], session.as_str());
+
+    conn.call("session.stop", json!({"session": &session})).unwrap();
+    conn.call("schedule.resume", schedule_ref("daily")).unwrap();
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 1, "run now did not move the due time");
+}
+
+#[test]
+fn a_fire_that_cannot_start_a_chat_is_recorded_as_failed_with_its_run_and_not_retried() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    conn.call("session.create", json!({"name": "Daily check 2026-12-05 09:00", "workspace": HOME})).unwrap();
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "the name of the chat is taken");
+
+    let row = schedule_row(&mut conn, "daily");
+    assert_eq!(row["last"]["status"], "failed", "{row}");
+    assert!(row["last"]["error"].as_str().unwrap().contains("Daily check 2026-12-05 09:00"), "{row}");
+    assert!(row["last"].get("session").is_none());
+    let runs = conn.call("run.list", json!({"kind": "chat.schedule"})).unwrap();
+    assert_eq!((runs["runs"][0]["status"].as_str(), runs["runs"][0]["error"].as_str().is_some()), (Some("failed"), true), "{runs}");
+    assert_eq!(tick(&h, "2026-12-05T09:00:40"), 0, "the due time was dealt with; Run now is the retry");
+}
+
+#[test]
+fn a_workspace_with_a_broken_manifest_has_no_schedules_to_fire() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    std::fs::write(h.paths.config_home.join("workspaces/home/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while !conn.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the watcher never saw the broken manifest");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0);
 }

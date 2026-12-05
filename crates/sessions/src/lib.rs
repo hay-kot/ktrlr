@@ -25,7 +25,7 @@ pub fn machine_of(address: &str) -> &str {
 }
 
 pub use git::{GitRunner, Risk};
-pub use model::{Kind, Launch, Pin, Session, SessionError, State, Timestamp};
+pub use model::{Kind, Launch, Pin, ScheduleState, Session, SessionError, State, Timestamp};
 pub use tags::TagChanges;
 pub use store::{SessionStore, new_agent_session_id, new_id, new_session, random_chars};
 

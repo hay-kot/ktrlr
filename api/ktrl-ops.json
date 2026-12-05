@@ -2452,6 +2452,567 @@
       "toolset": "runs"
     },
     {
+      "effect": "read",
+      "guidance": "Answer with every schedule of the workspaces of each machine, merged across the linked machines. next holds the next three times the schedule comes due on that machine, last the newest fire its scheduler tried. enabled_here is false when the machine's agent_workspaces.schedules switch (or the workspace's override) is off: the schedule then never fires there.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's schedules: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "ScheduleListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "schedule.list",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ScheduleLast": {
+            "properties": {
+              "at": {
+                "$ref": "#/$defs/Timestamp",
+                "description": "When the newest fire was tried."
+              },
+              "error": {
+                "description": "Why a fire failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_id": {
+                "description": "The `chat.schedule` run of the fire.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The chat the fire started, as the machine names it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "description": "`running` while the chat it started is active, `ended` after, `failed` when the fire could not start a chat.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "status"
+            ],
+            "type": "object"
+          },
+          "ScheduleListRow": {
+            "properties": {
+              "cron": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "enabled_here": {
+                "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "last": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ScheduleLast"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "next": {
+                "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
+                "items": {
+                  "$ref": "#/$defs/Timestamp"
+                },
+                "type": "array"
+              },
+              "on_missed": {
+                "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
+                "type": "string"
+              },
+              "paused": {
+                "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
+                "type": "boolean"
+              },
+              "workspace": {
+                "description": "The workspace's id: `<machine>/workspace/<key>`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "workspace",
+              "machine",
+              "id",
+              "name",
+              "cron",
+              "paused",
+              "disabled",
+              "on_missed",
+              "enabled_here",
+              "next"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "schedules": {
+            "description": "Local schedules first, then each linked machine's. A machine that is offline has no rows here: schedules are not cached, and `machines` says it did not answer.",
+            "items": {
+              "$ref": "#/$defs/ScheduleListRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "schedules"
+        ],
+        "title": "ScheduleListOut",
+        "type": "object"
+      },
+      "summary": "List the schedules of agent workspaces with their next times and last fire",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "write",
+      "guidance": "A paused schedule does not fire. Times that come due while it is paused are dropped, not made up when it resumes. schedule.run still works. The pause is this machine's own state, not part of the manifest, so the same workspace on another machine keeps firing. Answer with the schedule as schedule.list shows it. Pausing a paused schedule changes nothing. Fails with kind not_found for a schedule the manifest does not have.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "schedule": {
+            "description": "The schedule's id in the workspace's manifest.",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "schedule"
+        ],
+        "title": "ScheduleRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "schedule.pause",
+      "output_schema": {
+        "$defs": {
+          "ScheduleLast": {
+            "properties": {
+              "at": {
+                "$ref": "#/$defs/Timestamp",
+                "description": "When the newest fire was tried."
+              },
+              "error": {
+                "description": "Why a fire failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_id": {
+                "description": "The `chat.schedule` run of the fire.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The chat the fire started, as the machine names it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "description": "`running` while the chat it started is active, `ended` after, `failed` when the fire could not start a chat.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "status"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cron": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "enabled_here": {
+            "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleLast"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
+            "items": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "type": "array"
+          },
+          "on_missed": {
+            "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
+            "type": "string"
+          },
+          "paused": {
+            "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
+            "type": "boolean"
+          },
+          "workspace": {
+            "description": "The workspace's id: `<machine>/workspace/<key>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "machine",
+          "id",
+          "name",
+          "cron",
+          "paused",
+          "disabled",
+          "on_missed",
+          "enabled_here",
+          "next"
+        ],
+        "title": "ScheduleListRow",
+        "type": "object"
+      },
+      "summary": "Pause a schedule on the machine that holds its workspace",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "write",
+      "guidance": "The schedule fires again at its next due time. Times that came due while it was paused are not made up. Answer with the schedule as schedule.list shows it. Resuming a schedule that is not paused changes nothing.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "schedule": {
+            "description": "The schedule's id in the workspace's manifest.",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "schedule"
+        ],
+        "title": "ScheduleRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "schedule.resume",
+      "output_schema": {
+        "$defs": {
+          "ScheduleLast": {
+            "properties": {
+              "at": {
+                "$ref": "#/$defs/Timestamp",
+                "description": "When the newest fire was tried."
+              },
+              "error": {
+                "description": "Why a fire failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_id": {
+                "description": "The `chat.schedule` run of the fire.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The chat the fire started, as the machine names it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "description": "`running` while the chat it started is active, `ended` after, `failed` when the fire could not start a chat.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "status"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cron": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "enabled_here": {
+            "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleLast"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
+            "items": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "type": "array"
+          },
+          "on_missed": {
+            "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
+            "type": "string"
+          },
+          "paused": {
+            "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
+            "type": "boolean"
+          },
+          "workspace": {
+            "description": "The workspace's id: `<machine>/workspace/<key>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "machine",
+          "id",
+          "name",
+          "cron",
+          "paused",
+          "disabled",
+          "on_missed",
+          "enabled_here",
+          "next"
+        ],
+        "title": "ScheduleListRow",
+        "type": "object"
+      },
+      "summary": "Resume a paused schedule",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "write",
+      "guidance": "Starts the schedule's chat at once on the machine that holds the workspace, whether the schedule is paused, disabled in its manifest, switched off on the machine, or has a chat that is still active. Answer with the chat and the chat.schedule run. A second call in the same minute fails with kind conflict, so a double click starts one chat. It does not move the schedule's next due time.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "schedule": {
+            "description": "The schedule's id in the workspace's manifest.",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "schedule"
+        ],
+        "title": "ScheduleRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "schedule.run",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "run_id": {
+            "description": "The `chat.schedule` run that records the fire.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The chat the run started, as the machine names it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "run_id"
+        ],
+        "title": "ScheduleRunOut",
+        "type": "object"
+      },
+      "summary": "Run a schedule now: start its chat with its prompt",
+      "toolset": "workspaces"
+    },
+    {
       "effect": "write",
       "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, tags, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\",\"tags\":[\"batch-1\"]},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\",\"tags\":[\"batch-1\",\"flaky\"]}]\nEOF`. Flags still work for one session. With workspace (an id from workspace.list) the session is a chat, not a checkout: no repository, no clone and no run. It starts on the workspace's machine, in the workspace's folder, as one agent terminal that runs the workspace's command, and the call answers with the active session (kind chat). The chat has no shell behind the agent: when the agent exits the chat is stopped, and session.start resumes the agent's conversation when it can. workspace cannot be combined with remote, path, clone, agent, no_agent or terminal. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
       "input_schema": {

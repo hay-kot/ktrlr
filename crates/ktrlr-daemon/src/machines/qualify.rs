@@ -111,6 +111,38 @@ pub(crate) fn workspace_row(machine: &str, row: &mut Value) {
     }
 }
 
+/// A schedule row: its workspace id and machine, as a workspace row has them, and the chat and run of its last fire.
+pub(crate) fn schedule_row(machine: &str, row: &mut Value) {
+    if let Some(Value::String(id)) = row.get_mut("workspace") {
+        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
+        *id = qualify(machine, &rest);
+    }
+    if let Some(slot) = row.get_mut("machine") {
+        *slot = Value::String(machine.to_owned());
+    }
+    if let Some(last) = row.get_mut("last") {
+        qualify_id_field(machine, last, "session");
+        qualify_id_field(machine, last, "run_id");
+    }
+}
+
+/// What a schedule op answered: a row, a list of rows, or the chat and run a run now started.
+fn schedule_reply(machine: &str, method: &str, reply: &mut Value) {
+    match method {
+        "schedule.pause" | "schedule.resume" => schedule_row(machine, reply),
+        "schedule.list" => {
+            if let Some(Value::Array(rows)) = reply.get_mut("schedules") {
+                rows.iter_mut().for_each(|row| schedule_row(machine, row));
+            }
+        }
+        "schedule.run" => {
+            qualify_field(machine, reply, "session");
+            qualify_field(machine, reply, "run_id");
+        }
+        _ => {}
+    }
+}
+
 /// Log lines name their run.
 fn log_lines(machine: &str, lines: &mut Value) {
     if let Some(Value::Array(lines)) = lines.get_mut("lines") {
@@ -169,6 +201,9 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 *slot = Value::String(machine.to_owned());
             }
         }
+        "schedule.changed" => {
+            schedule_row(machine, data);
+        }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -187,6 +222,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         if let Some(slot) = reply.get_mut("machine") {
             *slot = Value::String(machine.to_owned());
         }
+    } else if method.starts_with("schedule.") {
+        schedule_reply(machine, method, reply);
     } else {
         session_reply(machine, method, reply);
     }
@@ -276,6 +313,16 @@ mod tests {
         let mut view = json!({"id": "s-1", "machine": "local", "run_id": "r-1", "terminals": [{"address": "t7", "machine": "local"}, {"address": "x/t9", "machine": "x"}]});
         session_view("box", &mut view);
         assert_eq!(view, json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "x/t9", "machine": "box"}]}));
+    }
+
+    #[test]
+    fn a_schedule_row_names_its_machine_in_the_workspace_and_the_last_fire() {
+        let mut row = json!({"workspace": "local/workspace/same", "machine": "local", "id": "daily", "last": {"session": "s-1", "run_id": "r-1"}});
+        schedule_row("box", &mut row);
+        assert_eq!(row, json!({"workspace": "box/workspace/same", "machine": "box", "id": "daily", "last": {"session": "box/s-1", "run_id": "box/r-1"}}));
+        let mut none = json!({"workspace": "local/workspace/same", "machine": "local", "id": "daily"});
+        schedule_row("box", &mut none);
+        assert_eq!(none["workspace"], "box/workspace/same");
     }
 
     #[test]

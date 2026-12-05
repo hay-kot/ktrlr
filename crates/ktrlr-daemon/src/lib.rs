@@ -18,6 +18,7 @@ pub mod rules;
 mod rules_copy;
 mod rules_handlers;
 mod run_service;
+mod scheduler;
 mod session_runs;
 mod session_setup;
 mod session_token;
@@ -47,6 +48,7 @@ pub use pins::pin_handlers;
 pub use rules_handlers::rules_handlers;
 pub use machines::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller, machine_handlers};
 pub use run_service::run_handlers;
+pub use scheduler::{Clock, schedule_handlers};
 pub use tasks::task_handlers;
 pub use terminals::{ChangeStream, CoreLink, Terminals, terminal_handlers};
 
@@ -60,6 +62,7 @@ pub fn all_handlers(router: &mut Router) {
     pin_handlers(router);
     workspace_handlers(router);
     rules_handlers(router);
+    schedule_handlers(router);
 }
 
 /// Moves a folder to the Trash of this machine.
@@ -88,11 +91,13 @@ pub struct DaemonOptions {
     pub claude_config_dir: Option<PathBuf>,
     /// How `workspace.delete` removes a folder. Production: the OS Trash. Tests record the path or move it into a temp folder, so a test never fills the real Trash.
     pub trash: TrashFn,
+    /// The time schedules are read by. Production: now, in the machine's time zone. Tests fix it and call `Daemon::tick_schedules` with the time they want.
+    pub clock: Clock,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)) }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock() }
     }
 }
 
@@ -131,6 +136,7 @@ struct Inner {
     machines: machines::Hub,
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
+    scheduler: scheduler::Scheduler,
     runs: run_service::Runs,
     /// Where the daemon clones session checkouts.
     repos_dir: PathBuf,
@@ -186,6 +192,7 @@ impl Daemon {
             machines: hub,
             op_ids: op_ids::OpIds::open(&options.paths.data_home.join("op_ids.db"))?,
             workspaces: agent_workspaces::Workspaces::new(),
+            scheduler: scheduler::Scheduler::new(&options.paths.data_home),
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
@@ -217,12 +224,19 @@ impl Daemon {
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
         agent_workspaces::start(&inner);
+        scheduler::start(&inner);
         // Sessions from before a restart keep their status current without waiting for a call.
         if resume {
             agent_sessions::ensure_watching(&inner);
         }
         pins::start_migration(&inner);
         Ok(Daemon { inner })
+    }
+
+    /// Deals with every schedule that came due by `now`, as the scheduler thread does each minute. Returns how many chats it started.
+    /// Tests call it with a time of their own instead of waiting on the thread.
+    pub fn tick_schedules(&self, now: &jiff::ZonedDateTime) -> usize {
+        scheduler::tick(&self.inner, now)
     }
 }
 

@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Kind, Launch, Pin, Session, SessionError, State, Timestamp};
+use crate::model::{Kind, Launch, Pin, ScheduleState, Session, SessionError, State, Timestamp};
 use crate::name;
 use crate::tags::{self, TagChanges};
 
@@ -77,6 +77,14 @@ ALTER TABLE sessions ADD COLUMN workspace TEXT;
 ALTER TABLE sessions ADD COLUMN agent_session_id TEXT;
 ALTER TABLE sessions ADD COLUMN in_code INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN token_hash TEXT;
+",
+// The scheduler's memory per schedule of an agent workspace, beside the sessions its fires made: the check for a chat that is still live reads both in one hold of the state lock.
+"
+CREATE TABLE schedule_state (
+  machine TEXT NOT NULL, workspace TEXT NOT NULL, schedule_id TEXT NOT NULL,
+  paused INTEGER NOT NULL DEFAULT 0, last_due INTEGER NOT NULL,
+  last_at INTEGER, last_status TEXT, last_session TEXT, last_run TEXT, last_error TEXT,
+  PRIMARY KEY (machine, workspace, schedule_id));
 "];
 
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags, kind, workspace, agent_session_id, in_code, token_hash";
@@ -242,6 +250,38 @@ impl SessionStore {
         Ok(removed > 0)
     }
 
+    /// The state of one schedule, or None when the scheduler has not seen it yet.
+    pub fn schedule_state(&self, machine: &str, workspace: &str, schedule_id: &str) -> Result<Option<ScheduleState>, SessionError> {
+        let found = self
+            .conn
+            .query_row("SELECT machine, workspace, schedule_id, paused, last_due, last_at, last_status, last_session, last_run, last_error FROM schedule_state WHERE machine = ? AND workspace = ? AND schedule_id = ?", params![machine, workspace, schedule_id], row_to_schedule_state)
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Every schedule state of `machine`.
+    pub fn schedule_states(&self, machine: &str) -> Result<Vec<ScheduleState>, SessionError> {
+        let mut stmt = self.conn.prepare("SELECT machine, workspace, schedule_id, paused, last_due, last_at, last_status, last_session, last_run, last_error FROM schedule_state WHERE machine = ? ORDER BY workspace, schedule_id")?;
+        let rows = stmt.query_map(params![machine], row_to_schedule_state)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn save_schedule_state(&mut self, state: &ScheduleState) -> Result<(), SessionError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO schedule_state (machine, workspace, schedule_id, paused, last_due, last_at, last_status, last_session, last_run, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![state.machine, state.workspace, state.schedule_id, state.paused, state.last_due, state.last_at.map(|t| t.0), state.last_status, state.last_session, state.last_run, state.last_error],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the states of a workspace's schedules except those in `keep`. An empty `keep` forgets them all.
+    pub fn retain_schedule_states(&mut self, machine: &str, workspace: &str, keep: &[String]) -> Result<(), SessionError> {
+        for state in self.schedule_states(machine)?.into_iter().filter(|s| s.workspace == workspace && !keep.contains(&s.schedule_id)) {
+            self.conn.execute("DELETE FROM schedule_state WHERE machine = ? AND workspace = ? AND schedule_id = ?", params![machine, workspace, state.schedule_id])?;
+        }
+        Ok(())
+    }
+
     /// Marks every session still `creating` as `failed`. A create runs on a thread of the
     /// daemon that started it, so one left from before a restart will never finish.
     pub fn fail_creating(&mut self, now: Timestamp) -> Result<Vec<Session>, SessionError> {
@@ -352,6 +392,21 @@ fn encode_tags(tags: &[String]) -> String {
 
 fn encode_launch(launch: &Launch) -> String {
     serde_json::to_string(launch).expect("a launch serializes")
+}
+
+fn row_to_schedule_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleState> {
+    Ok(ScheduleState {
+        machine: row.get(0)?,
+        workspace: row.get(1)?,
+        schedule_id: row.get(2)?,
+        paused: row.get(3)?,
+        last_due: row.get(4)?,
+        last_at: row.get::<_, Option<i64>>(5)?.map(Timestamp),
+        last_status: row.get(6)?,
+        last_session: row.get(7)?,
+        last_run: row.get(8)?,
+        last_error: row.get(9)?,
+    })
 }
 
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
@@ -676,6 +731,32 @@ mod tests {
         chat.token_hash = Some("abc".into());
         store.save(&chat).unwrap();
         assert_eq!(store.get("s-chat").unwrap(), chat);
+    }
+
+    #[test]
+    fn a_schedule_state_round_trips_and_retain_forgets_the_rest_of_one_workspace() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        assert_eq!(store.schedule_state("local", "home", "daily").unwrap(), None);
+        let mut daily = ScheduleState::new("local", "home", "daily", 100);
+        daily.last_at = Some(Timestamp(5));
+        daily.last_status = Some("started".into());
+        daily.last_session = Some("s-a".into());
+        store.save_schedule_state(&daily).unwrap();
+        let weekly = ScheduleState::new("local", "home", "weekly", 200);
+        let other = ScheduleState::new("local", "gtm", "daily", 300);
+        let remote = ScheduleState::new("box", "home", "daily", 400);
+        for state in [&weekly, &other, &remote] {
+            store.save_schedule_state(state).unwrap();
+        }
+        assert_eq!(store.schedule_state("local", "home", "daily").unwrap(), Some(daily.clone()));
+        assert_eq!(store.schedule_states("local").unwrap().len(), 3, "another machine's row is not listed");
+
+        store.retain_schedule_states("local", "home", &["daily".to_owned()]).unwrap();
+        assert_eq!(store.schedule_state("local", "home", "weekly").unwrap(), None);
+        assert_eq!(store.schedule_state("local", "home", "daily").unwrap(), Some(daily));
+        assert!(store.schedule_state("local", "gtm", "daily").unwrap().is_some() && store.schedule_state("box", "home", "daily").unwrap().is_some());
+        store.retain_schedule_states("local", "home", &[]).unwrap();
+        assert_eq!(store.schedule_states("local").unwrap().len(), 1);
     }
 
     #[test]

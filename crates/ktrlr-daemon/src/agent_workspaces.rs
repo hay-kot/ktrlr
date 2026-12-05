@@ -273,12 +273,16 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, external: &[PathBuf], publ
         (all, changed)
     };
     let values: Vec<Value> = all.iter().map(|r| serde_json::to_value(r).expect("a row is JSON")).collect();
-    let mut state = inner.state();
-    state.workspace_rows.clone_from(&values);
-    if publish && !changed.is_empty() {
-        let with_chats = snapshot(&state);
-        state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": changed, "workspaces": with_chats }));
+    {
+        let mut state = inner.state();
+        state.workspace_rows.clone_from(&values);
+        if publish && !changed.is_empty() {
+            let with_chats = snapshot(&state);
+            state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": changed, "workspaces": with_chats }));
+        }
     }
+    // A schedule edit, a root change and a `schedules` switch all pass through here, so the scheduler reads them at once.
+    crate::scheduler::wake(inner);
 }
 
 /// Called when `daemon.json` changed: a new root or external override takes effect at once.
@@ -352,6 +356,33 @@ pub(crate) fn chat_workspace(inner: &Arc<Inner>, key: &str, generate: bool) -> R
     Ok(ChatWorkspace { dir, command })
 }
 
+/// A workspace the scheduler reads: its schedules and whether this machine fires them.
+pub(crate) struct ScheduleSource {
+    pub key: String,
+    /// The workspace's display name, for the prompt that frames a scheduled chat.
+    pub name: String,
+    pub path: PathBuf,
+    pub schedules: Vec<Schedule>,
+    /// `agent_workspaces.schedules`, or the external workspace's own override of it.
+    pub enabled: bool,
+}
+
+/// Every workspace with a readable manifest, with its schedules. A workspace with a broken manifest is left out: the scheduler cannot tell which schedules it has.
+pub(crate) fn schedule_sources(inner: &Arc<Inner>) -> Vec<ScheduleSource> {
+    let machine_switch = lock(&inner.config).agent_workspaces.schedules;
+    let service = lock(&inner.workspaces.service);
+    let (Some(store), Some(settings)) = (&service.store, &service.settings) else { return Vec::new() };
+    store
+        .statuses()
+        .filter_map(|status| {
+            let workspace = status.workspace.as_ref()?;
+            let enabled = settings.override_for(status).and_then(|o| o.schedules).unwrap_or(machine_switch);
+            let name = if workspace.name.is_empty() { status.dir.clone() } else { workspace.name.clone() };
+            Some(ScheduleSource { key: status.dir.clone(), name, path: status.path.clone(), schedules: workspace.schedules.clone(), enabled })
+        })
+        .collect()
+}
+
 fn relevant(roots: &[PathBuf], event: &notify::Event) -> bool {
     let structural = matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_)));
     event.paths.iter().any(|path| {
@@ -404,7 +435,7 @@ fn start_watcher(root: &Path, paths: &[PathBuf], inner: Weak<Inner>) -> Option<R
     }
 }
 
-fn local_id(reference: &str) -> Result<WorkspaceId, RpcError> {
+pub(crate) fn local_id(reference: &str) -> Result<WorkspaceId, RpcError> {
     let id = WorkspaceId::parse(reference)?;
     if !id.is_local() {
         return Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves {LOCAL}/workspace/<key>, not {reference:?}")).hint("the hub rewrites an id of another machine before it forwards it"));
@@ -412,7 +443,7 @@ fn local_id(reference: &str) -> Result<WorkspaceId, RpcError> {
     Ok(id)
 }
 
-fn not_found(id: &WorkspaceId) -> RpcError {
+pub(crate) fn not_found(id: &WorkspaceId) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no workspace {id}")).hint("ktrl workspace list shows them")
 }
 
@@ -588,6 +619,7 @@ fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDele
     } else {
         false
     };
+    crate::scheduler::forget_workspace(inner, &id.key);
     reload(inner);
     Ok(WorkspaceDeleteOut { id: id.to_string(), machine: LOCAL.to_owned(), chats_deleted: u32::try_from(chats.len()).unwrap_or(u32::MAX), trashed })
 }

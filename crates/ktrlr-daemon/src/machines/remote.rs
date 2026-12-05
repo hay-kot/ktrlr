@@ -187,7 +187,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Runs
     } else if event.kind.starts_with("task.") {
         Topic::Tasks
-    } else if event.kind.starts_with("workspace.") {
+    } else if event.kind.starts_with("workspace.") || event.kind.starts_with("schedule.") {
         Topic::Workspaces
     } else {
         return;
