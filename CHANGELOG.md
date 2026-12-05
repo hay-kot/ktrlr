@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.15] - 2026-12-05
+
+- docs: add Hive's remote-machine patterns and checks to the multi-machine skill
+- fix: stop taking a record without a machine as local in the app
+- fix: give session rows Hive's hover + and ⋮, and keep the X off the branch
+- feat: make the tasks query text the only place filters show
+- fix: list the chosen machine's agents in the new-session dialog
+
 ## [0.1.14] - 2026-12-05
 
 - test: check the multi-machine rule in the gate, and add its skill
