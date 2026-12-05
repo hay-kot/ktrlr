@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.48] - 2026-12-05
+
+### Features
+- [Backend only] Each agent session reports what its input box holds, so a script can tell whether you have a draft there before it types. Only an empty box is certain for now. Try it: `ktrl session read <session>`, then look for `input`.
+
+### Improvements
+- The Drive tree has Recent and Files sections, with file-type icons. Drive is off by default: turn it on in features.json.
+
 ## [0.1.47] - 2026-12-05
 
 ### Improvements
