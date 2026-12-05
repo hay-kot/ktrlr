@@ -1,8 +1,7 @@
-//! The two things a hub does to the world outside its own process: ask
-//! herdr-core for the machine list (`hc machine ...`), and put `ktrl` on a
-//! machine over ssh. Both sit behind a trait so tests run without either.
+//! How a hub asks herdr-core about machines (`hc machine ...`, `hc exec --on`),
+//! behind a trait so tests run without core.
 
-use std::io::{self};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -21,8 +20,8 @@ pub struct HcOutput {
 
 /// Runs `hc` on this machine's core, in the app's core session.
 pub trait MachineCatalog: Send + Sync {
-    /// Runs `hc <args>` and waits at most `timeout`.
-    fn hc(&self, args: &[&str], timeout: Duration) -> io::Result<HcOutput>;
+    /// Runs `hc <args>` with `input` as its stdin (closed without) and waits at most `timeout`.
+    fn hc(&self, args: &[&str], input: Option<&[u8]>, timeout: Duration) -> io::Result<HcOutput>;
 }
 
 /// The pinned `hc`, as the terminal ops find it (`KTRLR_HC`, `KTRLR_HC_SESSION`).
@@ -37,19 +36,37 @@ impl HcMachines {
 }
 
 impl MachineCatalog for HcMachines {
-    fn hc(&self, args: &[&str], timeout: Duration) -> io::Result<HcOutput> {
+    fn hc(&self, args: &[&str], input: Option<&[u8]>, timeout: Duration) -> io::Result<HcOutput> {
         let mut command = Command::new(&self.hc);
         command.args(args).env("HC_SESSION", core_client::pin::session_name());
-        capture(command, None, timeout)
+        let output = capture_command(command, input, timeout)?;
+        Ok(HcOutput { code: output.code, stdout: lossy(output.stdout), stderr: lossy(output.stderr) })
     }
 }
 
-/// Runs `command` with `stdin`, and kills it when it outlives `timeout`.
-fn capture(mut command: Command, stdin: Option<Stdio>, timeout: Duration) -> io::Result<HcOutput> {
-    command.stdin(stdin.unwrap_or_else(Stdio::null)).stdout(Stdio::piped()).stderr(Stdio::piped());
+/// What a finished command wrote, as bytes.
+pub(crate) struct Captured {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Runs `command` with `input` as its stdin, and kills it when it outlives `timeout`.
+pub(crate) fn capture_command(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> io::Result<Captured> {
+    command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn::spawn(&mut command)?;
     let out = Drain::start(child.stdout.take());
     let err = Drain::start(child.stderr.take());
+    // A writer thread, so a child that fills its stdout before reading all its stdin cannot deadlock against us.
+    let writer = match (input, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin)) => {
+            let bytes = bytes.to_vec();
+            Some(std::thread::spawn(move || {
+                let _ = stdin.write_all(&bytes);
+            }))
+        }
+        _ => None,
+    };
     let deadline = Instant::now() + timeout;
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -62,7 +79,10 @@ fn capture(mut command: Command, stdin: Option<Stdio>, timeout: Duration) -> io:
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    Ok(HcOutput { code: status.code().unwrap_or(-1), stdout: lossy(out.finish().0), stderr: lossy(err.finish().0) })
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    Ok(Captured { code: status.code().unwrap_or(-1), stdout: out.finish().0, stderr: err.finish().0 })
 }
 
 fn lossy(bytes: Vec<u8>) -> String {
@@ -90,7 +110,7 @@ pub(crate) const CHANGE_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Core's machines that are not temporary, by name.
 pub(crate) fn list(catalog: &dyn MachineCatalog) -> Result<Vec<CoreMachine>, RpcError> {
-    let output = catalog.hc(&["machine", "ls", "--json"], LIST_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc machine ls: {e}")))?;
+    let output = catalog.hc(&["machine", "ls", "--json"], None, LIST_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc machine ls: {e}")))?;
     if output.code != 0 {
         return Err(hc_error(&output));
     }
@@ -157,82 +177,6 @@ pub(crate) fn default_argv(target: &str) -> Vec<String> {
     let mut argv = ssh_base(target);
     argv.extend(["--".to_owned(), remote_ktrl(), "daemon".to_owned(), "stdio".to_owned()]);
     argv
-}
-
-/// Puts this daemon's `ktrl` on a machine.
-pub trait Installer: Send + Sync {
-    /// Makes `ktrl` of this version runnable at the path `default_argv` names. Each line of progress goes to `log`.
-    fn install(&self, target: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
-}
-
-/// Copies the running `ktrl` binary over ssh. The hub ships only its own build, so a machine of another OS or CPU is refused.
-pub struct SshInstaller;
-
-fn install_failed(reason: &str, message: impl Into<String>) -> RpcError {
-    RpcError::new(ErrorKind::Unavailable, message).detail(serde_json::json!({ "reason": reason }))
-}
-
-/// A reason name for what ssh printed, in the machine-add mod's vocabulary.
-fn ssh_reason(stderr: &str) -> &'static str {
-    let lower = stderr.to_lowercase();
-    if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
-        "host_key"
-    } else if lower.contains("permission denied") {
-        "auth_failed"
-    } else {
-        "install_failed"
-    }
-}
-
-fn remote(target: &str, script: &str, stdin: Option<Stdio>, timeout: Duration) -> Result<HcOutput, RpcError> {
-    let mut argv = ssh_base(target);
-    argv.push("--".to_owned());
-    argv.push(script.to_owned());
-    let mut command = Command::new(&argv[0]);
-    command.args(&argv[1..]);
-    let output = capture(command, stdin, timeout).map_err(|e| install_failed("install_failed", format!("ssh to {target}: {e}")))?;
-    // ssh itself exits 255 when it cannot connect or log in; any other code is the remote command's.
-    if output.code == 255 {
-        return Err(install_failed(ssh_reason(&output.stderr), format!("ssh to {target} failed: {}", output.stderr.trim())));
-    }
-    Ok(output)
-}
-
-impl Installer for SshInstaller {
-    fn install(&self, target: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
-        let path = remote_ktrl();
-        let probe = remote(target, &format!("uname -sm; test -x {path} && echo present"), None, Duration::from_secs(30))?;
-        let mut lines = probe.stdout.lines();
-        let platform = lines.next().unwrap_or("").trim().to_owned();
-        log(&format!("{target}: {platform}"));
-        let expected = match (std::env::consts::OS, std::env::consts::ARCH) {
-            ("macos", "aarch64") => "Darwin arm64",
-            ("macos", "x86_64") => "Darwin x86_64",
-            ("linux", "aarch64") => "Linux aarch64",
-            ("linux", "x86_64") => "Linux x86_64",
-            (os, arch) => return Err(install_failed("install_failed", format!("this daemon runs on {os}/{arch}, which has no ktrl build to copy"))),
-        };
-        if platform != expected {
-            return Err(install_failed("install_failed", format!("{target} is {platform:?} but this ktrl is for {expected:?}; the hub copies only its own build")));
-        }
-        if lines.any(|l| l.trim() == "present") {
-            log(&format!("ktrl {} is already at {path}", env!("CARGO_PKG_VERSION")));
-            return Ok(());
-        }
-        let binary = std::env::current_exe().and_then(std::fs::File::open).map_err(|e| install_failed("install_failed", format!("cannot read this ktrl to copy it: {e}")))?;
-        log(&format!("copying ktrl to {path}"));
-        let script = format!("mkdir -p $HOME/.local/share/ktrlr/bin && cat > {path}.part && chmod 755 {path}.part && mv {path}.part {path}");
-        let copied = remote(target, &script, Some(Stdio::from(binary)), Duration::from_secs(600))?;
-        if copied.code != 0 {
-            return Err(install_failed("install_failed", format!("copying ktrl to {target} failed: {}", copied.stderr.trim())));
-        }
-        let check = remote(target, &format!("{path} --version"), None, Duration::from_secs(30))?;
-        if check.code != 0 || !check.stdout.contains(env!("CARGO_PKG_VERSION")) {
-            return Err(install_failed("install_failed", format!("{path} --version on {target} said {:?}", check.stdout.trim())));
-        }
-        log(&format!("installed {}", check.stdout.trim()));
-        Ok(())
-    }
 }
 
 #[cfg(test)]

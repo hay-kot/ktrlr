@@ -8,6 +8,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
 getrandom = "0.3"
 jiff = "1.0"
 ktrlr-ops = { path = "../ktrlr-ops" }

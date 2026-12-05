@@ -48,7 +48,7 @@ pub use agent_workspaces::workspace_handlers;
 pub use drive::drive_handlers;
 pub use pins::pin_handlers;
 pub use rules_handlers::rules_handlers;
-pub use machines::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller, machine_handlers};
+pub use machines::{CoreInstaller, GithubReleases, HcMachines, HcOutput, Installer, MachineCatalog, ReleaseSource, machine_handlers};
 pub use run_service::run_handlers;
 pub use scheduler::{Clock, schedule_handlers};
 pub use tasks::task_handlers;

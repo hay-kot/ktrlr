@@ -1,0 +1,369 @@
+//! Puts `ktrl` on a machine the way herdr-core puts `hc` there: probe
+//! `uname -sm`, copy this build when the OS and CPU match, otherwise fetch
+//! that platform's ktrl from this version's release. Every step goes through
+//! core's own channel to the machine (`hc exec --on`), so a machine core
+//! reaches with `--via` installs as one it reaches over ssh.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use ktrlr_proto::{ErrorKind, RpcError};
+use serde::Deserialize;
+use sha2::Digest;
+
+use super::catalog::{MachineCatalog, capture_command, hc_error, remote_ktrl};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Core takes at most 8 MB of stdin per exec; a smaller piece keeps each call short on a slow link.
+const PIECE: usize = 4 << 20;
+const PROBE_SECS: u64 = 60;
+const PIECE_SECS: u64 = 600;
+
+/// Puts this daemon's `ktrl` on a machine.
+pub trait Installer: Send + Sync {
+    /// Makes `ktrl` of this version runnable at the path `default_argv` names on `machine`, core's name for it. Each line of progress goes to `log`.
+    fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
+}
+
+/// Where ktrl releases come from, laid out like GitHub Releases (`<base>/download/v<version>/<file>`).
+pub trait ReleaseSource: Send + Sync {
+    fn base(&self) -> String;
+    /// The bytes at `url`, or why there are none.
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String>;
+}
+
+/// ktrlr's GitHub releases, the app updater's source (`KTRLR_RELEASES_URL` replaces it).
+pub struct GithubReleases;
+
+impl ReleaseSource for GithubReleases {
+    fn base(&self) -> String {
+        std::env::var("KTRLR_RELEASES_URL").unwrap_or_else(|_| "https://github.com/hay-kot/ktrlr/releases".into())
+    }
+
+    fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+        let mut curl = std::process::Command::new("curl");
+        curl.args(["-fsSL", "--max-time", "300", url]);
+        let output = capture_command(curl, None, Duration::from_secs(310)).map_err(|e| format!("curl {url}: {e}"))?;
+        if output.code != 0 {
+            return Err(format!("curl {url}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        Ok(output.stdout)
+    }
+}
+
+/// Installs through core: `hc exec --on <machine>`.
+pub struct CoreInstaller {
+    catalog: Arc<dyn MachineCatalog>,
+    releases: Arc<dyn ReleaseSource>,
+}
+
+impl CoreInstaller {
+    pub fn new(catalog: Arc<dyn MachineCatalog>, releases: Arc<dyn ReleaseSource>) -> Self {
+        CoreInstaller { catalog, releases }
+    }
+
+    /// Runs `script` in `sh -c` on `machine` with `input` as its stdin.
+    fn sh(&self, machine: &str, script: &str, input: Option<&[u8]>, secs: u64) -> Result<Exec, RpcError> {
+        let timeout = secs.to_string();
+        let mut args = vec!["exec", "--on", machine, "--json", "--timeout", timeout.as_str()];
+        if input.is_some() {
+            args.push("-i");
+        }
+        args.extend(["sh", "-c", script]);
+        let output = self.catalog.hc(&args, input, Duration::from_secs(secs + 30)).map_err(|e| install_failed(format!("cannot run hc exec on {machine}: {e}")))?;
+        if output.code != 0 {
+            return Err(hc_error(&output));
+        }
+        let raw: RawExec = serde_json::from_str(output.stdout.trim()).map_err(|e| install_failed(format!("hc exec printed something else than its JSON: {e}")))?;
+        Ok(raw.decode())
+    }
+
+    /// The ktrl build for `platform`: this one when it matches, otherwise the release's.
+    fn build_for(&self, machine: &str, platform: &str, log: &dyn Fn(&str)) -> Result<Vec<u8>, RpcError> {
+        if own_platform() == Some(platform) {
+            return std::env::current_exe().and_then(std::fs::read).map_err(|e| install_failed(format!("cannot read this ktrl to copy it: {e}")));
+        }
+        let by_hand = || format!("build ktrl {VERSION} for {platform} and copy it to {} on {machine}", remote_ktrl());
+        let manifest_url = format!("{}/download/v{VERSION}/latest.json", self.releases.base());
+        log(&format!("{machine} is {platform} and this ktrl is not; fetching ktrl {VERSION} for {platform}"));
+        let manifest = self.releases.fetch(&manifest_url).map_err(|e| install_failed(format!("ktrl {VERSION} has no release to download ({e}); {}", by_hand())))?;
+        let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|e| install_failed(format!("{manifest_url} is not a release manifest: {e}")))?;
+        let asset = manifest.ktrl.get(platform).ok_or_else(|| install_failed(format!("ktrl {VERSION} has no release for {platform}; {}", by_hand())))?;
+        let bytes = self.releases.fetch(&asset.url).map_err(|e| install_failed(format!("cannot download ktrl for {platform}: {e}")))?;
+        if sha256(&bytes) != asset.sha256.to_ascii_lowercase() {
+            return Err(install_failed(format!("{} does not match its sha256 in {manifest_url}", asset.url)));
+        }
+        Ok(bytes)
+    }
+}
+
+impl Installer for CoreInstaller {
+    fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
+        let path = remote_ktrl();
+        let probe = self.sh(machine, &format!("uname -sm; test -x \"{path}\" && echo present; exit 0"), None, PROBE_SECS)?;
+        let mut lines = probe.stdout.lines();
+        let uname = lines.next().unwrap_or("").trim().to_owned();
+        log(&format!("{machine}: {uname}"));
+        let platform = platform_of(&uname).ok_or_else(|| install_failed(format!("{machine} is {uname:?}, which has no ktrl build; install ktrl {VERSION} there by hand at {path}")))?;
+        if lines.any(|l| l.trim() == "present") {
+            log(&format!("ktrl {VERSION} is already at {path}"));
+            return Ok(());
+        }
+        let bytes = self.build_for(machine, platform, log)?;
+        let pieces: Vec<&[u8]> = bytes.chunks(PIECE).collect();
+        log(&format!("copying ktrl ({} MB) to {path}", bytes.len().div_ceil(1 << 20)));
+        for (i, piece) in pieces.iter().enumerate() {
+            let script = if i == 0 { format!("mkdir -p \"$(dirname \"{path}\")\" && cat > \"{path}.part\"") } else { format!("cat >> \"{path}.part\"") };
+            let sent = self.sh(machine, &script, Some(piece), PIECE_SECS)?;
+            if sent.code != Some(0) {
+                return Err(install_failed(format!("copying ktrl to {machine} failed: {}", sent.stderr.trim())));
+            }
+            if pieces.len() > 1 {
+                log(&format!("sent {} of {} pieces", i + 1, pieces.len()));
+            }
+        }
+        let finish = format!("test \"$(wc -c < \"{path}.part\" | tr -d ' ')\" = {} && chmod 755 \"{path}.part\" && mv \"{path}.part\" \"{path}\" && \"{path}\" --version", bytes.len());
+        let check = self.sh(machine, &finish, None, PROBE_SECS)?;
+        if check.code != Some(0) || !check.stdout.contains(VERSION) {
+            return Err(install_failed(format!("{path} --version on {machine} said {:?} {:?}", check.stdout.trim(), check.stderr.trim())));
+        }
+        log(&format!("installed {}", check.stdout.trim()));
+        Ok(())
+    }
+}
+
+fn install_failed(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Unavailable, message).detail(serde_json::json!({ "reason": "install_failed" }))
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A platform name as the app updater writes it (`<os>-<arch>`), for this build.
+fn own_platform() -> Option<&'static str> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => Some("macos-aarch64"),
+        ("macos", "x86_64") => Some("macos-x86_64"),
+        ("linux", "aarch64") => Some("linux-aarch64"),
+        ("linux", "x86_64") => Some("linux-x86_64"),
+        _ => None,
+    }
+}
+
+/// The platform `uname -sm` describes, when ktrl builds for it.
+fn platform_of(uname: &str) -> Option<&'static str> {
+    let mut words = uname.split_whitespace();
+    match (words.next()?, words.next()?) {
+        ("Darwin", "arm64" | "aarch64") => Some("macos-aarch64"),
+        ("Darwin", "x86_64") => Some("macos-x86_64"),
+        ("Linux", "aarch64" | "arm64") => Some("linux-aarch64"),
+        ("Linux", "x86_64" | "amd64") => Some("linux-x86_64"),
+        _ => None,
+    }
+}
+
+/// The part of a release's `latest.json` that names its ktrl builds.
+#[derive(Deserialize)]
+struct Manifest {
+    #[serde(default)]
+    ktrl: std::collections::BTreeMap<String, Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    url: String,
+    sha256: String,
+}
+
+/// `hc exec --json`'s answer, as it prints it (output in base64).
+#[derive(Deserialize)]
+struct RawExec {
+    code: Option<i32>,
+    #[serde(default)]
+    stdout: String,
+    #[serde(default)]
+    stderr: String,
+}
+
+struct Exec {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl RawExec {
+    fn decode(self) -> Exec {
+        let text = |b64: &str| String::from_utf8_lossy(&STANDARD.decode(b64).unwrap_or_default()).into_owned();
+        Exec { code: self.code, stdout: text(&self.stdout), stderr: text(&self.stderr) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::machines::catalog::HcOutput;
+
+    /// A machine behind a fake `hc exec --on`: it answers the probe with `uname`, keeps what is written to the part file, and runs the finish step.
+    struct FakeMachine {
+        uname: String,
+        present: bool,
+        part: Mutex<Vec<u8>>,
+        installed: Mutex<Option<Vec<u8>>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl FakeMachine {
+        fn new(uname: &str) -> Arc<Self> {
+            Arc::new(FakeMachine { uname: uname.into(), present: false, part: Mutex::default(), installed: Mutex::default(), calls: Mutex::default() })
+        }
+    }
+
+    fn exec_json(code: i32, stdout: &str) -> HcOutput {
+        let json = serde_json::json!({"code": code, "ms": 1, "signal": null, "stderr": "", "stdout": STANDARD.encode(stdout), "timed_out": false, "truncated": false});
+        HcOutput { code: 0, stdout: json.to_string(), stderr: String::new() }
+    }
+
+    impl MachineCatalog for FakeMachine {
+        fn hc(&self, args: &[&str], input: Option<&[u8]>, _timeout: Duration) -> std::io::Result<HcOutput> {
+            assert_eq!(&args[..3], ["exec", "--on", "box"]);
+            let script = *args.last().unwrap();
+            self.calls.lock().unwrap().push(script.to_owned());
+            if script.starts_with("uname -sm") {
+                return Ok(exec_json(0, &format!("{}\n{}", self.uname, if self.present { "present\n" } else { "" })));
+            }
+            if script.contains("cat > ") {
+                *self.part.lock().unwrap() = input.unwrap().to_vec();
+                return Ok(exec_json(0, ""));
+            }
+            if script.contains("cat >> ") {
+                self.part.lock().unwrap().extend_from_slice(input.unwrap());
+                return Ok(exec_json(0, ""));
+            }
+            if script.starts_with("test ") {
+                let part = self.part.lock().unwrap().clone();
+                if !script.contains(&format!("= {} &&", part.len())) {
+                    return Ok(exec_json(1, ""));
+                }
+                *self.installed.lock().unwrap() = Some(part);
+                return Ok(exec_json(0, &format!("ktrl {VERSION}\n")));
+            }
+            panic!("unexpected script {script}");
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeReleases {
+        files: BTreeMap<String, Vec<u8>>,
+        fetched: Mutex<Vec<String>>,
+    }
+
+    impl ReleaseSource for FakeReleases {
+        fn base(&self) -> String {
+            "fake://releases".into()
+        }
+
+        fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
+            self.fetched.lock().unwrap().push(url.to_owned());
+            self.files.get(url).cloned().ok_or_else(|| "404".into())
+        }
+    }
+
+    fn other_platform() -> (&'static str, &'static str) {
+        if own_platform() == Some("linux-x86_64") { ("Linux aarch64", "linux-aarch64") } else { ("Linux x86_64", "linux-x86_64") }
+    }
+
+    fn own_uname() -> &'static str {
+        match own_platform().unwrap() {
+            "macos-aarch64" => "Darwin arm64",
+            "macos-x86_64" => "Darwin x86_64",
+            "linux-aarch64" => "Linux aarch64",
+            _ => "Linux x86_64",
+        }
+    }
+
+    fn release_with(platform: &str, build: &[u8], sha: Option<&str>) -> FakeReleases {
+        let url = format!("fake://releases/download/v{VERSION}/ktrl-{platform}");
+        let manifest = serde_json::json!({"version": VERSION, "targets": {}, "ktrl": {platform: {"url": url, "sha256": sha.map_or_else(|| sha256(build), str::to_owned)}}});
+        let mut files = BTreeMap::new();
+        files.insert(format!("fake://releases/download/v{VERSION}/latest.json"), manifest.to_string().into_bytes());
+        files.insert(url, build.to_vec());
+        FakeReleases { files, ..Default::default() }
+    }
+
+    fn install(machine: &Arc<FakeMachine>, releases: FakeReleases) -> (Result<(), RpcError>, Arc<FakeReleases>, Vec<String>) {
+        let releases = Arc::new(releases);
+        let installer = CoreInstaller::new(machine.clone(), releases.clone());
+        let log = Mutex::new(Vec::new());
+        let outcome = installer.install("box", &|line| log.lock().unwrap().push(line.to_owned()));
+        (outcome, releases, log.into_inner().unwrap())
+    }
+
+    #[test]
+    fn a_machine_of_the_same_platform_gets_this_build_through_core_and_no_download() {
+        let machine = FakeMachine::new(own_uname());
+        let (outcome, releases, _) = install(&machine, FakeReleases::default());
+        outcome.unwrap();
+        assert_eq!(machine.installed.lock().unwrap().as_deref(), Some(std::fs::read(std::env::current_exe().unwrap()).unwrap().as_slice()));
+        assert!(releases.fetched.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_machine_of_another_platform_gets_the_release_build_in_pieces_under_cores_limit() {
+        let (uname, platform) = other_platform();
+        let machine = FakeMachine::new(uname);
+        let build: Vec<u8> = (0..PIECE * 2 + 17).map(|i| (i % 251) as u8).collect();
+        let (outcome, _, log) = install(&machine, release_with(platform, &build, None));
+        outcome.unwrap();
+        assert_eq!(machine.installed.lock().unwrap().as_deref(), Some(build.as_slice()));
+        let pieces = machine.calls.lock().unwrap().iter().filter(|c| c.contains("cat >")).count();
+        assert_eq!(pieces, 3);
+        assert!(log.iter().any(|l| l.contains(&format!("fetching ktrl {VERSION} for {platform}"))), "{log:?}");
+    }
+
+    #[test]
+    fn no_release_for_the_platform_fails_and_names_the_path_to_install_by_hand() {
+        let (uname, platform) = other_platform();
+        let machine = FakeMachine::new(uname);
+        let error = install(&machine, release_with("plan9-mips", b"x", None)).0.unwrap_err();
+        assert_eq!(error.data.detail.as_ref().unwrap()["reason"], "install_failed");
+        assert!(error.message.contains(&format!("ktrl {VERSION} has no release for {platform}")) && error.message.contains(&remote_ktrl()), "{}", error.message);
+        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        assert!(error.message.contains("has no release to download") && error.message.contains(&remote_ktrl()), "{}", error.message);
+        assert!(machine.installed.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_download_that_does_not_match_its_sha256_is_not_installed() {
+        let (uname, platform) = other_platform();
+        let machine = FakeMachine::new(uname);
+        let error = install(&machine, release_with(platform, b"tampered", Some(&sha256(b"original")))).0.unwrap_err();
+        assert!(error.message.contains("does not match its sha256"), "{}", error.message);
+        assert!(machine.calls.lock().unwrap().iter().all(|c| !c.contains("cat >")));
+    }
+
+    #[test]
+    fn an_unknown_platform_and_an_installed_ktrl_copy_nothing() {
+        let machine = FakeMachine::new("MINGW64_NT-10.0 x86_64");
+        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        assert!(error.message.contains("which has no ktrl build"), "{}", error.message);
+
+        let machine = Arc::new(FakeMachine { present: true, ..Arc::into_inner(FakeMachine::new(own_uname())).unwrap() });
+        install(&machine, FakeReleases::default()).0.unwrap();
+        assert_eq!(machine.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn uname_names_map_to_the_updater_platform_names() {
+        assert_eq!(platform_of("Linux x86_64"), Some("linux-x86_64"));
+        assert_eq!(platform_of("Linux aarch64"), Some("linux-aarch64"));
+        assert_eq!(platform_of("Darwin arm64"), Some("macos-aarch64"));
+        assert_eq!(platform_of("FreeBSD amd64"), None);
+        assert_eq!(platform_of(""), None);
+    }
+}

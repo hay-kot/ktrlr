@@ -242,7 +242,7 @@ Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon kee
 | Method | What it does |
 | --- | --- |
 | `machine.list` | `{ machines, core_error? }`: `local` first, then core's machines by name, each with `link`, `target`, `core_state`, `version`, `core_version`, `machine_id`, `last_seen`, `error` and `warning` |
-| `machine.add` | `hc machine add`, then copies `ktrl` beside `hc` on the machine, then opens the link. A `machine.add` run does it, with the steps `Add to herdr-core`, `Install ktrl` and `Open the link`. Answers `{ name, run_id, machine? }` at once, or when the run ends with `wait` |
+| `machine.add` | `hc machine add`, then installs `ktrl` at `~/.local/share/ktrlr/bin/ktrl-<version>` on the machine through core (`hc exec --on`): this build when `uname -sm` matches, otherwise that platform's ktrl from this version's release (`latest.json` key `ktrl`). No matching release fails with `install_failed` and the path to install by hand. Then it opens the link. A `machine.add` run does it, with the steps `Add to herdr-core`, `Install ktrl` and `Open the link`. Answers `{ name, run_id, machine? }` at once, or when the run ends with `wait` |
 | `machine.update` | `hc machine update`, the same install, then a reconnect, as a `machine.update` run |
 | `machine.remove` | `hc machine rm`, then closes the link and forgets the machine's id |
 | `machine.connect` | Reconnects now, skipping the backoff, and answers `{ machine }` when the attempt has ended. `accept` takes a changed `machine_id` |

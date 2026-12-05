@@ -12,6 +12,7 @@
 
 mod catalog;
 mod conn;
+mod install;
 mod link;
 mod qualify;
 mod relay;
@@ -33,7 +34,8 @@ use ktrlr_tasks::Timestamp;
 use runs::Links;
 use serde_json::Value;
 
-pub use catalog::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller};
+pub use catalog::{HcMachines, HcOutput, MachineCatalog};
+pub use install::{CoreInstaller, GithubReleases, Installer, ReleaseSource};
 use catalog::{CHANGE_TIMEOUT, CoreMachine, default_argv, hc_error, host_of};
 use conn::Conn;
 use link::{Progress, Wake};
@@ -149,7 +151,7 @@ struct Worker {
 
 pub(crate) struct Hub {
     catalog: Option<Arc<dyn MachineCatalog>>,
-    installer: Arc<dyn Installer>,
+    installer: Option<Arc<dyn Installer>>,
     pub(crate) machine_id: String,
     pub(crate) peers: Peers,
     workers: Mutex<BTreeMap<String, Worker>>,
@@ -164,9 +166,10 @@ pub(crate) struct Hub {
 
 impl Hub {
     pub(crate) fn open(data_home: &Path, catalog: Option<Arc<dyn MachineCatalog>>, installer: Option<Arc<dyn Installer>>) -> std::io::Result<Hub> {
+        let installer = installer.or_else(|| catalog.clone().map(|c| Arc::new(CoreInstaller::new(c, Arc::new(GithubReleases))) as Arc<dyn Installer>));
         Ok(Hub {
             catalog,
-            installer: installer.unwrap_or_else(|| Arc::new(SshInstaller)),
+            installer,
             machine_id: own_machine_id(data_home)?,
             peers: Peers::open(data_home.join("machine-peers.json")),
             workers: Mutex::default(),
@@ -402,7 +405,7 @@ fn needs_core(inner: &Inner) -> Result<Arc<dyn MachineCatalog>, RpcError> {
 /// Runs `hc machine <args>` as a step of a run: the command and everything it prints go to the log.
 fn hc_step(catalog: &dyn MachineCatalog, step: &crate::run_service::StepHandle, args: &[&str]) -> Result<HcOutput, RpcError> {
     step.log(&format!("$ hc {}", args.join(" ")));
-    let output = catalog.hc(args, CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
+    let output = catalog.hc(args, None, CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
     for line in output.stdout.lines().chain(output.stderr.lines()) {
         step.log(line);
     }
@@ -458,8 +461,8 @@ fn install_step(inner: &Arc<Inner>, run: &RunHandle, name: &str) -> Result<(), R
             step.log(&format!("skipped: machines.{name}.argv in daemon.json replaces the ssh transport"));
             return Ok(());
         }
-        let target = inner.state().links.entries.get(name).and_then(|e| e.target.clone()).ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core lists no ssh target for {name}")))?;
-        inner.machines.installer.install(&target, &|line| step.log(line))
+        let installer = inner.machines.installer.as_ref().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "this daemon runs without herdr-core, so it cannot install ktrl"))?;
+        installer.install(name, &|line| step.log(line))
     })
 }
 
@@ -545,7 +548,7 @@ fn require_listed(inner: &Arc<Inner>, name: &str) -> Result<(), RpcError> {
 fn remove(inner: &Arc<Inner>, input: MachineRemoveIn) -> Result<MachineRemoveOut, RpcError> {
     let catalog = needs_core(inner)?;
     require_listed(inner, &input.machine)?;
-    let output = catalog.hc(&["machine", "rm", &input.machine, "--json"], CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
+    let output = catalog.hc(&["machine", "rm", &input.machine, "--json"], None, CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
     if output.code != 0 {
         return Err(hc_error(&output));
     }
@@ -609,7 +612,7 @@ fn rename(inner: &Arc<Inner>, input: MachineRenameIn) -> Result<MachineRenameOut
     let catalog = needs_core(inner)?;
     require_listed(inner, &input.machine)?;
     let moved = move_config_entry(inner, &input.machine, &input.name)?;
-    let renamed = match catalog.hc(&["machine", "rename", &input.machine, &input.name, "--json"], CHANGE_TIMEOUT) {
+    let renamed = match catalog.hc(&["machine", "rename", &input.machine, &input.name, "--json"], None, CHANGE_TIMEOUT) {
         Ok(output) if output.code == 0 => Ok(()),
         Ok(output) => Err(hc_error(&output)),
         Err(e) => Err(RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}"))),

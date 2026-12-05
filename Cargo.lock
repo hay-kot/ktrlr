@@ -4369,6 +4369,7 @@ name = "ktrlr-daemon"
 version = "0.1.31"
 dependencies = [
  "anyhow",
+ "base64",
  "getrandom 0.3.4",
  "jiff",
  "ktrlr-core-client",
