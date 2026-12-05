@@ -102,8 +102,8 @@ test("palette follows small pixel movements and converted wheel deltas", () => {
   }
 });
 
-test("palette input shows the command key only on macos", () => {
-  for (const [os, icon] of [["macos", "frame/palette/command.svg"], ["windows", "mods/workspace-chrome/search.svg"], ["linux", "mods/workspace-chrome/search.svg"]]) {
+test("palette input shows the search icon on every platform, as Hive's does", () => {
+  for (const [os, icon] of [["macos", "mods/workspace-chrome/search.svg"], ["windows", "mods/workspace-chrome/search.svg"], ["linux", "mods/workspace-chrome/search.svg"]]) {
     platform = os; icons.length = 0;
     const view = new Palette();
     view.query = ""; view.at = 0; view.scroll = 0; view.input = {}; view.handle = {};

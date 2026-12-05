@@ -25,9 +25,9 @@ const commands: unknown[][] = [];
 let testSpaces: any[] = [];
 let closed = 0;
 const values: Record<string, any> = {
-  View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
+  View: class {}, div: element, svg: element, image: element, v_flex: element, h_flex: element,
   Input: { new: element }, InputState: { new: () => ({ handlers: {} as Record<string, any>, on(name: string, handler: any) { this.handlers[name] = handler; }, focus() {} }) },
-  agents: () => [], spaces: () => testSpaces, terminals: () => [], theme: () => ({ hover: "hover" }),
+  agents: () => [], spaces: () => testSpaces, panes: () => [], viewKinds: () => [], terminals: () => [], theme: () => ({ hover: "hover" }),
   settings: () => ({ zoom: 1.2 }), props: () => ({}), shared: () => ({}),
   setShared() {}, closeOverlay() { closed++; }, openOverlay() {}, run(...args: unknown[]) { commands.push(args); }, hc() {},
 };
@@ -62,7 +62,7 @@ test("picker reveals keyboard selection in its measured, constrained list", () =
     let tree = view.render();
     tree.calls.on_key_down[0]({ key: "up" }, cx);
     tree = view.render();
-    const selected = find(tree, machines ? `pk-space-machine-${machines - 1}` : "pk-space-here");
+    const selected = find(tree, machines ? `pk-new-on-machine-${machines - 1}` : "pk-new-terminal");
     expect(selected.calls.top[0]).toBe(height - 32);
     expect(selected.calls.bottom[0]).toBe(0);
     const list = find(tree, "pk-list");
@@ -70,19 +70,21 @@ test("picker reveals keyboard selection in its measured, constrained list", () =
     list.calls.on_scroll_wheel[0]({ delta: { y: -1000 } }, cx);
     expect(find(view.render(), selected.calls.id[0])).toBeDefined();
     tree.calls.on_key_down[0]({ key: "down" }, cx);
-    const first = find(view.render(), "pk-new");
+    const first = find(view.render(), "pk-new-session");
     expect(first.calls.top[0]).toBeGreaterThanOrEqual(0);
     expect(first.calls.bottom[0]).toBeGreaterThanOrEqual(0);
   }
 });
 
-test("picker space choices explicitly target this computer or the selected machine", () => {
-  const view = picker();
+test("picker new rows start a session, a terminal here, or a terminal on the chosen machine", () => {
+  const view = picker(0);
+  view.machines = ["cloud"];
+  testSpaces = [{ id: "here", name: "here", active: true, tabs: [] }];
   commands.length = 0;
-  view.go({ kind: "space", machine: null });
-  view.go({ kind: "space", machine: "cloud" });
+  for (const r of view.rows().filter((r: any) => r.kind === "new")) view.go(r, cx);
   expect(commands).toEqual([
-    ["space.new", { machine: "" }],
+    ["session.new", {}],
+    ["tab.new", { space: "here" }],
     ["space.new", { machine: "cloud" }],
   ]);
 });
@@ -117,7 +119,7 @@ test("picker arrows reach earlier and Enter unfolds without closing or losing se
   tree.calls.on_key_down[0]({ key: "down" }, cx);
   view.render();
   view.input.handlers.submit({}, cx);
-  expect(commands).toEqual([["tab.new"]]);
+  expect(commands).toEqual([["session.new", {}]]);
   expect(closed).toBe(1);
 });
 
@@ -140,8 +142,8 @@ test("picker search selects the first matching tab before earlier", () => {
   for (const busyMatches of [false, true]) {
     const view = picker(0);
     testSpaces = [
-      { id: "busy", name: "busy", status: "working", tabs: [{ id: "busy-tab", name: busyMatches ? "match busy" : "busy tab" }] },
-      { id: "quiet", name: "quiet", tabs: [{ id: "quiet-tab", name: "match quiet" }] },
+      { id: "busy", name: "busy", status: "working", tabs: [{ id: "busy-tab", name: busyMatches ? "match busy" : "busy tab", named: true }] },
+      { id: "quiet", name: "quiet", tabs: [{ id: "quiet-tab", name: "match quiet", named: true }] },
     ];
     commands.length = 0;
     view.render();
@@ -158,7 +160,7 @@ test("picker search selects the first matching tab before earlier", () => {
 
 test("picker search still lets arrows select and unfold earlier", () => {
   const view = picker(0);
-  testSpaces = [{ id: "quiet", name: "quiet", tabs: [{ id: "quiet-tab", name: "quiet tab" }] }];
+  testSpaces = [{ id: "quiet", name: "quiet", tabs: [{ id: "quiet-tab", name: "quiet tab", named: true }] }];
   commands.length = 0;
   view.input.value = () => "quiet tab";
   view.input.handlers.change({}, cx);
@@ -190,7 +192,7 @@ test("picker preserves small pixel touchpad deltas", () => {
   }
 });
 
-test("picker heads use the complete emoji in the colored avatar and keep the space label", () => {
+test("picker heads use the complete emoji in the colored avatar and keep the session label", () => {
   const view = picker(0);
   testSpaces = [
     { id: "gear", name: "⚙️ ops", status: "working", tabs: [{ id: "gear-tab", name: "notes" }] },
@@ -198,8 +200,9 @@ test("picker heads use the complete emoji in the colored avatar and keep the spa
     { id: "plain", name: "plain", status: "working", tabs: [{ id: "plain-tab", name: "build" }] },
   ];
   const tree = view.render();
+  // The heading row: its avatar tile first, then the label.
   const head = (text: string, root: Element = tree): Element | undefined => {
-    if (root?.nodes?.includes(text as any)) return root;
+    if (root?.nodes?.some((n: any) => n?.nodes?.includes(text))) return root;
     for (const child of root?.nodes ?? []) {
       const found = head(text, child);
       if (found) return found;
