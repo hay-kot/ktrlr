@@ -37,7 +37,7 @@ pub(crate) fn publish_changes(hub: &mut EventHub, changes: Vec<Change>) {
 }
 
 fn need_caller<'a>(ctx: &Ctx<'a>) -> Result<&'a str, RpcError> {
-    ctx.caller.map(|caller| caller.id.as_str()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, "assign needs KTRLR_SESSION"))
+    ctx.caller.ok_or_else(|| RpcError::new(ErrorKind::Invalid, "assign needs KTRLR_SESSION"))?.assignee()
 }
 
 pub fn task_handlers(router: &mut Router) {

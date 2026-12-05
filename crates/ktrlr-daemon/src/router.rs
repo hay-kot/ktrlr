@@ -9,11 +9,44 @@ use serde_json::Value;
 
 use crate::{Inner, State};
 
-/// The agent session a connection acts for. `verified` is true only when its `hello` carried the session's `KTRLR_TOKEN`.
+/// Who a connection acts for, from `hello`'s `caller`. Agents send the token a daemon gave
+/// their terminal, `<machine_id>/<session id>`; any other string is a free name, kept as given.
+/// `verified` is true only when `hello` also carried the session's `KTRLR_TOKEN`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub id: String,
     pub verified: bool,
+    /// The machine a token names when it is not this daemon's: such a caller cannot act here.
+    pub foreign_machine: Option<String>,
+}
+
+impl Caller {
+    /// A free-string caller, as an outside client or an agent started before callers named their machine sends.
+    pub fn free(id: impl Into<String>) -> Self {
+        Caller { id: id.into(), verified: false, foreign_machine: None }
+    }
+
+    /// Reads `caller` as this daemon (`own_machine_id`) sees it: its own token becomes the bare session id.
+    pub fn from_hello(own_machine_id: &str, caller: String) -> Self {
+        match caller.split_once('/').filter(|(machine, _)| is_machine_id(machine)) {
+            Some((machine, session)) if machine == own_machine_id => Caller::free(session),
+            Some((machine, _)) => Caller { foreign_machine: Some(machine.to_owned()), ..Caller::free(caller.clone()) },
+            None => Caller::free(caller),
+        }
+    }
+
+    /// The session id an assign records, refused when the caller is another machine's session.
+    pub fn assignee(&self) -> Result<&str, RpcError> {
+        match &self.foreign_machine {
+            Some(machine) => Err(RpcError::new(ErrorKind::Invalid, format!("KTRLR_SESSION {} is a session of machine {machine}, not this one", self.id)).hint("assign from a terminal of this machine's session, or name the session: --assign-session <session>")),
+            None => Ok(&self.id),
+        }
+    }
+}
+
+/// The shape of a daemon's own id (`m-` and 16 characters of `[0-9a-z]`), which no session id has.
+fn is_machine_id(text: &str) -> bool {
+    text.strip_prefix("m-").is_some_and(|rest| rest.len() == 16 && rest.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()))
 }
 
 /// What a handler sees: the connection's identity and the daemon state,
@@ -166,8 +199,29 @@ mod tests {
         assert_eq!((error.kind(), error.message.as_str()), (ErrorKind::Invalid, "assign needs KTRLR_SESSION"));
         assert_eq!(f.call("task.next", json!({"assign": true})).unwrap_err().message, "assign needs KTRLR_SESSION");
         assert_eq!(f.call("task.create", json!({"title": "e", "type": "epic", "assign": true})).unwrap_err().kind(), ErrorKind::Invalid);
-        let item = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.update", json!({"id": epic, "assign": true})).unwrap();
+        let item = f.call_as(Some(&Caller::free("s1")), "task.update", json!({"id": epic, "assign": true})).unwrap();
         assert_eq!(item["session_id"], "s1");
+    }
+
+    #[test]
+    fn a_caller_token_of_this_machine_is_its_session_and_any_other_string_is_free() {
+        let own = "m-abcdefghij012345";
+        assert_eq!(Caller::from_hello(own, format!("{own}/s-1")), Caller::free("s-1"));
+        assert_eq!(Caller::from_hello(own, "acme-board".into()), Caller::free("acme-board"));
+        assert_eq!(Caller::from_hello(own, "team/alice".into()), Caller::free("team/alice"), "a slash alone is no machine");
+        let foreign = Caller::from_hello(own, "m-zzzzzzzzzzzzzzzz/s-1".into());
+        assert_eq!(foreign.foreign_machine.as_deref(), Some("m-zzzzzzzzzzzzzzzz"));
+        assert_eq!(foreign.assignee().unwrap_err().kind(), ErrorKind::Invalid);
+    }
+
+    #[test]
+    fn assign_refuses_a_caller_of_another_machine() {
+        let mut f = Fixture::new();
+        let epic = f.epic();
+        let foreign = Caller::from_hello("m-abcdefghij012345", "m-zzzzzzzzzzzzzzzz/s1".into());
+        let error = f.call_as(Some(&foreign), "task.update", json!({"id": epic, "assign": true})).unwrap_err();
+        assert!(error.message.contains("machine m-zzzzzzzzzzzzzzzz"), "{}", error.message);
+        assert_eq!(f.call_as(Some(&foreign), "task.next", json!({"assign": true})).unwrap_err().kind(), ErrorKind::Invalid);
     }
 
     #[test]
@@ -203,16 +257,16 @@ mod tests {
         let epic = f.epic();
         let child = f.child(&epic, "child");
 
-        let peek = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.next", json!({"epic_id": epic})).unwrap();
+        let peek = f.call_as(Some(&Caller::free("s1")), "task.next", json!({"epic_id": epic})).unwrap();
         assert_eq!((peek["id"].as_str(), peek["status"].as_str()), (Some(child.as_str()), Some("open")));
 
         let seq = f.state.hub.seq();
-        let claimed = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
+        let claimed = f.call_as(Some(&Caller::free("s1")), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
         assert_eq!((claimed["status"].as_str(), claimed["session_id"].as_str()), (Some("in_progress"), Some("s1")));
         assert!(f.state.hub.seq() > seq);
 
         let seq = f.state.hub.seq();
-        let resumed = f.call_as(Some(&Caller { id: "s1".into(), verified: false }), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
+        let resumed = f.call_as(Some(&Caller::free("s1")), "task.next", json!({"epic_id": epic, "assign": true})).unwrap();
         assert_eq!(resumed, claimed);
         assert_eq!(f.state.hub.seq(), seq);
     }

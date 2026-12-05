@@ -236,6 +236,12 @@ impl Harness {
         self.daemon = Self::serve(&self.paths, &self.fake, &self.clock);
     }
 
+    /// What a session's terminals get as `KTRLR_SESSION`: `<machine_id>/<session id>`.
+    fn caller_token(&self, session: &str) -> String {
+        let machine = self.conn().call("daemon.status", json!({})).unwrap()["machine_id"].as_str().unwrap().to_owned();
+        format!("{machine}/{session}")
+    }
+
     fn conn(&self) -> Conn {
         let stream = UnixStream::connect(&self.paths.socket).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -368,7 +374,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     assert!(agent.argv.iter().any(|a| a.starts_with("codex --yolo ")), "{:?}", agent.argv);
     assert_eq!(agent.argv.last().map(String::as_str), Some("it's broken"));
     let env = h.fake.core.lock().unwrap().env[&agent.address].clone();
-    assert_eq!(env["KTRLR_SESSION"], id);
+    assert_eq!(env["KTRLR_SESSION"], h.caller_token(&id));
     assert!(terminals.iter().filter(|t| t.labels["ktrlr.role"] == "shell").all(|t| t.argv.is_empty()), "shells run the core's own shell");
 
     let error = create(&mut conn, json!({"name": "fix MENU", "path": folder})).unwrap_err();
@@ -613,7 +619,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.space"].as_str(), agent.labels["ktrlr.tab"].as_str()), (folder.as_str(), id.as_str(), format!("{id}:codex").as_str()));
     assert!(agent.argv.iter().any(|a| a.starts_with("codex --yolo ")), "{:?}", agent.argv);
     assert!(!agent.argv.iter().any(|a| a == "first message"), "the prompt is not replayed: {:?}", agent.argv);
-    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], id);
+    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], h.caller_token(&id));
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
 }
 
@@ -677,7 +683,7 @@ fn opening_a_terminal_in_a_stopped_session_makes_it_active_with_that_terminal_an
     let agent = &terminals[0];
     assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.session"].as_str(), agent.labels["ktrlr.space"].as_str()), (folder.as_str(), id.as_str(), id.as_str()));
     assert!(agent.argv.iter().any(|a| a.starts_with("codex ")), "{:?}", agent.argv);
-    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], id);
+    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], h.caller_token(&id));
 
     let opened = conn.call("session.open", json!({"session": id, "terminal": "api"})).unwrap()["session"].clone();
     assert_eq!(names(&opened), [("codex".into(), "agent".into()), ("api".into(), "shell".into())], "a launch terminal opens by name on an active session");
@@ -713,7 +719,7 @@ fn opening_with_argv_runs_that_command_with_the_role_tab_and_size_given() {
     assert_eq!(started.argv, ["htop", "-d", "5"]);
     assert_eq!((started.cwd.as_str(), started.labels["ktrlr.role"].as_str(), started.labels["ktrlr.terminal"].as_str()), (folder.as_str(), "shell", "shell"));
     assert_eq!(started.labels["ktrlr.tab"], format!("{id}:shell"), "the default tab label");
-    assert_eq!(h.fake.core.lock().unwrap().env[&started.address]["KTRLR_SESSION"], id);
+    assert_eq!(h.fake.core.lock().unwrap().env[&started.address]["KTRLR_SESSION"], h.caller_token(&id));
 
     let out = conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": ["top"], "role": "agent", "tab": "tb7", "size": {"cols": 100, "rows": 30}})).unwrap();
     let second = h.fake.terminals().into_iter().find(|t| t.address == out["terminal"].as_str().unwrap()).unwrap();
@@ -1635,7 +1641,7 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     assert!(line.ends_with(r#"-- 'it'\''s "hot"'"#), "the prompt is shell quoted: {line}");
     assert!(std::path::Path::new(&folder).join(".mcp.json").is_file(), "the agent files are regenerated on create");
     let stored = h.fake.core.lock().unwrap().env[&agent.address].clone();
-    assert_eq!(stored["KTRLR_SESSION"], id);
+    assert_eq!(stored["KTRLR_SESSION"], h.caller_token(&id));
 
     let shown = conn.call("session.show", json!({"session": &id})).unwrap();
     assert_eq!(shown["agent_session_id"], uuid.as_str());
@@ -2031,7 +2037,7 @@ fn session_end_stops_the_callers_own_session_when_its_token_verifies() {
     let token = token_of(&h, &id);
     assert_eq!(stored_hash(&h, &id), Some(sha256_hex(&token)));
 
-    let mut agent = conn_as(&h, Some(&id), Some(&token));
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), Some(&token));
     let reply = agent.call("session.end", json!({"delay_s": 0})).unwrap();
     assert_eq!((reply["session"].as_str(), reply["delay_s"].as_u64()), (Some(id.as_str()), Some(0)));
     wait_for_state(&mut conn, &id, "stopped");
@@ -2070,6 +2076,8 @@ fn session_end_refuses_a_caller_without_a_valid_token() {
     assert_eq!(kind(&other_session), "invalid");
     let without_hello_caller = conn_as(&h, None, Some(&token)).call("session.end", json!({"delay_s": 0})).unwrap_err();
     assert_eq!(kind(&without_hello_caller), "invalid");
+    let other_machine = conn_as(&h, Some(&format!("m-0000000000000000/{id}")), Some(&token)).call("session.end", json!({"delay_s": 0})).unwrap_err();
+    assert_eq!(kind(&other_machine), "invalid", "a token of another machine never acts here");
 
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(conn.call("session.show", json!({"session": &id})).unwrap()["state"], "active", "no refused call ended it");

@@ -127,9 +127,10 @@ fn talk(inner: &Arc<Inner>, stream: &UnixStream) -> io::Result<()> {
         let outcome = if method == "hello" {
             Outcome::Reply(hello(inner, params).map(|(result, hello)| {
                 greeted = true;
-                caller = hello.caller.map(|id| {
-                    let verified = hello.token.as_deref().is_some_and(|token| crate::session_token::verifies(inner, &id, token));
-                    Caller { id, verified }
+                caller = hello.caller.map(|raw| {
+                    let mut caller = Caller::from_hello(&inner.machines.machine_id, raw);
+                    caller.verified = caller.foreign_machine.is_none() && hello.token.as_deref().is_some_and(|token| crate::session_token::verifies(inner, &caller.id, token));
+                    caller
                 });
                 result
             }))

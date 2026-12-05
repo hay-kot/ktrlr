@@ -79,7 +79,7 @@ The first call on every connection. Any other call before it fails with `invalid
 ```
 
 - `generation`: send the generation you were written for. A daemon that does not speak it fails with `unsupported_generation`, and the hint names the one it speaks. Leave it out to skip the check.
-- `caller`: who this connection acts for. Ops that assign work (`assign` on `task.create`, `task.update` and `task.next`) use it. `ktrl` and `ktrl mcp` send `$KTRLR_SESSION`. It is any string the client chooses. The daemon does not look it up.
+- `caller`: who this connection acts for. Ops that assign work (`assign` on `task.create`, `task.update` and `task.next`) use it. `ktrl` and `ktrl mcp` send `$KTRLR_SESSION`. A session's terminals get the token `<machine_id>/<session id>` there, where `machine_id` is the owning daemon's id from `hello`. A daemon reads its own token as the bare session id, and refuses assign for a token that names another machine, so an environment that reaches another machine (ssh, `exec --on`) cannot act there. Any other string is a free name the client chooses, stored as given; the daemon does not look it up.
 - `machine_id`: a random id the daemon makes once and keeps in its data home. A hub stores the id it saw for each machine name, and refuses a link whose id changed until `machine.connect` is told to accept it (see Machines). A daemon from before this field sends no id, and the hub shows it as `incompatible`.
 - `methods` and `features`: read them to see what this daemon offers. There is no negotiation round.
 
@@ -194,7 +194,7 @@ Sessions take an id (`s-` and eight characters) or the name or slug of a session
 - **Launch.** `launch` is what `session.start` runs again: `agent` (the command, `null` for a session made with `no_agent`), `terminals` (the shell names) and `commands` (the command of each terminal a rule gave one, by name; absent when none did). The prompt is not kept.
 - **Risk.** `{ "branch": "feat/x" | null, "dirty": ["?? new.txt", " M src/lib.rs"], "unpushed": ["fe4c6dc fix menu"] }`. `dirty` is the `git status --porcelain` lines, untracked files included. `unpushed` is `git log --oneline HEAD --not --remotes`. Both empty means nothing is at risk. A folder that is not a git checkout has no risk. `session.risk` answers it with `session` and `owned` added, and a refused recycle or delete puts that same object in `error.data.detail`.
 - **Names.** Unique among sessions that hold a name (`active`, `stopped`, `creating`, `failed`) by slug. A name is at most 60 characters of letters, digits, spaces and `- _ : . /`.
-- **Terminals.** Each gets `KTRLR_SESSION=<id>` in its environment, so `ktrl` inside it acts for the session, and the labels `ktrlr.session`, `ktrlr.terminal` (its name), `ktrlr.role` (`agent` or `shell`), `ktrlr.space=<id>` and `ktrlr.tab=<id>:<name>`. The last two make the ktrlr app show the session as a space with one tab per terminal. The agent runs in the login shell, which stays open when it exits.
+- **Terminals.** Each gets `KTRLR_SESSION=<machine_id>/<id>` in its environment, so `ktrl` inside it acts for the session, and the labels `ktrlr.session`, `ktrlr.terminal` (its name), `ktrlr.role` (`agent` or `shell`), `ktrlr.space=<id>` and `ktrlr.tab=<id>:<name>`. The last two make the ktrlr app show the session as a space with one tab per terminal. The agent runs in the login shell, which stays open when it exits.
 - **Props** work as on tasks; they are set at create.
 
 ### Runs

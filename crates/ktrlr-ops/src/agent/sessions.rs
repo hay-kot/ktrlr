@@ -323,7 +323,7 @@ impl Op for SessionCreate {
                    workspace cannot be combined with remote, path, clone, agent, no_agent or terminal. \
                    Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
-                   Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. \
+                   Every terminal gets KTRLR_SESSION set to <machine_id>/<session id>, so ktrl calls from inside act for the session on its own machine only. \
                    The input is checked and the name taken before anything else: those errors answer at once. \
                    For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent, terminal name or tag) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. \
                    Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). \

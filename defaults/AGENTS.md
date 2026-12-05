@@ -1910,8 +1910,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl task update <id> --status done`, `ktrl task delete <id>` (refused while
   tasks are under it), `ktrl task comment <id> "note"`,
   `ktrl task next <epic> --assign`. `ktrl task <verb> --help` for the rest.
-- `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`.
-  Without it, assign fails. `update --assign-session <id>` assigns
+- `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`
+  (`<machine_id>/<session id>` in a session's terminal; any other string is
+  stored as given). Without it, assign fails, and a session of another machine
+  cannot assign here. `update --assign-session <id>` assigns
   someone else.
 - Every session terminal also has `KTRLR_TOKEN`, a secret the daemon checks when
   `ktrl` connects. It proves the call comes from that session's own terminal.
@@ -1931,7 +1933,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   on one repo start fast (default: the repo's `clone` in `daemon.json`, else
   `full`); `--path <folder>` uses a folder as it is; `--agent "codex"`,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
-  `KTRLR_SESSION=<id>` and the `ktrlr.space` label, so the window shows
+  `KTRLR_SESSION=<machine_id>/<id>` and the `ktrlr.space` label, so the window shows
   the session as a space, and the sidebar tree lists it.
 - Per-repo setup rules (`rules` and `agents` in `daemon.json`, see below) give
   a session of a matching repo its agent, branch, copied files and terminals

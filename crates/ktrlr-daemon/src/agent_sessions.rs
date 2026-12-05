@@ -304,10 +304,10 @@ pub(crate) fn issue_token(inner: &Arc<Inner>, id: &str) -> Result<String, RpcErr
     Ok(token)
 }
 
-pub(crate) fn run_spec(session: &Session, token: Option<&str>, name: &str, role: Role, argv: Vec<String>) -> RunSpec {
+pub(crate) fn run_spec(machine_id: &str, session: &Session, token: Option<&str>, name: &str, role: Role, argv: Vec<String>) -> RunSpec {
     let mut spec = RunSpec::new(argv);
     spec.cwd = Some(session.path.clone());
-    spec.env.insert("KTRLR_SESSION".into(), session.id.clone());
+    spec.env.insert("KTRLR_SESSION".into(), format!("{machine_id}/{}", session.id));
     if let Some(token) = token {
         spec.env.insert("KTRLR_TOKEN".into(), token.to_owned());
     }
@@ -380,11 +380,11 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
     let shell = login_shell();
     let mut specs = Vec::new();
     if let Some(agent) = &session.launch.agent {
-        specs.push(run_spec(session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
+        specs.push(run_spec(&inner.machines.machine_id, session, Some(&token), &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
     }
     specs.extend(session.launch.terminals.iter().map(|name| {
         let argv = session.launch.commands.get(name).map(|command| agent_argv(&shell, command, None)).unwrap_or_default();
-        run_spec(session, Some(&token), name, Role::Shell, argv)
+        run_spec(&inner.machines.machine_id, session, Some(&token), name, Role::Shell, argv)
     }));
     let mut failed = Vec::new();
     for spec in &specs {
@@ -606,7 +606,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
     } else {
         None
     };
-    let mut spec = run_spec(&active, token.as_deref(), &name, role, argv);
+    let mut spec = run_spec(&inner.machines.machine_id, &active, token.as_deref(), &name, role, argv);
     if let Some(tab) = &input.tab {
         spec.labels.insert("ktrlr.tab".into(), tab.clone());
     }
