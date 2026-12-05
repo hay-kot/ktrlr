@@ -377,13 +377,16 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false) {
     .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
   const runs: unknown[][] = [];
   const closed: unknown[] = [];
+  const asked: unknown[] = [];
+  const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }] };
   const globals = {
-    View: class {}, modEnabled: () => true, spaces: () => [{ id: "s1", active: true, plain, tabs: [{ id: "tab1" }] }], shared: () => ({}), setShared: () => {},
-    viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks", where: ["sessions"] }],
-    commands: () => [{ name: "tab.new", args: [], about: "" }, { name: "launcher.lazygit", title: "Lazygit", args: [], about: "" }],
+    View: class {}, modEnabled: () => true, spaces: () => [space], shared: () => ({}), setShared: () => {},
+    // The app's gate: Tasks opens only in a session.
+    viewKinds: (id?: string) => { asked.push(id); return id === "s1" && space.session ? [{ kind: "tasks", title: "Tasks", icon: "tasks", where: ["sessions"] }] : []; },
+    commands: () => [{ name: "tab.new", args: [], about: "" }, { name: "launcher.open", args: [{ name: "id", required: true }], about: "" }, { name: "launcher.lazygit", title: "Lazygit", args: [], about: "" }],
     knownAgents: async () => [{ key: "claude", name: "Claude", installed: true, run: ["claude"], icon: "c.svg" }],
     run: (...args: unknown[]) => runs.push(args), closeOverlay: (...args: unknown[]) => closed.push(args),
-    theme: () => ({}), props: () => ({ overlay: "o1", ...menuProps }), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [{ pane: "p1", tab: "tab1" }],
+    theme: () => ({ selected: "selected", hover: "hover" }), props: () => ({ overlay: "o1", ...menuProps }), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [{ pane: "p1", tab: "tab1" }],
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
   };
   const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
@@ -391,9 +394,15 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false) {
   let task: Promise<void>;
   menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
   await task!;
-  const tree = menu.render().node;
   const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean);
-  return { tree, runs, closed, find: (id: string) => find(tree, id) };
+  const cx = { notify() {} };
+  const self = {
+    tree: menu.render(cx).node, runs, closed, asked,
+    find: (id: string) => find(self.tree, id),
+    key: (key: string) => { find(self.tree, "new-menu").key({ key, modifiers: {} }); self.tree = menu.render(cx).node; },
+    highlighted: () => { const out: string[] = []; const walk = (n: any) => { if (n?.bg === "selected") out.push(n.id); (n?.children ?? []).forEach(walk); }; walk(self.tree); return out; },
+  };
+  return self;
 }
 
 test("the new menu lists the views a session can open and opens one in the shown space", async () => {
@@ -401,26 +410,42 @@ test("the new menu lists the views a session can open and opens one in the shown
   const text = textOf(menu.tree);
   expect(text).toContain("Views");
   expect(text).toContain("Tasks");
+  expect(menu.asked).toEqual(["s1"]);
   menu.find("view-tasks").click();
   expect(menu.closed).toEqual([["o1"]]);
   expect(menu.runs).toEqual([["tab.new", { view: "tasks", space: "s1" }]]);
 });
 
-test("from a split icon, every choice goes into a split beside that pane, and Enter keeps a terminal", async () => {
+test("in a session the split chooser offers Terminal, agents and views, and never launchers or raw commands", async () => {
   const split = { pane: "p1", direction: "down" };
   const menu = await newMenu({ split });
+  const text = textOf(menu.tree);
+  expect(text).not.toContain("launcher.open");
+  expect(text).not.toContain("Lazygit");
+  expect(text).not.toContain("Launchers");
   menu.find("terminal").click();
   menu.find("claude").click();
   menu.find("view-tasks").click();
-  menu.find("launcher-lazygit").click();
-  menu.find("new-menu").key({ key: "enter", modifiers: {} });
+  menu.key("enter");
   expect(menu.runs).toEqual([
     ["pane.split", { ...split }],
     ["pane.split", { ...split, argv: ["claude"] }],
     ["pane.split", { ...split, view: "tasks" }],
-    ["pane.split", { ...split, launcher: "lazygit" }],
     ["pane.split", { ...split }],
   ]);
+});
+
+test("one row is highlighted: the keyboard cursor, which starts on Terminal and Enter picks", async () => {
+  const split = { pane: "p1", direction: "right" };
+  const menu = await newMenu({ split });
+  expect(menu.highlighted()).toEqual(["terminal"]);
+  menu.key("down");
+  menu.key("down");
+  expect(menu.highlighted()).toEqual(["view-tasks"]);
+  menu.key("up");
+  expect(menu.highlighted()).toEqual(["claude"]);
+  menu.key("enter");
+  expect(menu.runs).toEqual([["pane.split", { ...split, argv: ["claude"] }]]);
 });
 
 test("a session row's + opens tabs in that session", async () => {
@@ -429,12 +454,12 @@ test("a session row's + opens tabs in that session", async () => {
   expect(menu.runs).toEqual([["tab.new", { space: "s1" }]]);
 });
 
-test("in the plain terminals space the chooser offers only terminals and launchers", async () => {
-  const menu = await newMenu({ split: { pane: "p1", direction: "right" } }, true);
+test("in the plain terminals space the + menu offers only a terminal", async () => {
+  const menu = await newMenu({}, true);
   const text = textOf(menu.tree);
   expect(menu.find("terminal")).toBeTruthy();
-  expect(menu.find("launcher-lazygit")).toBeTruthy();
   expect(menu.find("view-tasks")).toBeFalsy();
   expect(menu.find("claude")).toBeFalsy();
   expect(text).not.toContain("Start an agent");
+  expect(text).not.toContain("Lazygit");
 });

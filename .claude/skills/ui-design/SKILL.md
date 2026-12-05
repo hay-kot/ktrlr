@@ -69,6 +69,11 @@ Menus list what works on this machine now. No "not installed" rows and no entrie
 
 - The new tab menu shows only agents that the installed check finds (`defaults/mods/new-menu/main.js`, `knownAgents()`).
 - Views in that menu come from the feature registry (`features.json` `adds.views`, `viewKinds()`), so a feature that is off shows nothing.
+- Every entry point asks the app's one gate: `viewKinds(spaceId)` (Rust `SessionView::fits`), which `tab.new` and `pane.split` also enforce. Tasks never shows where it can't open.
+- No raw command ids as labels (`launcher.open`), and no parameterized or internal commands in menus built from the registry. Launchers live on keys and the palette, not in the split chooser.
+- The plain Terminals space stays a standard terminal: its split icons split at once, no chooser.
+- One highlighted row: the keyboard cursor wears `selected`, hover the lighter `hover`.
+- A failed action raises one toast, titled in words ("Couldn't do that"), never with an op name; the error is the body.
 
 ## Hive's look is the bar
 

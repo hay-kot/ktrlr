@@ -174,13 +174,14 @@ export interface ViewKind {
   kind: string;
   title: string;
   icon: string;
-  /** The spaces it opens in: "sessions", "terminals" (the plain terminals
-   *  space). Empty: both. Menus offer it only there, and the app refuses it elsewhere. */
+  /** The spaces it opens in: "sessions" (a coding session), "terminals" (any
+   *  other space). Empty: both. Menus offer it only there, and the app refuses it elsewhere. */
   where: string[];
 }
 
-/** The kinds of view the + menu offers a space, in registry order. */
-export function viewKinds(): ViewKind[];
+/** The kinds of view the features add, in registry order. With a space id,
+ *  only those that open there: the same check `tab.new` and `pane.split` make. */
+export function viewKinds(space?: string): ViewKind[];
 
 /** Machines' layout documents on this connection. Null names this computer.
  * Loading ends after the first read, including failures; unavailable includes offline cores. */

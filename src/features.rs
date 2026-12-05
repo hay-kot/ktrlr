@@ -72,15 +72,17 @@ pub struct SessionView {
     /// The `{ "view": ... }` content id the session's main area renders.
     pub view: String,
     /// The spaces it belongs in: `sessions` (coding sessions), `terminals`
-    /// (the plain terminals space). Empty: both.
+    /// (every other space: the plain terminals and spaces no session owns). Empty: both.
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<String>,
 }
 
 impl SessionView {
-    /// Whether it is offered in a space: the plain terminals one, or a session.
-    pub fn fits(&self, plain: bool) -> bool {
-        self.places.is_empty() || self.places.iter().any(|w| w == if plain { "terminals" } else { "sessions" })
+    /// Whether it opens in a space: a coding session, or any other (the
+    /// terminals the sidebar lists under Terminals). The one gate every menu
+    /// and command uses (`viewKinds(space)`, `tab.new`, `pane.split`).
+    pub fn fits(&self, session: bool) -> bool {
+        self.places.is_empty() || self.places.iter().any(|w| w == if session { "sessions" } else { "terminals" })
     }
 }
 

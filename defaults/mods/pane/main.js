@@ -6,7 +6,14 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, theme, home, layout, openOverlay } from "ktrlr";
+import { panes, spaces, props, run, theme, home, layout, openOverlay } from "ktrlr";
+
+// Only a session's pane offers a chooser (agents, Tasks): anywhere else the
+// split icons make a terminal at once, as in any terminal app.
+function inSession(pane) {
+  const tab = panes().find((p) => p.pane === pane)?.tab;
+  return Boolean(tab && spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tab))?.session);
+}
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -42,14 +49,12 @@ export default class Pane extends View {
     return panes().find((p) => p.pane === props()?.pane);
   }
 
-  // A click asks what goes in the new pane (the + menu's list, Terminal
-  // first) and hangs it from the icon; a modifier-click splits a terminal at once.
-  // A click asks what goes in the new pane (the + menu's list, Terminal
-  // first) and hangs it from the icon; a modifier-click splits a terminal at once.
+  // In a session a click asks what goes in the new pane (Terminal first) and
+  // hangs the chooser from the icon; a modifier-click splits a terminal at once.
   splitButton(t, id, icon, split) {
     return this.button(t, id, icon, e => {
       const m = e?.modifiers ?? {};
-      if (m.shift || m.alt || m.control || m.platform) return run("pane.split", split);
+      if (m.shift || m.alt || m.control || m.platform || !inSession(split.pane)) return run("pane.split", split);
       openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 420, props: { split } });
     });
   }

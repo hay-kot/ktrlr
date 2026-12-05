@@ -1493,9 +1493,9 @@ impl AppWindow {
             return Err(format!("no view kind {view:?} (see viewKinds())"));
         };
         let plain = self.model.space(space).map_or(space == model::terminals_space(self.machine_of(space).as_deref()), |s| s.holds_plain_terminals());
-        if !kind.fits(plain) {
-            let here = if plain { "the plain terminals space" } else { "a coding session" };
-            return Err(format!("{} doesn't open in {here} (where: {})", kind.title, kind.places.join(", ")));
+        let daemon: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
+        if !kind.fits(crate::sessions::is_session(space, plain, daemon.as_ref())) {
+            return Err(format!("{} opens only in a coding session", kind.title));
         }
         let mut props = if props.is_object() { props } else { json!({}) };
         if props.get("machine").is_none() {
@@ -3721,8 +3721,11 @@ impl AppWindow {
         }
     }
 
+    /// The toast for a failed action. Its title never names the op (people
+    /// don't know `pane.split`); the error says what went wrong. `name` is for the log.
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.notice_error(&format!("{name} failed"), error, window, cx);
+        tracing::warn!("{name}: {error}");
+        self.notice_error("Couldn't do that", error, window, cx);
     }
 
     fn notice_error(&mut self, title: &str, body: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -8275,7 +8278,13 @@ mod tests {
             assert_ne!(one.entity_id(), two.entity_id(), "two tasks panes keep their own filters");
             assert!(this.run_as("tab.new", json!({ "view": "nope" }), false, window, cx)["error"].as_str().unwrap().contains("no view kind"));
             let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "tasks" }), false, window, cx);
-            assert!(plain["error"].as_str().is_some_and(|e| e.contains("plain terminals space")), "Tasks belongs to sessions: {plain}");
+            assert!(plain["error"].as_str().is_some_and(|e| e.contains("only in a coding session")), "Tasks belongs to sessions: {plain}");
+            // A person's click that fails says so once.
+            this.model.add_space("terminals", "", "/", crate::model::Tab::new("tt", "", "pt", "t9"));
+            let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
+            let before = toasts(this);
+            this.run("pane.split", json!({ "direction": "right", "pane": "pt", "view": "tasks" }), window, cx);
+            assert_eq!(toasts(this) - before, 1, "one action, one toast");
             this.run_as("pane.close", json!({ "pane": split }), false, window, cx);
             (split, pane)
         });

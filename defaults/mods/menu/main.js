@@ -21,6 +21,12 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
+// The space a pane is in.
+function spaceOf(pane) {
+  const tab = panes().find((p) => p.pane === pane)?.tab;
+  return tab && spaces().find((s) => (s.tabs ?? []).some((c) => c.id === tab))?.id;
+}
+
 function items(p, git) {
   p = p ?? {};
   const tg = p.target ?? {};
@@ -41,9 +47,8 @@ function items(p, git) {
               ["Rename", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
-              // A view kind sits beside a terminal in the spaces its `where` names (Tasks: sessions, not the plain terminals space).
-              ...viewKinds()
-                .filter((v) => !v.where?.length || v.where.includes(spaces().find((s) => s.id === tg.space)?.plain ? "terminals" : "sessions"))
+              // The views that open in the pane's space (Tasks: only in a session).
+              ...viewKinds(spaceOf(tg.pane) ?? "")
                 .map((v) => [`Split right with ${v.title}`, "pane.split", { direction: "right", pane: tg.pane, view: v.kind }]),
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]

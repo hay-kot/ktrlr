@@ -1518,9 +1518,21 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let read = |name: &str| std::fs::read_to_string(crate::window::layout_path(name)).ok();
             Ok(to_host(&Value::Array(crate::features::pages(&names, read))))
         })
-        .function("viewKinds", |_| {
-            let kinds: Vec<Value> = crate::features::views().iter().map(|v| json!({ "kind": v.kind, "title": v.title, "icon": v.icon, "where": v.places })).collect();
-            Ok(to_host(&Value::Array(kinds)))
+        .function("viewKinds", {
+            let reads = reads.clone();
+            move |a| {
+                // With a space: only the kinds that open there (Tasks only in a session).
+                let session = a.string(0).ok().map(|id| {
+                    let spaces = read_value(&reads, "spaces", |s| &s.spaces);
+                    spaces.as_array().into_iter().flatten().find(|s| s["id"] == id).is_some_and(|s| s["session"] == true)
+                });
+                let kinds: Vec<Value> = crate::features::views()
+                    .iter()
+                    .filter(|v| session.is_none_or(|session| v.fits(session)))
+                    .map(|v| json!({ "kind": v.kind, "title": v.title, "icon": v.icon, "where": v.places }))
+                    .collect();
+                Ok(to_host(&Value::Array(kinds)))
+            }
         })
         .function("featureEnabled", {
             let reads = reads.clone();
