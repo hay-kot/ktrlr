@@ -46,6 +46,8 @@ pub struct Row {
     /// A terminal's program: an agent, and its icon (path, one-color glyph).
     pub agent: bool,
     pub icon: Option<(String, bool)>,
+    /// A session's mark color.
+    pub color: Option<String>,
 }
 
 /// Expand overrides and the keyboard cursor. Everything starts open.
@@ -108,6 +110,7 @@ impl TreeState {
                     last: false,
                     agent: false,
                     icon: None,
+                    color: None,
                     depth,
                     id,
                 });
@@ -131,6 +134,7 @@ impl TreeState {
                     last: false,
                     agent: false,
                     icon: None,
+                    color: None,
                     depth,
                     id,
                 });
@@ -157,6 +161,7 @@ impl TreeState {
             last: false,
             agent: false,
             icon: None,
+            color: s.color.clone(),
             depth,
             id,
         });
@@ -176,6 +181,7 @@ impl TreeState {
                 last: i + 1 == s.terminals.len(),
                 agent: t.agent,
                 icon: t.icon.clone(),
+                color: None,
             });
         }
     }
@@ -264,6 +270,7 @@ mod tests {
             name: id.into(),
             branch: None,
             active: false,
+            color: None,
             terminals,
         }
     }

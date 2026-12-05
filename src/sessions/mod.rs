@@ -20,8 +20,18 @@ pub struct Session {
     pub branch: Option<String>,
     /// The shown session.
     pub active: bool,
+    /// Its mark color: a theme token (`ansi6`) or `#rrggbb`.
+    pub color: Option<String>,
     pub terminals: Vec<SessionTerminal>,
 }
+
+/// Where a daemon session keeps its color: a client prop, namespaced per
+/// the daemon's props rule, so it travels with the session to every machine.
+pub const COLOR_PROP: &str = "ktrlr.color";
+
+/// Where a plain space (no daemon session) keeps its color: shared state,
+/// keyed by space id.
+pub const SPACE_COLORS: &str = "space.colors";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Repo {
@@ -122,7 +132,8 @@ impl SessionSource for DaemonSessions<'_> {
                     None => (text(&item["remote"]).is_some() || m.folder_info.values().any(|f| f.repo.as_deref() == Some(common.as_str())))
                         .then(|| Repo { name: repo_name(&common), key: common }),
                 };
-                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, terminals }
+                let color = text(&item["props"][COLOR_PROP]);
+                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, terminals }
             })
             .collect()
     }
@@ -208,6 +219,7 @@ impl SessionSource for ModelSessions<'_> {
                     name: m.space_name(space, self.home),
                     branch: first.and_then(|f| f.branch.clone()),
                     active,
+                    color: None,
                     terminals,
                 }
             })
@@ -338,6 +350,19 @@ mod tests {
         let repos: Vec<_> = sessions.iter().map(|s| s.repo.clone()).collect();
         let acme = Some(Repo { key: "acme/app".into(), name: "acme/app".into() });
         assert_eq!(repos, [acme.clone(), acme]);
+    }
+
+    #[test]
+    fn a_daemon_session_takes_its_color_from_its_props() {
+        let m = Model::default();
+        let item = |id: &str, props: serde_json::Value| serde_json::json!({"id": id, "name": id, "state": "active", "path": "/w", "terminals": [], "props": props});
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), item("s-1", serde_json::json!({ COLOR_PROP: "ansi5" }))),
+            ("s-2".to_owned(), item("s-2", serde_json::json!({}))),
+        ]);
+        let facts = HashMap::new();
+        let colors: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| s.color).collect();
+        assert_eq!(colors, [Some("ansi5".to_owned()), None]);
     }
 
     #[test]

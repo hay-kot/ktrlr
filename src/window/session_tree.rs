@@ -50,6 +50,13 @@ impl AppWindow {
         let spaces = ModelSessions { model: m, home: &home, facts: &facts, focused_pane: focused.as_deref() }.sessions();
         let daemon_ids: std::collections::HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
         sessions.extend(spaces.into_iter().filter(|space| !daemon_ids.contains(&space.id)));
+        // A plain space keeps its color in shared state, as spaces always did.
+        let colors = crate::mods::shared(crate::sessions::SPACE_COLORS).unwrap_or_default();
+        for s in &mut sessions {
+            if s.color.is_none() {
+                s.color = colors[&s.id].as_str().map(str::to_owned);
+            }
+        }
         sessions
     }
 
@@ -226,6 +233,7 @@ impl AppWindow {
             .text_color(c("foreground"))
             .hover(|s| s.bg(c("hover")))
             .when(row.active, quiet_selection)
+            .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color))))
             .child(div().min_w_0().truncate().child(row.label.clone()))
             .child(glyph(TAG, 13.0, c("dim")))
             .child(div().flex_1())
@@ -278,7 +286,7 @@ impl AppWindow {
             .border_2()
             .border_color(ring)
             .when(s.active, |d| d.bg(c("selected")))
-            .text_color(c("foreground"))
+            .text_color(s.color.as_deref().map_or(c("foreground"), c))
             .font_weight(FontWeight::BOLD)
             .hover(|st| st.bg(c("hover")))
             .cursor_pointer()

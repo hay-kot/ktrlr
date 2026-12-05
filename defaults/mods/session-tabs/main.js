@@ -74,6 +74,8 @@ export default class SessionTabs extends View {
     return h_flex().id("stab-row").size_full().px(10).gap(GAP).items_center().border_b_1().border_color(t.border).bg(t.background)
       .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.reorder.up(ids, GAP, cx))
+      // The session's color, as its row in the sessions tree shows it.
+      .when(Boolean(space?.color), el => el.child(div().size(8).mr(4).flex_none().rounded(2).bg(t[space.color] ?? space.color)))
       .children(tabs.map(item))
       .children(views.map(viewItem))
       .child(div().id("stab-new").size(28).flex_none().flex().items_center().justify_center().rounded(7).text_color(t.muted)

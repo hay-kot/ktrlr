@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, setShared, shared, spaces, window } from "ktrlr";
+import { closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, spaces, window } from "ktrlr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 import { sidebarSections, toggleSection } from "./sections.js";
 
@@ -138,15 +138,14 @@ export class SidebarMenu {
   }
 
   chooseColor(token) {
-    const id = this.options.space;
-    if (spaces().some(s => s.id === id)) setShared("space.colors", { ...(shared("space.colors") ?? {}), [id]: token });
+    run("session.color", { id: this.options.space, color: token });
     closeOverlay(props().overlay);
   }
 
   render(t) {
     const menu = this.options.menu === "space" ? this.spaceItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
-    const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
+    const selected = spaces().find(s => s.id === this.options.space)?.color ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {

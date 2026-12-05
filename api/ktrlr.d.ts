@@ -153,6 +153,8 @@ export interface SpaceInfo {
   /** Most urgent agent status in it (blocked > done > working > idle), or null. */
   status: Status | null;
   tabs: TabInfo[];
+  /** The session's mark color (`session.color`): a theme token such as "ansi6", or "#rrggbb". */
+  color: string | null;
   /** The view tabs open in it (`view.open`), shown beside its terminal tabs. While one
    *  is `active`, the space's main area shows that view instead of a terminal. */
   views: ViewTab[];

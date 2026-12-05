@@ -795,7 +795,9 @@ The main ones:
   the focused terminal's folder when that terminal is on the same machine,
   else in that machine's home),
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Ktrlr's name again),
-  `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
+  `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
+  `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
+  a daemon session keeps it in its props as `ktrlr.color`, so every client sees it).
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive

@@ -2386,6 +2386,7 @@ impl AppWindow {
         let home = home();
         let session_views = crate::session_views::load(&self.space_ids());
         let view_kinds = crate::features::views();
+        let session_colors: HashMap<String, String> = self.sessions(cx).into_iter().filter_map(|s| Some((s.id, s.color?))).collect();
         let spaces: Vec<Value> = m
             .spaces
             .iter()
@@ -2396,6 +2397,7 @@ impl AppWindow {
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
                 let mut json = model::space_json(m, p, i, branch.as_deref(), &home);
                 json["views"] = Value::Array(session_views.shown(&p.id, &view_kinds));
+                json["color"] = session_colors.get(&p.id).map_or(Value::Null, |c| json!(c));
                 json
             })
             .collect();
@@ -3695,6 +3697,33 @@ impl AppWindow {
                 let Some(name) = Self::arg(a, "name") else { return self.fail("space.rename needs name (empty: automatic)") };
                 let Some(p) = self.model.space_mut(&id) else { return self.fail(format!("no space {id:?}")) };
                 p.name = name.trim().to_owned();
+            }
+            "session.color" => {
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to color") };
+                let color = Self::arg(a, "color").filter(|c| !c.is_empty()).map(str::to_owned);
+                let daemon = crate::daemon::with_sessions(|d| d.items.contains_key(&id));
+                if daemon {
+                    // The daemon keeps the color with the session, for every client
+                    // and machine; its session.updated event redraws the tree.
+                    let props = json!({ crate::sessions::COLOR_PROP: color });
+                    cx.background_executor()
+                        .spawn(async move {
+                            if let Err(e) = crate::daemon::call("session.update", json!({ "id": id, "props": props })) {
+                                tracing::warn!("session.color: {e:?}");
+                            }
+                        })
+                        .detach();
+                } else {
+                    if self.model.space(&id).is_none() {
+                        return self.fail(format!("no session {id:?}"));
+                    }
+                    let mut colors = mods::shared(crate::sessions::SPACE_COLORS).filter(Value::is_object).unwrap_or_else(|| json!({}));
+                    match color {
+                        Some(c) => colors[&id] = json!(c),
+                        None => _ = colors.as_object_mut().map(|o| o.remove(&id)),
+                    }
+                    mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
+                }
             }
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };
