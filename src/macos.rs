@@ -125,6 +125,9 @@ pub(crate) fn menus(layouts: &[String], shown: Option<&str>) -> Vec<Menu> {
             command("Previous Session", "space.prev"),
             command("Next Agent", "agent.next"),
             command("Previous Agent", "agent.prev"),
+            MenuItem::separator(),
+            command("Back", "nav.back"),
+            command("Forward", "nav.forward"),
         ]),
         Menu::new("Help").items([
             command("Keyboard Shortcuts", "app.help"),
