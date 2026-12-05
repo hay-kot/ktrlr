@@ -58,7 +58,7 @@ A terminal or session does the same things wherever it shows: a sidebar row, a t
 
 ## Dialog buttons: Cancel left, primary right
 
-Every dialog puts its buttons in the same order, as macOS does: Cancel (or the dismissing action) on the left, the primary action on the right. Hayden's rule, hc-ikq30o6j.
+Every dialog puts its buttons in the same order, as macOS does: Cancel (or the dismissing action) on the left, the primary action on the right. Enter takes the primary action and Esc cancels; a dialog with a text area where Enter types a newline uses Cmd/Ctrl+Enter, with the key chip on the button. Hayden's rule, hc-ikq30o6j.
 
 - Rust: `Dialog::actions(cancel, primary)` in `src/ui/dialog.rs` takes both and draws them in that order, so a dialog cannot pick its own. See `src/new_session.rs` and `src/session_risk.rs`.
 - Mods: `defaults/mods/confirm` and `defaults/mods/prompt` add Cancel first, then the primary. Do the same in a new mod dialog.

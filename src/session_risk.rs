@@ -13,6 +13,7 @@ use crate::ui::{Button, ButtonKind, Dialog, Icon};
 
 const LIST_MAX_HEIGHT: f32 = 132.0;
 
+#[derive(Debug, PartialEq)]
 pub enum SessionRiskEvent {
     Cancel,
     /// Run the command again with `force`.
@@ -115,11 +116,11 @@ impl EventEmitter<SessionRiskEvent> for SessionRisk {}
 impl SessionRisk {
     pub fn new(lifecycle: Lifecycle, session: String, risk: Risk, cx: &mut Context<Self>) -> Self {
         let weak = cx.entity().downgrade();
-        // The window's other key handlers must not see Esc while this is open.
+        // The window's other key handlers must not see Esc or Enter while this is open.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
             let k = &event.keystroke;
-            if k.key == "escape" && !k.modifiers.modified() {
-                weak.update(cx, |_, cx| cx.emit(SessionRiskEvent::Cancel)).ok();
+            if let Some(answer) = key_answer(&k.key, k.modifiers.modified()) {
+                weak.update(cx, |_, cx| cx.emit(answer)).ok();
                 cx.stop_propagation();
             }
         });
@@ -176,7 +177,7 @@ impl Render for SessionRisk {
             dialog
                 .actions(
                     Button::new("session-risk-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Cancel))),
-                    Button::new("session-risk-confirm", lifecycle.confirm_label(), ButtonKind::Primary).grow().on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Confirm))),
+                    Button::new("session-risk-confirm", lifecycle.confirm_label(), ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Confirm))),
                 )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(SessionRiskEvent::Cancel)).ok();
@@ -185,11 +186,28 @@ impl Render for SessionRisk {
     }
 }
 
+/// Esc cancels and Enter takes the primary action, as in every dialog (hc-ikq30o6j).
+fn key_answer(key: &str, modified: bool) -> Option<SessionRiskEvent> {
+    match (key, modified) {
+        ("escape", false) => Some(SessionRiskEvent::Cancel),
+        ("enter", false) => Some(SessionRiskEvent::Confirm),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{ErrorKind, Lifecycle, Risk, RpcError, Section, risk_of};
+    use super::{ErrorKind, Lifecycle, Risk, RpcError, Section, SessionRiskEvent, key_answer, risk_of};
     use serde_json::json;
+
+    #[test]
+    fn esc_cancels_and_enter_takes_the_primary_action() {
+        assert_eq!(key_answer("escape", false), Some(SessionRiskEvent::Cancel));
+        assert_eq!(key_answer("enter", false), Some(SessionRiskEvent::Confirm));
+        assert_eq!(key_answer("enter", true), None);
+        assert_eq!(key_answer("a", false), None);
+    }
 
     #[test]
     fn the_risk_is_read_from_the_conflict_detail() {
