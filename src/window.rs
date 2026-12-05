@@ -5492,7 +5492,10 @@ impl AppWindow {
                 if self.overlays.iter().any(|o| o.id == id) {
                     self.close_overlay(&id, window, cx);
                 } else {
-                    self.open_overlay(id, spec, window, cx);
+                    // A mod with a slot on screen (the Approvals pill) opens from it,
+                    // however it was asked: its pill, a toast or the palette.
+                    let slot = self.own_slot_bounds(name);
+                    self.open_overlay_from(id, spec, slot, window, cx);
                 }
             }
             "overlay.close" => {
@@ -5978,6 +5981,27 @@ impl AppWindow {
     }
 
     fn open_overlay(&mut self, id: String, spec: Value, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_overlay_from(id, spec, None, window, cx);
+    }
+
+    /// Where a mod's own slot (its pill in the page bar) shows now, if it does.
+    fn own_slot_bounds(&self, name: &str) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds.borrow();
+        self.shown_chrome()
+            .visible_blocks()
+            .into_iter()
+            .find(|n| matches!(n.content(), Some(Content::Mod { name: m, props }) if m == name && props.get("slot").is_some()))
+            .and_then(|n| bounds.get(&n.id).copied())
+    }
+
+    /// Whether `bounds` (what was just clicked) lies in a toast.
+    fn in_toast(&self, bounds: Bounds<Pixels>) -> bool {
+        let shown = self.bounds.borrow();
+        self.overlays.iter().filter(|o| o.kind == OverlayKind::Toast).filter_map(|o| shown.get(&o.slot)).any(|t| t.contains(&bounds.center()))
+    }
+
+    /// `opener`: what a popup hangs from, ahead of the element just clicked.
+    fn open_overlay_from(&mut self, id: String, spec: Value, opener: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(error) = spec.get("mod").and_then(Value::as_str).and_then(|m| crate::features::refusal(crate::features::mod_owner(m))) {
             tracing::warn!("overlay {id} not opened: {error}");
             return;
@@ -6030,9 +6054,20 @@ impl AppWindow {
             Some(v) if v.get("x").is_some() => point(px(num_in(v, "x")), px(num_in(v, "y"))),
             _ => self.pointer,
         };
-        let top = (spec.get("at").and_then(Value::as_str) == Some("top")).then(|| num("offset", 0.0));
+        let mut top = (spec.get("at").and_then(Value::as_str) == Some("top")).then(|| num("offset", 0.0));
         // A button's menu hangs from the button; a right-click menu (no click) and `at` keep their place.
-        let anchor = (kind == OverlayKind::Popup && spec.get("at").is_none()).then(|| ktrlr_shell::clicked::take(self.pointer)).flatten();
+        let clicked = (kind == OverlayKind::Popup && spec.get("at").is_none()).then(|| ktrlr_shell::clicked::take(self.pointer)).flatten();
+        let anchor = if kind == OverlayKind::Popup && spec.get("at").is_none() { opener } else { None };
+        let anchor = match (anchor, clicked) {
+            (Some(opener), _) => Some(opener),
+            // A toast sits wherever the toasts stack: hanging from it put the
+            // Approvals list in a corner, over the sidebar. It opens centered instead.
+            (None, Some(toast)) if self.in_toast(toast) => {
+                top = Some(POPUP_FROM_TOAST_TOP);
+                None
+            }
+            (None, clicked) => clicked,
+        };
         let fit = fit_toast || (layout.is_none() && (kind == OverlayKind::Popup || (matches!(kind, OverlayKind::Dialog | OverlayKind::Window) && spec.get("height").is_none())));
         if kind == OverlayKind::Window && place.is_none() && spec.get("at").is_some_and(|v| v.get("x").is_some()) {
             place = Some(at);
@@ -7415,7 +7450,10 @@ impl AppWindow {
             let id = o.id.clone();
             // Up to 1: a share of the window (terminals in overlays want room, not px).
             let span = |v: f32, full: Pixels| if v <= 1.0 { full * v } else { settings::z(v) };
-            let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            let (w, mut h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
+            if o.kind == OverlayKind::Popup {
+                h = popup_max_height(h, viewport, o.anchor, o.top.map(settings::z));
+            }
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
                 Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
@@ -7453,6 +7491,11 @@ impl AppWindow {
                     cx.stop_propagation();
                 })))
                 .when(o.kind != OverlayKind::Window, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                // A popup a toast's click opens asks where the toast was (`in_toast`).
+                .when(o.kind == OverlayKind::Toast, |d| {
+                    let (shown, slot) = (self.bounds.clone(), o.slot.clone());
+                    d.child(canvas(move |b, _, _| { shown.borrow_mut().insert(slot, b); }, |_, _, _, _| {}).absolute().size_full())
+                })
                 .child(content);
             match o.kind {
                 OverlayKind::Window => windows.push(self.render_window(o, body, viewport, cx)),
@@ -7737,12 +7780,28 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
 fn position_popup(at: Point<Pixels>, button: Option<Bounds<Pixels>>, body: Stateful<Div>) -> Anchored {
     let placed = match button {
         Some(button) => anchored().anchor(Anchor::TopLeft).attach(button, Anchor::BottomLeft).offset(point(px(0.0), px(POPUP_GAP))),
-        None => anchored().position(point(at.x.max(px(8.0)), at.y.max(px(8.0)))),
+        None => anchored().position(point(at.x.max(px(POPUP_MARGIN)), at.y.max(px(POPUP_MARGIN)))),
     };
-    placed.snap_to_window_with_margin(px(8.0)).child(body)
+    placed.snap_to_window_with_margin(px(POPUP_MARGIN)).child(body)
 }
 
 const POPUP_GAP: f32 = 4.0;
+const POPUP_MARGIN: f32 = 8.0;
+/// How far below the window's top a popup opened from a toast hangs, centered.
+const POPUP_FROM_TOAST_TOP: f32 = 60.0;
+
+/// How tall a popup may be: what it asked for, inside the window's margins.
+/// Hanging from a button or the top, only the room it has there, so a list
+/// scrolls instead of running past the window.
+fn popup_max_height(asked: Pixels, viewport: Size<Pixels>, button: Option<Bounds<Pixels>>, top: Option<Pixels>) -> Pixels {
+    let (gap, margin) = (px(POPUP_GAP), px(POPUP_MARGIN));
+    let room = match (button, top) {
+        (Some(b), _) => (viewport.height - b.bottom() - gap - margin).max(b.top() - gap - margin),
+        (None, Some(top)) => viewport.height - top - margin,
+        (None, None) => viewport.height - margin * 2.0,
+    };
+    asked.min(room.max(px(1.0)))
+}
 
 /// An overlay's blocks get ids of their own (`<overlay>/<id>`), and its mods learn the overlay.
 fn overlay_layout(mut n: Node, overlay: &str) -> Node {
@@ -10926,6 +10985,81 @@ export default class Pill extends View {
         cx.run_until_parked();
         let (off, copies) = status(&view, cx);
         assert!(off.hidden && copies.is_empty(), "its feature is off: {off:?} {copies:?}");
+    }
+
+    #[test]
+    fn a_mod_opens_from_its_own_slot_and_a_toast_opens_popups_centered() {
+        in_own_process("popup_openers");
+    }
+
+    /// hc-3scsj1xu: a toast's click opened the Approvals list hanging from the
+    /// toast, in a corner and over the sidebar. A mod with a slot on screen
+    /// opens from it however it was asked; a popup a toast opens, from no slot,
+    /// hangs centered from the top.
+    #[gpui::test]
+    fn popup_openers(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("popup_openers") { return; }
+        let script = r#"
+import { View, div } from "gpui-kit";
+export default class Pill extends View {
+  render() { return div().w(20).h(20); }
+}
+"#;
+        let layout = json!({
+            "id":"root", "type":"column",
+            "children":[
+                {"id":"topbar","type":"row","size":{"px":40},"children":[
+                    {"id":"title","type":"block","size":{"weight":1},"content":{"terminal":"none"}},
+                    {"id":"status","type":"block","content":{"slot":"status"}}
+                ]},
+                {"id":"page","type":"block","content":{"terminal":"none"}}
+            ]
+        });
+        let (view, cx) = open_window(cx, "pill", script, layout);
+        let mods = crate::mods::mods_dir();
+        std::fs::write(mods.join("pill/mod.json"), r#"{ "place": "none", "slot": "status", "slot_size": 44, "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#).unwrap();
+        std::fs::create_dir_all(mods.join("plain")).unwrap();
+        std::fs::write(mods.join("plain/main.js"), script).unwrap();
+        std::fs::write(mods.join("plain/mod.json"), r#"{ "place": "none", "overlay": { "kind": "popup", "width": 300, "height": 400 } }"#).unwrap();
+        view.update_in(cx, |this, window, cx| { this.sync_folders(window, cx); this.sync(window, cx); });
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        let slot = view.update(cx, |this, _| this.bounds.borrow().get("status-pill").copied()).expect("the pill's slot is drawn");
+        let opened = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.overlays.iter().find(|o| o.id == id).map(|o| (o.anchor, o.top)));
+
+        view.update_in(cx, |this, window, cx| this.run_as("mod.open", json!({"name":"pill"}), false, window, cx));
+        assert_eq!(opened(&view, cx, "mod-pill"), Some((Some(slot), None)), "the palette or a script: from the pill");
+        view.update_in(cx, |this, window, cx| this.run_as("mod.open", json!({"name":"pill"}), false, window, cx));
+
+        view.update_in(cx, |this, window, cx| this.open_overlay("toast-1".into(), json!({"kind":"toast","notification":{"title":"Approval needed","level":"warning"}}), window, cx));
+        cx.run_until_parked();
+        draw(cx);
+        let toast = view.update(cx, |this, _| this.bounds.borrow().get("overlay:toast-1").copied()).expect("the toast is drawn");
+        let from_toast = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, name: &str| view.update_in(cx, |this, window, cx| {
+            this.pointer = toast.center();
+            ktrlr_shell::clicked::set(toast);
+            this.run_as("mod.open", json!({"name": name}), false, window, cx);
+        });
+        from_toast(&view, cx, "pill");
+        assert_eq!(opened(&view, cx, "mod-pill"), Some((Some(slot), None)), "a toast: from the pill too");
+        from_toast(&view, cx, "plain");
+        assert_eq!(opened(&view, cx, "mod-plain"), Some((None, Some(super::POPUP_FROM_TOAST_TOP))), "no slot: centered, not from the toast");
+    }
+
+    #[test]
+    fn popups_stay_inside_the_window_and_scroll_instead() {
+        use gpui::{Bounds, point, px, size};
+        let window = size(px(800.), px(400.));
+        let tall = px(520.);
+        assert_eq!(super::popup_max_height(tall, window, None, None), px(384.), "anywhere: the window less its margins");
+        assert_eq!(super::popup_max_height(px(200.), window, None, None), px(200.), "it asked for less");
+        let pill = Bounds::new(point(px(700.), px(8.)), size(px(44.), px(26.)));
+        assert_eq!(super::popup_max_height(tall, window, Some(pill), None), px(400. - 34. - 4. - 8.), "below its pill");
+        let low = Bounds::new(point(px(20.), px(340.)), size(px(200.), px(40.)));
+        assert_eq!(super::popup_max_height(tall, window, Some(low), None), px(340. - 4. - 8.), "above a button near the bottom");
+        assert_eq!(super::popup_max_height(tall, window, None, Some(px(60.))), px(332.), "hanging from the top");
     }
 
     #[test]

@@ -764,7 +764,7 @@ Reset a shipped layout and its clicks (the old file is kept aside).
 
 ## `mod.open`
 
-Toggle a mod as the overlay its mod.json describes; calling again closes it.
+Toggle a mod as the overlay its mod.json describes; calling again closes it. A popup whose mod shows in a slot (a page-bar pill) opens from that slot.
 
 | Argument | Required |
 |---|---|
