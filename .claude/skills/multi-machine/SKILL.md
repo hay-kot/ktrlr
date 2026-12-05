@@ -100,7 +100,7 @@ Run these for a full audit (the last one is `.hive/research/multi-machine-audit.
 
 1. Every op, CLI command, MCP tool, mod API call and UI action takes a machine, from an input or its target's address, or is classified machine-free with a reason. Gate: `every_op_takes_a_machine_or_a_machine_qualified_target`.
 2. Every stored record has a machine, and every id or absolute path column that is shown, linked or sent elsewhere carries one. Gate: `every_persisted_record_has_a_machine`.
-3. A fixture of two machines with the same ids, names and paths shows each op touches only its target.
+3. A fixture of two machines with the same ids, names and paths shows each op touches only its target. Fixture: `common::Machines`.
 4. Grep views and mods for `this machine`, `this computer`, `here only`, `local only`, `not here`, `remote` guards and `unwrap_or(LOCAL)`. Each hit is home-only with a reason, or links an hc item.
 5. Caller identity is a machine-issued token. Grep for `current_dir`, `env::var` and `KTRLR_SESSION` where a caller is resolved.
 6. Forms take their options from the target machine's daemon. Grep op inputs for paths that the client fills in.
@@ -108,7 +108,7 @@ Run these for a full audit (the last one is `.hive/research/multi-machine-audit.
 8. Every remote call has a deadline, failed writes report no change, and the step 8 harness covers slow, frozen, noisy-login, old-version and unknown-TERM machines.
 9. One handshake (`hello`) gates compatibility.
 10. "Machine" means one thing everywhere.
-11. Every catalog op has a two-machine test, listed from the catalog so a new op fails until it has one. Until step 8 there is no second daemon, so this waits for the step 8 harness.
+11. Every catalog op has a two-machine test, listed from the catalog so a new op fails until it has one. Gate: `every_op_has_a_two_machine_test_or_is_pending` in `crates/ktrl/tests/two_machines.rs`; all ops are pending on hc-jtfeobb8 until routing lands.
 12. A view of another machine's data gets that machine's events through the hub, never a poll or the local event bus. Gate: the git list in `tests/multi_machine.rs` stops new polling mods.
 
 ## Reviewing a diff
@@ -127,5 +127,6 @@ A finding goes on the hc item that owns the commit, with the file and line and t
 ## Tests to write with the feature
 
 - The mechanical checks in `tests/multi_machine.rs` must pass without new exceptions. An exception needs a reason, and for a violation an hc item.
-- A test with two machines holding the same id, name and path, checking that the op touches only its target (Hive mistake 2: a lookup on one machine and a read on another returned a different session with the same id).
+- A test with two machines holding the same id, name and path, checking that the op touches only its target (Hive mistake 2: a lookup on one machine and a read on another returned a different session with the same id). Use `common::Machines` in `crates/ktrl/tests`: a second daemon with its own home, reached through `Scratch::stdio_argv()` (`ktrl daemon stdio`, the relay a real machine runs over ssh), so the test runs in CI without ssh.
+- A two-machine test per op, named `two_machines_<op>` in `crates/ktrl/tests/two_machines.rs`. The file checks the catalog: a new op fails until it has its test or a `PENDING` entry with its item.
 - Every write to an unreachable machine reports "nothing changed" within a deadline (Hive mistake 9).

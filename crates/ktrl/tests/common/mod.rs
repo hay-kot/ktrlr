@@ -64,6 +64,49 @@ impl Scratch {
     }
 }
 
+impl Scratch {
+    /// The argv that reaches this daemon's protocol on stdin and stdout, the
+    /// same relay a remote machine runs as `ssh <host> ktrl daemon stdio`. A
+    /// test hands it to the local daemon as a machine's transport, so a second
+    /// machine needs no ssh: `env` keeps it free of a shell.
+    pub fn stdio_argv(&self) -> Vec<String> {
+        let root: &Path = self.dir.path();
+        let var = |key: &str, value: &Path| format!("{key}={}", value.display());
+        vec![
+            "env".into(),
+            "-u".into(),
+            "XDG_RUNTIME_DIR".into(),
+            "-u".into(),
+            "KTRLR_SESSION".into(),
+            var("KTRLR_DATA_HOME", &root.join("data")),
+            var("KTRLR_APP_HOME", &root.join("config")),
+            var("KTRLR_SOCKET", &root.join("s.sock")),
+            format!("KTRLR_DAEMON_EXIT_WITH={}", std::process::id()),
+            KTRL.into(),
+            "daemon".into(),
+            "stdio".into(),
+        ]
+    }
+}
+
+/// Two machines for multi-machine tests: `local`, the daemon the client talks
+/// to, and `remote` (machine name [`REMOTE`]), a second daemon with its own
+/// home, reached through [`Scratch::stdio_argv`]. Each has its own data, so
+/// the same names, titles and paths can exist on both, which is the case
+/// that catches a lookup on one machine and a read on the other.
+pub struct Machines {
+    pub local: Scratch,
+    pub remote: Scratch,
+}
+
+pub const REMOTE: &str = "box";
+
+impl Machines {
+    pub fn new() -> Self {
+        Machines { local: Scratch::new(), remote: Scratch::new() }
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = run_with_deadline(self.command(&["daemon", "stop"]));
