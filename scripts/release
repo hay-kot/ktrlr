@@ -31,7 +31,10 @@
 # Release notes are for people, not commit subjects. KTRLR_RELEASE_NOTES names
 # a file with the entry's body: "### Features", "### Fixes" and
 # "### Improvements" sections (only those that apply) of plain "- " sentences,
-# with no feat:/fix: prefixes and no internal chores. The release stops when
+# with no feat:/fix: prefixes and no internal chores. List only what a person
+# can see or use in that release: groundwork for UI that has not shipped
+# goes in one "For scripts:" item naming its ktrl commands, or waits for the
+# UI. The release stops when
 # the entry has no notes or reads like commit subjects. `git log <last tag>..`
 # lists what to write about.
 #
