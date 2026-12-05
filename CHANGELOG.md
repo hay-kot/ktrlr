@@ -1,5 +1,10 @@
 # ktrlr changelog
 
+## [0.1.21] - 2026-12-05
+
+- feat: give the code tab filter the tasks query field and filter menu
+- fix: say session or terminal where the ui said space
+
 ## [0.1.20] - 2026-12-05
 
 - feat: fold go to into the command palette with hive's scope tabs
