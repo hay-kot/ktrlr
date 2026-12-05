@@ -99,6 +99,9 @@ pub(crate) struct CoreMachine {
     pub host: Option<String>,
     #[serde(default)]
     pub temporary: bool,
+    /// `target` is a transport command (`hc machine add --via`), not an ssh target.
+    #[serde(default)]
+    pub via: bool,
     #[serde(default)]
     pub state: Option<String>,
     #[serde(default)]
@@ -179,6 +182,23 @@ pub(crate) fn default_argv(target: &str) -> Vec<String> {
     argv
 }
 
+/// The command that reaches the machine's `ktrl daemon stdio` the way core reaches the machine:
+/// over ssh to `target`, or, for a `--via` machine, by running core's transport command with the shell line as its last argument.
+pub(crate) fn transport_argv(target: &str, via: bool) -> Vec<String> {
+    if via { via_argv(target) } else { default_argv(target) }
+}
+
+/// The via command is a shell line of its own (`fly ssh console -a app --pty=false -C`), so the local shell splits it, as for core.
+/// `$HOME` in the remote line is quoted here, so the machine's shell expands it, not this one.
+fn via_argv(command: &str) -> Vec<String> {
+    let line = format!("{} daemon stdio", remote_ktrl());
+    if cfg!(windows) {
+        vec!["cmd".to_owned(), "/d".to_owned(), "/s".to_owned(), "/c".to_owned(), format!("{command} \"{line}\"")]
+    } else {
+        vec!["sh".to_owned(), "-c".to_owned(), format!("{command} '{line}'")]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +219,22 @@ mod tests {
         assert!(argv.contains(&"BatchMode=yes".to_owned()) && argv.contains(&"StrictHostKeyChecking=yes".to_owned()));
         assert_eq!(&argv[argv.len() - 3..], [remote_ktrl().as_str(), "daemon", "stdio"]);
         assert!(remote_ktrl().starts_with("$HOME/"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_via_machine_runs_cores_command_with_the_remote_ktrl_line_last() {
+        let argv = transport_argv("fly ssh console -a app --pty=false -C", true);
+        assert_eq!(argv, ["sh", "-c", &format!("fly ssh console -a app --pty=false -C '{} daemon stdio'", remote_ktrl())]);
+        assert_eq!(transport_argv("can@10.0.0.7", false), default_argv("can@10.0.0.7"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_via_line_reaches_the_command_as_one_argument_with_home_unexpanded() {
+        let mut argv = via_argv("printf '%s\\n'");
+        let out = Command::new(argv.remove(0)).args(argv).env("HOME", "/local-home").output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{} daemon stdio\n", remote_ktrl()));
     }
 
     #[test]

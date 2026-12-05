@@ -113,8 +113,8 @@ struct Settings {
 
 fn settings(inner: &Inner, name: &str) -> Settings {
     let config = lock(&inner.config).clone();
-    let target = inner.state().links.entries.get(name).and_then(|e| e.target.clone());
-    Settings { argv: super::effective_argv(&config, name, target.as_deref()), link: config.link }
+    let entry = inner.state().links.entries.get(name).cloned();
+    Settings { argv: super::effective_argv(&config, name, entry.as_ref()), link: config.link }
 }
 
 struct Established {
@@ -343,7 +343,7 @@ pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Ar
 }
 
 impl Entry {
-    pub(super) fn new(target: Option<String>) -> Self {
-        Entry { target, core_state: None, core_version: None, link: LinkState::Connecting, version: None, machine_id: None, last_seen: None, error: None, warning: None }
+    pub(super) fn new(target: Option<String>, via: bool) -> Self {
+        Entry { target, via, core_state: None, core_version: None, link: LinkState::Connecting, version: None, machine_id: None, last_seen: None, error: None, warning: None }
     }
 }

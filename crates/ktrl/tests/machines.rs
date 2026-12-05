@@ -87,6 +87,24 @@ fn a_machine_in_cores_list_links_and_machine_list_shows_it_connected() {
     assert!(linked["last_seen"].is_string() && linked["error"].is_null(), "{linked}");
 }
 
+/// A machine added with `hc machine add --via '<command>'`: core lists the command as its target.
+/// The hub reaches it the way core does, by running that command with `<remote ktrl> daemon stdio` as its last argument.
+#[test]
+fn a_via_machine_links_through_cores_command_with_the_remote_ktrl_line_last() {
+    let machines = Machines::new();
+    let remote: Vec<String> = machines.remote.stdio_argv().iter().map(|a| format!("'{a}'")).collect();
+    let script = format!("#!/bin/sh\nfor last; do :; done\nprintf '%s|%s\\n' \"$1\" \"$last\" >> \"{log}\"\nexec {remote}\n", log = machines.local.path("via.log").display(), remote = remote.join(" "));
+    machines.local.write_executable("fake-via.sh", &script);
+    let command = format!("sh {} --app box", machines.local.path("fake-via.sh").display());
+    machines.local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": command, "via": true, "host": "box", "state": "connected", "version": "0.1.23"}]}).to_string());
+
+    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    assert_eq!(linked["target"], command.as_str());
+    let calls = std::fs::read_to_string(machines.local.path("via.log")).unwrap();
+    let first = calls.lines().next().unwrap();
+    assert_eq!(first, format!("--app|$HOME/.local/share/ktrlr/bin/ktrl-{VERSION} daemon stdio"), "the command keeps its own arguments and gets the line, $HOME unexpanded, last");
+}
+
 #[test]
 fn a_remote_that_stops_goes_offline_and_machine_connect_brings_it_back() {
     let machines = Machines::new();

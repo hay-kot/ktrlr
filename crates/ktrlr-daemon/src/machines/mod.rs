@@ -36,7 +36,7 @@ use serde_json::Value;
 
 pub use catalog::{HcMachines, HcOutput, MachineCatalog};
 pub use install::{CoreInstaller, GithubReleases, Installer, ReleaseSource};
-use catalog::{CHANGE_TIMEOUT, CoreMachine, default_argv, hc_error, host_of};
+use catalog::{CHANGE_TIMEOUT, CoreMachine, hc_error, host_of, transport_argv};
 use conn::Conn;
 use link::{Progress, Wake};
 pub(crate) use remote::remote_snapshots;
@@ -58,6 +58,8 @@ const STOP_WAIT: Duration = Duration::from_secs(2);
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Entry {
     pub target: Option<String>,
+    /// `target` is core's `--via` transport command.
+    pub via: bool,
     pub core_state: Option<String>,
     pub core_version: Option<String>,
     pub link: LinkState,
@@ -226,9 +228,9 @@ impl Drop for Hub {
     }
 }
 
-/// The command that reaches a machine: the daemon.json override, else ssh to core's target.
-pub(crate) fn effective_argv(config: &Config, name: &str, target: Option<&str>) -> Option<Vec<String>> {
-    config.machines.get(name).and_then(|m| m.argv.clone()).or_else(|| target.map(default_argv))
+/// The command that reaches a machine: the daemon.json override, else the way core reaches it.
+pub(crate) fn effective_argv(config: &Config, name: &str, entry: Option<&Entry>) -> Option<Vec<String>> {
+    config.machines.get(name).and_then(|m| m.argv.clone()).or_else(|| entry.and_then(|e| e.target.as_deref().map(|t| transport_argv(t, e.via))))
 }
 
 fn has_argv_override(inner: &Inner, name: &str) -> bool {
@@ -298,13 +300,14 @@ pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
         state.links.core_error = None;
         for m in &machines {
             if !state.links.entries.contains_key(&m.name) {
-                let entry = Entry::new(m.target.clone());
+                let entry = Entry::new(m.target.clone(), m.via);
                 state.links.entries.insert(m.name.clone(), entry);
                 let data = serde_json::to_value(view(&m.name, &state.links.entries[&m.name])).expect("a machine view is JSON");
                 state.hub.publish(Topic::Machines, "machine.updated", data);
             }
             change(&mut state, &m.name, |entry| {
                 entry.target = m.target.clone();
+                entry.via = m.via;
                 entry.core_state = m.state.clone();
                 entry.core_version = m.version.clone();
             });
@@ -380,11 +383,11 @@ pub(crate) fn start_manager(inner: &Arc<Inner>) {
 /// `daemon.json` changed: a link whose transport command is not the one it runs reconnects with the new one.
 pub(crate) fn config_changed(inner: &Arc<Inner>) {
     let config = lock(&inner.config).clone();
-    let targets: Vec<(String, Option<String>)> = inner.state().links.entries.iter().map(|(name, e)| (name.clone(), e.target.clone())).collect();
+    let entries: Vec<(String, Entry)> = inner.state().links.entries.iter().map(|(name, e)| (name.clone(), e.clone())).collect();
     let workers = lock(&inner.machines.workers);
-    for (name, target) in targets {
+    for (name, entry) in entries {
         let Some(worker) = workers.get(&name) else { continue };
-        if effective_argv(&config, &name, target.as_deref()) != *lock(&worker.argv_in_use) {
+        if effective_argv(&config, &name, Some(&entry)) != *lock(&worker.argv_in_use) {
             worker.wake.kick(false);
         }
     }

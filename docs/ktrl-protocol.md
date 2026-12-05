@@ -237,7 +237,7 @@ The title is the front matter `title`, else the first `# ` heading outside a cod
 
 ### Machines
 
-Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon keeps one link per non-temporary machine and does not store a second list. A link is two relays, a call stream and an events stream, each the command `ssh ... <remote ktrl> daemon stdio` (or `machines.<name>.argv` in `daemon.json`), each starting with `hello`. The events stream subscribes, and its traffic, including the 15 s heartbeat, is the liveness signal. A daemon serves only its own data: it never relays what another machine's daemon reaches through links of its own.
+Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon keeps one link per non-temporary machine and does not store a second list. A link is two relays, a call stream and an events stream, each the command `ssh ... <remote ktrl> daemon stdio`, or for a machine core added with `--via`, core's transport command with `<remote ktrl> daemon stdio` as its last argument (`machines.<name>.argv` in `daemon.json` replaces either), each starting with `hello`. The events stream subscribes, and its traffic, including the 15 s heartbeat, is the liveness signal. A daemon serves only its own data: it never relays what another machine's daemon reaches through links of its own.
 
 | Method | What it does |
 | --- | --- |
