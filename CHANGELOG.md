@@ -1,5 +1,12 @@
 # ktrlr changelog
 
+## [0.1.7] - 2026-12-05
+
+- feat: start a terminal from + in the plain terminals space
+- feat: open TUI launchers such as lazygit in a popup terminal
+- test: keep the Agents panel on the Code page
+- feat: mark a session with a color in the tree and its tabs
+
 ## [0.1.6] - 2026-12-05
 
 - feat: show and hide sidebar sections from a Sections menu
