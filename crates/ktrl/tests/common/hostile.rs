@@ -74,7 +74,10 @@ for line in child.stdout:
         continue
     m = mode()
     if m.get("delay_ms"):
-        time.sleep(m["delay_ms"] / 1000)
+        # A test that calls behave() mid-delay must not wait out the whole sleep.
+        end = time.time() + m["delay_ms"] / 1000
+        while time.time() < end and mode().get("delay_ms"):
+            time.sleep(0.02)
     try:
         reply = json.loads(line)
     except Exception:
