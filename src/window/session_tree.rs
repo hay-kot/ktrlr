@@ -17,6 +17,8 @@ use std::time::Duration;
 /// Below this the sidebar is a rail: sessions as marks, no tree.
 const RAIL: f32 = 160.0;
 const INDENT: f32 = 16.0;
+/// The sidebar column whose titled children are its sections (sheet-side's sections.js).
+const SECTIONS: &str = "sidebar-lists";
 /// The column a terminal's connector line is drawn in.
 const STEM: f32 = 18.0;
 const BAND: &str = "sessions-band";
@@ -94,6 +96,7 @@ impl AppWindow {
 
     fn tree_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("sessions-heading")
             .h(z(30.0))
             .flex_none()
             .px(z(12.0))
@@ -103,6 +106,10 @@ impl AppWindow {
             .text_size(z(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(c("dim"))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_sections_menu(window, cx);
+            }))
             .child("Sessions")
             .child(
                 div()
@@ -119,6 +126,14 @@ impl AppWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.run("session.new", json!({}), window, cx)))
                     .child("+"),
             )
+    }
+
+    /// The sidebar's section picker, the same popup the sheet-side headers open.
+    fn open_sections_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sections = self.shown_chrome().find(SECTIONS).map_or(0, |n| n.children().iter().filter(|c| c.title.is_some()).count());
+        let height = 10.0 + 31.0 * sections.max(1) as f32;
+        let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 220, "height": height, "props": { "menu": "sections" } });
+        self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
     fn tree_row(&self, row: &Row, cursor: bool, cx: &mut Context<Self>) -> AnyElement {

@@ -119,6 +119,7 @@ import {
   features,
   featureEnabled,
   modEnabled,
+  nodeEnabled,
   pages,
   pageKinds,
   viewKinds,
@@ -447,6 +448,7 @@ export default class KitchenSink extends View {
     void features();
     void featureEnabled("tasks");
     void modEnabled("files");
+    void nodeEnabled("sessions");
     void pages();
     void pageKinds();
     void viewKinds();

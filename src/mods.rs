@@ -1539,6 +1539,14 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(HostValue::Bool(list.as_array().into_iter().flatten().all(|f| f["enabled"] == true || !owned(f))))
             }
         })
+        .function("nodeEnabled", {
+            let reads = reads.clone();
+            move |a| {
+                // Read for its live dependency: the answer changes when a feature does.
+                let _ = read_value(&reads, "features", |s| &s.features);
+                Ok(HostValue::Bool(crate::features::node_enabled(a.string(0)?)))
+            }
+        })
         .function("commands", |_| {
             let list: Vec<Value> = crate::commands::COMMANDS
                 .iter()

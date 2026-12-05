@@ -1522,7 +1522,8 @@ All of it is in `ktrlr.d.ts`. In short:
   that are off), `layouts()` (the layout names), `features()` (each feature:
   `{ id, title, about, enabled, adds }`), `featureEnabled(id)` and
   `modEnabled(name)` (false when a feature that is off owns the mod: hide
-  your buttons and menu entries for it).
+  your buttons and menu entries for it), `nodeEnabled(id)` (the same for a
+  layout node, also false when a feature that is on replaces it).
   `focused().agent` is the agent an agent block shows.
   `focused().space`/`tab` describe the current window context. With a layout terminal
   block focused, `pane` and `shown` are null; `terminal` and `cwd` describe that block,

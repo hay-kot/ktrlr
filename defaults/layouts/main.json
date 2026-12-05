@@ -249,6 +249,7 @@
           "children": [
             {
               "id": "sessions",
+              "title": "Sessions",
               "type": "block",
               "size": {
                 "weight": 2
@@ -260,6 +261,7 @@
             },
             {
               "id": "terminals",
+              "title": "Terminals",
               "type": "block",
               "size": {
                 "weight": 1
@@ -274,6 +276,7 @@
             },
             {
               "id": "spaces",
+              "title": "Spaces",
               "type": "block",
               "size": {
                 "weight": 1
@@ -288,6 +291,7 @@
             },
             {
               "id": "agents",
+              "title": "Agents",
               "type": "block",
               "size": {
                 "weight": 1
