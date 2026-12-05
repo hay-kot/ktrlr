@@ -1261,6 +1261,10 @@ refused.
   its right-click menu offers Filter… and Duplicate. Plain terminals answer
   only to `machine:` and `kind:`; `spaces()[].listed` says whether the
   Terminals section lists a space under the shown tab's filter.
+  Each Code tab also keeps its own clicks on the layout (sections shown,
+  hidden, folded or moved, and widths), in `layouts/.state/code@<tab id>.json`,
+  and the session or terminals it last showed. A new tab starts from the
+  layout's clicks, a duplicate from its source's, and closing a tab drops them.
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page

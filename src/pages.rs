@@ -24,6 +24,9 @@ pub struct Tab {
     /// What a Code tab's sidebar lists (`sessions::filter`); None: all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<String>,
+    /// The space (session or terminals) it showed when another tab took over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +68,7 @@ impl Tabs {
         if open.is_empty()
             && let Some(first) = kinds.first()
         {
-            open.push(Tab { id: Self::new_id(&open, first), kind: first.layout.clone(), name: None, filter: None });
+            open.push(Tab { id: Self::new_id(&open, first), kind: first.layout.clone(), name: None, filter: None, space: None });
         }
         if open != self.open {
             self.open = open;
@@ -141,7 +144,7 @@ impl Tabs {
         let k = kinds.iter().find(|k| k.layout == kind)?;
         let id = Self::new_id(&self.open, k);
         if self.get(&id).is_none() {
-            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), name: None, filter: None });
+            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), name: None, filter: None, space: None });
         }
         self.active = Some(id.clone());
         Some(id)

@@ -248,6 +248,32 @@ fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{name}.json"))
 }
 
+/// Whose clicks a layout shows: a page tab of several (two Code tabs) keeps
+/// its own, `code@code-2`; a layout or a page of one tab, the layout's.
+fn state_key(layout: &str, tabs: &crate::pages::Tabs) -> String {
+    tabs.active_tab().filter(|t| t.kind == layout).map_or_else(|| layout.to_owned(), tab_state_key)
+}
+
+fn tab_state_key(tab: &crate::pages::Tab) -> String {
+    if tab.id == tab.kind { tab.kind.clone() } else { format!("{}@{}", tab.kind, tab.id) }
+}
+
+/// The clicks under `key`; a page tab with none yet starts from its layout's.
+fn read_tab_state(key: &str, layout: &str) -> layout_sync::State {
+    if state_path(key).exists() { read_state(key) } else { read_state(layout) }
+}
+
+/// Removes a layout's clicks and those of every page tab on it.
+fn remove_states(layout: &str) {
+    let _ = std::fs::remove_file(state_path(layout));
+    let prefix = format!("{layout}@");
+    for entry in std::fs::read_dir(file("layouts/.state")).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".json")) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// The clicks on a layout (layout_sync.rs), none if unreadable.
 fn read_state(name: &str) -> layout_sync::State {
     std::fs::read_to_string(state_path(name)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -497,6 +523,8 @@ pub struct AppWindow {
     chrome: Node,
     /// Which layout `chrome` is (`layouts/<name>.json`).
     layout_name: String,
+    /// Where the shown layout's clicks live (`state_key`).
+    state_key: String,
     /// The agent an `{ "agent": "focused" }` block shows (by address); any core
     /// terminal, so sub-agents outside workspaces work too.
     agent: Option<String>,
@@ -702,6 +730,7 @@ impl AppWindow {
             mod_stamps: RefCell::new(HashMap::new()),
             chrome: default_layout("main"),
             layout_name: "main".into(),
+            state_key: "main".into(),
             agent: None,
             agent_focused: None,
             swapped: HashMap::new(),
@@ -1418,6 +1447,7 @@ impl AppWindow {
     fn load_layout(&mut self, name: &str) {
         self.reset_divider_interaction();
         self.layout_name = name.to_owned();
+        self.state_key = state_key(name, &crate::pages::load(&crate::pages::kinds()));
         self.failed_link_enrollments.clear();
         self.written_layout.clear();
         let mut from_file = false;
@@ -1449,7 +1479,7 @@ impl AppWindow {
             fill_ids(&mut chrome, &mut self.model);
         }
         self.file_chrome = chrome.clone();
-        let mut state = read_state(name);
+        let mut state = read_tab_state(&self.state_key, name);
         if self.layout_file_ok {
             // Clicks on fields the file changed since (an edit while the app
             // was closed or another layout showed, an update) give way.
@@ -1664,6 +1694,13 @@ impl AppWindow {
             tabs.show_kind(layout, &kinds);
         }
         crate::pages::save(&tabs);
+        // The session or terminals the tab showed when it was left.
+        if let Some(space) = tabs.active_tab().filter(|t| t.kind == layout).and_then(|t| t.space.clone())
+            && self.model.space(&space).is_some()
+            && !self.space_hidden(&space)
+        {
+            self.model.active = Some(space);
+        }
         self.sync_code_filter(&tabs, window, cx);
         self.tasks_views.retain(|id, _| tabs.get(id).is_some());
         if let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) {
@@ -1674,6 +1711,15 @@ impl AppWindow {
             }
         }
         cx.notify();
+    }
+
+    /// Notes on the shown page tab which space it shows, before another tab takes over.
+    fn remember_space(&self, tabs: &mut crate::pages::Tabs) {
+        let layout = self.layout_name.clone();
+        let active = self.model.active.clone();
+        if let Some(tab) = tabs.active.clone().and_then(|id| tabs.open.iter_mut().find(|t| t.id == id)).filter(|t| t.kind == layout) {
+            tab.space = active;
+        }
     }
 
     /// Puts the shown page tab's filter in the sidebar's filter field, and
@@ -1722,6 +1768,7 @@ impl AppWindow {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
                 if let Some(at) = tabs.active.as_ref().and_then(|a| tabs.open.iter().position(|t| &t.id == a)) {
+                    self.remember_space(&mut tabs);
                     let tab = tabs.open[(at + 1) % tabs.open.len()].clone();
                     tabs.active = Some(tab.id);
                     crate::pages::save(&tabs);
@@ -1776,7 +1823,7 @@ impl AppWindow {
                 // Coming back from a broken file, the clicks are the saved ones
                 // (what showed meanwhile was only the shipped stand-in).
                 let state = if was_broken {
-                    let mut s = read_state(&self.layout_name);
+                    let mut s = read_tab_state(&self.state_key, &self.layout_name);
                     s.forget_since_saved(&n);
                     s
                 } else {
@@ -1882,8 +1929,9 @@ impl AppWindow {
         if text == self.written_state {
             return;
         }
-        let path = state_path(&self.layout_name);
-        let ok = if state.is_empty() {
+        let path = state_path(&self.state_key);
+        // A page tab keeps an empty file: without one it would start over from the layout's clicks.
+        let ok = if state.is_empty() && self.state_key == self.layout_name {
             std::fs::remove_file(&path).is_ok() || !path.exists()
         } else {
             let _ = std::fs::create_dir_all(file("layouts/.state"));
@@ -4990,7 +5038,7 @@ impl AppWindow {
                 if !write_atomic(&layout_path(&name), text) {
                     return self.fail(format!("cannot write layouts/{name}.json"));
                 }
-                let _ = std::fs::remove_file(state_path(&name));
+                remove_states(&name);
                 if name == self.layout_name {
                     self.load_layout(&name);
                     self.apply_look(window, cx);
@@ -5082,8 +5130,17 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
                     return self.fail("no page to duplicate".to_owned());
                 };
+                self.remember_space(&mut tabs);
+                // The copy starts from the source tab's clicks, as they stand now.
+                self.save();
+                let from = tabs.get(&id).map(tab_state_key);
                 match tabs.duplicate(&id, &kinds) {
-                    Ok(new) => self.answer(Ok(json!({ "id": new }))),
+                    Ok(new) => {
+                        if let (Some(from), Some(to)) = (from, tabs.get(&new).map(tab_state_key)) {
+                            let _ = std::fs::copy(state_path(&from), state_path(&to));
+                        }
+                        self.answer(Ok(json!({ "id": new })));
+                    }
                     Err(e) => return self.fail(e),
                 }
                 crate::pages::save(&tabs);
@@ -5121,6 +5178,7 @@ impl AppWindow {
             "page.open" | "page.select" | "page.close" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);
+                self.remember_space(&mut tabs);
                 let shown = match name {
                     "page.open" => {
                         let kind = Self::arg(a, "kind").unwrap_or_default();
@@ -5137,10 +5195,19 @@ impl AppWindow {
                         tabs.active = Some(id.to_owned());
                         Some(kind)
                     }
-                    _ => match tabs.close(Self::arg(a, "id").unwrap_or_default(), &kinds) {
-                        Ok(next) => next.and_then(|id| tabs.get(&id).map(|t| t.kind.clone())),
-                        Err(e) => return self.fail(e),
-                    },
+                    _ => {
+                        let id = Self::arg(a, "id").unwrap_or_default();
+                        let key = tabs.get(id).map(tab_state_key);
+                        match tabs.close(id, &kinds) {
+                            Ok(next) => {
+                                if let Some(key) = key.filter(|k| k.contains('@')) {
+                                    let _ = std::fs::remove_file(state_path(&key));
+                                }
+                                next.and_then(|id| tabs.get(&id).map(|t| t.kind.clone()))
+                            }
+                            Err(e) => return self.fail(e),
+                        }
+                    }
                 };
                 crate::pages::save(&tabs);
                 match shown {
@@ -5821,7 +5888,7 @@ impl AppWindow {
                 let _ = std::fs::rename(file(name), aside(&file(name), "reset"));
             }
         }
-        let _ = std::fs::remove_file(state_path(&self.layout_name));
+        remove_states(&self.layout_name);
         tracing::warn!("escape hatch: {layout} and keys.json set aside as *.reset-<time>");
         self.watched.keys = None;
         install_layouts();
@@ -8939,6 +9006,50 @@ mod tests {
         view.update_in(cx, |this, window, cx| { this.run_as("page.filter", json!({ "filter": "kind:session" }), false, window, cx); });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(listed(cx), Some(json!(false)), "kind:session hides plain terminals");
+    }
+
+    #[test]
+    fn each_code_tab_keeps_its_own_sidebar_clicks_and_selection() {
+        in_own_process("code_tab_state");
+    }
+
+    /// hc-sx0smlce: a Code tab keeps its own widths, sections and selected
+    /// session; a copy starts from its source's, and closing one drops its clicks.
+    #[gpui::test]
+    fn code_tab_state(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("code_tab_state") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        let px = |n: f32| Some(super::Span::Px { px: n });
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("s-2", "", "/r/web", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let first = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            this.run_as("page.select", json!({ "id": first }), false, window, cx);
+            this.chrome_mut().find_mut("tree").unwrap().size = px(300.0);
+            this.model.active = Some("s-1".into());
+            this.save();
+            let copy = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a copy").to_owned();
+            assert_eq!(this.shown_chrome().find("tree").unwrap().size, px(300.0), "the copy starts from its source's clicks");
+            this.chrome_mut().find_mut("tree").unwrap().size = px(180.0);
+            this.model.active = Some("s-2".into());
+            this.save();
+            this.run_as("page.select", json!({ "id": first }), false, window, cx);
+            assert_eq!(this.shown_chrome().find("tree").unwrap().size, px(300.0), "the first tab kept its width");
+            assert_eq!(this.model.active.as_deref(), Some("s-1"), "and its session");
+            this.run_as("page.select", json!({ "id": copy }), false, window, cx);
+            assert_eq!(this.shown_chrome().find("tree").unwrap().size, px(180.0));
+            assert_eq!(this.model.active.as_deref(), Some("s-2"));
+            let key = format!("code@{copy}");
+            assert!(super::state_path(&key).exists());
+            this.run_as("page.close", json!({ "id": copy }), false, window, cx);
+            assert!(!super::state_path(&key).exists(), "a closed tab's clicks go with it");
+        });
     }
 
     #[test]
