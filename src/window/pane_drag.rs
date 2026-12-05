@@ -12,6 +12,9 @@ pub(super) struct PaneDrag {
     down: Point<Pixels>,
     moving: bool,
     target: Option<Drop>,
+    /// The tab to show again when the drag ends with no drop: a tab dragged
+    /// while on screen hands the screen to its neighbor for the drag.
+    restore: Option<String>,
 }
 
 /// Where a drag would land: beside or onto a pane (no edge: swap), or the
@@ -107,7 +110,7 @@ impl AppWindow {
         if self.pane_movable(pane) {
             self.pane_drag = Some(PaneDrag {
                 pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(), whole_tab: false,
-                down: at, moving: false, target: None,
+                down: at, moving: false, target: None, restore: None,
             });
             cx.notify();
         }
@@ -120,9 +123,24 @@ impl AppWindow {
         if self.model.tab(tab).is_none() {
             return Err(format!("no tab {tab:?}"));
         }
-        self.pane_drag = Some(PaneDrag { pane: String::new(), tab: tab.to_owned(), whole_tab: true, down: self.pointer, moving: true, target: None });
+        // The tab on screen shows only its own panes, where it cannot drop.
+        let mut restore = None;
+        if self.model.active_tab().is_some_and(|t| t.id == tab) {
+            if let Some(neighbor) = self.drag_neighbor(tab) {
+                self.model.select_tab(&neighbor);
+                restore = Some(tab.to_owned());
+            }
+        }
+        self.pane_drag = Some(PaneDrag { pane: String::new(), tab: tab.to_owned(), whole_tab: true, down: self.pointer, moving: true, target: None, restore });
         cx.notify();
         Ok(())
+    }
+
+    /// The tab to show while `tab` is in hand: the one before it in its session, else the one after.
+    fn drag_neighbor(&self, tab: &str) -> Option<String> {
+        let tabs: Vec<&str> = self.model.space_of(tab)?.tabs.iter().filter(|t| t.settled.is_none() || t.id == tab).map(|t| t.id.as_str()).collect();
+        let i = tabs.iter().position(|t| *t == tab)?;
+        i.checked_sub(1).and_then(|j| tabs.get(j)).or_else(|| tabs.get(i + 1)).map(|t| (*t).to_owned())
     }
 
     fn tab_bar_bounds(&self) -> Option<Bounds<Pixels>> {
@@ -155,10 +173,10 @@ impl AppWindow {
             .find_map(|n| Some(Drop::Pane(n.id.clone(), drop_zone(*bounds.get(&n.id)?, at)?)))
     }
 
-    fn pane_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
+    fn pane_move(&mut self, at: Point<Pixels>, pressed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.pane_drag.as_mut() else { return };
         if !pressed {
-            self.cancel_pane_drag(cx);
+            self.cancel_pane_drag(window, cx);
             return;
         }
         if !d.moving && (at.x - d.down.x).abs().max((at.y - d.down.y).abs()) < settings::z(4.) {
@@ -170,9 +188,22 @@ impl AppWindow {
         cx.notify();
     }
 
-    pub(super) fn cancel_pane_drag(&mut self, cx: &mut Context<Self>) {
-        if self.pane_drag.take().is_some() {
+    #[cfg(test)]
+    pub(super) fn pane_drag_for_test(&self) -> Option<String> {
+        self.pane_drag.as_ref().map(|d| format!("tab={} pane={} moving={} target={:?}", d.tab, d.pane, d.moving, d.target))
+    }
+
+    pub(super) fn cancel_pane_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.pane_drag.take() {
+            self.restore_dragged_tab(d.restore, window, cx);
             cx.notify();
+        }
+    }
+
+    fn restore_dragged_tab(&mut self, tab: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = tab.filter(|t| self.model.tab(t).is_some()) {
+            self.model.select_tab(&tab);
+            self.sync(window, cx);
         }
     }
 
@@ -183,6 +214,7 @@ impl AppWindow {
             cx.notify();
             return true;
         }
+        let restore = d.restore.clone();
         let moved = match target {
             Some(Drop::Pane(target, Some(edge))) if d.whole_tab => self.model.join_tab(&d.tab, &target, edge).is_ok(),
             Some(Drop::TabBar) if self.pane_movable(&d.pane) => self.model.detach_pane(&d.pane).is_ok(),
@@ -191,6 +223,8 @@ impl AppWindow {
         };
         if moved {
             self.sync(window, cx);
+        } else {
+            self.restore_dragged_tab(restore, window, cx);
         }
         cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
         cx.notify();
@@ -225,11 +259,11 @@ impl AppWindow {
             |_, _, _| {},
             move |_, _, window, _| {
                 let t = this.clone();
-                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture {
                         let _ = t.update(cx, |this, cx| {
                             this.pane_hover(ev.position, cx);
-                            this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), cx);
+                            this.pane_move(ev.position, ev.pressed_button == Some(MouseButton::Left), window, cx);
                         });
                     }
                 });

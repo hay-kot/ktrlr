@@ -261,15 +261,6 @@ fn pick_start(saved: Option<&str>, pages: &[String]) -> String {
     saved.filter(|s| *s != "main").or(pages.first().map(String::as_str)).unwrap_or("main").to_owned()
 }
 
-/// The view kind a pane shows: a view by its kind, a mod pane by the kind its mod declares.
-fn view_kind_of<'a>(kinds: &'a [crate::features::SessionView], content: &Content) -> Option<&'a crate::features::SessionView> {
-    match content {
-        Content::View { view, .. } => kinds.iter().find(|k| k.mod_name.is_none() && &k.kind == view),
-        Content::Mod { name, .. } => kinds.iter().find(|k| k.mod_name.as_deref() == Some(name.as_str())),
-        _ => None,
-    }
-}
-
 fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{name}.json"))
 }
@@ -3114,7 +3105,7 @@ impl AppWindow {
                 for (tab, out) in p.tabs.iter().zip(json["tabs"].as_array_mut().into_iter().flatten()) {
                     let only = tab.root.panes();
                     if let [pane] = only.as_slice()
-                        && let Some(kind) = pane.content().and_then(|c| view_kind_of(&view_kinds, c))
+                        && let Some(kind) = pane.content().and_then(|c| crate::features::view_kind_of(&view_kinds, c))
                     {
                         out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
                     }
@@ -3147,7 +3138,7 @@ impl AppWindow {
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
                     if let Some(content @ Content::Mod { name, .. }) = p.content() {
-                        let kind = view_kind_of(&view_kinds, content);
+                        let kind = crate::features::view_kind_of(&view_kinds, content);
                         panes.push(json!({
                             "pane": p.id, "terminal": null, "mod": name, "view": kind.map(|k| k.kind.clone()), "icon": kind.map(|k| k.icon.clone()), "tab": ctx.id,
                             "title": kind.map_or(name.as_str(), |k| k.title.as_str()), "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id), "pinned": false,
@@ -8928,7 +8919,7 @@ impl Render for AppWindow {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     if this.pane_drag.is_some() {
-                        this.cancel_pane_drag(cx);
+                        this.cancel_pane_drag(window, cx);
                         cx.stop_propagation();
                     } else if cx.stop_active_drag(window) {
                         cx.stop_propagation();
@@ -10120,6 +10111,133 @@ mod tests {
             let out = this.run_as("pane.detach", json!({ "pane": "pa" }), false, window, cx);
             assert!(out["tab"].is_string(), "{out}");
             assert!(this.run_as("tab.join", json!({ "id": "a", "target": "pa", "edge": "middle" }), false, window, cx)["error"].is_string());
+        });
+    }
+
+    #[test]
+    fn a_tab_dragged_off_the_shipped_tab_bar_joins_a_split() {
+        in_own_process("tab_drag_from_bar");
+    }
+
+    /// hc-biyb7zql: the shipped session-tabs bar hands a tab pulled down off
+    /// it to the window, which drops it beside a pane: a tab in the
+    /// background, the tab on screen (its neighbor shows for the drag, and it
+    /// comes back when nothing takes it), and a view tab alike.
+    #[gpui::test]
+    fn tab_drag_from_bar(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+        use serde_json::json;
+        if !running_alone("tab_drag_from_bar") { return; }
+        let layout = json!({ "id":"root", "type":"column", "children":[
+            {"id":"bar","type":"block","size":{"px":40},"content":{"mod":"session-tabs"}},
+            {"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("sp", "", "/", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_tab("sp", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.model.select_tab("a");
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| { window.simulate_next_frame(cx); window.draw(cx).clear(cx); });
+            }
+            cx.run_until_parked();
+        };
+        draw(cx);
+        let bar = view.update(cx, |this, _| this.bounds.borrow().get("bar").copied()).expect("bar drawn");
+        let pane = view.update(cx, |this, _| this.bounds.borrow().get("pa").copied()).expect("pane a drawn");
+        // Mod elements carry no debug selector: find a tab by pulling from
+        // points along the bar until the window holds it, then let go with Escape.
+        let find = |cx: &mut gpui::VisualTestContext, tab: &str| {
+            for x in (14..600).step_by(12) {
+                let at = gpui::point(bar.origin.x + gpui::px(x as f32), bar.center().y);
+                cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+                cx.simulate_mouse_move(gpui::point(at.x, at.y + gpui::px(40.0)), MouseButton::Left, Default::default());
+                draw(cx);
+                let held = view.update(cx, |this, _| this.pane_drag_for_test());
+                cx.simulate_keystrokes("escape");
+                cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+                draw(cx);
+                if held.is_some_and(|h| h.starts_with(&format!("tab={tab} "))) {
+                    return at;
+                }
+            }
+            panic!("no tab {tab} on the bar");
+        };
+        let shown = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.active_tab().map(|t| t.id.clone()));
+        let pull = |cx: &mut gpui::VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>| {
+            cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            for dy in [10.0, 40.0, 80.0] {
+                cx.simulate_mouse_move(gpui::point(from.x, from.y + gpui::px(dy)), MouseButton::Left, Default::default());
+                draw(cx);
+            }
+            cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            draw(cx);
+        };
+        let right_edge = |p: gpui::Bounds<gpui::Pixels>| gpui::point(p.right() - gpui::px(5.0), p.center().y);
+        let panes = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.model.space("sp").unwrap().tabs.iter().map(|t| t.root.panes().iter().map(|n| n.id.clone()).collect::<Vec<_>>()).collect::<Vec<_>>());
+
+        // A tab in the background, onto the shown tab's pane.
+        let b = find(cx, "b");
+        pull(cx, b, right_edge(pane));
+        cx.simulate_mouse_up(right_edge(pane), MouseButton::Left, Default::default());
+        draw(cx);
+        assert_eq!(panes(cx), [vec!["pa".to_owned(), "pb".to_owned()]], "b joined a, on its right");
+
+        // The tab on screen: pb back out to a tab of its own, shown.
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.run_as("pane.detach", json!({ "pane": "pb" }), false, window, cx)["tab"].is_string());
+            let b = this.model.space("sp").unwrap().tabs[1].id.clone();
+            this.model.select_tab(&b);
+            this.sync(window, cx);
+        });
+        draw(cx);
+        let b_id = shown(cx).unwrap();
+        // Dropped nowhere, it is shown again.
+        let at = find(cx, &b_id);
+        pull(cx, at, gpui::point(bar.center().x, bar.bottom() + gpui::px(4.0)));
+        assert_eq!(shown(cx).as_deref(), Some("a"), "while b is in hand, a is shown to drop beside");
+        cx.simulate_mouse_up(bar.center(), MouseButton::Left, Default::default());
+        draw(cx);
+        assert_eq!(shown(cx), Some(b_id.clone()), "a drag that lands nowhere shows b again");
+        assert_eq!(panes(cx).len(), 2);
+        // Dropped on a's left edge, it joins a there.
+        pull(cx, at, gpui::point(bar.center().x, bar.bottom() + gpui::px(4.0)));
+        let pa = view.update(cx, |this, _| this.bounds.borrow().get("pa").copied()).expect("a's pane drawn while b is in hand");
+        cx.simulate_mouse_move(gpui::point(pa.left() + gpui::px(5.0), pa.center().y), MouseButton::Left, Default::default());
+        draw(cx);
+        cx.simulate_mouse_up(gpui::point(pa.left() + gpui::px(5.0), pa.center().y), MouseButton::Left, Default::default());
+        draw(cx);
+        assert_eq!(panes(cx), [vec!["pb".to_owned(), "pa".to_owned()]], "the shown tab joined a, on its left");
+
+        // A view tab, from the background, beside the terminal.
+        // As the + menu opens one in a session (a view pane in a tab of its own); Runs needs no daemon here.
+        view.update_in(cx, |this, window, cx| {
+            use crate::layout::{Content, Kind, Node};
+            let pane = Node::new("pv", Kind::Block { content: Content::View { view: crate::run_view::VIEW.into(), props: json!({}) } });
+            this.model.add_tab("sp", crate::model::Tab::with_pane("v", "", pane));
+            this.model.select_tab("a");
+            this.sync(window, cx);
+        });
+        draw(cx);
+        let runs_tab = "v".to_owned();
+        let at = find(cx, &runs_tab);
+        let pa = view.update(cx, |this, _| this.bounds.borrow().get("pa").copied()).expect("pane a drawn");
+        pull(cx, at, gpui::point(pa.center().x, pa.bottom() - gpui::px(5.0)));
+        cx.simulate_mouse_up(gpui::point(pa.center().x, pa.bottom() - gpui::px(5.0)), MouseButton::Left, Default::default());
+        draw(cx);
+        let tabs = panes(cx);
+        assert_eq!((tabs.len(), tabs[0].len()), (1, 3), "the Runs tab joined a's split: {tabs:?}");
+
+        // Its row in the sessions tree focuses it, as a terminal's row does: a view pane has no terminal address.
+        view.update_in(cx, |this, window, cx| {
+            use crate::sessions::tree::{Action, NodeId};
+            this.run_as("pane.focus", json!({ "pane": "pa" }), false, window, cx);
+            this.session_tree_open(Some(Action::Open(NodeId::Terminal { session: "sp".into(), pane: "pv".into() })), window, cx);
+            assert_eq!(this.model.focused_pane().as_deref(), Some("pv"));
         });
     }
 

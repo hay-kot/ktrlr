@@ -920,7 +920,7 @@ The main ones:
   of a plain space closes the space and asks first unless confirmed; closing a
   daemon session's last tab keeps the session, which stays in the tree with no
   terminals until a click on its row or `tab.new {space: <id>}` starts one),
-  `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping), `tab.join {id, target, edge?}` (the whole tab's splits go beside pane `target` of another tab in its space, on edge left/right/top/bottom, default right; the emptied tab closes, terminals keep running), `pane.detach {pane?}` (a pane out of its split into a tab of its own, after its tab), `tab.drag {id}` (for tab bar mods: hands a tab pulled off the bar to the window while the button is held),
+  `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping), `tab.join {id, target, edge?}` (the whole tab's splits go beside pane `target` of another tab in its space, on edge left/right/top/bottom, default right; the emptied tab closes, terminals keep running), `pane.detach {pane?}` (a pane out of its split into a tab of its own, after its tab), `tab.drag {id}` (for tab bar mods: hands a tab pulled off the bar to the window while the button is held; the shown tab shows its neighbor to drop beside),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
   skip settled tabs). With no space open, `tab.new` goes to the plain

@@ -85,6 +85,16 @@ pub struct SessionView {
     pub places: Vec<String>,
 }
 
+/// The view kind a pane shows: a view by its kind, a mod pane by the kind its mod declares.
+pub fn view_kind_of<'a>(kinds: &'a [SessionView], content: &crate::layout::Content) -> Option<&'a SessionView> {
+    use crate::layout::Content;
+    match content {
+        Content::View { view, .. } => kinds.iter().find(|k| k.mod_name.is_none() && &k.kind == view),
+        Content::Mod { name, .. } => kinds.iter().find(|k| k.mod_name.as_deref() == Some(name.as_str())),
+        _ => None,
+    }
+}
+
 impl SessionView {
     /// Whether it opens in a space: a coding session, or any other (the
     /// terminals the sidebar lists under Terminals). The one gate every menu

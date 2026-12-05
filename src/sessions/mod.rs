@@ -319,6 +319,36 @@ impl SessionSource for DaemonSessions<'_> {
     }
 }
 
+/// Adds each session's view panes (Tasks, Drive, a mod's view) to its
+/// terminals, so the tree lists every pane of the session, in the order
+/// its tabs and splits hold them. A view pane has no terminal: its row goes
+/// by its pane, with its kind's title and icon unless the window named it.
+pub fn add_view_panes(sessions: &mut [Session], m: &Model, kinds: &[crate::features::SessionView], focused_pane: Option<&str>) {
+    for session in sessions {
+        let Some(space) = m.space(&session.id) else { continue };
+        let active = m.active.as_deref() == Some(session.id.as_str());
+        for tab in &space.tabs {
+            for node in tab.root.panes() {
+                let Some(content) = node.content() else { continue };
+                let Some(kind) = crate::features::view_kind_of(kinds, content) else { continue };
+                let alone = !tab.name.trim().is_empty() && tab.root.panes().len() == 1;
+                let named = node.title.clone().or_else(|| alone.then(|| tab.name.clone())).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+                session.terminals.push(SessionTerminal {
+                    address: String::new(),
+                    pane: node.id.clone(),
+                    label: named.unwrap_or_else(|| kind.title.clone()),
+                    status: None,
+                    focused: active && focused_pane == Some(node.id.as_str()),
+                    agent: false,
+                    icon: Some((format!("mods/page-bar/{}.svg", kind.icon), true)),
+                });
+            }
+        }
+        let order: Vec<&str> = space.tabs.iter().flat_map(|tab| tab.root.panes()).map(|n| n.id.as_str()).collect();
+        session.terminals.sort_by_key(|t| order.iter().position(|p| *p == t.pane).unwrap_or(usize::MAX));
+    }
+}
+
 /// What the window calls a pane's terminal: the pane's own name, else the
 /// name of a tab that holds only it.
 fn window_name(m: &Model, pane: &str) -> Option<String> {
@@ -461,6 +491,30 @@ mod tests {
         assert!(sessions[0].offline.as_ref().unwrap().reason().starts_with("box is offline, last seen "));
         assert_eq!(sessions[1].offline, None);
         assert_eq!(Offline { machine: "box".into(), as_of: None }.reason(), "box is offline");
+    }
+
+    /// hc-biyb7zql: every pane of a session gets a row, a view pane as its terminal does.
+    #[test]
+    fn view_panes_list_under_their_session_in_pane_order() {
+        let mut m = Model::default();
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("tab-a", "", Node::block("p1", Content::Terminal { terminal: "t1".into() })));
+        let view = |id: &str| Node::block(id, Content::View { view: "tasks".into(), props: serde_json::json!({}) });
+        m.space_mut("s-1").unwrap().tabs.insert(0, Tab::with_pane("tab-v", "", view("pv")));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-n", "backlog", view("pn")));
+        assert!(m.space_mut("s-1").unwrap().tabs[1].root.split("p1", Axis::Row, view("ps"), "c1".into()));
+        m.active = Some("s-1".into());
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "machine": "local", "name": "app", "state": "active", "path": "/r/app", "terminals": [{"name": "shell", "address": "t1"}]})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "machine": "local", "name": "other", "state": "active", "path": "/r/b", "terminals": []})),
+        ]);
+        let kinds: Vec<crate::features::SessionView> = vec![serde_json::from_value(serde_json::json!({ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks" })).unwrap()];
+        let facts = HashMap::new();
+        let mut sessions = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: Some("ps") }.sessions();
+        add_view_panes(&mut sessions, &m, &kinds, Some("ps"));
+        let rows: Vec<_> = sessions[0].terminals.iter().map(|t| (t.pane.as_str(), t.label.as_str(), t.address.as_str(), t.focused)).collect();
+        assert_eq!(rows, [("pv", "Tasks", "", false), ("p1", "shell", "t1", false), ("ps", "Tasks", "", true), ("pn", "backlog", "", false)], "tab order, then split order; a named tab names its lone view");
+        assert_eq!(sessions[0].terminals[0].icon, Some(("mods/page-bar/tasks.svg".into(), true)));
+        assert!(sessions[1].terminals.is_empty(), "a session with no space has no panes to add");
     }
 
     #[test]

@@ -154,6 +154,7 @@ impl AppWindow {
         // Only the daemon's sessions: terminals of any other space are listed under Terminals.
         let mut sessions = crate::daemon::with_sessions_and_runs(|d, runs| {
             let mut sessions = DaemonSessions { items: &d.items, model: m, facts: &facts, focused_pane: focused.as_deref() }.sessions();
+            crate::sessions::add_view_panes(&mut sessions, m, &crate::features::views(), focused.as_deref());
             crate::sessions::run_notes(&mut sessions, &d.items, runs);
             crate::sessions::pending::apply(sessions, &self.pending, &self.failures, |id| d.items.get(id).and_then(|s| s["run_id"].as_str()).map(str::to_owned))
         });
@@ -900,7 +901,7 @@ impl AppWindow {
             NodeId::Session(id) => Some(("space.rename", json!({ "id": id, "name": name }))),
             NodeId::Terminal { pane, .. } => {
                 let tab = self.model.tab_of(pane)?;
-                Some(if tab.root.terminals().len() == 1 {
+                Some(if tab.root.panes().len() == 1 {
                     ("tab.rename", json!({ "id": tab.id, "name": name }))
                 } else {
                     ("pane.rename", json!({ "pane": pane, "name": name }))
@@ -1013,7 +1014,7 @@ impl AppWindow {
     fn terminal_menu(&self, pane: &str) -> Option<Value> {
         let tab = self.model.tab_of(pane)?;
         let space = self.model.space_of(&tab.id)?.id.clone();
-        Some(if tab.root.terminals().len() == 1 {
+        Some(if tab.root.panes().len() == 1 {
             json!({ "tab": "tab", "target": { "id": tab.id, "space": space } })
         } else {
             json!({ "tab": "pane", "target": { "pane": pane, "tab": tab.id, "space": space } })
@@ -1349,7 +1350,7 @@ impl AppWindow {
             }
             NodeId::Session(id) => self.run("space.select", json!({ "id": id }), window, cx),
             // A daemon session's terminal the window has not placed yet goes by its address.
-            NodeId::Terminal { pane, .. } if self.model.address_of(&pane).is_none() => self.run("pane.focus", json!({ "terminal": pane }), window, cx),
+            NodeId::Terminal { pane, .. } if self.model.tab_of(&pane).is_none() => self.run("pane.focus", json!({ "terminal": pane }), window, cx),
             NodeId::Terminal { pane, .. } => self.run("pane.focus", json!({ "pane": pane }), window, cx),
             _ => return,
         }

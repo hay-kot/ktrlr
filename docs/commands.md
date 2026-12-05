@@ -298,7 +298,7 @@ Move a whole tab into another tab of its space: its split tree goes beside the t
 
 ## `tab.drag`
 
-Hand a tab dragged out of a tab bar to the window while the button is held: dropped on another tab's pane edge, it joins that tab (tab.join). For tab bar mods.
+Hand a tab dragged out of a tab bar to the window while the button is held: dropped on another tab's pane edge, it joins that tab (tab.join). The shown tab hands the screen to its neighbor while it is in hand, and comes back when it lands nowhere. For tab bar mods.
 
 | Argument | Required |
 |---|---|
