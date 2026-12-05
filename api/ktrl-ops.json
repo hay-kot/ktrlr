@@ -4547,6 +4547,45 @@
               }
             ]
           },
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -4701,6 +4740,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -5089,6 +5140,45 @@
       "name": "session.list",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -5260,6 +5350,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -5599,6 +5701,45 @@
       "name": "session.open",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -5686,6 +5827,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -6017,6 +6170,45 @@
       "name": "session.recycle",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -6104,6 +6296,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -6505,6 +6709,45 @@
       "name": "session.show",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -6592,6 +6835,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -6835,6 +7090,45 @@
       "name": "session.start",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -6922,6 +7216,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -7165,6 +7471,45 @@
       "name": "session.stop",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -7252,6 +7597,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -7524,6 +7881,45 @@
       "name": "session.update",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -7611,6 +8007,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -7872,6 +8280,45 @@
       "name": "session.wait",
       "output_schema": {
         "$defs": {
+          "ContextUse": {
+            "description": "How much of its context window an agent has used.",
+            "properties": {
+              "percent": {
+                "description": "Percent of the window used, 0 to 100.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "source": {
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "type": "string"
+              },
+              "used": {
+                "description": "Tokens used, when the screen says. None for an agent that shows only a percent.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "description": "The context window in tokens, when the screen says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "percent",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -7959,6 +8406,18 @@
               "address": {
                 "description": "The core terminal's address, for the terminal ops.",
                 "type": "string"
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ContextUse"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",

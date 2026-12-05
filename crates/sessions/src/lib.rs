@@ -5,6 +5,7 @@
 //!
 //! Naming, recycling and remote matching follow Hive's session service.
 
+pub mod context;
 pub mod discover;
 pub mod git;
 mod model;

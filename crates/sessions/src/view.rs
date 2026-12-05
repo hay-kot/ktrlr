@@ -67,6 +67,9 @@ pub struct SessionTerminal {
     pub report: Option<Report>,
     /// Core's turn counter: it rises each time the terminal stops working.
     pub turn: u64,
+    /// An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none.
+    #[serde(default)]
+    pub context: Option<crate::context::ContextUse>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -127,7 +130,7 @@ mod tests {
     use crate::{State, Timestamp};
 
     fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
-        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0 }
+        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None }
     }
 
     fn session() -> Session {

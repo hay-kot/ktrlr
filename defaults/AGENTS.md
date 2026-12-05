@@ -2182,7 +2182,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   doing it twice. "box is offline; nothing changed" was never sent and needs
   no key.
 - To drive sessions: `ktrl session list` (each agent's status: blocked,
-  working, done, idle), `ktrl session read <session> [--terminal shell]`,
+  working, done, idle, and `context`, its context use read off its status
+  line: `used`, `window`, `percent`, or null), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait] [--if ready]`, `--key
   escape` to press keys. `--if idle|working|done|ready` types only on that
   status (`ready` is idle or done). `ktrl terminal list|read|send|keys` do the same for any core terminal.

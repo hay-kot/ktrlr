@@ -528,6 +528,45 @@ fn send_if_done_or_ready_checks_the_status_people_see_and_leaves_the_raw_check_t
 }
 
 #[test]
+fn an_agents_context_use_comes_from_its_status_line_when_its_turn_moves() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("w");
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
+    let screen = |text: &str| h.fake.core.lock().unwrap().screens.insert(agent.clone(), text.to_owned());
+    screen("● hi\n❯ \n  main · opus · 117k/1m 12%\n");
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    agent_status(&h, 1, "working");
+    let context = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["terminals"][0]["context"].clone();
+    let deadline = Instant::now() + TIMEOUT;
+    while context(&mut conn).is_null() {
+        assert!(Instant::now() < deadline, "no context use");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(context(&mut conn), json!({"used": 117000, "window": 1000000, "percent": 12, "source": "status-bar"}));
+
+    screen("› \n  40% context left\n");
+    agent_status(&h, 2, "idle");
+    let deadline = Instant::now() + TIMEOUT;
+    while context(&mut conn)["source"] != "context-left" {
+        assert!(Instant::now() < deadline, "the context use did not move with the turn: {}", context(&mut conn));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(context(&mut conn), json!({"used": null, "window": null, "percent": 60, "source": "context-left"}));
+
+    screen("plain shell\n");
+    agent_status(&h, 3, "working");
+    let deadline = Instant::now() + TIMEOUT;
+    while !context(&mut conn).is_null() {
+        assert!(Instant::now() < deadline, "a screen with no status line has no context use");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let shell = conn.call("session.show", json!({"session": id})).unwrap()["terminals"][1].clone();
+    assert_eq!((shell["role"].as_str(), shell["context"].clone()), (Some("shell"), Value::Null), "shells are not read");
+}
+
+#[test]
 fn an_orchestrator_reads_and_types_into_a_session() {
     let h = Harness::start();
     let mut conn = h.conn();

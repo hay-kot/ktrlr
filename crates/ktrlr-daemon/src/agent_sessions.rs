@@ -40,6 +40,8 @@ pub struct LiveSessions {
     pub(crate) terminals: BTreeMap<String, Vec<Terminal>>,
     /// The last view sent for each session, so an unchanged one is not sent again.
     pub(crate) published: BTreeMap<String, SessionView>,
+    /// Each agent terminal's context use by address, as its screen last showed it.
+    pub(crate) context: BTreeMap<String, sessions::context::ContextUse>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }
@@ -88,12 +90,14 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         status: t.status.as_ref().map(|s| shown_status(&s.state, t.turn, seen).to_owned()),
         report: t.status.as_ref().map(|s| sessions::view::Report { state: s.state.clone(), app: s.app.clone(), kind: s.kind.clone(), msg: s.msg.clone() }),
         turn: t.turn,
+        context: None,
     }
 }
 
 pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let terminals = if session.state == SessionState::Active {
-        state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.state.is_empty() || t.state == "live").map(session_terminal).collect()).unwrap_or_default()
+        let with_context = |t: &Terminal| SessionTerminal { context: state.live.context.get(&t.address).cloned(), ..session_terminal(t) };
+        state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.state.is_empty() || t.state == "live").map(with_context).collect()).unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -216,6 +220,7 @@ fn watch(inner: &Arc<Inner>) {
             Ok(mut stream) => {
                 backoff = Duration::from_secs(1);
                 let mut board = StatusBoard::with_keys(&[SESSION_LABEL, SPACE_LABEL]);
+                let mut context = ContextReads::default();
                 loop {
                     let changes = stream.next();
                     let closed = changes.iter().any(|c| matches!(c, Change::Closed));
@@ -229,6 +234,7 @@ fn watch(inner: &Arc<Inner>) {
                         ended
                     };
                     inner.herdr_labels.follow(inner, &changes);
+                    context.follow(inner, board.all());
                     stop_ended(inner, ended);
                     if closed {
                         break;
@@ -240,6 +246,56 @@ fn watch(inner: &Arc<Inner>) {
         }
         std::thread::sleep(backoff);
         backoff = (backoff * 2).min(Duration::from_secs(30));
+    }
+}
+
+/// Reads each agent's context use off its screen when its status word or turn moves: the status line changes as a turn starts and ends.
+#[derive(Default)]
+struct ContextReads {
+    /// The status word and turn each agent had when its screen was last read.
+    read_at: BTreeMap<String, (String, u64)>,
+}
+
+impl ContextReads {
+    fn follow<'a>(&mut self, inner: &Arc<Inner>, terminals: impl Iterator<Item = &'a Terminal>) {
+        let agents: Vec<&Terminal> = terminals.filter(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())).collect();
+        let mut due = Vec::new();
+        for t in &agents {
+            let mark = (t.status.as_ref().map(|s| s.state.clone()).unwrap_or_default(), t.turn);
+            if self.read_at.insert(t.address.clone(), mark.clone()) != Some(mark) {
+                due.push(t.address.clone());
+            }
+        }
+        let gone: Vec<String> = self.read_at.keys().filter(|a| !agents.iter().any(|t| &&t.address == a)).cloned().collect();
+        if due.is_empty() && gone.is_empty() {
+            return;
+        }
+        // Screen only: history is not needed, and a full-screen app is never scrolled for it.
+        let read: Vec<(String, Option<sessions::context::ContextUse>)> = due
+            .into_iter()
+            .filter_map(|address| match inner.terminals.read(&address, 0) {
+                Ok(screen) => Some((address, sessions::context::read(&screen.text))),
+                Err(e) => {
+                    tracing::debug!(terminal = %address, "cannot read an agent's screen for its context use: {}", e.message);
+                    None
+                }
+            })
+            .collect();
+        let mut state = inner.state();
+        for address in &gone {
+            self.read_at.remove(address);
+            state.live.context.remove(address);
+        }
+        for (address, found) in read {
+            match found {
+                Some(found) => state.live.context.insert(address, found),
+                None => state.live.context.remove(&address),
+            };
+        }
+        let Ok(all) = state.sessions.list() else { return };
+        for session in all.iter().filter(|s| s.state == SessionState::Active) {
+            publish(&mut state, session, "session.updated");
+        }
     }
 }
 
