@@ -1942,8 +1942,10 @@ All of it is in `ktrlr.d.ts`. In short:
   without `at` that a click on a button opens hangs from that button (below,
   left edges aligned, above when there is no room); a right-click menu opens
   at the pointer.
-  `notify({ title, body, level, icon, timeout })` posts a notification, drawn
-  by the layout-chosen mod (default: `toast`).
+  `notify({ title, body, detail, level, icon, timeout })` posts a notification,
+  drawn by the layout-chosen mod (default: `toast`); `detail` is a quiet line
+  under the body. An agent that finished or needs you posts one named after
+  its session, with its task or what it waits on, and its repo in `detail`.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one

@@ -697,6 +697,12 @@ pub fn take_failed_creates() -> Vec<String> {
     std::mem::take(&mut shared().sessions.failed_creates)
 }
 
+/// Reads the session and task state together, under one lock.
+pub fn with_sessions_and_tasks<T>(f: impl FnOnce(&Sessions, &Tasks) -> T) -> T {
+    let shared = shared();
+    f(&shared.sessions, &shared.tasks)
+}
+
 /// Reads the session and run state together, under one lock.
 pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
     let shared = shared();

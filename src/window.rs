@@ -3650,7 +3650,8 @@ impl AppWindow {
             return;
         }
         let rec = self.live.get(addr);
-        let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
+        let reported = |key: &str| rec.and_then(|r| r.pointer(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        let app = self.model.agents.get(addr).and_then(|a| a.app.clone()).or_else(|| reported("/status/app")).or_else(|| reported("/report/app"));
         let notify = self.agent_notifies(addr) && crate::sessions::notify::event_wanted(alert, &self.person.notify_on);
         let name = rec
             .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
@@ -3662,17 +3663,21 @@ impl AppWindow {
             let (p, c) = (self.model.space_of(&pane)?, self.model.tab_of(&pane)?);
             Some(format!("{} / {}", self.model.space_name(p, &self::home()), Model::tab_name(p, c)))
         });
-        let (title, level) = match alert {
-            model::Alert::Blocked => (format!("{name} needs you"), "error"),
-            model::Alert::Done => (format!("{name} finished"), "info"),
+        let machine = addr.split_once('/').map(|(m, _)| m);
+        let top = self.live.get(&home).or(rec);
+        let (session, task) = crate::agent_toast::session_and_task(top, machine);
+        let text = |r: Option<&Value>, key: &str| r.and_then(|r| r.pointer(key)).and_then(Value::as_str).map(str::to_owned);
+        let (msg, topic) = (text(rec, "/status/msg"), text(top, "/title"));
+        let facts = crate::agent_toast::Facts {
+            agent: &name, session: session.as_ref(), task: task.as_deref(), msg: msg.as_deref(), topic: topic.as_deref(), place: place.as_deref(), machine,
         };
+        let mut notification = crate::agent_toast::notification(alert, &facts);
         if notify {
-            crate::desktop_notify::send(&title, place.as_deref().unwrap_or_default());
+            let line = |k: &str| notification[k].as_str().unwrap_or_default().to_owned();
+            let body = [line("body"), line("detail")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            crate::desktop_notify::send(&line("title"), &body);
         }
-        let notification = json!({
-            "title": title, "body": place, "level": level,
-            "action": { "name": "agent.focus", "args": { "terminal": addr } },
-        });
+        notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } });
         self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
     }
 
@@ -14818,6 +14823,54 @@ export default class Probe extends View {
     #[test]
     fn a_layout_s_toast_mod_gets_every_notification() {
         in_own_process("toast_window");
+    }
+
+    #[test]
+    fn agent_toasts_name_the_session_and_what_it_did() {
+        in_own_process_with("agent_toast_window", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    /// t-8mbryxol: the toast for an agent that finished or blocked names its session (not the checkout
+    /// folder), its task in progress or what it waits on, and its repo; a click goes to the agent.
+    #[gpui::test]
+    fn agent_toast_window(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("agent_toast_window") {
+            return;
+        }
+        let record = r#"import { View, div } from "gpui-kit";
+import { props, closeOverlay, shared, setShared } from "ktrlr";
+
+export default class Probe extends View {
+  render() {
+    const p = props();
+    setShared("agent-toast.seen", [...(shared("agent-toast.seen") ?? []), { title: p.title, body: p.body, detail: p.detail, level: p.level, action: p.action }]);
+    closeOverlay(p.overlay);
+    return div();
+  }
+}
+"#;
+        let layout = json!({ "id": "root", "type": "row", "toast": "probe", "children": [] });
+        let (view, cx) = open_window(cx, "probe", record, layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "ktrlr-gate", "repo": "hay-kot/ktrlr", "machine": "local", "state": "active", "terminals": []})]);
+        crate::daemon::set_tasks_for_test(vec![json!({"id": "t-1", "machine": "local", "title": "Fix the sidebar rows", "status": "in_progress", "session_id": "s-1", "updated_at": "2026-12-05T11:00:00Z"})]);
+        let seen = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            crate::mods::shared("agent-toast.seen").and_then(|v| v.as_array().cloned()).unwrap_or_default().last().cloned().unwrap_or_default()
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.live.insert("t1".into(), json!({ "address": "t1", "title": "✳ Sidebar pass", "labels": { "ktrlr.session": "s-1" },
+                "status": { "app": "claude-code", "state": "blocked", "msg": "approve Bash: rm -rf target" }, "report": { "app": "claude-code" } }));
+            this.alert("t1", crate::model::Alert::Done, false, window, cx);
+        });
+        let done = seen(cx);
+        assert_eq!((done["title"].as_str(), done["body"].as_str(), done["detail"].as_str(), done["level"].as_str()),
+            (Some("ktrlr-gate finished"), Some("Fix the sidebar rows"), Some("hay-kot/ktrlr · Claude"), Some("info")), "{done}");
+        assert_eq!(done["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+        view.update_in(cx, |this, window, cx| this.alert("t1", crate::model::Alert::Blocked, false, window, cx));
+        let blocked = seen(cx);
+        assert_eq!((blocked["title"].as_str(), blocked["body"].as_str(), blocked["level"].as_str()),
+            (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("error")), "{blocked}");
     }
 
     #[gpui::test]

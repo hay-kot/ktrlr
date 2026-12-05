@@ -749,10 +749,14 @@ export function openOverlay(spec: OverlaySpec): string;
 export function closeOverlay(id: string): null;
 
 /** Posts a notification. Shown by the `toast` mod (replaceable), which runs `action` when clicked.
- *  Ktrlr posts one itself when an agent needs you or finished while you weren't looking. Returns its id. */
+ *  Ktrlr posts one itself when an agent needs you or finished while you weren't looking: the title
+ *  names its session ("ktrlr-gate finished"), the body what it did or waits on, and `detail` its
+ *  repo, agent and (off this computer) machine. Returns its id. */
 export function notify(n: {
   title: string;
   body?: string;
+  /** A quiet third line under the body, such as where it comes from. */
+  detail?: string;
   level?: "info" | "success" | "warning" | "error";
   timeout?: number;
   icon?: string;

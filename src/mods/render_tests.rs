@@ -2124,3 +2124,18 @@ fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
     let name = tree.lines().position(|l| l.trim() == "text \"api\"").unwrap();
     assert!(!tree.lines().nth(name - 1).unwrap().contains(".flex_1"), "the name keeps its width; the detail gives way: {tree}");
 }
+
+/// t-8mbryxol: an agent's toast names its session, then what it did, then a quiet line with its repo.
+#[gpui::test]
+fn toast_shows_a_quiet_detail_line_under_the_body(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p.as_object_mut().unwrap().extend(json!({"title":"ktrlr-gate finished","body":"Fix the sidebar rows","detail":"hay-kot/ktrlr · Claude","level":"info","fitHeight":true}).as_object().unwrap().clone());
+    let tree = describe(cx, &staged, "mods/toast", true, p.clone(), updates("current", "current"), None).unwrap();
+    let at = |label: &str| tree.find(label).unwrap_or_else(|| panic!("{label} missing: {tree}"));
+    assert!(at("ktrlr-gate finished") < at("Fix the sidebar rows") && at("Fix the sidebar rows") < at("hay-kot/ktrlr · Claude"), "{tree}");
+    p["detail"] = json!(null);
+    let tree = describe(cx, &staged, "mods/toast", true, p, updates("current", "current"), None).unwrap();
+    assert!(!tree.contains(".text_size[Number(11.5)]"), "no detail, no third line: {tree}");
+}
