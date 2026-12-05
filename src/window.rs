@@ -620,6 +620,8 @@ pub struct AppWindow {
     tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// Per session view tab (session_views.rs), each scoped to its session's repo.
     session_tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
+    /// The new-session dialog (`session.new`) with the subscription that closes it.
+    new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
@@ -745,6 +747,7 @@ impl AppWindow {
             tasks_view: cx.new(|cx| crate::tasks_view::TasksView::new(window, cx)),
             tasks_views: HashMap::new(),
             session_tasks_views: HashMap::new(),
+            new_session: None,
             _focus_lost: None,
             _place: None,
             place_write: None,
@@ -3656,6 +3659,22 @@ impl AppWindow {
                 let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), focus, window);
                 self.answer(r);
             }
+            "session.new" => {
+                // One dialog: running it again closes it.
+                if self.new_session.is_some() {
+                    return self.close_new_session(window, cx);
+                }
+                let want = Self::owned(a, "repo");
+                let dialog = cx.new(|cx| crate::new_session::NewSession::new(std::sync::Arc::new(crate::new_session::DaemonBackend), want, window, cx));
+                let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::new_session::NewSessionEvent, window, cx| {
+                    this.close_new_session(window, cx);
+                    if let crate::new_session::NewSessionEvent::Created(Some(id)) = event {
+                        this.run("space.select", json!({ "id": id }), window, cx);
+                    }
+                });
+                self.new_session = Some((dialog, subscription));
+                cx.notify();
+            }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
@@ -4762,6 +4781,13 @@ impl AppWindow {
     }
 
     /// Closes an overlay; a kept window stays closed on the next start too.
+    fn close_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.new_session.take().is_some() {
+            self.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
     fn close_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if id == "core-update-error" {
             self.core_update_error_dismissed = crate::update::core().error;
@@ -6685,6 +6711,7 @@ impl Render for AppWindow {
             }))
             .child(tree)
             .children(overlays)
+            .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(tracker)
             .children(win_tracker)
             .child(pane_drag)

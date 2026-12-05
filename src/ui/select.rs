@@ -1,0 +1,453 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::input::{Input, InputEvent, InputState};
+
+use super::{Icon, icon, input_style, warm};
+use crate::settings::{color as c, z};
+
+/// Above the dialog the select sits in.
+const POPOVER_PRIORITY: usize = 40;
+const TRIGGER_HEIGHT: f32 = 40.0;
+
+/// One choice. `value` identifies it to the owner; `detail` is a quiet second
+/// line in the popover; `keywords` are matched by the search but not shown. A
+/// disabled item shows its `note` and cannot be picked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectItem {
+    pub value: SharedString,
+    pub label: SharedString,
+    pub detail: Option<SharedString>,
+    pub keywords: Vec<SharedString>,
+    pub icon: Option<Icon>,
+    pub note: Option<SharedString>,
+    pub disabled: bool,
+}
+
+impl SelectItem {
+    pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        SelectItem { value: value.into(), label: label.into(), detail: None, keywords: Vec::new(), icon: None, note: None, disabled: false }
+    }
+
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn keywords(mut self, keywords: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.keywords = keywords.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn disabled(mut self, note: impl Into<SharedString>) -> Self {
+        self.note = Some(note.into());
+        self.disabled = true;
+        self
+    }
+}
+
+/// Emitted when the person picks an item.
+pub enum SelectEvent {
+    Change(SelectItem),
+}
+
+type Filter = Rc<dyn Fn(&str, &[SelectItem]) -> Vec<SelectItem>>;
+
+/// A closed select: the chosen item (or a placeholder) with a chevron. It opens
+/// a popover list on click, Enter, Space or the arrow keys; on a searchable
+/// select, typing while it has the keyboard opens the popover with that text
+/// as the query. In the popover the arrows move, Enter picks, Esc closes (and
+/// returns the keyboard to the control). Tab is left to the form, which
+/// should call `close` when it moves focus away.
+///
+/// The owner forwards keystrokes to `handle_key` from a keystroke interceptor
+/// (`App::intercept_keystrokes`), not from a key listener: the search input
+/// binds the arrows and Esc as actions, and those run before any listener.
+pub struct Select {
+    id: SharedString,
+    items: Vec<SelectItem>,
+    selected: Option<SelectItem>,
+    leading: Option<Icon>,
+    placeholder: SharedString,
+    empty: SharedString,
+    searchable: bool,
+    filter: Filter,
+    focus: FocusHandle,
+    search: Entity<InputState>,
+    open: bool,
+    at: usize,
+    scroll: ScrollHandle,
+    trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
+    _search_changes: Subscription,
+}
+
+impl EventEmitter<SelectEvent> for Select {}
+
+impl Select {
+    pub fn new(id: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let changes = cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| {
+            if let InputEvent::Change = event {
+                this.at = 0;
+                cx.notify();
+            }
+        });
+        Select {
+            id: id.into(),
+            items: Vec::new(),
+            selected: None,
+            leading: None,
+            placeholder: "Select".into(),
+            empty: "Nothing to pick".into(),
+            searchable: false,
+            filter: Rc::new(fuzzy_filter),
+            focus: cx.focus_handle(),
+            search,
+            open: false,
+            at: 0,
+            scroll: ScrollHandle::new(),
+            trigger_bounds: Rc::new(Cell::new(Bounds::default())),
+            _search_changes: changes,
+        }
+    }
+
+    pub fn set_items(&mut self, items: Vec<SelectItem>, cx: &mut Context<Self>) {
+        self.items = items;
+        cx.notify();
+    }
+
+    pub fn selected(&self) -> Option<&SelectItem> {
+        self.selected.as_ref()
+    }
+
+    /// Sets the chosen item without emitting `Change`. It need not be in `items`
+    /// (a pasted remote is not).
+    pub fn set_selected(&mut self, item: Option<SelectItem>, cx: &mut Context<Self>) {
+        self.selected = item;
+        cx.notify();
+    }
+
+    pub fn set_leading_icon(&mut self, icon: Option<Icon>) {
+        self.leading = icon;
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
+    /// What the popover says when no item shows.
+    pub fn set_empty_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.empty = text.into();
+        cx.notify();
+    }
+
+    /// Adds a search box to the popover. `filter` turns the query and all items
+    /// into the rows to show, best first; the default is `fuzzy_filter`.
+    pub fn searchable(&mut self, placeholder: impl Into<SharedString>, filter: Option<Filter>, window: &mut Window, cx: &mut Context<Self>) {
+        self.searchable = true;
+        let placeholder = placeholder.into();
+        self.search.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        if let Some(filter) = filter {
+            self.filter = filter;
+        }
+    }
+
+    pub fn focus_handle(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The control or its search box has the keyboard.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window) || self.search.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Opens the popover; `query` starts the search (the key that was typed).
+    pub fn open(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
+        if self.searchable {
+            let query = query.to_owned();
+            self.search.update(cx, |s, cx| s.set_value(query, window, cx));
+            self.search.update(cx, |s, cx| s.focus(window, cx));
+        }
+        let rows = self.rows(cx);
+        self.at = if query.is_empty() { self.selected.as_ref().and_then(|s| rows.iter().position(|r| r.value == s.value)).unwrap_or(0) } else { 0 };
+        self.scroll.scroll_to_item(self.at);
+        cx.notify();
+    }
+
+    /// Closes the popover and returns the keyboard to the control.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        if self.searchable {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn rows(&self, cx: &App) -> Vec<SelectItem> {
+        let query = if self.searchable { self.search.read(cx).value() } else { SharedString::default() };
+        (self.filter)(query.trim(), &self.items)
+    }
+
+    fn pick(&mut self, item: SelectItem, window: &mut Window, cx: &mut Context<Self>) {
+        if item.disabled {
+            return;
+        }
+        self.selected = Some(item.clone());
+        self.close(window, cx);
+        cx.emit(SelectEvent::Change(item));
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let count = self.rows(cx).len();
+        if count == 0 {
+            return;
+        }
+        self.at = (self.at as isize + by).rem_euclid(count as isize) as usize;
+        self.scroll.scroll_to_item(self.at);
+        cx.notify();
+    }
+
+    /// Handles a key press if it is this select's; false means it is not (Esc
+    /// on a closed select, Tab, shortcuts), so the owner may act on it.
+    pub fn handle_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_focus(window, cx) {
+            return false;
+        }
+        let m = keystroke.modifiers;
+        let plain = !m.platform && !m.control && !m.alt && !m.function;
+        if !plain {
+            return false;
+        }
+        let key = keystroke.key.as_str();
+        if self.open {
+            match key {
+                "escape" => self.close(window, cx),
+                "up" => self.step(-1, cx),
+                "down" => self.step(1, cx),
+                "enter" => {
+                    if let Some(item) = self.rows(cx).get(self.at).cloned() {
+                        self.pick(item, window, cx);
+                    }
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        if !self.focus.is_focused(window) {
+            return false;
+        }
+        match key {
+            "enter" | "space" | "up" | "down" => self.open("", window, cx),
+            _ => match keystroke.key_char.as_deref() {
+                Some(text) if self.searchable && text.chars().count() == 1 && !text.chars().all(char::is_control) => self.open(text, window, cx),
+                _ => return false,
+            },
+        }
+        true
+    }
+}
+
+impl Render for Select {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.search.update(cx, |s, _| s.set_editor_style(input_style()));
+        let focused = self.open || self.has_focus(window, cx);
+        let bounds = self.trigger_bounds.clone();
+        let cell = bounds.clone();
+        let shown = self.selected.as_ref().map(|s| s.label.clone());
+        let trigger = div()
+            .id(self.id.clone())
+            .track_focus(&self.focus)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(z(10.0))
+            .h(z(TRIGGER_HEIGHT))
+            .px(z(12.0))
+            .rounded(z(10.0))
+            .border_1()
+            .border_color(super::form::ring(focused))
+            .bg(c("canvas"))
+            .cursor_pointer()
+            .text_size(z(13.0))
+            .on_click(cx.listener(|this, _, window, cx| if this.open { this.close(window, cx) } else { this.open("", window, cx) }))
+            .child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full())
+            .when_some(self.leading, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if shown.is_some() { c("foreground") } else { c("dim") }).child(shown.unwrap_or_else(|| self.placeholder.clone())))
+            .child(icon(Icon::ChevronDown, 15.0, c("muted")));
+        div().relative().w_full().child(trigger).when(self.open, |d| d.child(self.popover(bounds, cx)))
+    }
+}
+
+impl Select {
+    fn popover(&self, trigger: Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = self.rows(cx);
+        let chosen = self.selected.as_ref().map(|s| s.value.clone());
+        let body = if rows.is_empty() {
+            div().px(z(10.0)).py(z(12.0)).text_size(z(12.0)).text_color(c("dim")).child(self.empty.clone()).into_any_element()
+        } else {
+            div()
+                .id(SharedString::from(format!("{}-rows", self.id)))
+                .flex()
+                .flex_col()
+                .gap(z(1.0))
+                .max_h(z(280.0))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .p(z(4.0))
+                .children(rows.into_iter().enumerate().map(|(i, item)| {
+                    let selected = chosen.as_ref() == Some(&item.value);
+                    let pick = item.clone();
+                    div()
+                        .id(("select-row", i))
+                        .flex()
+                        .items_center()
+                        .gap(z(10.0))
+                        .min_h(z(34.0))
+                        .px(z(10.0))
+                        .py(z(5.0))
+                        .rounded(z(7.0))
+                        .when(!item.disabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx))))
+                        .when(item.disabled, |d| d.opacity(0.5))
+                        .when(i == self.at, |d| d.bg(c("hover")))
+                        .when(i != self.at && !item.disabled, |d| d.hover(|s| s.bg(c("hover"))))
+                        .when_some(item.icon, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(13.0)).text_color(c("foreground")).child(item.label.clone()))
+                                .when_some(item.detail.clone(), |d, detail| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.0)).text_color(c("dim")).child(detail))),
+                        )
+                        .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(note)))
+                        .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
+                }))
+                .into_any_element()
+        };
+        deferred(
+            div()
+                .id(SharedString::from(format!("{}-popover", self.id)))
+                .occlude()
+                .absolute()
+                .top(z(TRIGGER_HEIGHT + 6.0))
+                .left_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .rounded(z(10.0))
+                .border_1()
+                .border_color(c("ring"))
+                .bg(c("popover"))
+                .shadow_lg()
+                .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if !trigger.get().contains(&event.position) {
+                        this.close(window, cx);
+                    }
+                }))
+                .when(self.searchable, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(8.0))
+                            .h(z(40.0))
+                            .px(z(12.0))
+                            .border_b_1()
+                            .border_color(c("border"))
+                            .text_size(z(13.0))
+                            .child(icon(Icon::Search, 14.0, c("dim")))
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.search))),
+                    )
+                })
+                .child(body),
+        )
+        .with_priority(POPOVER_PRIORITY)
+    }
+}
+
+/// Scores how well `query` matches `text` as a fuzzy subsequence: word starts
+/// and runs count more, long gaps less. None: no match. The palette's scorer.
+pub fn fuzzy_score(query: &str, text: &str) -> Option<f32> {
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    let (mut score, mut at, mut run, mut hits) = (0.0_f32, 0_usize, 0_u32, 0_u32);
+    for ch in query.to_lowercase().chars() {
+        let i = at + text.get(at..)?.iter().position(|t| *t == ch)?;
+        let start = i == 0 || matches!(text[i - 1], ' ' | '\t' | ':' | '.' | '-' | '_' | '/');
+        run = if i == at && hits > 0 { run + 1 } else { 0 };
+        score += 1.0 + if start { 6.0 } else { 0.0 } + run as f32 * 3.0 - (i - at).min(6) as f32 * 0.3;
+        hits += 1;
+        at = i + 1;
+    }
+    Some(score - text.len() as f32 * 0.02)
+}
+
+/// The default search: every item for an empty query, else the ones whose
+/// label, detail or keywords match, best first. A match in the label beats one
+/// in the other fields.
+pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
+    if query.is_empty() {
+        return items.to_vec();
+    }
+    let mut scored: Vec<(f32, &SelectItem)> = items
+        .iter()
+        .filter_map(|item| {
+            let label = fuzzy_score(query, &item.label);
+            let others = item.detail.iter().chain(&item.keywords).filter_map(|text| fuzzy_score(query, text)).map(|s| s - 1000.0).reduce(f32::max);
+            label.into_iter().chain(others).reduce(f32::max).map(|score| (score, item))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.into_iter().map(|(_, item)| item.clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's glob import brings its own `test` attribute.
+    use super::{SelectItem, fuzzy_filter, fuzzy_score};
+
+    fn item(value: &str, label: &str) -> SelectItem {
+        SelectItem::new(value, label)
+    }
+
+    #[test]
+    fn fuzzy_matches_subsequences_and_prefers_word_starts() {
+        assert!(fuzzy_score("ktl", "ktrlr").is_some());
+        assert!(fuzzy_score("zz", "ktrlr").is_none());
+        assert!(fuzzy_score("kt", "ktrlr").unwrap() > fuzzy_score("kt", "work-tool").unwrap());
+    }
+
+    #[test]
+    fn an_empty_query_keeps_every_item_in_order() {
+        let items = vec![item("a", "alpha"), item("b", "beta")];
+        assert_eq!(fuzzy_filter("", &items), items);
+    }
+
+    #[test]
+    fn label_matches_rank_above_detail_matches() {
+        let items = vec![item("far", "other").detail("/code/app"), item("near", "app")];
+        let found = fuzzy_filter("app", &items);
+        assert_eq!(found.iter().map(|i| i.value.as_ref()).collect::<Vec<_>>(), ["near", "far"]);
+        assert!(fuzzy_filter("nomatch", &items).is_empty());
+    }
+
+    #[test]
+    fn keywords_match_without_showing() {
+        let items = vec![item("a", "app").keywords(["git@github.com:me/app.git"])];
+        assert_eq!(fuzzy_filter("github", &items).len(), 1);
+    }
+}

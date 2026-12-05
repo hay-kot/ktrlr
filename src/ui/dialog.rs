@@ -1,0 +1,115 @@
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+
+use super::{Icon, icon, icon_button, warm};
+use crate::settings::{color as c, z};
+
+/// Above the window's other overlays and menus; a select's popover goes higher.
+pub const DIALOG_PRIORITY: usize = 20;
+const WIDTH: f32 = 520.0;
+
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A modal dialog: a dim scrim with the panel centered on it. The panel has a
+/// header (an icon tile, the title, and trailing controls beside a close
+/// button), a body of stacked fields, an optional error band, and a footer
+/// band for the buttons. A click on the scrim calls `on_dismiss`, as does the
+/// close button; Esc is the owner's to handle, since it may close a popover
+/// first. It draws deferred, so it needs no place in the layout.
+#[derive(IntoElement)]
+pub struct Dialog {
+    id: ElementId,
+    title: SharedString,
+    icon: Icon,
+    trailing: Vec<AnyElement>,
+    body: Vec<AnyElement>,
+    error: Option<AnyElement>,
+    footer: Vec<AnyElement>,
+    on_dismiss: Option<DismissHandler>,
+}
+
+impl Dialog {
+    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, icon: Icon) -> Self {
+        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, footer: Vec::new(), on_dismiss: None }
+    }
+
+    /// A control in the header, left of the close button.
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing.push(element.into_any_element());
+        self
+    }
+
+    pub fn child(mut self, element: impl IntoElement) -> Self {
+        self.body.push(element.into_any_element());
+        self
+    }
+
+    /// The band above the footer; build it with `form::error_band`.
+    pub fn error(mut self, band: Option<impl IntoElement>) -> Self {
+        self.error = band.map(IntoElement::into_any_element);
+        self
+    }
+
+    pub fn footer(mut self, element: impl IntoElement) -> Self {
+        self.footer.push(element.into_any_element());
+        self
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for Dialog {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let dismiss = self.on_dismiss;
+        let close = dismiss.clone();
+        let scrim_dismiss = dismiss;
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(z(12.0))
+            .h(z(62.0))
+            .px(z(20.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(div().flex().flex_none().items_center().justify_center().size(z(28.0)).rounded(z(8.0)).bg(Hsla { a: 0.14, ..warm() }).border_1().border_color(Hsla { a: 0.22, ..warm() }).child(icon(self.icon, 15.0, warm())))
+            .child(div().flex_1().min_w_0().text_size(z(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(self.title))
+            .children(self.trailing)
+            .child(icon_button("dialog-close", Icon::Close, false).when_some(close, |d, close| d.on_click(move |_, window, cx| close(window, cx))));
+        let panel = div()
+            .id(self.id)
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(z(WIDTH))
+            .max_w(relative(0.94))
+            .rounded(z(12.0))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("popover"))
+            .shadow_lg()
+            .text_color(c("foreground"))
+            .child(header)
+            .child(div().flex().flex_col().gap(z(16.0)).p(z(20.0)).children(self.body))
+            .children(self.error)
+            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).bg(c("chrome")).rounded_b(z(12.0)).children(self.footer));
+        deferred(
+            div()
+                .id("dialog-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(hsla(0.0, 0.0, 0.0, 0.5))
+                .occlude()
+                .when_some(scrim_dismiss, |d, dismiss| d.on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx)))
+                .child(panel),
+        )
+        .with_priority(DIALOG_PRIORITY)
+    }
+}

@@ -1,8 +1,13 @@
 //! Small building blocks for first-party views, in Hive's look: icons,
-//! chips, segmented controls, a search field, list rows and popover menus.
+//! chips, segmented controls, a search field, list rows and popover menus,
+//! and for forms: a dialog, labelled fields, a select and buttons.
 //! They return plain elements, so a view adds its own handlers and ids.
 
+pub mod button;
+pub mod dialog;
+pub mod form;
 pub mod icons;
+pub mod select;
 pub mod time;
 
 use std::rc::Rc;
@@ -12,7 +17,10 @@ use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputState, Textarea, TextareaState};
 
 use crate::settings::{color as c, z};
+pub use button::{Button, ButtonKind};
+pub use dialog::Dialog;
 pub use icons::{Icon, icon};
+pub use select::{Select, SelectEvent, SelectItem};
 pub use time::{ago, ago_long};
 
 /// The colors a chip comes in.
@@ -36,7 +44,7 @@ impl Tone {
         match self {
             Tone::Neutral => (c("muted"), Some(c("raised")), None),
             Tone::Outline => (c("muted"), None, Some(c("border"))),
-            Tone::Accent => (c("blocked"), Some(tint(c("blocked"), 0.14)), None),
+            Tone::Accent => (warm(), Some(tint(warm(), 0.14)), None),
             Tone::Success => (c("working"), Some(tint(c("working"), 0.14)), None),
             Tone::Danger => (danger(), Some(tint(danger(), 0.16)), None),
         }
@@ -47,6 +55,12 @@ impl Tone {
 /// from the terminal palette's red.
 pub fn danger() -> Hsla {
     crate::settings::color_or_literal("#ef6b6b")
+}
+
+/// The theme's warm accent (amber in Hive's themes): focus rings, primary
+/// buttons, the epic tone. The theme's `accent` is its blue.
+pub fn warm() -> Hsla {
+    c("blocked")
 }
 
 /// A small rounded label with an optional leading icon.
@@ -91,6 +105,27 @@ pub fn segment(id: impl Into<ElementId>, label: impl Into<SharedString>, count: 
         .when(!selected, |d| d.text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))))
         .child(label.into())
         .when_some(count, |d, n| d.child(div().text_size(z(11.5)).text_color(c("dim")).child(n.to_string())))
+}
+
+/// A segment with a leading icon, for toggles in a dialog header. A disabled
+/// one fades and takes no clicks, so it stays visible for what comes later.
+pub fn icon_segment(id: impl Into<ElementId>, kind: Icon, label: impl Into<SharedString>, selected: bool, disabled: bool) -> Stateful<Div> {
+    let tone = if selected { c("foreground") } else { c("muted") };
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .gap(z(7.0))
+        .h(z(26.0))
+        .px(z(11.0))
+        .rounded(z(7.0))
+        .text_size(z(12.0))
+        .text_color(tone)
+        .when(selected, |d| d.bg(c("raised")))
+        .when(disabled, |d| d.opacity(0.4))
+        .when(!disabled && !selected, |d| d.cursor_pointer().hover(|s| s.bg(c("hover")).text_color(c("foreground"))))
+        .child(icon(kind, 13.0, tone))
+        .child(label.into())
 }
 
 /// A square button with one icon, as the toolbars use.

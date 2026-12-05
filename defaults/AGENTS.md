@@ -901,6 +901,10 @@ The main ones:
 - Sessions: `sessions.focus` gives the sessions tree the keyboard (arrows move,
   right and left open and close, Enter shows a session or focuses a terminal,
   Escape goes back to the pane).
+- New session: `session.new {repo?}` opens the new-session dialog (again: closes it).
+  It makes a coding session through the ktrl daemon: pick a repository (`repo`: a
+  name from `ktrl repo list`, or a remote, preselects it), a name, an installed
+  agent and an optional prompt. See "The ktrl daemon".
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
   its row or column), `layout.select {stack, child}`, `layout.set {layout}`
@@ -1644,6 +1648,18 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   keys, `ktrl session recycle <session>` (ends the terminals; resets a
   clone the daemon made to the default branch, dropping local work).
   `ktrl terminal list|read|send|keys` do the same for any core terminal.
+- The new-session dialog (`session.new`) is the person's way to make one. It is
+  part of the app, not a mod. A closed select shows the repository (owner/repo,
+  from `repo.list`); it opens a searchable list on click or when you type
+  (a pasted remote shows as a "Use <text>" row). A machine select shows only
+  with several machines; a repo with only a path on another machine is disabled.
+  Then a name (placeholder and default: the prompt's first line as a slug, else
+  the repository's name; one that an active session already has on that machine
+  is refused before sending), an optional prompt, and an agent select of the
+  installed agents. Tab moves between fields, Cmd (macOS) or Ctrl + Enter creates,
+  Esc closes the list, then the dialog. It stays open with "Creating..." while
+  `session.create` runs, then shows the session. A failure shows its message and
+  hint in a band above the buttons, keeps every field and offers "Try again".
 - `ktrl repo list` lists the repositories a session can start in, newest
   used first: the `repos` entries and the folders under `workspaces` in
   `daemon.json`, plus past session checkouts. Each names its `machine`
