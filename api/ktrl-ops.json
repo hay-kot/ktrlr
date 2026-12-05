@@ -4966,6 +4966,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -5132,6 +5155,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -5559,6 +5594,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -5742,6 +5800,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -6120,6 +6190,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -6219,6 +6312,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -6556,7 +6661,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text.",
+      "guidance": "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -6590,6 +6695,31 @@
       "layer": "agent",
       "name": "session.read",
       "output_schema": {
+        "$defs": {
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "address": {
@@ -6597,6 +6727,18 @@
           },
           "complete": {
             "type": "boolean"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/InputBox"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For an agent, its input box as this screen shows it; None for a shell or a screen with no box. Text in it is never certain: a plain read cannot tell a dim suggestion from typing."
           },
           "session": {
             "type": "string"
@@ -6681,6 +6823,29 @@
             },
             "required": [
               "percent",
+              "source"
+            ],
+            "type": "object"
+          },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
               "source"
             ],
             "type": "object"
@@ -6784,6 +6949,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -7224,6 +7401,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -7323,6 +7523,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -7605,6 +7817,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -7704,6 +7939,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -7986,6 +8233,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -8085,6 +8355,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -8396,6 +8678,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -8495,6 +8800,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -8795,6 +9112,29 @@
             ],
             "type": "object"
           },
+          "InputBox": {
+            "description": "The text in an agent's input box.",
+            "properties": {
+              "certain": {
+                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).",
+                "type": "string"
+              },
+              "text": {
+                "description": "What the box holds, lines joined with `\\n`, trailing spaces trimmed. Empty when the box is empty.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "certain",
+              "source"
+            ],
+            "type": "object"
+          },
           "Kind": {
             "description": "What a session is for.",
             "oneOf": [
@@ -8894,6 +9234,18 @@
                 ],
                 "default": null,
                 "description": "An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none."
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputBox"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",

@@ -42,6 +42,8 @@ pub struct LiveSessions {
     pub(crate) published: BTreeMap<String, SessionView>,
     /// Each agent terminal's context use by address, as its screen last showed it.
     pub(crate) context: BTreeMap<String, sessions::context::ContextUse>,
+    /// Each agent terminal's input box by address, as its screen last showed it.
+    pub(crate) input: BTreeMap<String, sessions::input::InputBox>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }
@@ -91,12 +93,13 @@ fn session_terminal(t: &Terminal) -> SessionTerminal {
         report: t.status.as_ref().map(|s| sessions::view::Report { state: s.state.clone(), app: s.app.clone(), kind: s.kind.clone(), msg: s.msg.clone() }),
         turn: t.turn,
         context: None,
+        input: None,
     }
 }
 
 pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let terminals = if session.state == SessionState::Active {
-        let with_context = |t: &Terminal| SessionTerminal { context: state.live.context.get(&t.address).cloned(), ..session_terminal(t) };
+        let with_context = |t: &Terminal| SessionTerminal { context: state.live.context.get(&t.address).cloned(), input: state.live.input.get(&t.address).cloned(), ..session_terminal(t) };
         state.live.terminals.get(&session.id).map(|ts| ts.iter().filter(|t| t.state.is_empty() || t.state == "live").map(with_context).collect()).unwrap_or_default()
     } else {
         Vec::new()
@@ -220,7 +223,7 @@ fn watch(inner: &Arc<Inner>) {
             Ok(mut stream) => {
                 backoff = Duration::from_secs(1);
                 let mut board = StatusBoard::with_keys(&[SESSION_LABEL, SPACE_LABEL]);
-                let mut context = ContextReads::default();
+                let mut screens = ScreenReads::default();
                 loop {
                     let changes = stream.next();
                     let closed = changes.iter().any(|c| matches!(c, Change::Closed));
@@ -234,7 +237,7 @@ fn watch(inner: &Arc<Inner>) {
                         ended
                     };
                     inner.herdr_labels.follow(inner, &changes);
-                    context.follow(inner, board.all());
+                    screens.follow(inner, board.all());
                     stop_ended(inner, ended);
                     if closed {
                         break;
@@ -249,14 +252,14 @@ fn watch(inner: &Arc<Inner>) {
     }
 }
 
-/// Reads each agent's context use off its screen when its status word or turn moves: the status line changes as a turn starts and ends.
+/// Reads each agent's context use and input box off its screen when its status word or turn moves: the status line and the box change as a turn starts and ends.
 #[derive(Default)]
-struct ContextReads {
+struct ScreenReads {
     /// The status word and turn each agent had when its screen was last read.
     read_at: BTreeMap<String, (String, u64)>,
 }
 
-impl ContextReads {
+impl ScreenReads {
     fn follow<'a>(&mut self, inner: &Arc<Inner>, terminals: impl Iterator<Item = &'a Terminal>) {
         let agents: Vec<&Terminal> = terminals.filter(|t| is_live(t) && t.labels.get(ROLE_LABEL).is_some_and(|r| r == Role::Agent.as_str())).collect();
         let mut due = Vec::new();
@@ -271,10 +274,10 @@ impl ContextReads {
             return;
         }
         // Screen only: history is not needed, and a full-screen app is never scrolled for it.
-        let read: Vec<(String, Option<sessions::context::ContextUse>)> = due
+        let read: Vec<(String, Option<sessions::context::ContextUse>, Option<sessions::input::InputBox>)> = due
             .into_iter()
             .filter_map(|address| match inner.terminals.read(&address, 0) {
-                Ok(screen) => Some((address, sessions::context::read(&screen.text))),
+                Ok(screen) => Some((address, sessions::context::read(&screen.text), sessions::input::read(&screen.text))),
                 Err(e) => {
                     tracing::debug!(terminal = %address, "cannot read an agent's screen for its context use: {}", e.message);
                     None
@@ -285,11 +288,16 @@ impl ContextReads {
         for address in &gone {
             self.read_at.remove(address);
             state.live.context.remove(address);
+            state.live.input.remove(address);
         }
-        for (address, found) in read {
-            match found {
-                Some(found) => state.live.context.insert(address, found),
+        for (address, context, input) in read {
+            match context {
+                Some(found) => state.live.context.insert(address.clone(), found),
                 None => state.live.context.remove(&address),
+            };
+            match input {
+                Some(found) => state.live.input.insert(address, found),
+                None => state.live.input.remove(&address),
             };
         }
         let Ok(all) = state.sessions.list() else { return };
@@ -790,7 +798,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
 
 /// The session and the address of its named terminal (its agent by default),
 /// from a fresh core listing.
-fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String), RpcError> {
+fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String, Role), RpcError> {
     let session = resolve(&inner.state(), reference)?;
     let terminals = session_terminals(inner, &session.id, false)?;
     let view = SessionView::new(session, None, terminals.iter().map(session_terminal).collect());
@@ -798,7 +806,7 @@ fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result
         let what = terminal.map_or_else(|| "no terminal".to_owned(), |t| format!("no terminal {t:?}"));
         RpcError::new(ErrorKind::NotFound, format!("session {} has {what}", view.session.id))
     })?;
-    Ok((view.session.id.clone(), found.name.clone(), found.address.clone()))
+    Ok((view.session.id.clone(), found.name.clone(), found.address.clone(), found.role))
 }
 
 fn prune(inner: &Arc<Inner>, input: ktrlr_ops::agent::sessions::SessionPruneIn) -> Result<SessionPruneOut, RpcError> {
@@ -913,9 +921,10 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionDelete>(|inner, _, input| delete(inner, &input.session, input.force));
 
     router.bind_free::<SessionRead>(|inner, _, input| {
-        let (session, terminal, address) = target(inner, &input.session, input.terminal.as_deref())?;
+        let (session, terminal, address, role) = target(inner, &input.session, input.terminal.as_deref())?;
         let read = inner.terminals.read(&address, input.lines.unwrap_or(DEFAULT_LINES))?;
-        Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete })
+        let input = if role == Role::Agent { sessions::input::read(&read.text) } else { None };
+        Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete, input })
     });
 
     router.bind_free::<SessionPrune>(|inner, _, input| prune(inner, input));
@@ -923,7 +932,7 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionWait>(|inner, _, input| crate::machines::session_wait(inner, input));
 
     router.bind_free::<SessionSend>(|inner, _, input| {
-        let (_, _, address) = target(inner, &input.session, input.terminal.as_deref())?;
+        let (_, _, address, _) = target(inner, &input.session, input.terminal.as_deref())?;
         match &input.text {
             Some(text) => {
                 let result = send_text(inner.terminals.as_ref(), &address, text, &input.options)?;

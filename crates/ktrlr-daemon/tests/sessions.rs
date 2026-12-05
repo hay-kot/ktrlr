@@ -567,6 +567,34 @@ fn an_agents_context_use_comes_from_its_status_line_when_its_turn_moves() {
 }
 
 #[test]
+fn an_agents_input_box_is_on_its_view_and_on_a_fresh_read() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("w");
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
+    let rule = "─".repeat(40);
+    let screen = |body: &str| h.fake.core.lock().unwrap().screens.insert(agent.clone(), format!("● hi\n{rule}\n{body}\n{rule}\n  main · opus\n"));
+    screen("❯\u{a0}");
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    agent_status(&h, 1, "idle");
+    let input = |conn: &mut Conn| conn.call("session.show", json!({"session": id})).unwrap()["terminals"][0]["input"].clone();
+    let deadline = Instant::now() + TIMEOUT;
+    while input(&mut conn).is_null() {
+        assert!(Instant::now() < deadline, "no input box on the view");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(input(&mut conn), json!({"text": "", "certain": true, "source": "claude-box"}));
+
+    screen("❯ half a thought");
+    let read = conn.call("session.read", json!({"session": "s"})).unwrap();
+    assert_eq!(read["input"], json!({"text": "half a thought", "certain": false, "source": "claude-box"}), "a read parses the screen it just read");
+    assert_eq!(input(&mut conn)["text"], "", "the view keeps the reading of the last status or turn change");
+    let shell = conn.call("session.read", json!({"session": "s", "terminal": "shell"})).unwrap();
+    assert_eq!(shell["input"], Value::Null, "a shell has no input box");
+}
+
+#[test]
 fn an_orchestrator_reads_and_types_into_a_session() {
     let h = Harness::start();
     let mut conn = h.conn();

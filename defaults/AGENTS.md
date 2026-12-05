@@ -2186,7 +2186,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   no key.
 - To drive sessions: `ktrl session list` (each agent's status: blocked,
   working, done, idle, and `context`, its context use read off its status
-  line: `used`, `window`, `percent`, or null), `ktrl session read <session> [--terminal shell]`,
+  line: `used`, `window`, `percent`, or null; and `input`, its input box:
+  `text`, with `certain` true only when empty, since a dim suggestion reads
+  like typing), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait] [--if ready]`, `--key
   escape` to press keys. `--if idle|working|done|ready` types only on that
   status (`ready` is idle or done). `ktrl terminal list|read|send|keys` do the same for any core terminal.

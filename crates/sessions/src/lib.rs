@@ -8,6 +8,7 @@
 pub mod context;
 pub mod discover;
 pub mod git;
+pub mod input;
 mod model;
 pub mod name;
 pub mod remote;

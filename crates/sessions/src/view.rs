@@ -70,6 +70,9 @@ pub struct SessionTerminal {
     /// An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none.
     #[serde(default)]
     pub context: Option<crate::context::ContextUse>,
+    /// An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`.
+    #[serde(default)]
+    pub input: Option<crate::input::InputBox>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -130,7 +133,7 @@ mod tests {
     use crate::{State, Timestamp};
 
     fn term(name: &str, role: Role, status: Option<&str>) -> SessionTerminal {
-        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None }
+        SessionTerminal { name: name.into(), role, address: format!("t-{name}"), machine: crate::LOCAL_MACHINE.into(), status: status.map(str::to_owned), report: None, turn: 0, context: None, input: None }
     }
 
     fn session() -> Session {

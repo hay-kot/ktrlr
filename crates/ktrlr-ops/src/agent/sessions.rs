@@ -765,6 +765,9 @@ pub struct SessionReadOut {
     pub address: String,
     pub text: String,
     pub complete: bool,
+    /// For an agent, its input box as this screen shows it; None for a shell or a screen with no box. Text in it is never certain: a plain read cannot tell a dim suggestion from typing.
+    #[serde(default)]
+    pub input: Option<sessions::input::InputBox>,
 }
 
 pub struct SessionRead;
@@ -776,7 +779,8 @@ impl Op for SessionRead {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Read what a session's agent or terminal shows",
-        guidance: "Answer with the screen and recent history of the session's agent, or of the named terminal, as text.",
+        guidance: "Answer with the screen and recent history of the session's agent, or of the named terminal, as text. \
+                   For an agent, input is what its input box holds on this screen: certain only when empty, because a dim prompt suggestion or placeholder reads like typed text.",
     };
     type In = SessionReadIn;
     type Out = SessionReadOut;
