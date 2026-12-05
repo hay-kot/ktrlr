@@ -852,6 +852,15 @@ The main ones:
   log and Cancel. A create that fails while the app runs posts an error toast
   that stays: `Could not create session "<name>"`, the reason, and Open log,
   Retry and Dismiss.
+  `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
+  default; the `runs` page kind, one tab): every run the daemon has, newest first,
+  each row with a status icon, title, kind, machine, duration and age. The Status
+  and Kind buttons filter the list and offer only values some run has; a session
+  chip narrows it to one session's runs (`links.session_id`) and its X clears it.
+  The selected run shows beside the list as in the `run.open` tab, with Cancel and
+  Retry. `id` selects that run and clears the filters so it shows; `session`
+  narrows the list to that session. A daemon session's row menu has Runs, which
+  does the same. A layout shows the page anywhere with `{ "view": "runs" }`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive

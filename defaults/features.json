@@ -21,6 +21,13 @@
       "adds": { "pages": [{ "layout": "tasks", "title": "Tasks", "icon": "tasks" }], "views": [{ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks", "where": ["sessions"] }], "commands": ["tasks.open"] }
     },
     {
+      "id": "runs",
+      "title": "Runs",
+      "about": "Every background job the daemon runs, such as a session checkout, with its steps and live log. Filter by status or kind and read why one failed.",
+      "default": true,
+      "adds": { "pages": [{ "layout": "runs", "title": "Runs", "icon": "runs", "single": true }], "commands": ["runs.open"] }
+    },
+    {
       "id": "drive",
       "title": "Drive",
       "about": "Plans, research and notes as files in each repo's .hive folder, searchable and readable in a pane.",

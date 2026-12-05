@@ -121,6 +121,7 @@ impl AppWindow {
         match view {
             "sessions" => self.render_session_tree(block, cx),
             crate::tasks_view::VIEW => self.shown_tasks_view().into_any_element(),
+            crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
             crate::run_view::VIEW => match self.run_views.get(block) {
                 Some((run, _)) => run.clone().into_any_element(),
                 None => div().into_any_element(),

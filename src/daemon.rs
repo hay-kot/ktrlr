@@ -198,6 +198,29 @@ impl Runs {
         }
     }
 
+    /// Holds runs as `run.list` answered them (no steps), except the ones the
+    /// stream already named: their events are newer than the list.
+    pub fn merge_listed(&mut self, runs: Vec<Value>) {
+        for run in runs {
+            if let Some(id) = run["id"].as_str().map(str::to_owned) {
+                self.items.entry(id).or_insert_with(|| json!({ "run": run }));
+            }
+        }
+        self.prune();
+    }
+
+    /// Whether the steps of a run are held, not only its list entry.
+    pub fn has_detail(&self, id: &str) -> bool {
+        self.items.get(id).is_some_and(|d| d.get("steps").is_some())
+    }
+
+    /// Every run held, newest first.
+    pub fn newest_first(&self) -> Vec<&Value> {
+        let mut runs: Vec<&Value> = self.items.values().map(|d| &d["run"]).collect();
+        runs.sort_by(|a, b| (b["created_at"].as_str(), b["id"].as_str()).cmp(&(a["created_at"].as_str(), a["id"].as_str())));
+        runs
+    }
+
     pub fn run(&self, id: &str) -> Option<&Value> {
         self.items.get(id).map(|d| &d["run"])
     }

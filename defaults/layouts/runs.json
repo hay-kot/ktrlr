@@ -1,0 +1,53 @@
+{
+  "id": "root",
+  "type": "column",
+  "resizable": false,
+  "title": "Runs",
+  "titlebar": "none",
+  "traffic_lights": [
+    16,
+    13
+  ],
+  "background": "chrome",
+  "terminal_padding": [
+    12,
+    6
+  ],
+  "children": [
+    {
+      "id": "topbar",
+      "type": "block",
+      "size": {
+        "px": 40
+      },
+      "window_drag": true,
+      "content": {
+        "mod": "page-bar"
+      }
+    },
+    {
+      "id": "page",
+      "type": "row",
+      "divider": {
+        "width": 1,
+        "color": "border"
+      },
+      "children": [
+        {
+          "id": "work",
+          "type": "column",
+          "background": "background",
+          "children": [
+            {
+              "id": "content",
+              "type": "block",
+              "content": {
+                "view": "runs"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

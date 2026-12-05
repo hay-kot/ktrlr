@@ -45,7 +45,7 @@ pub struct RunView {
     _watch: Task<()>,
 }
 
-fn text<'a>(item: &'a Value, key: &str) -> &'a str {
+pub fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
 }
 
@@ -59,7 +59,7 @@ fn open_by_default(status: &str) -> bool {
 }
 
 /// The words on the status badge, and its tone.
-fn badge(status: &str) -> (&'static str, Tone) {
+pub fn badge(status: &str) -> (&'static str, Tone) {
     match status {
         "running" => ("Running", Tone::Accent),
         "queued" => ("Queued", Tone::Neutral),
@@ -117,7 +117,7 @@ impl RunView {
         }
         let id = self.run_id.clone();
         cx.spawn(async move |this, cx| {
-            let known = daemon::with_runs(|r| r.run(&id).is_some());
+            let known = daemon::with_runs(|r| r.has_detail(&id));
             if !known {
                 let shown = cx.background_executor().spawn({ let id = id.clone(); async move { daemon::call("run.show", json!({ "run": id })) } }).await;
                 match shown {
@@ -185,7 +185,7 @@ impl RunView {
     }
 }
 
-fn step_status_icon(status: &str) -> AnyElement {
+pub fn step_status_icon(status: &str) -> AnyElement {
     match status {
         "running" => svg()
             .data(SPINNER)

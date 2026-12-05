@@ -142,6 +142,15 @@ Start an ended run again (a failed session create repeats itself on the same ses
 |---|---|
 | `id` | yes |
 
+## `runs.open`
+
+Show the Runs page: every run the daemon has, newest first, with a status and a kind filter and the selected run's steps and log beside the list. id selects that run (the filters clear so it shows); session narrows the list to the runs of that session. Cancel and Retry in the page act on the selected run.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `session` | no |
+
 ## `run.cancel`
 
 Cancel a run that has not ended: its process is stopped. A creating session whose run is cancelled becomes failed, and can be retried or deleted.

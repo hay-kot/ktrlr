@@ -93,7 +93,13 @@ either opens its run: `run.open {id}` (the session's `run_id`) shows the run as 
 tab with its steps and live log, and `run.retry {id}` and `run.cancel {id}` act
 on it (a retry opens the run it starts).
 
+`runs.open {id?, session?}` shows the Runs page: every run newest first, with
+Status and Kind filters (only values some run has), and the selected run's steps
+and log beside the list. `id` selects a run; `session` lists one session's runs.
+
 ```sh
+ktrlr do runs.open
+ktrlr do runs.open --session s-2
 ktrlr do run.open --id r-k3j9x0ab
 ktrlr do run.retry --id r-k3j9x0ab
 ```

@@ -1,0 +1,373 @@
+//! The Runs page (`{ "view": "runs" }`, owned by the runs feature), after
+//! Hive Desktop's ActionRunsView: the run list on the left, newest first,
+//! with a status and a kind filter, and the selected run on the right, drawn
+//! by `run_view`. It reads the run state `daemon.rs` keeps from the `runs`
+//! topic. That state holds only the runs the stream named (the active ones
+//! and what changed since), so opening the page also asks `run.list` for the
+//! finished ones.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use serde_json::{Value, json};
+
+use crate::daemon;
+use crate::run_view::{self, RunView, RunViewEvent, text};
+use crate::settings::{self, color as c, z};
+use crate::ui::{self, Icon, MenuAt, MenuEntry, time};
+
+pub const VIEW: &str = "runs";
+
+/// How many runs the page asks `run.list` for: the daemon keeps 200 finished ones.
+const LISTED: usize = 200;
+const ROW_HEIGHT: f32 = 54.0;
+const STATUS_ORDER: [&str; 5] = ["running", "queued", "failed", "succeeded", "cancelled"];
+
+/// What the page asks the window to do: the window owns the daemon calls.
+pub enum RunsEvent {
+    /// `run.cancel` or `run.retry` on a run.
+    Act(&'static str, String),
+}
+
+impl EventEmitter<RunsEvent> for RunsView {}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Filter {
+    Status,
+    Kind,
+}
+
+struct OpenMenu {
+    filter: Filter,
+    at: MenuAt,
+}
+
+pub struct RunsView {
+    status: Option<String>,
+    kind: Option<String>,
+    /// Only the runs linked to this session (`links.session_id`).
+    session: Option<String>,
+    selected: Option<String>,
+    detail: Option<(Entity<RunView>, Subscription)>,
+    menu: Option<OpenMenu>,
+    anchors: ui::Anchors,
+    scroll: ScrollHandle,
+    _watch: Task<()>,
+}
+
+fn status_label(status: &str) -> &'static str {
+    run_view::badge(status).0
+}
+
+/// The runs that pass the filters, in the order given.
+fn visible<'a>(runs: &[&'a Value], status: Option<&str>, kind: Option<&str>, session: Option<&str>) -> Vec<&'a Value> {
+    runs.iter()
+        .copied()
+        .filter(|r| status.is_none_or(|s| text(r, "status") == s))
+        .filter(|r| kind.is_none_or(|k| text(r, "kind") == k))
+        .filter(|r| session.is_none_or(|s| r["links"]["session_id"].as_str() == Some(s)))
+        .collect()
+}
+
+/// The statuses and kinds the runs have, for the filter menus: no option names something that is not there.
+fn options(runs: &[&Value]) -> (Vec<String>, Vec<String>) {
+    let statuses = STATUS_ORDER.iter().filter(|s| runs.iter().any(|r| text(r, "status") == **s)).map(|s| (*s).to_owned()).collect();
+    let mut kinds: Vec<String> = runs.iter().map(|r| text(r, "kind").to_owned()).filter(|k| !k.is_empty()).collect();
+    kinds.sort();
+    kinds.dedup();
+    (statuses, kinds)
+}
+
+impl RunsView {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let changes = daemon::watch();
+        let watch = cx.spawn(async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), _watch: watch };
+        view.refresh(cx);
+        view
+    }
+
+    /// Asks the daemon for the newest runs, finished ones too, and merges them under what the stream said.
+    pub fn refresh(&self, cx: &mut Context<Self>) {
+        // A window test seeds the state it wants, and there is no daemon to ask.
+        if cfg!(test) {
+            return;
+        }
+        cx.spawn(async move |_, cx| {
+            let listed = cx.background_executor().spawn(async { daemon::call("run.list", json!({ "limit": LISTED })) }).await;
+            if let Ok(listed) = listed {
+                let runs = listed["runs"].as_array().cloned().unwrap_or_default();
+                daemon::update_runs(|r| r.merge_listed(runs));
+            }
+        })
+        .detach();
+    }
+
+    /// What `runs.open` asks for: a run to select (the filters give way so it shows), or a session to narrow to.
+    pub fn show(&mut self, id: Option<String>, session: Option<String>, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(session) = session {
+            self.session = Some(session);
+            self.status = None;
+            self.kind = None;
+            self.deselect();
+        }
+        if let Some(id) = id {
+            self.status = None;
+            self.kind = None;
+            if daemon::with_runs(|r| r.run(&id).is_some_and(|run| self.session.is_some() && run["links"]["session_id"].as_str() != self.session.as_deref())) {
+                self.session = None;
+            }
+            self.select(id, cx);
+        }
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    pub fn filters(&self) -> (Option<&str>, Option<&str>, Option<&str>) {
+        (self.status.as_deref(), self.kind.as_deref(), self.session.as_deref())
+    }
+
+    /// The ids the list shows, top to bottom.
+    pub fn listed(&self) -> Vec<String> {
+        daemon::with_runs(|r| visible(&r.newest_first(), self.status.as_deref(), self.kind.as_deref(), self.session.as_deref()).iter().map(|r| text(r, "id").to_owned()).collect())
+    }
+
+    fn deselect(&mut self) {
+        self.selected = None;
+        self.detail = None;
+    }
+
+    fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        let view = cx.new(|cx| RunView::new(id.clone(), cx));
+        let subscription = cx.subscribe(&view, |_, view, event: &RunViewEvent, cx| {
+            let id = view.read(cx).run_id().to_owned();
+            let name = match event {
+                RunViewEvent::Cancel => "run.cancel",
+                RunViewEvent::Retry => "run.retry",
+            };
+            cx.emit(RunsEvent::Act(name, id));
+        });
+        self.selected = Some(id);
+        self.detail = Some((view, subscription));
+        cx.notify();
+    }
+
+    fn open_menu(&mut self, filter: Filter, anchor: &str, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let at = self.anchors.below(anchor, pointer);
+        self.menu = if self.menu.as_ref().is_some_and(|m| m.filter == filter) { None } else { Some(OpenMenu { filter, at }) };
+        cx.notify();
+    }
+
+    pub fn pick(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (field, value) = id.split_once(':').unwrap_or((id, ""));
+        let value = Some(value.to_owned()).filter(|v| !v.is_empty());
+        match field {
+            "status" => self.status = value,
+            "kind" => self.kind = value,
+            _ => {}
+        }
+        self.menu = None;
+        cx.notify();
+    }
+
+    fn filter_button(&self, id: &'static str, label: String, active: bool, filter: Filter, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.menu.as_ref().is_some_and(|m| m.filter == filter);
+        ui::control(id, open)
+            .relative()
+            .child(self.anchors.track(id))
+            .child(div().text_color(if active { c("foreground") } else { c("muted") }).child(label))
+            .child(ui::icon(Icon::ChevronDown, 11.0, c("dim")))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(filter, id, event.position(), cx)))
+    }
+
+    fn render_menu(&self, statuses: &[String], kinds: &[String], cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.menu.as_ref()?;
+        let (all, field, values, current): (&str, &str, Vec<(String, String)>, Option<&String>) = match open.filter {
+            Filter::Status => ("All statuses", "status", statuses.iter().map(|s| (s.clone(), status_label(s).to_owned())).collect(), self.status.as_ref()),
+            Filter::Kind => ("All kinds", "kind", kinds.iter().map(|k| (k.clone(), k.clone())).collect(), self.kind.as_ref()),
+        };
+        let mut entries = vec![MenuEntry::item(format!("{field}:"), all, None, current.is_none())];
+        entries.extend(values.into_iter().map(|(value, label)| {
+            let checked = current == Some(&value);
+            MenuEntry::item(format!("{field}:{value}"), label, None, checked)
+        }));
+        let dismiss = cx.listener(|this, _: &(), _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        Some(
+            ui::menu("runs-filter-menu", open.at, entries, cx.listener(|this, id: &SharedString, _, cx| this.pick(id, cx)), move |window, cx| dismiss(&(), window, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn row(&self, run: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let id = text(run, "id").to_owned();
+        let status = text(run, "status");
+        let selected = self.selected.as_deref() == Some(id.as_str());
+        let age = time::ago(text(run, "created_at"));
+        let took = run["started_at"].as_str().and_then(|s| time::elapsed(s, run["ended_at"].as_str()));
+        let meta = [text(run, "kind").to_owned(), text(run, "machine").to_owned(), took.unwrap_or_default()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
+        let selector = format!("runs-row-{id}");
+        let row = div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(10.0))
+            .h(z(ROW_HEIGHT))
+            .px(z(14.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .cursor_pointer();
+        let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) };
+        row.on_click(cx.listener({
+            let id = id.clone();
+            move |this, _, _, cx| this.select(id.clone(), cx)
+        }))
+        .child(run_view::step_status_icon(status))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(z(2.0))
+                .child(div().truncate().text_size(z(13.0)).font_weight(FontWeight::MEDIUM).child(text(run, "title").to_owned()))
+                .child(div().truncate().text_size(z(11.5)).text_color(c("dim")).child(meta)),
+        )
+        .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(age))
+        .into_any_element()
+    }
+}
+
+impl Render for RunsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let all: Vec<Value> = daemon::with_runs(|r| r.newest_first().into_iter().cloned().collect());
+        let refs: Vec<&Value> = all.iter().collect();
+        // Options come from the runs the session filter leaves: a status nobody there has is not offered.
+        let in_scope = visible(&refs, None, None, self.session.as_deref());
+        let (statuses, kinds) = options(&in_scope);
+        let shown = visible(&refs, self.status.as_deref(), self.kind.as_deref(), self.session.as_deref());
+
+        let status_label_text = self.status.as_deref().map_or_else(|| "All statuses".to_owned(), |s| status_label(s).to_owned());
+        let kind_label = self.kind.clone().unwrap_or_else(|| "All kinds".to_owned());
+        let session_chip = self.session.clone().map(|session| {
+            div()
+                .id("runs-session-filter")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(z(6.0))
+                .h(z(28.0))
+                .px(z(9.0))
+                .rounded(z(7.0))
+                .border_1()
+                .border_color(c("border"))
+                .text_size(z(12.5))
+                .cursor_pointer()
+                .hover(|s| s.bg(c("hover")))
+                .child(ui::icon(Icon::Terminal, 12.0, c("muted")))
+                .child(session)
+                .child(ui::icon(Icon::Close, 11.0, c("dim")))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session = None;
+                    cx.notify();
+                }))
+        });
+        let filters = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(44.0))
+            .px(z(14.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(self.filter_button("runs-status-filter", status_label_text, self.status.is_some(), Filter::Status, cx))
+            .child(self.filter_button("runs-kind-filter", kind_label, self.kind.is_some(), Filter::Kind, cx))
+            .children(session_chip)
+            .child(div().flex_1())
+            .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(format!("{} runs", shown.len())));
+
+        let empty = shown.is_empty().then_some(if all.is_empty() { "No runs yet." } else { "No runs match." });
+        let rows: Vec<_> = shown.iter().map(|run| self.row(run, cx)).collect();
+        let list = div()
+            .id("runs-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .children(rows)
+            .when_some(empty, |d, text| d.child(div().debug_selector(|| "runs-list-empty".into()).px(z(14.0)).py(z(14.0)).text_size(z(12.5)).text_color(c("dim")).child(text)));
+
+        let right = match &self.detail {
+            Some((view, _)) => div().size_full().child(view.clone()).into_any_element(),
+            None => div()
+                .debug_selector(|| "runs-detail-empty".into())
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(z(13.0))
+                .text_color(c("dim"))
+                .child("Select a run to see its steps and log.")
+                .into_any_element(),
+        };
+
+        div()
+            .id("runs-view")
+            .size_full()
+            .flex()
+            .bg(c("surface"))
+            .text_color(c("foreground"))
+            .font_family(settings::get().ui_font_family.clone())
+            .child(div().flex().flex_col().flex_none().w(z(380.0)).h_full().border_r_1().border_color(c("border")).child(filters).child(list))
+            .child(div().flex_1().min_w_0().h_full().child(right))
+            .children(self.render_menu(&statuses, &kinds, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{options, visible};
+    use serde_json::{Value, json};
+
+    fn run(id: &str, kind: &str, status: &str, session: &str) -> Value {
+        json!({"id": id, "kind": kind, "status": status, "links": {"session_id": session}})
+    }
+
+    #[test]
+    fn filters_narrow_by_status_kind_and_session() {
+        let all = [run("a", "command", "failed", "s-1"), run("b", "session.create", "failed", "s-2"), run("c", "command", "succeeded", "s-1")];
+        let refs: Vec<&Value> = all.iter().collect();
+        let ids = |status, kind, session| visible(&refs, status, kind, session).iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(None, None, None), ["a", "b", "c"]);
+        assert_eq!(ids(Some("failed"), None, None), ["a", "b"]);
+        assert_eq!(ids(Some("failed"), Some("command"), None), ["a"]);
+        assert_eq!(ids(None, None, Some("s-1")), ["a", "c"]);
+    }
+
+    #[test]
+    fn options_name_only_what_the_runs_have() {
+        let all = [run("a", "command", "succeeded", ""), run("b", "session.create", "failed", ""), run("c", "command", "failed", "")];
+        let refs: Vec<&Value> = all.iter().collect();
+        let (statuses, kinds) = options(&refs);
+        assert_eq!(statuses, ["failed", "succeeded"], "no running or cancelled run, so neither is offered");
+        assert_eq!(kinds, ["command", "session.create"]);
+    }
+}

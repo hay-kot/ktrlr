@@ -165,6 +165,7 @@ export class SidebarMenu {
         start("Start agent", "play", "session.open", { terminal: "agent" }),
         start("New terminal", "terminal", "session.open", { terminal: "shell" }),
         start("Tasks", "circle-check", "session.tasks"),
+        { label: "Runs", icon: "file-text", action: () => { closeOverlay(props().overlay); run("runs.open", { session: id }); } },
       ] : []),
       { ...command("Rename", "square-pen", "space.rename"), separated: session },
       ...(this.git && modEnabled("worktree") ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),

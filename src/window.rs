@@ -162,6 +162,7 @@ const LAYOUTS: &[(&str, &str)] = &[
     ("code", include_str!("../defaults/layouts/code.json")),
     ("chats", include_str!("../defaults/layouts/chats.json")),
     ("tasks", include_str!("../defaults/layouts/tasks.json")),
+    ("runs", include_str!("../defaults/layouts/runs.json")),
     ("inbox", include_str!("../defaults/layouts/inbox.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
@@ -630,6 +631,8 @@ pub struct AppWindow {
     pane_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The run view of each run pane in a tab, by pane id, with the subscription that carries its Cancel and Retry.
     run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
+    /// The Runs page (`{ "view": "runs" }`): one per window, as the page has a single tab.
+    runs_view: Entity<crate::runs_view::RunsView>,
     /// Sessions whose create failed, waiting for their run to say why before the toast opens.
     failed_creates: Vec<(String, Instant)>,
     /// The new-session dialog (`session.new`) with the subscription that closes it.
@@ -789,6 +792,7 @@ impl AppWindow {
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
+            runs_view: Self::new_runs_view(window, cx),
             failed_creates: Vec::new(),
             new_session: None,
             session_risk: None,
@@ -1561,7 +1565,9 @@ impl AppWindow {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(answer) if name == "run.retry" => {
                     if let Some(id) = answer["run"]["id"].as_str() {
-                        this.run("run.open", json!({ "id": id }), window, cx);
+                        // On the Runs page the new run is selected in the list, not opened as a tab.
+                        let open = if this.layout_name == "runs" { "runs.open" } else { "run.open" };
+                        this.run(open, json!({ "id": id }), window, cx);
                     }
                 }
                 Ok(_) => {}
@@ -4361,6 +4367,14 @@ impl AppWindow {
                 let r = self.open_run(&id, window, cx);
                 self.answer(r);
             }
+            "runs.open" => {
+                let (id, session) = (Self::owned(a, "id"), Self::owned(a, "session"));
+                let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::runs_view::VIEW));
+                if !shown {
+                    self.run("layout.switch", json!({ "name": "runs" }), window, cx);
+                }
+                self.runs_view.update(cx, |view, cx| view.show(id, session, cx));
+            }
             "run.cancel" | "run.retry" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail(format!("{name} needs id")) };
                 self.run_call(if name == "run.cancel" { "run.cancel" } else { "run.retry" }, id, window, cx);
@@ -6391,6 +6405,17 @@ impl AppWindow {
             Some(cover) => cover.wrap(el),
             None => el.into_any_element(),
         }
+    }
+
+    /// The Runs page, whose Cancel and Retry run here with the other run commands.
+    fn new_runs_view(window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::runs_view::RunsView> {
+        let view = cx.new(crate::runs_view::RunsView::new);
+        cx.subscribe_in(&view, window, |this, _, event: &crate::runs_view::RunsEvent, window, cx| {
+            let crate::runs_view::RunsEvent::Act(name, id) = event;
+            this.run(name, json!({ "id": id }), window, cx);
+        })
+        .detach();
+        view
     }
 
     /// A tasks view whose actions that need the person (a delete) run here, where the confirm lives.
@@ -9214,6 +9239,77 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(fake.calls.lock().unwrap().as_slice(), [("run.retry".to_owned(), json!({ "run": "r-2" })), ("run.cancel".to_owned(), json!({ "run": "r-1" }))]);
+    }
+
+    #[test]
+    fn the_runs_page_lists_filters_and_shows_a_run() {
+        in_own_process("runs_page");
+    }
+
+    /// hc-d84sdud5, slice 4: the Runs page lists runs newest first, filters
+    /// them, shows the selected one beside the list, follows live events, and
+    /// `runs.open` selects a run or narrows to a session.
+    #[gpui::test]
+    fn runs_page(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("runs_page") { return; }
+        let layout = json!({ "id":"root", "type":"block", "content":{"view":"runs"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let detail = |id: &str, kind: &str, status: &str, at: &str, session: &str, steps: serde_json::Value| json!({"run": {"id": id, "machine": "local", "kind": kind, "title": format!("Run {id}"), "status": status, "error": null,
+            "created_at": at, "started_at": at, "links": {"session_id": session}}, "steps": steps});
+        let failed_step = json!([{"idx": 0, "title": "Clone", "status": "failed"}]);
+        crate::daemon::set_runs_for_test(vec![
+            detail("r-1", "session.create", "running", "2026-12-05T10:00:00Z", "s-1", json!([])),
+            detail("r-2", "session.create", "failed", "2026-12-05T10:01:00Z", "s-2", failed_step),
+            detail("r-3", "command", "succeeded", "2026-12-05T10:02:00Z", "", json!([])),
+        ]);
+        let listed = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| view.update(cx, |this, cx| this.runs_view.read(cx).listed());
+        cx.run_until_parked();
+        assert_eq!(listed(&view, cx), ["r-3", "r-2", "r-1"], "newest first");
+        for selector in ["runs-row-r-1", "runs-row-r-2", "runs-row-r-3"] {
+            assert!(cx.debug_bounds(selector).is_some(), "a row: {selector}");
+        }
+        assert!(cx.debug_bounds("runs-detail-empty").is_some(), "nothing is selected yet");
+
+        // Filters narrow the list and are offered only for what exists.
+        view.update(cx, |this, cx| this.runs_view.update(cx, |v, cx| v.pick("status:failed", cx)));
+        assert_eq!(listed(&view, cx), ["r-2"]);
+        view.update(cx, |this, cx| this.runs_view.update(cx, |v, cx| { v.pick("status:", cx); v.pick("kind:command", cx) }));
+        assert_eq!(listed(&view, cx), ["r-3"]);
+        view.update(cx, |this, cx| this.runs_view.update(cx, |v, cx| v.pick("kind:", cx)));
+
+        // A run selected shows its steps beside the list.
+        view.update_in(cx, |this, window, cx| this.run("runs.open", json!({ "id": "r-2" }), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        view.update(cx, |this, cx| assert_eq!(this.runs_view.read(cx).selected(), Some("r-2")));
+        assert!(cx.debug_bounds("runs-detail-empty").is_none());
+        assert!(cx.debug_bounds("run-step-0").is_some(), "the failed run's step is drawn in the detail");
+
+        // A live update changes the row's run: r-1 fails, so the failed filter lists it too.
+        view.update(cx, |this, cx| this.runs_view.update(cx, |v, cx| v.pick("status:failed", cx)));
+        assert_eq!(listed(&view, cx), ["r-2"]);
+        crate::daemon::apply_run_event_for_test(2, "run.updated", detail("r-1", "session.create", "failed", "2026-12-05T10:00:00Z", "s-1", json!([])));
+        cx.run_until_parked();
+        assert_eq!(listed(&view, cx), ["r-2", "r-1"]);
+
+        // runs.open with an id selects that run and clears the filters so it shows.
+        view.update_in(cx, |this, window, cx| this.run("runs.open", json!({ "id": "r-3" }), window, cx));
+        view.update(cx, |this, cx| {
+            let runs = this.runs_view.read(cx);
+            assert_eq!(runs.selected(), Some("r-3"));
+            assert_eq!(runs.filters(), (None, None, None));
+            assert_eq!(runs.listed(), ["r-3", "r-2", "r-1"]);
+        });
+
+        // runs.open with a session narrows the list to its runs and drops the selection.
+        view.update_in(cx, |this, window, cx| this.run("runs.open", json!({ "session": "s-2" }), window, cx));
+        view.update(cx, |this, cx| {
+            let runs = this.runs_view.read(cx);
+            assert_eq!(runs.filters().2, Some("s-2"));
+            assert_eq!(runs.listed(), ["r-2"]);
+            assert_eq!(runs.selected(), None);
+        });
     }
 
     #[test]
