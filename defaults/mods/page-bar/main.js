@@ -3,10 +3,13 @@
 // shown, a tab per open page (pages()), and + right after the last tab, which
 // opens the page menu, as the terminal tabs' + does. Every page tab closes
 // (its X, middle-click) like a session tab; the + menu opens any page again.
+// A double-click or the tab's menu renames it in place; an empty name gives
+// the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { pages, layout, shared, setShared, run, openOverlay, theme, window, settings } from "ktrlr";
 import { Reorder } from "./reorder.js";
+import { Rename } from "./rename.js";
 
 const ICONS = new Set(["code", "chats", "tasks", "inbox", "board"]);
 const icon = name => `mods/page-bar/${ICONS.has(name) ? name : "page"}.svg`;
@@ -14,6 +17,8 @@ const HISTORY = "page-bar.history";
 // Which end the sidebar button sat at on the last page with a sidebar: a page
 // without one keeps the button there, so switching pages never shifts the bar.
 const SIDEBAR_SIDE = "page-bar.sidebar-side";
+// The menu's Rename asks for the tab's field here: the layout runs one page-bar.
+const RENAME = "page-bar.rename";
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -52,12 +57,20 @@ const GAP = 2;
 export default class PageBar extends View {
   init() {
     this.reorder = new Reorder("page.move");
+    this.rename = new Rename();
+    this.rename.init();
     this.hovered = null;
   }
-  render() {
+  render(cx) {
     const t = theme(), w = window(), root = layout();
     // pages() reads the layout files; a drag re-renders on every pointer move.
     const tabs = this.reorder.dragging && this.tabs ? this.tabs : (this.tabs = pages());
+    const asked = shared(RENAME);
+    if (asked) {
+      setShared(RENAME, null);
+      const p = tabs.find(p => p.id === asked);
+      if (p) this.rename.start(p.id, p.title, name => run("page.rename", { id: p.id, name }), cx);
+    }
     const ids = tabs.map(p => p.id);
     const plan = this.reorder.plan(ids, GAP);
     const open = new Set(tabs.map(p => p.id));
@@ -87,17 +100,27 @@ export default class PageBar extends View {
       .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
       .child(svg("mods/page-bar/close.svg").size(10));
 
-    const tab = p => this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(28).pl(10).pr(6).gap(7).flex_none().items_center().rounded(8)
-      .border_1().border_color(this.reorder.held(p.id) ? t.drag : p.active ? t.border : "#00000000").text_size(13)
-      .text_color(p.active ? t.foreground : t.muted)
-      .when(p.active, el => el.bg(t.background))
-      .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
-      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.reorder.down(p.id, e); })
-      .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
-      .on_hover(hover(p.id))
-      .on_click(() => { if (!p.active) run("page.select", { id: p.id }); })
-      .child(svg(icon(p.icon)).size(15)).child(p.title)
-      .child(close(p));
+    const tab = p => {
+      const editing = this.rename.editing(p.id);
+      return this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(28).pl(10).pr(6).gap(7).flex_none().items_center().rounded(8)
+        .border_1().border_color(this.reorder.held(p.id) ? t.drag : p.active ? t.border : "#00000000").text_size(13)
+        .text_color(p.active ? t.foreground : t.muted)
+        .when(p.active, el => el.bg(t.background))
+        .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          if (editing) return;
+          if (e.click_count === 2) return this.rename.start(p.id, p.title, name => run("page.rename", { id: p.id, name }), cx);
+          this.reorder.down(p.id, e);
+        })
+        .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: p.id } } }); })
+        .on_hover(hover(p.id))
+        .on_click(() => { if (!p.active && !this.rename.active) run("page.select", { id: p.id }); })
+        .child(svg(icon(p.icon)).size(15))
+        .child(div().min_w(0).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : p.title))
+        .child(close(p));
+    };
 
     const sidebar = findNode(root, "sidebar");
     const page = findNode(root, "page")?.children ?? [];

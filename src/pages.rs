@@ -18,6 +18,9 @@ pub struct Tab {
     pub id: String,
     /// The page kind: its layout name.
     pub kind: String,
+    /// A name the person gave it; None: the kind's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +62,7 @@ impl Tabs {
         if open.is_empty()
             && let Some(first) = kinds.first()
         {
-            open.push(Tab { id: Self::new_id(&open, first), kind: first.layout.clone() });
+            open.push(Tab { id: Self::new_id(&open, first), kind: first.layout.clone(), name: None });
         }
         if open != self.open {
             self.open = open;
@@ -90,6 +93,14 @@ impl Tabs {
         Ok(())
     }
 
+    /// Names a tab; an empty name gives it back its kind's title.
+    pub fn rename(&mut self, id: &str, name: &str) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        let name = name.trim();
+        tab.name = (!name.is_empty()).then(|| name.to_owned());
+        Ok(())
+    }
+
     pub fn active_tab(&self) -> Option<&Tab> {
         self.active.as_ref().and_then(|a| self.open.iter().find(|t| &t.id == a))
     }
@@ -104,7 +115,7 @@ impl Tabs {
         let k = kinds.iter().find(|k| k.layout == kind)?;
         let id = Self::new_id(&self.open, k);
         if self.get(&id).is_none() {
-            self.open.push(Tab { id: id.clone(), kind: kind.to_owned() });
+            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), name: None });
         }
         self.active = Some(id.clone());
         Some(id)
@@ -139,8 +150,9 @@ impl Tabs {
         Ok(was_active.then(|| self.active.clone()).flatten())
     }
 
-    /// What mods read as `pages()`: the tabs in order. Tabs of one opened
-    /// kind after the first are numbered (Tasks, Tasks 2).
+    /// What mods read as `pages()`: the tabs in order, by the name the person
+    /// gave them, else the kind's title; tabs of one opened kind after the
+    /// first are numbered (Tasks, Tasks 2).
     pub fn shown(&self, kinds: &[Kind]) -> Vec<Value> {
         let mut seen = std::collections::HashMap::<&str, usize>::new();
         self.open
@@ -148,9 +160,9 @@ impl Tabs {
             .filter_map(|t| {
                 let k = kinds.iter().find(|k| k.layout == t.kind)?;
                 let n = seen.entry(&t.kind).and_modify(|n| *n += 1).or_insert(1);
-                let title = if *n > 1 { format!("{} {n}", k.title) } else { k.title.clone() };
+                let default = if *n > 1 { format!("{} {n}", k.title) } else { k.title.clone() };
                 Some(json!({
-                    "id": t.id, "layout": k.layout, "title": title, "icon": k.icon,
+                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "icon": k.icon,
                     "feature": k.feature, "single": k.single, "active": self.active.as_deref() == Some(&t.id),
                 }))
             })
@@ -192,6 +204,24 @@ mod tests {
 
     fn ids(t: &Tabs) -> Vec<&str> {
         t.open.iter().map(|t| t.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_page_tab_takes_a_name_and_an_empty_one_resets_it() {
+        let k = kinds();
+        let mut t = Tabs::default();
+        t.sync(&k);
+        t.open("tasks", &k);
+        t.open("tasks", &k);
+        t.rename("tasks-2", "  Review  ").unwrap();
+        let titles = |t: &Tabs| t.shown(&k).iter().map(|v| v["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(titles(&t), ["Code", "Tasks", "Review"]);
+        // Saved with the tabs, so it survives a restart.
+        let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        assert_eq!(titles(&back), ["Code", "Tasks", "Review"]);
+        t.rename("tasks-2", "").unwrap();
+        assert_eq!(titles(&t), ["Code", "Tasks", "Tasks 2"]);
+        assert!(t.rename("nope", "x").is_err());
     }
 
     fn kinds() -> [Kind; 3] {

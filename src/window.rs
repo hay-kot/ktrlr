@@ -4981,6 +4981,19 @@ impl AppWindow {
                 self.reload_config(window, cx);
                 return;
             }
+            "page.rename" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
+                    return self.fail("no page to rename".to_owned());
+                };
+                let Some(name) = Self::arg(a, "name") else { return self.fail("page.rename needs name (empty: the page's own name)") };
+                if let Err(e) = tabs.rename(&id, name) {
+                    return self.fail(e);
+                }
+                crate::pages::save(&tabs);
+                return;
+            }
             "page.move" => {
                 let kinds = crate::pages::kinds();
                 let mut tabs = crate::pages::load(&kinds);

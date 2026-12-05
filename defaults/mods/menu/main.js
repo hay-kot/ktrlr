@@ -1,11 +1,11 @@
 // Context menus (Ktrlr's items). Opened as a popup with
-// props { tab: "pane" | "tab" | "space" | "global", target }.
+// props { tab: "pane" | "tab" | "space" | "page" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, modEnabled, viewKinds } from "ktrlr";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, modEnabled, viewKinds, setShared } from "ktrlr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -64,6 +64,11 @@ function items(p, git) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
+    case "page":
+      return [
+        ["Rename", "page-bar.rename", { id: tg.id }],
+        ["Close", "page.close", { id: tg.id }],
+      ];
     case "tab":
       return [
         ["Rename", "tab.rename", { id: tg.id }],
@@ -170,7 +175,9 @@ export default class Menu extends View {
     const it = items(props(), this.git)[i];
     if (!it) return;
     closeOverlay(props()?.overlay);
-    if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
+    // The page bar edits the tab's name in place.
+    if (it[1] === "page-bar.rename") setShared("page-bar.rename", it[2].id);
+    else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
 

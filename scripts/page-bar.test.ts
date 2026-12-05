@@ -28,22 +28,42 @@ class Element {
 }
 const cx = { notify() {}, stop_propagation() {} };
 
-async function pageBar(tabs: Record<string, unknown>[]) {
+// The text field rename.js drives.
+class FakeInput {
+  text = "";
+  focused = false;
+  handlers: Record<string, (e: unknown, cx: unknown) => void> = {};
+  static last: FakeInput;
+  static new() { return (FakeInput.last = new FakeInput()); }
+  on(event: string, handler: (e: unknown, cx: unknown) => void) { this.handlers[event] = handler; return true; }
+  set_value(text: string) { this.text = text; }
+  set_selected_range() {}
+  value() { return this.text; }
+  focus() { this.focused = true; }
+  blur() { if (this.focused) { this.focused = false; this.handlers.blur?.({}, cx); } }
+}
+
+async function pageBar(tabs: Record<string, unknown>[], store: Record<string, unknown> = {}) {
   const ran: unknown[] = [];
-  const text = (await readFile(new URL("../defaults/mods/page-bar/main.js", import.meta.url), "utf8"))
-    .replace(/^import .*;\n/gm, "").replace("export default class PageBar", "return class PageBar");
+  const opened: unknown[] = [];
+  const read = async (file: string) => (await readFile(new URL(`../defaults/mods/page-bar/${file}`, import.meta.url), "utf8")).replace(/^import .*;\n/gm, "");
+  const text = (await read("main.js")).replace("export default class PageBar", "return class PageBar");
   const element = () => new Element();
+  const Rename = new Function("div", "InputState", "Input", (await read("rename.js")).replace("export class Rename", "return class Rename"))(element, FakeInput, { new: element });
   const values: Record<string, unknown> = {
-    View: class {}, div: element, svg: element, h_flex: element,
+    View: class {}, div: element, svg: element, h_flex: element, Rename,
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
-    pages: () => tabs, layout: () => ({ id: "root", children: [] }), shared: () => null, setShared() {},
-    run: (...args: unknown[]) => ran.push(args), openOverlay() {}, theme: () => ({}), window: () => ({ platform: "linux" }), settings: () => ({ zoom: 1 }),
+    pages: () => tabs, layout: () => ({ id: "root", children: [] }), shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
+    run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), window: () => ({ platform: "linux" }), settings: () => ({ zoom: 1 }),
   };
   const PageBar = new Function(...Object.keys(values), text)(...Object.values(values));
   const bar = new PageBar();
   bar.init();
-  return { ran, render: () => bar.render() as Element };
+  return { ran, opened, view: bar, render: () => bar.render(cx) as Element };
 }
+
+const press = (el: Element, button: string, clicks = 1) =>
+  (el.calls[`on_mouse_down:${button}`][0] as (e: unknown, cx: unknown) => void)({ click_count: clicks, position: { x: 0, y: 0 } }, cx);
 
 const tabs = [
   { id: "code", layout: "code", title: "Code", icon: "code", single: true, active: true },
@@ -59,4 +79,38 @@ test("every page tab has an X, shown on the shown tab and on hover, that closes 
   (bar.render().findById("page-close-code")!.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
   (bar.render().findById("page-tasks-1")!.calls["on_mouse_down:middle"][0] as (e: unknown, cx: unknown) => void)({}, cx);
   expect(bar.ran).toEqual([["page.close", { id: "code" }], ["page.close", { id: "tasks-1" }]]);
+});
+
+test("a double-click renames a page tab in place; Enter saves, and an empty name resets it", async () => {
+  const bar = await pageBar(tabs);
+  press(bar.render().findById("page-tasks-1")!, "left", 2);
+  expect(FakeInput.last.text).toBe("Tasks");
+  expect(FakeInput.last.focused).toBe(true);
+  FakeInput.last.text = "  Review  ";
+  FakeInput.last.handlers.submit({}, cx);
+  press(bar.render().findById("page-code")!, "left", 2);
+  FakeInput.last.text = "";
+  FakeInput.last.blur();
+  expect(bar.ran).toEqual([["page.rename", { id: "tasks-1", name: "Review" }], ["page.rename", { id: "code", name: "" }]]);
+});
+
+test("Esc keeps the page's name", async () => {
+  const bar = await pageBar(tabs);
+  press(bar.render().findById("page-tasks-1")!, "left", 2);
+  const esc = (el: Element): Element | undefined => el?.calls?.on_key_down ? el : (el?.nodes ?? []).map(esc).find(Boolean);
+  (esc(bar.render().findById("page-tasks-1")!)!.calls.on_key_down[0] as (e: unknown, cx: unknown) => void)({ key: "escape" }, cx);
+  FakeInput.last.blur();
+  expect(bar.ran).toEqual([]);
+});
+
+test("a right-click opens the tab's menu, whose Rename edits the tab in place", async () => {
+  const store: Record<string, unknown> = {};
+  const bar = await pageBar(tabs, store);
+  press(bar.render().findById("page-tasks-1")!, "right");
+  expect(bar.opened).toEqual([{ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: "tasks-1" } } }]);
+  store["page-bar.rename"] = "tasks-1";
+  bar.render();
+  expect(store["page-bar.rename"]).toBe(null);
+  expect(FakeInput.last.focused).toBe(true);
+  expect(FakeInput.last.text).toBe("Tasks");
 });

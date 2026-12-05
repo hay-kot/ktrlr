@@ -1223,6 +1223,9 @@ refused.
 - `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
   kind is single) and shows it.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
+- `page.rename {"id": ..., "name": "Review"}` names a tab (a double-click on
+  it, or Rename in its right-click menu, edits it in place); an empty name
+  gives it its page's own name back. Names are kept with the open tabs.
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page

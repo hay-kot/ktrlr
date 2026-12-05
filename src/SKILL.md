@@ -247,7 +247,8 @@ those files or the generated guide. The app rewrites them on start.
   kind. Every tab closes (the last leaves Code) and drags to reorder. Code,
   Chats and Inbox are single (one tab); Tasks and layouts of your own (root
   `"page": {"title", "icon"}`) open several at once: `page.open {kind}`,
-  `page.select {id}`, `page.move {id, index}`, `page.close {id}`.
+  `page.select {id}`, `page.move {id, index}`, `page.close {id}`,
+  `page.rename {id?, name}` (empty: the page's own name).
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
 - `worktrees.directory` in settings.json sets the shipped New worktree destination,
   e.g. `{"worktrees":{"directory":"~/Developer/worktrees"}}`. Default:

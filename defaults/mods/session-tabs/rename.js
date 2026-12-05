@@ -1,8 +1,8 @@
 // Inline rename, as in Hive: a double-click makes a label editable where it
 // stands, with the same font and spot, the text selected and no box. Enter or a
-// click elsewhere saves, Esc keeps the old name. Copied in session-tabs and
-// sheet-side (mods don't share files): keep the copies the same, and in step
-// with ui::inline_edit in src/ui/mod.rs.
+// click elsewhere saves, Esc keeps the old name. Copied in session-tabs,
+// sheet-side and page-bar (mods don't share files): keep the copies the same,
+// and in step with ui::inline_edit in src/ui/mod.rs.
 import { div } from "gpui-kit";
 import { InputState, Input } from "gpui-base";
 
@@ -54,13 +54,15 @@ export class Rename {
 
   // The label's own text, editable: the text drawn once invisibly gives the
   // field its width, so nothing beside the label moves, and the input sits on
-  // top in the label's font. It stops where the row runs out.
+  // top in the label's font. The input reaches 14 px past the text: it scrolls
+  // once its text plus a 10 px margin passes its width, which hid the first
+  // letter. The label's container must not clip while editing.
   field(t) {
     const text = this.input.value() || " ";
-    return div().relative().min_w(0).overflow_hidden().text_color(t.foreground)
+    return div().relative().min_w(0).text_color(t.foreground)
       .on_key_down((e, cx) => { if (e.key === "escape") { cx.stop_propagation(); this.cancel(cx); } })
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(div().invisible().whitespace_nowrap().pr(2).child(text))
-      .child(div().absolute().inset_0().child(Input.new(this.input)));
+      .child(div().invisible().whitespace_nowrap().overflow_hidden().pr(2).child(text))
+      .child(div().absolute().top(0).bottom(0).left(0).right(-14).child(Input.new(this.input)));
   }
 }
