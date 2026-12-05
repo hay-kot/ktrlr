@@ -1518,6 +1518,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let read = |name: &str| std::fs::read_to_string(crate::window::layout_path(name)).ok();
             Ok(to_host(&Value::Array(crate::features::pages(&names, read))))
         })
+        .function("viewKinds", |_| {
+            let kinds: Vec<Value> = crate::features::views().iter().map(|v| json!({ "kind": v.kind, "title": v.title, "icon": v.icon })).collect();
+            Ok(to_host(&Value::Array(kinds)))
+        })
         .function("featureEnabled", {
             let reads = reads.clone();
             move |a| {

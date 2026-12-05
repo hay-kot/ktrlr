@@ -57,6 +57,20 @@ pub struct Adds {
     pub settings: Vec<String>,
     /// Pages: the top tabs. Each is a whole layout with its own sidebar.
     pub pages: Vec<Page>,
+    /// Views a coding session can open as a tab beside its terminals.
+    pub views: Vec<SessionView>,
+}
+
+/// A kind of view tab a session can open (the + menu's Views group).
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionView {
+    pub kind: String,
+    pub title: String,
+    /// An icon name the tab bar knows (`mods/page-bar/<icon>.svg`).
+    pub icon: String,
+    /// The `{ "view": ... }` content id the session's main area renders.
+    pub view: String,
 }
 
 /// A top-level page. It is a whole layout (`layouts/<layout>.json`) with
@@ -249,6 +263,11 @@ pub fn pages(layouts: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<V
     list
 }
 
+/// The session view kinds offered now: each enabled feature's, in registry order.
+pub fn views() -> Vec<SessionView> {
+    registry().iter().filter(|f| enabled(&f.id)).flat_map(|f| f.adds.views.iter().cloned()).collect()
+}
+
 /// Why a mod or command can't run now, if a disabled feature owns it.
 pub fn refusal(owner: Option<String>) -> Option<String> {
     let id = owner.filter(|id| !enabled(id))?;
@@ -293,6 +312,9 @@ mod tests {
                 for n in names {
                     assert!(seen.insert(format!("{kind}:{n}")), "{kind} {n} belongs to two features");
                 }
+            }
+            for v in &a.views {
+                assert!(seen.insert(format!("view:{}", v.kind)), "view {} belongs to two features", v.kind);
             }
             for p in &a.pages {
                 assert!(seen.insert(format!("page:{}", p.layout)), "page {} belongs to two features", p.layout);

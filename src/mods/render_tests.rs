@@ -158,6 +158,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("featureEnabled".into(), json!(true)),
         ("modEnabled".into(), json!(true)),
         ("pages".into(), json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "active": true }])),
+            ("viewKinds".into(), json!([{ "kind": "tasks", "title": "Tasks", "icon": "tasks" }])),
             ("pageKinds".into(), json!([{ "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true }, { "layout": "tasks", "title": "Tasks", "icon": "tasks", "feature": "tasks", "pinned": false }])),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),

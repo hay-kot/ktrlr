@@ -618,6 +618,8 @@ pub struct AppWindow {
     tasks_view: Entity<crate::tasks_view::TasksView>,
     /// Per page tab (pages.rs), so each Tasks tab keeps its own state.
     tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
+    /// Per session view tab (session_views.rs), each scoped to its session's repo.
+    session_tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
@@ -742,6 +744,7 @@ impl AppWindow {
             _tasks: Vec::new(),
             tasks_view: cx.new(|cx| crate::tasks_view::TasksView::new(window, cx)),
             tasks_views: HashMap::new(),
+            session_tasks_views: HashMap::new(),
             _focus_lost: None,
             _place: None,
             place_write: None,
@@ -1403,6 +1406,45 @@ impl AppWindow {
         let name = &self.layout_name;
         tracing::warn!("layouts/{name}.json not applied: {message}");
         let _ = std::fs::write(file("layout.error"), format!("layouts/{name}.json was not applied: {message}\n"));
+    }
+
+    fn space_ids(&self) -> Vec<String> {
+        self.model.spaces.iter().map(|s| s.id.clone()).collect()
+    }
+
+    /// Gives each shown session view tab its tasks view, scoped to the
+    /// session's repo, and drops the views of tabs that are gone.
+    fn sync_session_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let spaces = self.space_ids();
+        let views = crate::session_views::load(&spaces);
+        self.session_tasks_views.retain(|id, _| views.get(id).is_some());
+        for space in &spaces {
+            let Some(tab) = views.active_tab(space) else { continue };
+            if self.session_tasks_views.contains_key(&tab.id) {
+                continue;
+            }
+            let slug = self.sessions(cx).into_iter().find(|s| &s.id == space).and_then(|s| s.repo).and_then(|r| crate::session_views::repo_slug(&r.key));
+            let view = cx.new(|cx| crate::tasks_view::TasksView::new(window, cx));
+            if let Some(slug) = slug {
+                view.update(cx, |v, cx| v.show(None, Some(format!("repo:{slug}")), window, cx));
+            }
+            self.session_tasks_views.insert(tab.id.clone(), view);
+        }
+    }
+
+    /// The view tab the shown session has open, if one is shown instead of its terminal.
+    fn shown_session_view(&self) -> Option<Entity<crate::tasks_view::TasksView>> {
+        let space = self.model.active.as_deref()?;
+        let views = crate::session_views::load(&self.space_ids());
+        self.session_tasks_views.get(&views.active_tab(space)?.id).cloned()
+    }
+
+    /// Shows the terminal tab of a session again.
+    fn show_terminal_of(&self, space: Option<&str>) {
+        let Some(space) = space else { return };
+        let mut views = crate::session_views::load(&self.space_ids());
+        views.clear_active(space);
+        crate::session_views::save(&views);
     }
 
     /// Keeps the page tabs in step with the layout shown: a page kind's
@@ -2339,6 +2381,8 @@ impl AppWindow {
         self.sync_terminal_padding(cx);
         let m = &self.model;
         let home = home();
+        let session_views = crate::session_views::load(&self.space_ids());
+        let view_kinds = crate::features::views();
         let spaces: Vec<Value> = m
             .spaces
             .iter()
@@ -2347,7 +2391,9 @@ impl AppWindow {
                 // The branch of the terminal the space shows first.
                 let first = p.active_tab().and_then(|c| c.focused_pane()).and_then(|pane| m.address_of(&pane));
                 let branch = first.and_then(|a| m.folder_info.get(&a)).and_then(|f| f.branch.clone());
-                model::space_json(m, p, i, branch.as_deref(), &home)
+                let mut json = model::space_json(m, p, i, branch.as_deref(), &home);
+                json["views"] = Value::Array(session_views.shown(&p.id, &view_kinds));
+                json
             })
             .collect();
         // A window's terminal with the keyboard first, then a layout terminal block.
@@ -3655,6 +3701,9 @@ impl AppWindow {
             // ---- tabs
             "tab.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
+                if focus {
+                    self.show_terminal_of(Self::arg(a, "space").or(self.model.active.as_deref()));
+                }
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let r = match Self::owned(a, "mod") {
                     Some(m) => self.new_mod_tab(Self::owned(a, "space"), name, m, a.get("props").cloned().unwrap_or(Value::Null), focus),
@@ -3712,11 +3761,14 @@ impl AppWindow {
                     let i = a.get("index").and_then(Value::as_u64)? as usize;
                     self.model.active_space()?.tabs.iter().filter(|c| c.settled.is_none()).nth(i.checked_sub(1)?).map(|c| c.id.clone())
                 });
+                let space = id.as_deref().and_then(|id| self.model.space_of(id)).map(|p| p.id.clone());
                 if !id.is_some_and(|id| self.model.select_tab(&id)) {
                     return self.fail("no such tab");
                 }
+                self.show_terminal_of(space.as_deref());
             }
             "tab.next" | "tab.prev" => {
+                self.show_terminal_of(self.model.active.as_deref());
                 if let Some(p) = self.model.active_space()
                     && let Some(i) = active_ctx.as_ref().and_then(|c| p.tabs.iter().position(|x| x.id == *c))
                 {
@@ -4209,6 +4261,38 @@ impl AppWindow {
                 }
                 crate::pages::save(&tabs);
                 return;
+            }
+            "view.open" | "view.select" | "view.close" => {
+                let mut views = crate::session_views::load(&self.space_ids());
+                match name {
+                    "view.open" => {
+                        let kind = Self::arg(a, "kind").unwrap_or_default();
+                        if !crate::features::views().iter().any(|v| v.kind == kind) {
+                            return self.fail(format!("no view kind {kind:?} (see viewKinds())"));
+                        }
+                        let Some(space) = Self::owned(a, "space").or_else(|| self.model.active.clone()) else { return self.fail("no space to open a view in") };
+                        if self.model.space(&space).is_none() {
+                            return self.fail(format!("no space {space:?}"));
+                        }
+                        let machine = self.model.space(&space).and_then(|s| s.machine.clone());
+                        views.open(&space, kind, machine);
+                        self.model.active = Some(space);
+                    }
+                    "view.select" => {
+                        let id = Self::arg(a, "id").unwrap_or_default();
+                        let Some(space) = views.space_of(id).map(str::to_owned) else { return self.fail(format!("no view {id:?}")) };
+                        views.select(id);
+                        self.model.active = Some(space);
+                    }
+                    _ => {
+                        let id = Self::arg(a, "id").unwrap_or_default();
+                        if !views.close(id) {
+                            return self.fail(format!("no view {id:?}"));
+                        }
+                    }
+                }
+                crate::session_views::save(&views);
+                self.sync_session_views(window, cx);
             }
             "page.open" | "page.select" | "page.close" => {
                 let kinds = crate::pages::kinds();
@@ -5431,6 +5515,7 @@ impl AppWindow {
             },
             Content::Context { pane, .. } => {
                 let body = match self.model.active_tab() {
+                    Some(_) if let Some(view) = self.shown_session_view() => div().size_full().child(view).into_any_element(),
                     Some(tab) => {
                         let style = self.pane_style();
                         let frame = style.and_then(|style| pane_size::TabFrame::for_tab(style, tab));
@@ -6493,6 +6578,7 @@ impl Render for AppWindow {
             self.publish(cx);
         }
         self.publish_focused_selection(window, cx);
+        self.sync_session_views(window, cx);
         self.session_tree_keys = self.session_tree_focus.is_focused(window);
         self.tick_floats(window);
         self.apply_titlebar(window);

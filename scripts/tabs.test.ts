@@ -116,7 +116,7 @@ test("opening an agent from the + menu leaves the tab label free to follow the s
   const menuSource = await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8");
   const launches: { name?: string; space: string; argv: string[] }[] = [];
   const globals = {
-    ...values, v_flex: element, keys: () => [], props: () => ({}), closeOverlay() {},
+    ...values, viewKinds: () => [], v_flex: element, keys: () => [], props: () => ({}), closeOverlay() {},
     run(command: string, args: typeof launches[number]) {
       expect(command).toBe("tab.new");
       launches.push(args);

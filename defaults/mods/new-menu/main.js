@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, knownAgents, run, closeOverlay, props, window, keys, shared, setShared } from "ktrlr";
+import { theme, spaces, knownAgents, viewKinds, run, closeOverlay, props, window, keys, shared, setShared } from "ktrlr";
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -85,7 +85,9 @@ export default class NewMenu extends View {
     const space = spaces().find(s => s.active);
     const startAgent = agent => run("tab.new", { space: space?.id, argv: agent.run });
     const installed = this.agents.filter(a => a.installed);
-    return v_flex().min_h(0).w_full().h(Math.min(491, 167 + Math.max(1, installed.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
+    const views = viewKinds();
+    const viewsHeight = views.length ? 30 + views.length * 31 : 0;
+    return v_flex().min_h(0).w_full().h(Math.min(491, 167 + viewsHeight + Math.max(1, installed.length + (this.failed ? 1 : 0)) * 31)).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
@@ -99,6 +101,10 @@ export default class NewMenu extends View {
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .children(installed.map((a, i) => this.row(a.key, a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), a.name,
           () => startAgent(a), i < 9 ? String(i + 1) : "")))
-        .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))));
+        .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…")))
+        .when(views.length > 0, el => el
+          .child(div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child("Views"))
+          .children(views.map(v => this.row(`view-${v.kind}`, svg(`mods/page-bar/${v.icon}.svg`).size(14).text_color(t.foreground), v.title,
+            () => run("view.open", { kind: v.kind, space: space?.id }))))));
   }
 }

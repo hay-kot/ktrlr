@@ -128,7 +128,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   for (const agents of [[], cached]) {
     const writes: unknown[] = [];
     const globals = {
-      View: class {}, modEnabled: () => true, spaces: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
+      View: class {}, modEnabled: () => true, spaces: () => [], viewKinds: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -156,7 +156,7 @@ test("the agent menu lists only installed agents", async () => {
     { key: "opencode", name: "OpenCode", run: ["opencode"], installed: false },
   ];
   const globals = {
-    View: class {}, modEnabled: () => true, spaces: () => [], shared: () => ({}), setShared: () => {},
+    View: class {}, modEnabled: () => true, spaces: () => [], viewKinds: () => [], shared: () => ({}), setShared: () => {},
     knownAgents: async () => checked,
     theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -369,4 +369,31 @@ test("a title's leading emoji stays, a status glyph before it goes", () => {
   // An emoji is a name a person chose: alone, or beside the program's name, it is the row's name.
   expect(row("🔴")).toBe("🔴");
   expect(row("🔴 claude")).toBe("🔴 claude");
+});
+
+test("the new menu lists the views a session can open and opens one in the shown space", async () => {
+  const menuSource = (await readFile(new URL("../defaults/mods/new-menu/main.js", import.meta.url), "utf8"))
+    .replace(/^import .*;\n/gm, "").replace("export default class NewMenu", "class NewMenu");
+  const runs: unknown[][] = [];
+  const closed: unknown[] = [];
+  const globals = {
+    View: class {}, modEnabled: () => true, spaces: () => [{ id: "s1", active: true }], shared: () => ({}), setShared: () => {},
+    viewKinds: () => [{ kind: "tasks", title: "Tasks", icon: "tasks" }],
+    knownAgents: async () => [], run: (...args: unknown[]) => runs.push(args), closeOverlay: (...args: unknown[]) => closed.push(args),
+    theme: () => ({}), props: () => ({ overlay: "o1" }), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
+    div: element, svg: element, image: element, h_flex: element, v_flex: element,
+  };
+  const NewMenu = new Function(...Object.keys(globals), `${menuSource}; return NewMenu;`)(...Object.values(globals));
+  const menu = new NewMenu();
+  let task: Promise<void>;
+  menu.init({}, { focus_handle: () => ({ focus() {} }), spawn: (run: (cx: unknown) => Promise<void>) => { task = run({ notify() {} }); } });
+  await task!;
+  const tree = menu.render().node;
+  const text = textOf(tree);
+  expect(text).toContain("Views");
+  expect(text).toContain("Tasks");
+  const find = (node: any, id: string): any => node?.id === id ? node : (node?.children ?? []).map((c: any) => find(c, id)).find(Boolean);
+  find(tree, "view-tasks").click();
+  expect(closed).toEqual([["o1"]]);
+  expect(runs).toEqual([["view.open", { kind: "tasks", space: "s1" }]]);
 });

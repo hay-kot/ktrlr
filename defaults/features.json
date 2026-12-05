@@ -25,7 +25,7 @@
       "title": "Tasks",
       "about": "A task list you and your agents share: plan work, hand it out, and see what is in progress and done.",
       "default": false,
-      "adds": { "pages": [{ "layout": "tasks", "title": "Tasks", "icon": "tasks" }], "commands": ["tasks.open"] }
+      "adds": { "pages": [{ "layout": "tasks", "title": "Tasks", "icon": "tasks" }], "views": [{ "kind": "tasks", "title": "Tasks", "icon": "tasks", "view": "tasks" }], "commands": ["tasks.open"] }
     },
     {
       "id": "drive",
