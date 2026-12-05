@@ -23,7 +23,7 @@ function label(tab, lead) {
 
 export default class SessionTabs extends View {
   init() {
-    this.reorder = new Reorder("tab.move");
+    this.reorder = new Reorder("tab.move", "tab.drag");
     this.rename = new Rename();
     this.rename.init();
     this.hovered = null;

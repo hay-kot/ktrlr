@@ -3806,7 +3806,7 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "tab.join" | "pane.detach" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -4208,6 +4208,28 @@ impl AppWindow {
                 let Some(name) = Self::arg(a, "name") else { return self.fail("tab.rename needs name (empty: its number)") };
                 let Some(c) = self.model.tab_mut(&id) else { return self.fail(format!("no tab {id:?}")) };
                 c.name = name.trim().to_owned();
+            }
+            "tab.join" => {
+                let (Some(id), Some(target)) = (Self::arg(a, "id"), Self::arg(a, "target")) else { return self.fail("tab.join needs id and target") };
+                let edge = match Self::arg(a, "edge").unwrap_or("right") {
+                    "left" => crate::layout::Edge::Left,
+                    "right" => crate::layout::Edge::Right,
+                    "top" => crate::layout::Edge::Top,
+                    "bottom" => crate::layout::Edge::Bottom,
+                    other => return self.fail(format!("tab.join edge {other:?}: left, right, top or bottom")),
+                };
+                if let Err(e) = self.model.join_tab(id, target, edge) { return self.fail(e); }
+            }
+            "tab.drag" => {
+                let Some(id) = Self::arg(a, "id") else { return self.fail("tab.drag needs id") };
+                if let Err(e) = self.tab_press(&id.to_owned(), cx) { return self.fail(e); }
+            }
+            "pane.detach" => {
+                let Some(pane) = Self::owned(a, "pane").or_else(|| self.model.focused_pane()) else { return self.fail("no pane to detach") };
+                match self.model.detach_pane(&pane) {
+                    Ok(tab) => self.answer(Ok(json!({ "tab": tab }))),
+                    Err(e) => return self.fail(e),
+                }
             }
             "tab.move" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab") };
@@ -8342,6 +8364,70 @@ mod tests {
         view.update_in(cx, |this, window, cx| this.finish_tree_rename(false, window, cx));
         draw(cx);
         assert_eq!(start(cx, "s\0s-1").0, before, "after the rename the label starts where it did");
+    }
+
+    #[test]
+    fn tabs_join_into_splits_and_panes_detach_into_tabs() {
+        in_own_process("tab_join");
+    }
+
+    /// Composable panes, slice 2: a tab pulled off the tab bar and dropped on
+    /// a pane's edge joins that tab; a pane dropped on the tab bar becomes a
+    /// tab of its own.
+    #[gpui::test]
+    fn tab_join(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+        use serde_json::json;
+        if !running_alone("tab_join") { return; }
+        let layout = json!({ "id":"root", "type":"column", "children":[
+            {"id":"bar","type":"block","size":{"px":32},"content":{"mod":"session-tabs"}},
+            {"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "session-tabs", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("sp", "", "/", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_tab("sp", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.model.select_tab("a");
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        let pane = view.update(cx, |this, _| this.bounds.borrow().get("pa").copied()).expect("pane a drawn");
+        let edge = gpui::point(pane.right() - gpui::px(5.0), pane.center().y);
+        // The bar hands tab b over; the window carries it to a's right edge.
+        view.update_in(cx, |this, window, cx| { this.run_as("tab.drag", json!({ "id": "b" }), false, window, cx); });
+        cx.simulate_mouse_move(edge, MouseButton::Left, Default::default());
+        draw(cx);
+        cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert!(this.model.tab("b").is_none(), "the dragged tab joined");
+            let panes: Vec<String> = this.model.tab("a").unwrap().root.panes().iter().map(|n| n.id.clone()).collect();
+            assert_eq!(panes, ["pa", "pb"], "beside a, on its right");
+        });
+        // And back out: pb's grip onto the tab bar.
+        draw(cx);
+        let bar = view.update(cx, |this, _| this.bounds.borrow().get("bar").copied()).expect("bar drawn");
+        let pb = view.update(cx, |this, _| this.bounds.borrow().get("pb").copied()).unwrap();
+        view.update(cx, |this, cx| this.pane_press("pb", pb.center(), cx));
+        cx.simulate_mouse_move(gpui::point(pb.center().x, pb.center().y - gpui::px(10.0)), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(bar.center(), MouseButton::Left, Default::default());
+        draw(cx);
+        cx.simulate_mouse_up(bar.center(), MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            let tabs: Vec<Vec<String>> = this.model.space("sp").unwrap().tabs.iter().map(|t| t.root.panes().iter().map(|n| n.id.clone()).collect()).collect();
+            assert_eq!(tabs, [vec!["pa".to_owned()], vec!["pb".to_owned()]], "pb is a tab again, after a");
+        });
+        // The commands do the same without a pointer.
+        view.update_in(cx, |this, window, cx| {
+            let tab = this.model.space("sp").unwrap().tabs[1].id.clone();
+            assert!(this.run_as("tab.join", json!({ "id": tab, "target": "pa", "edge": "bottom" }), false, window, cx).get("error").is_none());
+            assert_eq!(this.model.space("sp").unwrap().tabs.len(), 1);
+            let out = this.run_as("pane.detach", json!({ "pane": "pa" }), false, window, cx);
+            assert!(out["tab"].is_string(), "{out}");
+            assert!(this.run_as("tab.join", json!({ "id": "a", "target": "pa", "edge": "middle" }), false, window, cx)["error"].is_string());
+        });
     }
 
     #[test]

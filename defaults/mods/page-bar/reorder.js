@@ -1,14 +1,19 @@
 // Drag a tab to reorder it: the tab follows the pointer, the others slide
 // out of its way (a native `left` transition), and the drop runs
-// `command { id, index }` (1 = first). Copied in page-bar and session-tabs:
-// mods don't share files.
+// `command { id, index }` (1 = first). With `out` (session-tabs: "tab.drag"),
+// a tab pulled down off the bar is handed to the window, which carries it
+// into another tab's split. Copied in page-bar and session-tabs: mods don't
+// share files.
 import { run, theme } from "ktrlr";
 
 const SLIDE = { duration: 140, easing: "ease-out" };
+// How far below or above the bar a tab goes before it leaves it.
+const OUT = 28;
 
 export class Reorder {
-  constructor(command) {
+  constructor(command, out = null) {
     this.command = command;
+    this.out = out;
     this.widths = {};
     this.press = null;
     this.drag = null;
@@ -45,7 +50,7 @@ export class Reorder {
   }
 
   down(id, e) {
-    this.press = { id, x: e.position?.x ?? 0 };
+    this.press = { id, x: e.position?.x ?? 0, y: e.position?.y ?? 0 };
   }
 
   // On the bar's on_window_mouse_move.
@@ -53,6 +58,12 @@ export class Reorder {
     if (!this.press) return;
     if (e.pressed_button !== "left") return this.cancel(cx);
     const dx = e.position.x - this.press.x;
+    if (this.out && Math.abs(e.position.y - this.press.y) > OUT) {
+      const id = this.press.id;
+      this.cancel(cx);
+      run(this.out, { id });
+      return;
+    }
     if (!this.drag && Math.abs(dx) < 5) return;
     this.drag = { id: this.press.id, dx };
     cx.notify();

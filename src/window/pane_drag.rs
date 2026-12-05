@@ -2,13 +2,29 @@
 use super::*;
 use crate::layout::Edge;
 
+/// A pane by its grip, or a whole tab handed over by a tab bar (`tab.drag`).
 pub(super) struct PaneDrag {
+    /// The pane in hand; empty for a tab.
     pane: String,
+    /// The pane's tab, or the tab in hand.
     tab: String,
+    whole_tab: bool,
     down: Point<Pixels>,
     moving: bool,
-    target: Option<(String, Option<Edge>)>,
+    target: Option<Drop>,
 }
+
+/// Where a drag would land: beside or onto a pane (no edge: swap), or the
+/// tab bar, which takes a pane out into a tab of its own (`pane.detach`).
+#[derive(Clone, Debug, PartialEq)]
+enum Drop {
+    Pane(String, Option<Edge>),
+    TabBar,
+}
+
+/// The mods that draw a tab bar in the shipped layouts: a pane dropped on
+/// one becomes a tab. A layout doesn't mark its tab bar, so they're named.
+const TAB_BARS: &[&str] = &["session-tabs", "sheet-tabs", "tabs"];
 
 /// The outer quarter of a pane chooses its nearest edge; the middle swaps.
 fn drop_zone(bounds: Bounds<Pixels>, at: Point<Pixels>) -> Option<Option<Edge>> {
@@ -50,7 +66,7 @@ impl AppWindow {
         let row = header.unwrap_or(STRIP).max(STRIP);
         self.pane_grip_rows.borrow_mut().insert(pane.to_owned(), row);
         if !self.pane_movable(pane) { return None; }
-        let dragging = self.pane_drag.as_ref().is_some_and(|d| d.pane == pane);
+        let dragging = self.pane_drag.as_ref().is_some_and(|d| !d.whole_tab && d.pane == pane);
         if self.pane_grip_hover.as_deref() != Some(pane) && !dragging { return None; }
         let pane = pane.to_owned();
         Some(div().id(SharedString::from(format!("grip-{pane}")))
@@ -90,19 +106,53 @@ impl AppWindow {
     pub(super) fn pane_press(&mut self, pane: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.pane_movable(pane) {
             self.pane_drag = Some(PaneDrag {
-                pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(),
+                pane: pane.to_owned(), tab: self.model.active_tab().unwrap().id.clone(), whole_tab: false,
                 down: at, moving: false, target: None,
             });
             cx.notify();
         }
     }
 
-    fn pane_target(&self, at: Point<Pixels>) -> Option<(String, Option<Edge>)> {
+    /// A tab bar hands over a tab dragged out of it (`tab.drag`): from here
+    /// the window carries it, with the panes' drop zones, while the button
+    /// stays down. Dropped on a pane's edge, it joins that tab (`tab.join`).
+    pub(super) fn tab_press(&mut self, tab: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.model.tab(tab).is_none() {
+            return Err(format!("no tab {tab:?}"));
+        }
+        self.pane_drag = Some(PaneDrag { pane: String::new(), tab: tab.to_owned(), whole_tab: true, down: self.pointer, moving: true, target: None });
+        cx.notify();
+        Ok(())
+    }
+
+    fn tab_bar_bounds(&self) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds.borrow();
+        self.shown_chrome().visible_blocks().into_iter()
+            .find(|n| matches!(n.content(), Some(Content::Mod { name, .. }) if TAB_BARS.contains(&name.as_str())))
+            .and_then(|n| bounds.get(&n.id).copied())
+    }
+
+    fn pane_target(&self, at: Point<Pixels>) -> Option<Drop> {
         let d = self.pane_drag.as_ref()?;
-        let tab = self.model.active_tab().filter(|t| t.id == d.tab && t.zoomed.is_none())?;
+        let tab = self.model.active_tab().filter(|t| t.zoomed.is_none())?;
+        if d.whole_tab {
+            // Into another tab's panes, beside one: the middle (a swap) means nothing for a whole tab.
+            if tab.id == d.tab {
+                return None;
+            }
+            let bounds = self.bounds.borrow();
+            return tab.shown().visible_blocks().into_iter().filter(|n| n.is_pane())
+                .find_map(|n| Some(Drop::Pane(n.id.clone(), Some(drop_zone(*bounds.get(&n.id)?, at)??))));
+        }
+        if tab.id != d.tab {
+            return None;
+        }
+        if self.tab_bar_bounds().is_some_and(|b| b.contains(&at)) {
+            return Some(Drop::TabBar);
+        }
         let bounds = self.bounds.borrow();
         tab.shown().visible_blocks().into_iter().filter(|n| n.is_pane() && n.id != d.pane)
-            .find_map(|n| Some((n.id.clone(), drop_zone(*bounds.get(&n.id)?, at)?)))
+            .find_map(|n| Some(Drop::Pane(n.id.clone(), drop_zone(*bounds.get(&n.id)?, at)?)))
     }
 
     fn pane_move(&mut self, at: Point<Pixels>, pressed: bool, cx: &mut Context<Self>) {
@@ -133,10 +183,13 @@ impl AppWindow {
             cx.notify();
             return true;
         }
-        if self.pane_movable(&d.pane)
-            && let Some((target, edge)) = target
-            && self.model.move_pane(&d.pane, &target, edge)
-        {
+        let moved = match target {
+            Some(Drop::Pane(target, Some(edge))) if d.whole_tab => self.model.join_tab(&d.tab, &target, edge).is_ok(),
+            Some(Drop::TabBar) if self.pane_movable(&d.pane) => self.model.detach_pane(&d.pane).is_ok(),
+            Some(Drop::Pane(target, edge)) if !d.whole_tab && self.pane_movable(&d.pane) => self.model.move_pane(&d.pane, &target, edge),
+            _ => false,
+        };
+        if moved {
             self.sync(window, cx);
         }
         cx.defer_in(window, |this, window, cx| this.restore_focus(window, cx));
@@ -145,7 +198,15 @@ impl AppWindow {
     }
 
     pub(super) fn pane_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|(id, edge)| {
+        let preview = self.pane_drag.as_ref().and_then(|d| d.target.as_ref()).and_then(|target| {
+            let (id, edge) = match target {
+                Drop::Pane(id, edge) => (id, edge),
+                Drop::TabBar => {
+                    let b = self.tab_bar_bounds()?;
+                    return Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
+                        .bg(c(settings::DRAG).opacity(0.18)).border_2().border_color(c(settings::DRAG)).into_any_element());
+                }
+            };
             let mut b = *self.bounds.borrow().get(id)?;
             match edge {
                 Some(Edge::Left) => b.size.width /= 2.,
