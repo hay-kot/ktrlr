@@ -69,32 +69,45 @@ def up():
 
 threading.Thread(target=up, daemon=True).start()
 
-for line in child.stdout:
-    if frozen.is_set():
-        continue
-    m = mode()
-    if m.get("delay_ms"):
-        # A test that calls behave() mid-delay must not wait out the whole sleep.
-        end = time.time() + m["delay_ms"] / 1000
-        while time.time() < end and mode().get("delay_ms"):
-            time.sleep(0.02)
-    try:
-        reply = json.loads(line)
-    except Exception:
-        reply = {}
-    method = methods.pop(reply["id"], None) if "id" in reply and "method" not in reply else None
-    if method == "hello" and m.get("generation") is not None and "result" in reply:
-        reply["result"]["generation"] = m["generation"]
-        line = (json.dumps(reply) + "\n").encode()
-    if method and method == m.get("drop_reply_to") and "drop" not in once:
-        once.add("drop")
-        continue
-    if method and method == m.get("close_on"):
-        out.write(line[: len(line) // 2])
+def down():
+    for line in child.stdout:
+        if frozen.is_set():
+            continue
+        m = mode()
+        if m.get("delay_ms"):
+            # A test that calls behave() mid-delay must not wait out the whole sleep.
+            end = time.time() + m["delay_ms"] / 1000
+            while time.time() < end and mode().get("delay_ms"):
+                time.sleep(0.02)
+        try:
+            reply = json.loads(line)
+        except Exception:
+            reply = {}
+        method = methods.pop(reply["id"], None) if "id" in reply and "method" not in reply else None
+        if method == "hello" and m.get("generation") is not None and "result" in reply:
+            reply["result"]["generation"] = m["generation"]
+            line = (json.dumps(reply) + "\n").encode()
+        if method and method == m.get("drop_reply_to") and "drop" not in once:
+            once.add("drop")
+            continue
+        if method and method == m.get("close_on"):
+            out.write(line[: len(line) // 2])
+            out.flush()
+            os._exit(0)
+        out.write(line)
         out.flush()
-        os._exit(0)
-    out.write(line)
-    out.flush()
+
+# Interpreter shutdown, after a normal end or an exception such as a broken
+# pipe, runs while up() is still blocked reading stdin, and Python aborts there
+# (macOS shows "Python quit unexpectedly"). Every way out skips it.
+try:
+    down()
+finally:
+    try:
+        out.flush()
+    except Exception:
+        pass
+    os._exit(0)
 "#;
 
 /// A relay in front of one remote daemon, steered by its control file.
