@@ -1115,7 +1115,8 @@ close with their ×. The window keeps the open tabs; no layout file changes.
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page
-  keeps its own size, side and hidden state, as clicks, not file edits.
+  keeps its own size, side and hidden state, as clicks, not file edits. On a
+  page without a sidebar the button stays where it was, faded and disabled.
 - `page.move {"id": ..., "index": 1}` or `{"by": -1}` reorders them, as
   dragging a tab does. The order is yours and stays. Session tabs drag the
   same way (`tab.move`; Cmd+Alt+Shift+[ and ] on a Mac, Alt+Shift+[ and ]

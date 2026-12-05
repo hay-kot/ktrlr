@@ -1,6 +1,7 @@
-// The tab bar across the top of every page: the sidebar toggle, back and
-// forward through the tabs shown, a tab per open page (pages()), and + right
-// after the last tab, which opens the page menu, as the terminal tabs' + does.
+// The tab bar across the top of every page: the sidebar toggle (faded on a
+// page without a sidebar, never removed), back and forward through the tabs
+// shown, a tab per open page (pages()), and + right after the last tab, which
+// opens the page menu, as the terminal tabs' + does.
 // Pinned pages (Code, Chats, Inbox) stay; pages opened from + close.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
@@ -10,6 +11,9 @@ import { Reorder } from "./reorder.js";
 const ICONS = new Set(["code", "chats", "tasks", "inbox", "board"]);
 const icon = name => `mods/page-bar/${ICONS.has(name) ? name : "page"}.svg`;
 const HISTORY = "page-bar.history";
+// Which end the sidebar button sat at on the last page with a sidebar: a page
+// without one keeps the button there, so switching pages never shifts the bar.
+const SIDEBAR_SIDE = "page-bar.sidebar-side";
 
 function findNode(node, id) {
   if (node?.id === id) return node;
@@ -89,21 +93,27 @@ export default class PageBar extends View {
     const sidebar = findNode(root, "sidebar");
     const page = findNode(root, "page")?.children ?? [];
     // The button sits on the sidebar's side; right-click offers to move it.
-    const sidebarRight = page.length > 1 && page[page.length - 1]?.id === "sidebar";
-    const sidebarButton = () => button("page-sidebar", "mods/page-bar/sidebar.svg", sidebar?.hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" }))
-      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "page-menu", kind: "popup", width: 220, props: { sidebar: true } }); });
+    let sidebarRight = shared(SIDEBAR_SIDE) === "right";
+    if (sidebar) {
+      sidebarRight = page.length > 1 && page[page.length - 1]?.id === "sidebar";
+      if (sidebarRight !== (shared(SIDEBAR_SIDE) === "right")) setShared(SIDEBAR_SIDE, sidebarRight ? "right" : "left");
+    }
+    const sidebarButton = () => sidebar
+      ? button("page-sidebar", "mods/page-bar/sidebar.svg", sidebar.hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" }))
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "page-menu", kind: "popup", width: 220, props: { sidebar: true } }); })
+      : button("page-sidebar", "mods/page-bar/sidebar.svg", "This page has no sidebar", () => {}, false).opacity(0.4);
     // Linux and Windows: the system draws no window buttons, so the bar does.
     const caption = (id, name, label, command) => button(id, `mods/tabs/win-${name}.svg`, label, () => run(command));
     return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
       .on_window_mouse_move((e, cx) => this.reorder.move(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.reorder.up(ids, GAP, cx))
-      .when(Boolean(sidebar) && !sidebarRight, el => el.child(sidebarButton()))
+      .when(!sidebarRight, el => el.child(sidebarButton()))
       .child(button("page-back", "mods/page-bar/back.svg", "Back", () => go(h, -1, open), h.list.slice(0, h.at).some(id => open.has(id))))
       .child(button("page-forward", "mods/page-bar/forward.svg", "Forward", () => go(h, 1, open), h.list.slice(h.at + 1).some(id => open.has(id))))
       .child(h_flex().flex_1().min_w(0).pl(8).gap(GAP).items_center().overflow_hidden()
         .children(tabs.map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 220 }))))
-      .when(Boolean(sidebar) && sidebarRight, el => el.child(sidebarButton()))
+      .when(sidebarRight, el => el.child(sidebarButton()))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()
         .child(caption("page-minimize", "min", "Minimize", "window.minimize"))
         .child(caption("page-maximize", w.maximized ? "restore" : "max", w.maximized ? "Restore" : "Maximize", "window.maximize"))
