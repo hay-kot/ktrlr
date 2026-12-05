@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.3] - 2026-12-05
+
+- feat: bring the tasks view to Hive's standard with list, board and search
+- fix: update the palette and Settings script tests for pages
+- fix: regenerate third-party notices in the release commit
+- feat: show the ktrl daemon's sessions in the sidebar tree
+- feat: drag tabs to reorder them, with keys to move them too
+- chore: regenerate third-party notices after the session ops
+- feat: serve coding sessions and terminal ops from the ktrl daemon
+- feat: page tabs open from +, more than once, and close
+- chore: regenerate third-party notices after the sessions crate
+- chore: regenerate third-party notices after the v0.1.2 bump
+- feat: hide layouts from people: open on a page, pick pages not layouts
+- feat: add the sessions crate with Hive's session records and git work
+- feat: add a native tasks view that the tasks feature registers
+
 ## [0.1.2] - 2026-12-05
 
 - fix: label a session tab Claude, not Claude Code
