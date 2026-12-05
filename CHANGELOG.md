@@ -1,5 +1,10 @@
 # ktrlr changelog
 
+## [0.1.11] - 2026-12-05
+
+- feat: drag terminals to reorder them in the sidebar
+- feat: rename and close terminals the same way in the tree and the tabs
+
 ## [0.1.10] - 2026-12-05
 
 - fix: hang button menus from their button instead of the pointer
