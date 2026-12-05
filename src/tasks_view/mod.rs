@@ -45,7 +45,7 @@ enum MenuFor {
 
 struct OpenMenu {
     kind: MenuFor,
-    at: Point<Pixels>,
+    at: ui::MenuAt,
 }
 
 struct Detail {
@@ -66,6 +66,8 @@ pub struct TasksView {
     detail: Option<Detail>,
     focus: FocusHandle,
     menu: Option<OpenMenu>,
+    /// Where the menu buttons are, so their menus hang from them.
+    anchors: ui::Anchors,
     new_title: Entity<InputState>,
     new_comment: Entity<TextareaState>,
     error: Option<String>,
@@ -185,6 +187,7 @@ impl TasksView {
             detail: None,
             focus: cx.focus_handle(),
             menu: None,
+            anchors: ui::Anchors::default(),
             new_title,
             new_comment,
             error: None,
@@ -357,7 +360,9 @@ impl TasksView {
         cx.notify();
     }
 
-    fn open_menu(&mut self, kind: MenuFor, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Opens a menu below the button that `anchor` tracks.
+    fn open_menu(&mut self, kind: MenuFor, anchor: &str, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let at = self.anchors.below(anchor, pointer);
         self.menu = Some(OpenMenu { kind, at });
         cx.notify();
     }
@@ -475,13 +480,12 @@ impl TasksView {
             .child(ui::search_field(&self.search).flex_1().max_w(z(640.0)))
             .child(
                 ui::control("tasks-filter", filter_open)
+                    .relative()
+                    .child(self.anchors.track("filter"))
                     .child(ui::icon(Icon::Filter, 13.0, c("muted")))
                     .child("Filter")
                     .when(filters > 0, |d| d.child(div().px(z(5.0)).rounded(z(4.0)).bg(c("accent")).text_color(c("accent_foreground")).text_size(z(11.0)).font_family(mono()).child(filters.to_string())))
-                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                        let at = event.position();
-                        this.open_menu(MenuFor::Filter, point(at.x, at.y + px(14.0)), cx);
-                    })),
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Filter, "filter", event.position(), cx))),
             )
             .child(div().flex_1())
             .when(!word.is_empty() || dot != c("working"), |d| {

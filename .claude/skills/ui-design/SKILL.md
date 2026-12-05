@@ -39,6 +39,14 @@ A tree or list row shows where the keyboard is only when the keyboard put it the
 
 - `ui::keyboard_focus` in `src/ui/mod.rs`; the session tree tracks how it got focus in `session_tree_by_keyboard` (test: `the_session_tree_shows_its_cursor_only_for_the_keyboard`).
 
+## Menus hang from their button
+
+A menu or popover opened from a button sits below that button, left edges aligned, and flips above it when the window has no room below. It never opens at the pointer and never covers its button. Only a right-click context menu opens at the pointer.
+
+- Rust views: `ui::menu` takes a `ui::MenuAt`. Track the button with `ui::Anchors::track(key)` (the button must be `relative()`) and open with `anchors.below(key, pointer)`. See the Filter and status buttons in `src/tasks_view/`.
+- Mods: `openOverlay({ kind: "popup" })` without `at` from a click handler hangs from the clicked element on its own (`ktrlr_shell::clicked`, `position_popup` in `src/window.rs`). Pass `at` only for a right-click menu or a fixed place.
+- `ui::Select` already places its popover this way (`Placement::fit`).
+
 ## Only real options
 
 Menus list what works on this machine now. No "not installed" rows and no entries Hayden never uses.

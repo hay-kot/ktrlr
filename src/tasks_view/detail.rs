@@ -84,14 +84,13 @@ impl TasksView {
         let status_picker = {
             let id = id.clone();
             ui::control("tasks-detail-status", status_open)
+                .relative()
+                .child(self.anchors.track("detail-status"))
                 .min_w(z(150.0))
                 .child(status_icon(&status, 14.0))
                 .child(div().flex_1().child(status_label(&status)))
                 .child(ui::icon(Icon::ChevronDown, 12.0, c("dim")))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    let at = event.position();
-                    this.open_menu(MenuFor::Status(id.clone()), point(at.x, at.y + px(14.0)), cx);
-                }))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Status(id.clone()), "detail-status", event.position(), cx)))
         };
         let facts = div()
             .flex()

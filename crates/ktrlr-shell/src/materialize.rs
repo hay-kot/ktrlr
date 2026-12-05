@@ -1363,7 +1363,13 @@ fn materialize_button(
 
     if let Some(callback) = behavior.on_click {
         let runtime = Rc::downgrade(runtime);
+        let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+        let bounds_writer = Rc::clone(&bounds);
+        button = button.on_prepaint(move |value, _, _| bounds_writer.set(Some(value)));
         button = button.on_click(move |event, window, cx| {
+            if let Some(bounds) = bounds.get() {
+                crate::clicked::set(bounds);
+            }
             dispatch_click(&runtime, callback, event, window, cx);
         });
     }
@@ -2657,7 +2663,13 @@ fn flex_element(
         && let Some(callback) = behavior.on_click
     {
         let runtime = Rc::downgrade(runtime);
+        let bounds = Rc::new(Cell::new(None::<Bounds<Pixels>>));
+        let bounds_writer = Rc::clone(&bounds);
+        stateful = stateful.on_prepaint(move |value, _, _| bounds_writer.set(Some(value)));
         stateful = stateful.on_click(move |event, window, cx| {
+            if let Some(bounds) = bounds.get() {
+                crate::clicked::set(bounds);
+            }
             dispatch_click(&runtime, callback, event, window, cx);
         });
     }

@@ -462,6 +462,8 @@ struct Overlay {
     /// The app's own screen (a `frame-` mod: What's new, the welcome): only
     /// its own close ends it, never a layout switch.
     frame: bool,
+    /// A popup a click on a mod's button opened hangs from that button.
+    anchor: Option<Bounds<Pixels>>,
 }
 
 enum DividerResize {
@@ -4834,6 +4836,8 @@ impl AppWindow {
             _ => self.pointer,
         };
         let top = (spec.get("at").and_then(Value::as_str) == Some("top")).then(|| num("offset", 0.0));
+        // A button's menu hangs from the button; a right-click menu (no click) and `at` keep their place.
+        let anchor = (kind == OverlayKind::Popup && spec.get("at").is_none()).then(|| ktrlr_shell::clicked::take(self.pointer)).flatten();
         let fit = fit_toast || (layout.is_none() && (kind == OverlayKind::Popup || (matches!(kind, OverlayKind::Dialog | OverlayKind::Window) && spec.get("height").is_none())));
         if kind == OverlayKind::Window && place.is_none() && spec.get("at").is_some_and(|v| v.get("x").is_some()) {
             place = Some(at);
@@ -4876,6 +4880,7 @@ impl AppWindow {
             place,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
+            anchor,
         });
         if let Some(k) = &key {
             if spec.get("keep").and_then(Value::as_bool) == Some(true) {
@@ -6182,7 +6187,7 @@ impl AppWindow {
                                 let id = o.id.clone();
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
                             }))
-                            .child(position_popup(at, body))
+                            .child(position_popup(at, o.anchor, body))
                             .into_any_element(),
                     );
                 }
@@ -6430,12 +6435,17 @@ fn nearest(cur: Bounds<Pixels>, dir: &str, candidates: impl IntoIterator<Item = 
         .map(|(_, _, _, id)| id)
 }
 
-fn position_popup(at: Point<Pixels>, body: Stateful<Div>) -> Anchored {
-    anchored()
-        .position(point(at.x.max(px(8.0)), at.y.max(px(8.0))))
-        .snap_to_window_with_margin(px(8.0))
-        .child(body)
+/// A popup at `at`, or hanging from its button: below it, left edges
+/// aligned, and above it when there is no room below.
+fn position_popup(at: Point<Pixels>, button: Option<Bounds<Pixels>>, body: Stateful<Div>) -> Anchored {
+    let placed = match button {
+        Some(button) => anchored().anchor(Anchor::TopLeft).attach(button, Anchor::BottomLeft).offset(point(px(0.0), px(POPUP_GAP))),
+        None => anchored().position(point(at.x.max(px(8.0)), at.y.max(px(8.0)))),
+    };
+    placed.snap_to_window_with_margin(px(8.0)).child(body)
 }
+
+const POPUP_GAP: f32 = 4.0;
 
 /// An overlay's blocks get ids of their own (`<overlay>/<id>`), and its mods learn the overlay.
 fn overlay_layout(mut n: Node, overlay: &str) -> Node {
@@ -7658,6 +7668,7 @@ mod tests {
                 };
                 div().size_full().child(super::position_popup(
                     at,
+                    None,
                     div()
                         .id("popup")
                         .debug_selector(|| "popup".into())
@@ -10987,6 +10998,36 @@ export default class Probe extends View { render() { return div().child("probe")
 
 
 
+    /// A button's menu hangs below the button, left edges aligned, and moves
+    /// above it when the window has no room below: it never covers the button.
+    #[gpui::test]
+    fn a_button_menu_hangs_from_its_button_and_flips_above_near_the_bottom(cx: &mut TestAppContext) {
+        struct PopupView { button: gpui::Bounds<gpui::Pixels> }
+        impl Render for PopupView {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(super::position_popup(
+                    point(px(700.), px(50.)),
+                    Some(self.button),
+                    div().id("popup-body").debug_selector(|| "MENU".into()).w(px(220.)).h(px(140.)),
+                ))
+            }
+        }
+        let button = |y: f32| gpui::Bounds::new(point(px(100.), px(y)), size(px(80.), px(28.)));
+        for (y, below) in [(40.0, true), (540.0, false)] {
+            let window = cx.open_window(size(px(800.), px(600.)), move |_, _| PopupView { button: button(y) });
+            cx.run_until_parked();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            let menu = visual.debug_bounds("MENU").expect("the menu never laid out");
+            let b = button(y);
+            assert_eq!(menu.left(), b.left(), "aligned to the button's left edge, not the pointer");
+            if below {
+                assert_eq!(menu.top(), b.bottom() + px(super::POPUP_GAP));
+            } else {
+                assert_eq!(menu.bottom(), b.top() - px(super::POPUP_GAP), "no room below: above the button");
+            }
+        }
+    }
+
     /// A popup opened near the right edge must snap back inside the window
     /// with the 8 px margin: its body may not paint past the window border
     /// (the reported right-edge menu clip).
@@ -10997,6 +11038,7 @@ export default class Probe extends View { render() { return div().child("probe")
             fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
                 div().size_full().child(super::position_popup(
                     self.at,
+                    None,
                     div().id("popup-body").debug_selector(|| "POPUP".into()).w(px(220.)).h(px(140.)).bg(gpui::rgb(0x00ff00)),
                 ))
             }

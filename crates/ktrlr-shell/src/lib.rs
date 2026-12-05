@@ -54,6 +54,7 @@
 // handle are the runtime talking to itself.
 pub(crate) mod a11y;
 pub mod action;
+pub mod clicked;
 pub(crate) mod assets;
 pub(crate) mod capability;
 mod component;

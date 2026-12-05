@@ -551,7 +551,9 @@ export interface OverlaySpec {
    *  `props().overlay`. Esc goes to its terminals (agents use it), so give it a way to close.
    *  Closes itself when its terminal ends. */
   layout?: unknown;
-  /** dialog: centered, dims the window. popup: at `at` (default: the pointer).
+  /** dialog: centered, dims the window. popup: at `at`; without it, a popup a click on a button
+   *  opens hangs from that button (below it, left edges aligned, above it when there is no room
+   *  below), and any other (a right-click menu) opens at the pointer.
    *  window: stays open until closed (no dimming, a click beside it doesn't close it, Esc goes to
    *  the mod); dragged by any press the mod doesn't stop (`cx.stop_propagation()` on its controls'
    *  mouse down) and stays where dropped; the one pressed last is on top; at `at` (its top left),
