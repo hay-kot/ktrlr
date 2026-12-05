@@ -3156,7 +3156,11 @@ fn a_schedule_without_an_owner_file_takes_one_and_does_not_fire_in_that_tick() {
     settle(&h);
     let file = h.paths.config_home.join("workspaces/home/.ktrlr/owners/daily");
     // The daemon's own thread ticks by this clock when the folder changes; at the due time it must not fire either.
-    *h.clock.lock().unwrap() = at("2026-12-05T09:00:10");
+    let resting = std::mem::replace(&mut *h.clock.lock().unwrap(), at("2026-12-05T09:00:10"));
+    // A thread tick that read the resting clock before the change can still be running. If it ran after the
+    // remove below, it would take the owner file at the resting time and leave 09:00 due for the test's tick.
+    // A tick of our own waits for it on the scheduler's turn lock.
+    assert_eq!(h.daemon.tick_schedules(&resting), 0);
     std::fs::remove_file(&file).unwrap();
 
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "the tick that writes the file does not fire");
