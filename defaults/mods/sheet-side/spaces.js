@@ -620,7 +620,8 @@ export class SpaceList {
     const counts = new Map(PALETTE.map(([token]) => [token, 0]));
     for (const color of Object.values(colors)) if (counts.has(color)) counts.set(color, counts.get(color) + 1);
     for (const p of sp) {
-      if (colors[p.id] || p.name === "~") continue;
+      // A null is a color someone removed: it stays off.
+      if (p.id in colors || p.name === "~") continue;
       let color = DEFAULT_COLOR;
       for (const [token, count] of counts) if (count < counts.get(color)) color = token;
       colors[p.id] = color;

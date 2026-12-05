@@ -3773,26 +3773,28 @@ impl AppWindow {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to color") };
                 let color = Self::arg(a, "color").filter(|c| !c.is_empty()).map(str::to_owned);
                 let daemon = crate::daemon::with_sessions(|d| d.items.contains_key(&id));
+                if !daemon && self.model.space(&id).is_none() {
+                    return self.fail(format!("no session {id:?}"));
+                }
                 if daemon {
                     // The daemon keeps the color with the session, for every client
                     // and machine; its session.updated event redraws the tree.
-                    let props = json!({ crate::sessions::COLOR_PROP: color });
+                    let params = json!({ "id": id, "props": { crate::sessions::COLOR_PROP: color } });
                     cx.background_executor()
                         .spawn(async move {
-                            if let Err(e) = crate::daemon::call("session.update", json!({ "id": id, "props": props })) {
+                            if let Err(e) = crate::daemon::call("session.update", params) {
                                 tracing::warn!("session.color: {e:?}");
                             }
                         })
                         .detach();
-                } else {
-                    if self.model.space(&id).is_none() {
-                        return self.fail(format!("no session {id:?}"));
-                    }
+                }
+                // A plain space keeps its color here. A daemon session only clears
+                // it: the tree falls back to this map, and an old color there would
+                // come back after removal. A removed color stays as null, because
+                // the spaces list colors any space missing from the map.
+                if !daemon || color.is_none() {
                     let mut colors = mods::shared(crate::sessions::SPACE_COLORS).filter(Value::is_object).unwrap_or_else(|| json!({}));
-                    match color {
-                        Some(c) => colors[&id] = json!(c),
-                        None => _ = colors.as_object_mut().map(|o| o.remove(&id)),
-                    }
+                    colors[&id] = json!(color);
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
             }
@@ -7762,6 +7764,30 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core_client::Core::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn a_removed_session_color_stays_removed() {
+        in_own_process("session_color_removal");
+    }
+
+    /// Hayden: a color could not be removed once set. Set, then clear: the
+    /// map keeps a null, so neither the tree's fallback nor the spaces list
+    /// brings a color back.
+    #[gpui::test]
+    fn session_color_removal(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("session_color_removal") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let color = |_: &gpui::Entity<super::AppWindow>, _: &mut gpui::VisualTestContext| crate::mods::shared(crate::sessions::SPACE_COLORS).map(|c| c["s1"].clone());
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.run("session.color", json!({ "id": "s1", "color": "ansi5" }), window, cx);
+        });
+        assert_eq!(color(&view, cx), Some(json!("ansi5")));
+        view.update_in(cx, |this, window, cx| this.run("session.color", json!({ "id": "s1", "color": null }), window, cx));
+        assert_eq!(color(&view, cx), Some(serde_json::Value::Null), "the map keeps a null, so the spaces list does not color it again");
     }
 
     #[test]

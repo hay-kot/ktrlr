@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, spaces, window } from "ktrlr";
-import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { coreMachines, PALETTE, markFill, place } from "./spaces.js";
 import { sidebarSections, toggleSection } from "./sections.js";
 
 export function formatShortcut(keys, mac) {
@@ -50,6 +50,9 @@ export function formatShortcut(keys, mac) {
     return [...Object.keys(labels).filter(mod => held.has(mod)).map(mod => labels[mod]), label].join(mac ? "" : " ");
   }).join(", ");
 }
+
+// The color row: "No color" first, then the palette.
+const swatches = () => [[null, "No color"], ...PALETTE];
 
 export function icon(name, size) {
   return svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
@@ -128,6 +131,7 @@ export class SidebarMenu {
       ...(this.git && modEnabled("worktree") ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" && modEnabled("worktree") ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      ...(spaces().find(s => s.id === id)?.color ? [{ label: "Remove color", icon: "ban", action: () => this.chooseColor(null) }] : []),
       { label: "Notify me", icon: "bell", checked: spaces().find(s => s.id === id)?.notify === true, action: () => {
         closeOverlay(props().overlay);
         run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
@@ -159,7 +163,7 @@ export class SidebarMenu {
     const menu = this.options.menu === "space" ? this.spaceItems()
       : this.options.menu === "agent" ? this.agentItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
-    const selected = spaces().find(s => s.id === this.options.space)?.color ?? DEFAULT_COLOR;
+    const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
@@ -171,11 +175,11 @@ export class SidebarMenu {
           this.at = (this.at + (e.key === "down" ? 1 : menu.length - 1)) % menu.length;
           this.scroll?.scroll_to_item(this.at);
         } else if (this.colors && (e.key === "left" || e.key === "right")) {
-          const count = PALETTE.length;
+          const count = swatches().length;
           this.colorAt = this.colorAt < 0 ? (e.key === "right" ? 0 : count - 1)
             : (this.colorAt + (e.key === "right" ? 1 : count - 1)) % count;
         } else if (e.key === "enter") {
-          if (this.colors && this.colorAt >= 0) this.chooseColor(PALETTE[this.colorAt][0]);
+          if (this.colors && this.colorAt >= 0) this.chooseColor(swatches()[this.colorAt][0]);
           else menu[this.at]?.action();
         } else return;
         cx.stop_propagation();
@@ -197,13 +201,18 @@ export class SidebarMenu {
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)));
         if (item.separated) return [v_flex().flex_none().child(div().mx(7).my(4).h(1).bg(t.border)).child(row)];
         if (!color || !this.colors) return [row];
-        return [row, h_flex().h(33).px(6).gap(3).items_center().children(PALETTE.map(([token, name], j) =>
-          h_flex().id(`swatch-${token}`).size(28).items_center().justify_center().rounded(5)
+        return [row, h_flex().h(33).px(6).gap(3).items_center().children(swatches().map(([token, name], j) =>
+          h_flex().id(`swatch-${token ?? "none"}`).size(28).items_center().justify_center().rounded(5)
             .tooltip(name).cursor_pointer().hover(s => s.bg(t.hover))
             .when(j === this.colorAt, el => el.bg(t.selected))
             .on_click(() => this.chooseColor(token))
-            .child(h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))
-              .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
+            .child(token === null
+              // No color: an empty swatch with a slash, checked by its selected ring when nothing is set.
+              ? h_flex().size(16).items_center().justify_center().rounded(4).border_1()
+                .border_color(token === selected ? t.foreground : t.border).text_color(token === selected ? t.foreground : t.dim)
+                .child(icon("ban", 12))
+              : h_flex().size(16).items_center().justify_center().rounded(4).bg(markFill(t, token))
+                .when(token === selected, el => el.child(icon("check", 11).text_color(t.chrome))))))];
       }));
   }
 }

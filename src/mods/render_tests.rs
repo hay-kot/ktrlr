@@ -637,6 +637,20 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// Hayden: a session's color could not be removed. The menu offers
+/// "Remove color" while the session has one, and only then.
+#[gpui::test]
+fn the_session_menu_removes_a_color_only_when_there_is_one(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (color, offered) in [(json!("ansi5"), true), (Value::Null, false)] {
+        let mut values = fixture(true, json!({"menu":"space","space":"s1"}), updates("current", "current"));
+        values.get_mut("spaces").unwrap()[0]["color"] = color;
+        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        assert_eq!(tree.contains("Remove color"), offered, "{tree}");
+    }
+}
+
 /// Hayden keeps herdr's Agents panel on the Code page: each agent with what it is doing.
 #[gpui::test]
 fn the_agents_list_shows_each_agent_and_its_status(cx: &mut TestAppContext) {
