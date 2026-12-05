@@ -2,6 +2,8 @@
 //! channel 0, terminal byte streams on their own channels.
 
 use crate::frame::{SIZE_CONTROL, encode, read_frame};
+use crate::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Terminal};
+use crate::watch::{Filter, Watch};
 use crate::{AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, RESIZE};
 use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -12,6 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+fn typed<T: serde::de::DeserializeOwned>(method: &str, value: Value) -> Result<T> {
+    serde_json::from_value(value).with_context(|| format!("{method}: unexpected reply from core"))
+}
 
 pub enum Stream {
     Data(Vec<u8>),
@@ -276,19 +282,59 @@ impl Core {
         }
     }
 
-    /// Starts a terminal, here or on another machine (`on`: its name in `hc machine ls`).
-    pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, display: Value) -> Result<String> {
-        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "ktrlr"});
-        let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true, "display": display});
-        // Released cores ignore unknown parameters, including when forwarding to another machine.
-        if let Some((cols, rows)) = size {
-            params["size"] = json!({"cols": cols, "rows": rows});
-        }
-        let r = self.call("terminal.run", params)?;
+    /// Starts a terminal, here or on another machine (`spec.on`). Returns its address.
+    pub fn run(&self, spec: &RunSpec) -> Result<String> {
+        let r = self.call("terminal.run", spec.params())?;
         r.get("address")
             .and_then(Value::as_str)
             .map(str::to_owned)
             .ok_or_else(|| anyhow!("terminal.run returned no address: {r}"))
+    }
+
+    /// The live terminals (all of them with `all`) that carry every label in `labels`.
+    pub fn list(&self, labels: &Labels, all: bool) -> Result<Vec<Terminal>> {
+        let result = self.call("terminal.list", json!({"labels": labels, "all": all}))?;
+        typed("terminal.list", result["terminals"].clone())
+    }
+
+    /// The screen plus `lines` of history above it, as text.
+    pub fn read(&self, terminal: &str, lines: usize) -> Result<ReadResult> {
+        typed("terminal.read", self.call("terminal.read", json!({"terminal": terminal, "lines": lines}))?)
+    }
+
+    /// Pastes `text` and presses enter. With `options.wait` the call lasts as long as
+    /// the core waits for the turn (`options.timeout`, else 180 s) plus 10 s.
+    pub fn send_text(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult> {
+        let mut params = serde_json::to_value(options)?;
+        params["terminal"] = terminal.into();
+        params["text"] = text.into();
+        let timeout = if options.wait {
+            Duration::from_secs_f64(options.timeout.unwrap_or(180.0).clamp(0.0, 86_400.0)) + Duration::from_secs(10)
+        } else {
+            Duration::from_secs(10)
+        };
+        typed("terminal.send", self.call_timeout("terminal.send", params, timeout)?)
+    }
+
+    pub fn keys(&self, terminal: &str, keys: &[&str]) -> Result<KeysResult> {
+        typed("terminal.keys", self.call("terminal.keys", json!({"terminal": terminal, "keys": keys}))?)
+    }
+
+    pub fn kill(&self, terminal: &str) -> Result<()> {
+        self.call("terminal.kill", json!({"terminal": terminal})).map(drop)
+    }
+
+    /// Subscribes to the terminals `filter` matches. The first `Watch::next` yields their snapshot.
+    pub fn watch(self: &Arc<Self>, filter: &Filter) -> Result<Watch> {
+        let mut params = json!({});
+        if !filter.labels.is_empty() {
+            params["labels"] = json!(filter.labels);
+        }
+        if let Some(terminal) = &filter.terminal {
+            params["terminal"] = terminal.as_str().into();
+        }
+        let (channel, stream, result) = self.subscribe_with(params)?;
+        Watch::new(self.clone(), channel, stream, &result)
     }
 
     /// One subscription includes local and forwarded remote events.
@@ -421,7 +467,7 @@ impl Drop for Core {
 impl Core {
     /// A core with no process behind it. Frames the core would receive go to
     /// the returned channel.
-    fn for_test(hello: Value) -> (Core, mpsc::Receiver<Vec<u8>>) {
+    pub(crate) fn for_test(hello: Value) -> (Core, mpsc::Receiver<Vec<u8>>) {
         let (writer, frames) = mpsc::channel();
         let (lost_tx, lost) = async_channel::bounded(1);
         // A dropped sender would report the loss of the core.
@@ -444,6 +490,27 @@ impl Core {
         std::mem::forget(frames);
         core.routes.lock().unwrap().closed = true;
         Arc::new(core)
+    }
+}
+
+#[cfg(test)]
+impl Core {
+    /// Answers the next request that reaches the core with `result`. Returns the
+    /// request and the frames channel again.
+    pub(crate) fn answer_next(self: &Arc<Self>, frames: mpsc::Receiver<Vec<u8>>, result: Value) -> std::thread::JoinHandle<(Value, mpsc::Receiver<Vec<u8>>)> {
+        let core = self.clone();
+        std::thread::spawn(move || {
+            let frame = frames.recv_timeout(Duration::from_secs(5)).unwrap();
+            let request: Value = serde_json::from_slice(&frame[crate::frame::HEADER..]).unwrap();
+            let id = request["id"].as_u64().unwrap();
+            core.routes.lock().unwrap().replies.remove(&id).unwrap().send(Ok(result)).unwrap();
+            (request, frames)
+        })
+    }
+
+    /// Delivers `item` on a subscribed channel as the reader thread would.
+    pub(crate) fn deliver(&self, channel: u32, item: Stream) {
+        self.routes.lock().unwrap().streams.get(&channel).unwrap().try_send(item).unwrap();
     }
 }
 
@@ -487,7 +554,10 @@ mod tests {
             routes.lock().unwrap().replies.remove(&request["id"].as_u64().unwrap()).unwrap()
                 .send(Ok(json!({"address": "t1"}))).unwrap();
         });
-        assert_eq!(core.run(vec![], None, json!({}), None, Some((80, 24)), display).unwrap(), "t1");
+        let mut spec = RunSpec::new(vec![]);
+        spec.size = Some((80, 24));
+        spec.display = display;
+        assert_eq!(core.run(&spec).unwrap(), "t1");
         peer.join().unwrap();
     }
 

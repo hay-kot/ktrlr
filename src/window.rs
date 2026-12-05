@@ -2971,11 +2971,27 @@ impl AppWindow {
     fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
-        let labels = json!({ "ktrlr.space": crate::mirror::local(space, on), "ktrlr.tab": crate::mirror::local(ctx, on), "ktrlr.seen": "0" });
-        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
+        let labels: core_client::types::Labels = [
+            ("ktrlr.space", crate::mirror::local(space, on)),
+            ("ktrlr.tab", crate::mirror::local(ctx, on)),
+            ("ktrlr.seen", "0"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect();
+        let spec = |argv: Vec<String>, cwd: Option<String>| {
+            let mut spec = core_client::types::RunSpec::new(argv);
+            spec.cwd = cwd;
+            spec.labels = labels.clone();
+            spec.on = on.map(str::to_owned);
+            spec.size = size;
+            spec.display = crate::terminal::initial_display(window);
+            spec
+        };
+        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(&spec(argv.clone(), cwd.clone())) {
             // An agent on a machine without `sh` (Windows): in its PowerShell instead.
             Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                self.core.run(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window))
+                self.core.run(&spec(Self::powershell_argv(&argv), cwd))
             }
             r => r,
         })

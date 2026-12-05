@@ -6,6 +6,8 @@ mod core;
 mod frame;
 pub mod lines;
 pub mod pin;
+pub mod types;
+pub mod watch;
 
 pub use core::{Attached, ConnectError, ConnectOptions, Core, HelloTimeout, RpcError, Stream, error_kind};
 pub use frame::{AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, RESIZE};
