@@ -5816,6 +5816,10 @@ impl AppWindow {
         let remote = on.is_some();
         let own = launcher.cwd.as_deref();
         let cwd = crate::launchers::cwd(own, live.as_deref(), folder.as_deref(), &home(), remote);
+        // The core's error names the shell, not the folder it could not enter. Inside WSL the path is the distro's.
+        if let Some(own) = own.filter(|_| !remote && crate::wsl::active().is_none() && !std::path::Path::new(&cwd).is_dir()) {
+            return Err(format!("cannot start {}: its cwd {own} is not a folder", launcher.label(id)));
+        }
         // There, a launcher's own folder is changed to by its shell, where `~` is that machine's home.
         let (cwd, cd) = if remote && own.is_some() { (String::new(), Some(cwd)) } else { (cwd, remote.then(String::new)) };
         let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
