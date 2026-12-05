@@ -147,6 +147,12 @@ pub fn with_sessions<T>(f: impl FnOnce(&Sessions) -> T) -> T {
     f(&shared().sessions)
 }
 
+/// Sessions as a running daemon would send them, for window tests.
+#[cfg(test)]
+pub fn set_sessions_for_test(items: Vec<Value>) {
+    change(|s| s.sessions.replace(1, items));
+}
+
 /// Fires (coalesced) after the status, the tasks or the sessions change.
 pub fn watch() -> async_channel::Receiver<()> {
     let (tx, rx) = async_channel::bounded(1);

@@ -101,7 +101,7 @@ impl SessionSource for DaemonSessions<'_> {
                 let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
                 let id = text(&item["id"]).unwrap_or_default();
                 let active = m.active.as_deref() == Some(id.as_str());
-                let terminals: Vec<SessionTerminal> = item["terminals"]
+                let mut terminals: Vec<SessionTerminal> = item["terminals"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -114,10 +114,12 @@ impl SessionSource for DaemonSessions<'_> {
                         let icon = program.and_then(|p| p.get("icon")).and_then(serde_json::Value::as_str).filter(|_| agent).map(|i| (i.to_owned(), tint));
                         // The window's word knows who looked; the daemon's is the fallback until the window has one.
                         let status = m.status(&address).or_else(|| static_status(t["status"].as_str()));
+                        // A name given in the window (a tab or pane rename) wins over the daemon's.
+                        let named = pane.as_deref().and_then(|p| window_name(m, p));
                         Some(SessionTerminal {
                             focused: active && pane.is_some() && self.focused_pane == pane.as_deref(),
                             pane: pane.unwrap_or_else(|| address.clone()),
-                            label: text(&t["name"]).unwrap_or_else(|| address.clone()),
+                            label: named.or_else(|| text(&t["name"])).unwrap_or_else(|| address.clone()),
                             address,
                             status,
                             agent,
@@ -125,6 +127,11 @@ impl SessionSource for DaemonSessions<'_> {
                         })
                     })
                     .collect();
+                // One order for the tree and the tabs: the space's tab order, which tab.move changes.
+                if let Some(space) = m.space(&id) {
+                    let order: Vec<&str> = space.tabs.iter().flat_map(|tab| tab.root.terminals()).map(|n| n.id.as_str()).collect();
+                    terminals.sort_by_key(|t| order.iter().position(|p| *p == t.pane).unwrap_or(usize::MAX));
+                }
                 let path = text(&item["path"]).unwrap_or_default();
                 let common = terminals.iter().find_map(|t| m.folder_info.get(&t.address)).and_then(|f| f.repo.clone()).unwrap_or_else(|| format!("{}/.git", path.trim_end_matches('/')));
                 let repo = match text(&item["repo"]) {
@@ -137,6 +144,15 @@ impl SessionSource for DaemonSessions<'_> {
             })
             .collect()
     }
+}
+
+/// What the window calls a pane's terminal: the pane's own name, else the
+/// name of a tab that holds only it.
+fn window_name(m: &Model, pane: &str) -> Option<String> {
+    let tab = m.tab_of(pane)?;
+    let own = tab.root.find(pane)?.title.clone();
+    let alone = !tab.name.is_empty() && tab.root.terminals().len() == 1;
+    own.or_else(|| alone.then(|| tab.name.clone())).map(|n| n.trim().to_owned()).filter(|n| !n.is_empty())
 }
 
 /// A daemon status word as the tree's `&'static str`.
@@ -239,6 +255,22 @@ mod tests {
         let rows: Vec<_> = a.terminals.iter().map(|t| (t.label.as_str(), t.pane.as_str(), t.status, t.focused, t.agent)).collect();
         assert_eq!(rows, [("claude", "p1", Some("idle"), true, true), ("shell", "t2", None, false, false)], "the window saw the turn; the shell has no pane yet");
         assert_eq!(b.repo, None, "a folder with no remote and no known checkout goes under other folders");
+    }
+
+    #[test]
+    fn daemon_terminals_follow_the_tab_order_and_the_window_names() {
+        let mut m = Model::default();
+        m.add_space("s-1", "", "/r/app", Tab::with_pane("tab-a", "", Node::block("p1", Content::Terminal { terminal: "t1".into() })));
+        m.space_mut("s-1").unwrap().tabs.push(Tab::with_pane("tab-b", "logs", Node::block("p2", Content::Terminal { terminal: "t2".into() })));
+        let items = std::collections::BTreeMap::from([("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app",
+            "terminals": [{"name": "shell", "role": "shell", "address": "t3"}, {"name": "server", "role": "shell", "address": "t2"}, {"name": "claude", "role": "agent", "address": "t1"}]}))]);
+        let facts = HashMap::new();
+        let labels = |m: &Model| -> Vec<String> {
+            DaemonSessions { items: &items, model: m, facts: &facts, focused_pane: None }.sessions()[0].terminals.iter().map(|t| t.label.clone()).collect()
+        };
+        assert_eq!(labels(&m), ["claude", "logs", "shell"], "tab order first, a renamed tab names its terminal, unplaced last");
+        assert!(m.move_tab("tab-b", 1));
+        assert_eq!(labels(&m), ["logs", "claude", "shell"], "moving a tab moves its row");
     }
 
     #[test]

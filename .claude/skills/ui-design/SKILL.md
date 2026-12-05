@@ -47,6 +47,13 @@ A menu or popover opened from a button sits below that button, left edges aligne
 - Mods: `openOverlay({ kind: "popup" })` without `at` from a click handler hangs from the clicked element on its own (`ktrlr_shell::clicked`, `position_popup` in `src/window.rs`). Pass `at` only for a right-click menu or a fixed place.
 - `ui::Select` already places its popover this way (`Placement::fit`).
 
+## Rows and tabs act alike
+
+A terminal or session does the same things wherever it shows: a sidebar row, a tab. A double-click renames it in place (Enter saves, Esc or a click elsewhere keeps the old name), an X on hover closes it, and right-click offers Rename and Close. The X keeps its place when hidden (opacity, or drawn over the row's trailing status), so hovering never shifts anything. A terminal alone in its tab renames the tab, so both places show one name, and the tree lists terminals in tab order so moving one moves the other.
+
+- Tree: `row_actions` in `src/window/session_tree.rs`. Tabs: `defaults/mods/session-tabs/main.js` with `rename.js` (copy it, mods don't share files).
+- A session's X is its lifecycle's Recycle (with the risk dialog), not a close of its own.
+
 ## Only real options
 
 Menus list what works on this machine now. No "not installed" rows and no entries Hayden never uses.

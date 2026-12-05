@@ -8,9 +8,10 @@ use super::{AppWindow, Kind, Span, c};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
 use crate::sessions::{DaemonSessions, Session, SessionSource, TerminalFacts};
 use crate::settings::{self, z};
-use crate::ui;
+use crate::ui::{self, Icon, hover_only, icon};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_base::input::{Input, InputEvent, InputState};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -24,12 +25,22 @@ const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
+/// A session or terminal row: its X shows while it is hovered.
+const ROW: &str = "sessions-row";
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
 const CHECK: &[u8] = include_bytes!("../../assets/sessions/check.svg");
 const SPINNER: &[u8] = include_bytes!("../../assets/sessions/spinner.svg");
 const ALERT: &[u8] = include_bytes!("../../assets/sessions/alert.svg");
 const SHUT: &[u8] = include_bytes!("../../assets/sessions/chevron-right.svg");
+
+/// A row being renamed in place: a double-click turns its label into a
+/// field. Enter saves, Esc or a click elsewhere keeps the old name.
+pub(super) struct TreeRename {
+    node: NodeId,
+    input: Entity<InputState>,
+    _events: Subscription,
+}
 
 impl AppWindow {
     pub(super) fn sessions(&self, cx: &App) -> Vec<Session> {
@@ -143,13 +154,19 @@ impl AppWindow {
 
     fn tree_row(&self, row: &Row, cursor: bool, cx: &mut Context<Self>) -> AnyElement {
         let clicked = row.clone();
+        let key = row.id.key();
         let el = div()
-            .id(SharedString::from(format!("sessions-row-{}", row.id.key())))
+            .id(SharedString::from(format!("sessions-row-{key}")))
+            .debug_selector(move || format!("sessions-row-{key}"))
             .w_full()
             .flex()
             .items_center()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| {
+                // The second click of a rename's double-click would open the row and take the keyboard.
+                if this.tree_rename.is_some() {
+                    return;
+                }
                 let action = this.session_tree.click(&clicked);
                 this.session_tree_open(action, window, cx);
                 cx.notify();
@@ -158,14 +175,185 @@ impl AppWindow {
             NodeId::Machine(_) | NodeId::Repo { .. } => self.group_row(el, row, cx),
             NodeId::Session(id) => {
                 let id = id.clone();
-                self.session_row(el, row).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                let el = self.session_row(el, row, cx).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                     let spec = json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": 260, "props": { "menu": "space", "space": id } });
                     this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
-                }))
+                }));
+                self.row_actions(el, row, cx)
             }
-            NodeId::Terminal { .. } => self.terminal_row(el, row),
+            NodeId::Terminal { pane, .. } => {
+                let pane = pane.clone();
+                let el = self.terminal_row(el, row, cx).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                    let Some(menu) = this.terminal_menu(&pane) else { return };
+                    let spec = json!({ "mod": "menu", "kind": "popup", "width": 200, "props": menu });
+                    this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+                }));
+                self.row_actions(el, row, cx)
+            }
         };
         el.when(cursor, ui::keyboard_focus).into_any_element()
+    }
+
+    /// What a session or terminal row shares with its tab (ui-design skill,
+    /// "Rows and tabs act alike"): a double-click renames it in place, and an
+    /// X on hover closes it.
+    fn row_actions(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+        let renamed = row.clone();
+        let close = self.tree_close_command(&row.id).is_some();
+        el.group(ROW)
+            .relative()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if ev.click_count == 2 && this.tree_rename.is_none() {
+                    // Before the tree's own mouse-down, which would take the keyboard from the field.
+                    cx.stop_propagation();
+                    this.start_tree_rename(&renamed, window, cx);
+                }
+            }))
+            .when(close && self.tree_rename.as_ref().is_none_or(|r| r.node != row.id), |el| {
+                el.child(hover_only(
+                    div()
+                        .id(SharedString::from(format!("sessions-close-{}", row.id.key())))
+                        .debug_selector({
+                            let key = row.id.key();
+                            move || format!("sessions-close-{key}")
+                        })
+                        .absolute()
+                        .right(z(8.0))
+                        .top_0()
+                        .bottom_0()
+                        .my_auto()
+                        .size(z(18.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(z(4.0))
+                        // Over the row's status and branch while hovered, so nothing moves.
+                        .bg(c("hover"))
+                        .text_color(c("dim"))
+                        .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener({
+                            let id = row.id.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if let Some((name, args)) = this.tree_close_command(&id) {
+                                    this.run(name, args, window, cx);
+                                }
+                            }
+                        }))
+                        .child(icon(Icon::Close, 11.0, c("dim"))),
+                    ROW,
+                ))
+            })
+    }
+
+    /// The row's label, or the field that renames it.
+    fn row_label(&self, row: &Row, mono: bool, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(r) = self.tree_rename.as_ref().filter(|r| r.node == row.id) {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h(z(22.0))
+                .px(z(4.0))
+                .flex()
+                .items_center()
+                .rounded(z(4.0))
+                .border_1()
+                .border_color(c("accent"))
+                .bg(c("background"))
+                .when(mono, |d| d.font_family(settings::get().font_family.clone()).text_size(z(12.5)))
+                // Ahead of the input, which takes Esc and Enter as its own actions.
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    let save = match ev.keystroke.key.as_str() {
+                        "enter" => true,
+                        "escape" => false,
+                        _ => return,
+                    };
+                    cx.stop_propagation();
+                    this.finish_tree_rename(save, window, cx);
+                }))
+                .child(Input::new(&r.input))
+                .into_any_element();
+        }
+        div()
+            .min_w_0()
+            .truncate()
+            .when(mono, |d| d.flex_1().font_family(settings::get().font_family.clone()).text_size(z(12.5)))
+            .child(row.label.clone())
+            .into_any_element()
+    }
+
+    fn start_tree_rename(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree_rename_command(&row.id, String::new()).is_none() {
+            return;
+        }
+        let label = row.label.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(label));
+        input.update(cx, |input, cx| {
+            input.select_all(window, cx);
+            input.focus(window, cx);
+        });
+        // A click elsewhere: the keyboard already went where the person clicked.
+        let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _, cx| {
+            if let InputEvent::Blur = event {
+                this.tree_rename = None;
+                cx.notify();
+            }
+        });
+        self.tree_rename = Some(TreeRename { node: row.id.clone(), input, _events: events });
+        cx.notify();
+    }
+
+    /// Enter saves and Esc cancels; either gives the keyboard back to the pane.
+    fn finish_tree_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.tree_rename.take() else { return };
+        if save {
+            let name = rename.input.read(cx).value().trim().to_owned();
+            if let Some((command, args)) = self.tree_rename_command(&rename.node, name) {
+                self.run(command, args, window, cx);
+            }
+        }
+        self.leave_session_tree(window, cx);
+    }
+
+    /// A session renames its space (the daemon's session for a daemon one). A
+    /// terminal alone in its tab renames the tab, so its tab and its row show
+    /// one name; a terminal sharing a tab names its pane.
+    fn tree_rename_command(&self, node: &NodeId, name: String) -> Option<(&'static str, Value)> {
+        match node {
+            NodeId::Session(id) => Some(("space.rename", json!({ "id": id, "name": name }))),
+            NodeId::Terminal { pane, .. } => {
+                let tab = self.model.tab_of(pane)?;
+                Some(if tab.root.terminals().len() == 1 {
+                    ("tab.rename", json!({ "id": tab.id, "name": name }))
+                } else {
+                    ("pane.rename", json!({ "pane": pane, "name": name }))
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A terminal closes as its tab would: the last one asks before it ends
+    /// its space. A session gets its X from the session lifecycle's Recycle
+    /// (hc-o3q6enp8, with its risk dialog), not from a close path of its own.
+    fn tree_close_command(&self, node: &NodeId) -> Option<(&'static str, Value)> {
+        match node {
+            NodeId::Terminal { pane, .. } => self.model.tab_of(pane).map(|_| ("pane.close", json!({ "pane": pane }))),
+            _ => None,
+        }
+    }
+
+    /// The menu mod's props for a terminal row: its tab's menu when it is
+    /// alone in the tab (what the session tabs open), else its pane's.
+    fn terminal_menu(&self, pane: &str) -> Option<Value> {
+        let tab = self.model.tab_of(pane)?;
+        let space = self.model.space_of(&tab.id)?.id.clone();
+        Some(if tab.root.terminals().len() == 1 {
+            json!({ "tab": "tab", "target": { "id": tab.id, "space": space } })
+        } else {
+            json!({ "tab": "pane", "target": { "pane": pane, "tab": tab.id, "space": space } })
+        })
     }
 
     /// A repo (or machine) heading, drawn as the Agents panel's "Grouped by
@@ -221,7 +409,7 @@ impl AppWindow {
             .child("+")
     }
 
-    fn session_row(&self, el: Stateful<Div>, row: &Row) -> Stateful<Div> {
+    fn session_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded != Some(false);
         el.h(z(30.0))
             .mt(z(4.0))
@@ -232,7 +420,7 @@ impl AppWindow {
             .hover(|s| s.bg(c("hover")))
             .when(row.active, ui::quiet_selection)
             .when_some(row.color.clone(), |d, color| d.child(div().size(z(8.0)).flex_none().rounded(z(2.0)).bg(c(&color))))
-            .child(div().min_w_0().truncate().child(row.label.clone()))
+            .child(self.row_label(row, false, cx))
             .child(glyph(TAG, 13.0, c("dim")))
             .child(div().flex_1())
             .when_some(row.detail.clone(), |d, branch| d.child(div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch)))
@@ -241,7 +429,7 @@ impl AppWindow {
 
     /// A terminal under its session, on a connector line: an agent with its
     /// program's icon, a shell as `>_`, and the agent's status on the right.
-    fn terminal_row(&self, el: Stateful<Div>, row: &Row) -> Stateful<Div> {
+    fn terminal_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let mono = settings::get().font_family.clone();
         // Hive's guides read at a glance; `border` disappeared on the sidebar.
         let line = c("dim");
@@ -266,7 +454,7 @@ impl AppWindow {
             .when(row.active, ui::quiet_selection)
             .child(stem)
             .child(mark)
-            .child(div().flex_1().min_w_0().truncate().font_family(mono).text_size(z(12.5)).child(row.label.clone()))
+            .child(self.row_label(row, true, cx))
             .children(status_icon(row.status))
     }
 

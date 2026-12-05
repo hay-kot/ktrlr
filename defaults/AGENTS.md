@@ -134,7 +134,12 @@ the highlighted line shows where it will land.
   The + menu opens agents in unnamed tabs. In the plain terminals space
   (and with no space open), + starts a terminal at once: agents and views
   belong to sessions. The tab bar follows the
-  agent and shows the shell again after exit. Double-click a tab to set its name.
+  agent and shows the shell again after exit. Double-click a tab, or a
+  session or terminal in the sessions tree, to rename it in place (Enter
+  saves, Esc keeps the old name); a terminal alone in its tab renames the
+  tab, so the tree and the tab bar show one name. The X on a tab or a
+  terminal row closes it. The tree lists a session's terminals in its tab
+  order: `tab.move` moves both.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
   `settled` on each tab. The shipped layouts don't use it (they list every
   tab); a mod that does can hide or fold settled tabs. Showing one, or an
@@ -796,7 +801,7 @@ The main ones:
   each space's `machine`, null here. Without folder, its terminals start in
   the focused terminal's folder when that terminal is on the same machine,
   else in that machine's home),
-  `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Ktrlr's name again),
+  `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Ktrlr's name again; a daemon session's name goes to the daemon, and it can't be empty),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
   `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
   a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),

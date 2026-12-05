@@ -646,6 +646,8 @@ pub struct AppWindow {
     /// The keyboard, not a click, put the tree's focus where it is: only then
     /// does the cursor show (focus-visible, ui-design skill).
     session_tree_by_keyboard: bool,
+    /// The tree row being renamed in place.
+    tree_rename: Option<session_tree::TreeRename>,
 }
 
 impl AppWindow {
@@ -771,6 +773,7 @@ impl AppWindow {
             session_tree_focus: cx.focus_handle(),
             session_tree_keys: false,
             session_tree_by_keyboard: false,
+            tree_rename: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
@@ -3684,6 +3687,18 @@ impl AppWindow {
         self.reply.take().unwrap_or_else(|| json!({ "ok": true }))
     }
 
+    /// Sends `session.update` for a daemon session off the UI thread. The
+    /// daemon's `session.updated` event redraws the tree and the tabs.
+    fn update_session(&mut self, id: String, mut patch: Value, window: &mut Window, cx: &mut Context<Self>) {
+        patch["id"] = json!(id);
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call("session.update", patch) }).await else { return };
+            let error = format!("{e:#}");
+            let _ = this.update_in(cx, |this, window, cx| this.command_error("session.update", &error, window, cx));
+        })
+        .detach();
+    }
+
     /// Asks the person for a new name (space.rename, tab.rename, pane.rename), then runs it with it.
     /// The prompt starts with the name someone gave, empty for an automatic one.
     fn ask_name(&mut self, name: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
@@ -3693,7 +3708,8 @@ impl AppWindow {
         let (title, hint, current) = match name {
             "space.rename" => {
                 let id = Self::owned(&args, "id").or_else(|| self.model.active.clone());
-                let current = id.as_deref().and_then(|i| self.model.space(i)).map(|p| p.name.clone());
+                let daemon = id.as_deref().and_then(|i| crate::daemon::with_sessions(|d| d.items.get(i)?["name"].as_str().map(str::to_owned)));
+                let current = daemon.or_else(|| id.as_deref().and_then(|i| self.model.space(i)).map(|p| p.name.clone()));
                 args["id"] = json!(id);
                 ("rename space", "empty: named after its folder", current)
             }
@@ -3768,8 +3784,17 @@ impl AppWindow {
             "space.rename" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
                 let Some(name) = Self::arg(a, "name") else { return self.fail("space.rename needs name (empty: automatic)") };
+                let name = name.trim().to_owned();
+                // A daemon session's name is the daemon's: the tree, the tabs
+                // and every other client and machine read it from there.
+                if crate::daemon::with_sessions(|d| d.items.contains_key(&id)) {
+                    if name.is_empty() {
+                        return self.fail("a session needs a name");
+                    }
+                    return self.update_session(id, json!({ "name": name }), window, cx);
+                }
                 let Some(p) = self.model.space_mut(&id) else { return self.fail(format!("no space {id:?}")) };
-                p.name = name.trim().to_owned();
+                p.name = name;
             }
             "session.color" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to color") };
@@ -3781,14 +3806,7 @@ impl AppWindow {
                 if daemon {
                     // The daemon keeps the color with the session, for every client
                     // and machine; its session.updated event redraws the tree.
-                    let params = json!({ "id": id, "props": { crate::sessions::COLOR_PROP: color } });
-                    cx.background_executor()
-                        .spawn(async move {
-                            if let Err(e) = crate::daemon::call("session.update", params) {
-                                tracing::warn!("session.color: {e:?}");
-                            }
-                        })
-                        .detach();
+                    self.update_session(id.clone(), json!({ "props": { crate::sessions::COLOR_PROP: color } }), window, cx);
                 }
                 // A plain space keeps its color here. A daemon session only clears
                 // it: the tree falls back to this map, and an old color there would
@@ -3805,14 +3823,7 @@ impl AppWindow {
                 let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("session.notify needs on (true or false)") };
                 let daemon = crate::daemon::with_sessions(|d| d.items.contains_key(&id));
                 if daemon {
-                    let props = json!({ crate::sessions::notify::SESSION_PROP: on.then_some(true) });
-                    cx.background_executor()
-                        .spawn(async move {
-                            if let Err(e) = crate::daemon::call("session.update", json!({ "id": id, "props": props })) {
-                                tracing::warn!("session.notify: {e:?}");
-                            }
-                        })
-                        .detach();
+                    self.update_session(id, json!({ "props": { crate::sessions::notify::SESSION_PROP: on.then_some(true) } }), window, cx);
                 } else {
                     if self.model.space(&id).is_none() {
                         return self.fail(format!("no session {id:?}"));
@@ -7775,6 +7786,65 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core_client::Core::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
+    }
+
+    #[test]
+    fn tree_rows_rename_in_place_and_close_like_their_tabs() {
+        in_own_process("tree_rename_close");
+    }
+
+    /// Hayden: rows and tabs act alike. A double-click renames a terminal
+    /// in place (its tab, so tab and row share the name), Esc keeps the old
+    /// name, and the row's X closes it.
+    #[gpui::test]
+    fn tree_rename_close(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+        use serde_json::json;
+        if !running_alone("tree_rename_close") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.space_mut("s-1").unwrap().tabs.push(crate::model::Tab::new("b", "", "pb", "t2"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app",
+            "terminals": [{"name": "one", "role": "shell", "address": "t1"}, {"name": "two", "role": "shell", "address": "t2"}]})]);
+        fn draw(cx: &mut gpui::VisualTestContext) {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        fn double_click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+            draw(cx);
+            let position = cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector:?}")).center();
+            for click_count in [1, 2] {
+                cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position, modifiers: Default::default(), click_count, first_mouse: false });
+                cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position, modifiers: Default::default(), click_count });
+            }
+            cx.run_until_parked();
+        }
+        let tab_name = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext, id: &str| view.update(cx, |this, _| this.model.tab(id).map(|t| t.name.clone()));
+
+        double_click(cx, "sessions-row-t\0pa");
+        assert!(view.update(cx, |this, _| this.tree_rename.is_some()), "a double-click opens the field");
+        cx.simulate_input("logs");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(tab_name(&view, cx, "a").as_deref(), Some("logs"), "a terminal alone in its tab renames the tab");
+        assert!(view.update(cx, |this, _| this.tree_rename.is_none()));
+
+        double_click(cx, "sessions-row-t\0pb");
+        cx.simulate_input("nope");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(tab_name(&view, cx, "b").as_deref(), Some(""), "Esc keeps the old name");
+        assert!(view.update(cx, |this, _| this.tree_rename.is_none()));
+
+        draw(cx);
+        let close = cx.debug_bounds("sessions-close-t\0pb").expect("the row has an X").center();
+        cx.simulate_click(close, Default::default());
+        cx.run_until_parked();
+        assert_eq!(tab_name(&view, cx, "b"), None, "the X closes the terminal and its tab");
+        assert_eq!(tab_name(&view, cx, "a").as_deref(), Some("logs"));
     }
 
     #[test]

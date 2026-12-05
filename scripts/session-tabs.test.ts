@@ -18,6 +18,8 @@ class Element {
         if (key === "child") target.nodes.push(args[0] as Element);
         else if (key === "children") target.nodes.push(...(args[0] as Element[]));
         else if (key === "when") { if (args[0]) (args[1] as (el: Element) => void)(proxy); }
+        // One handler per button: a tab listens to left, middle and right.
+        else if (key === "on_mouse_down") target.calls[`on_mouse_down:${args[0]}`] = args.slice(1);
         else target.calls[key] = args;
         return proxy;
       },
@@ -26,21 +28,47 @@ class Element {
   }
 }
 
-async function clickPlus(space: Record<string, unknown> | null) {
-  const source = await readFile(new URL("../defaults/mods/session-tabs/main.js", import.meta.url), "utf8");
+// The text field rename.js drives: what it holds, and its submit and blur handlers.
+class FakeInput {
+  text = "";
+  focused = false;
+  handlers: Record<string, (e: unknown, cx: unknown) => void> = {};
+  static last: FakeInput;
+  static new() { return (FakeInput.last = new FakeInput()); }
+  on(event: string, handler: (e: unknown, cx: unknown) => void) { this.handlers[event] = handler; return true; }
+  set_value(text: string) { this.text = text; }
+  set_selected_range() {}
+  value() { return this.text; }
+  focus() { this.focused = true; }
+  blur() { if (this.focused) { this.focused = false; this.handlers.blur?.({}, cx); } }
+}
+const cx = { notify() {}, stop_propagation() {} };
+
+async function source(file: string, exported: string) {
+  const text = await readFile(new URL(`../defaults/mods/session-tabs/${file}`, import.meta.url), "utf8");
+  return text.replace(/^import .*;\n/gm, "").replace(`export default class ${exported}`, `return class ${exported}`).replace(`export class ${exported}`, `return class ${exported}`);
+}
+
+async function tabBar(space: Record<string, unknown> | null) {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
   const element = () => new Element();
+  const Rename = new Function("div", "InputState", "Input", await source("rename.js", "Rename"))(element, FakeInput, { new: element });
   const values: Record<string, unknown> = {
-    View: class {}, div: element, svg: element, image: element, h_flex: element,
-    Reorder: class { plan() { return null; } tab(el: Element) { return el; } },
+    View: class {}, div: element, svg: element, image: element, h_flex: element, Rename,
+    Reorder: class { plan() { return null; } tab(el: Element) { return el; } down() {} },
     spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => [],
     run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}),
   };
-  const SessionTabs = new Function(...Object.keys(values), source.replace(/^import .*;\n/gm, "").replace("export default class SessionTabs", "return class SessionTabs"))(...Object.values(values));
+  const SessionTabs = new Function(...Object.keys(values), await source("main.js", "SessionTabs"))(...Object.values(values));
   const view = new SessionTabs();
   view.init();
-  const plus = (view.render() as Element).findById("stab-new")!;
+  return { view, ran, opened, render: () => view.render() as Element };
+}
+
+async function clickPlus(space: Record<string, unknown> | null) {
+  const { ran, opened, render } = await tabBar(space);
+  const plus = render().findById("stab-new")!;
   (plus.calls.on_click[0] as () => void)();
   return { ran, opened, tooltip: plus.calls.tooltip[0] };
 }
@@ -60,4 +88,43 @@ test("+ in a session opens the agents and views menu", async () => {
   const click = await clickPlus({ id: "s1", plain: false });
   expect(click.ran).toEqual([]);
   expect(click.opened).toEqual([{ mod: "new-menu", kind: "popup", width: 250, height: 420 }]);
+});
+
+const session = { id: "s1", plain: false, tabs: [
+  { id: "tab1", name: "", named: false, active: true },
+  { id: "tab2", name: "api", named: true, active: false },
+] };
+const press = (el: Element, button: string, click_count = 1) =>
+  (el.calls[`on_mouse_down:${button}`][0] as (e: unknown, cx: unknown) => void)({ click_count, position: { x: 0 } }, cx);
+
+test("a double-click renames a tab in place and Enter saves it", async () => {
+  const bar = await tabBar(session);
+  press(bar.render().findById("stab-tab2")!, "left", 2);
+  expect(FakeInput.last.text).toBe("api");
+  expect(FakeInput.last.focused).toBe(true);
+  expect(bar.render().findById("stab-tab2")!.nodes.some(n => n?.calls?.on_key_down)).toBe(true);
+  FakeInput.last.text = "  server  ";
+  FakeInput.last.handlers.submit({}, cx);
+  expect(bar.ran).toEqual([["tab.rename", { id: "tab2", name: "server" }]]);
+});
+
+test("Esc or a click elsewhere keeps the old name, and the second click doesn't select", async () => {
+  const bar = await tabBar(session);
+  const tab = bar.render().findById("stab-tab2")!;
+  press(tab, "left", 2);
+  (tab.calls.on_click[0] as () => void)();
+  FakeInput.last.blur();
+  expect(bar.ran).toEqual([]);
+  expect(bar.view.rename.active).toBe(false);
+});
+
+test("every tab keeps its X: shown on the active tab and on hover, and it closes the tab", async () => {
+  const bar = await tabBar(session);
+  const opacity = (id: string) => bar.render().findById(id)!.calls.opacity[0];
+  expect([opacity("stab-close-tab1"), opacity("stab-close-tab2")]).toEqual([1, 0]);
+  (bar.render().findById("stab-tab2")!.calls.on_hover[0] as (h: boolean, cx: unknown) => void)(true, cx);
+  expect(opacity("stab-close-tab2")).toBe(1);
+  (bar.render().findById("stab-close-tab2")!.calls.on_click[0] as (e: unknown, cx: unknown) => void)({}, cx);
+  press(bar.render().findById("stab-tab1")!, "middle");
+  expect(bar.ran).toEqual([["tab.close", { id: "tab2" }], ["tab.close", { id: "tab1" }]]);
 });
