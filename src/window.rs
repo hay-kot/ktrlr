@@ -3243,9 +3243,18 @@ impl AppWindow {
     /// Starts a terminal for `space`, on `on` (another machine) or here. An
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
-    fn spawn(&mut self, argv: Option<Vec<String>>, env: BTreeMap<String, String>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
-        let argv = argv.unwrap_or_default();
+    ///
+    /// In a daemon session's space the daemon starts it (`session.open`), in
+    /// the session's checkout with its labels and env, whatever asked for it
+    /// (tab bar, split, chooser, keys, palette): so the sessions tree and the
+    /// tab bar list the same terminals.
+    fn spawn(&mut self, program: Program, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
         self.require_document(on)?;
+        if self.session_item(space).is_some() {
+            return self.spawn_in_session(program, space, ctx, on, size);
+        }
+        let Program { argv, env, .. } = program;
+        let argv = argv.unwrap_or_default();
         let labels: core_client::types::Labels = [
             ("ktrlr.space", crate::mirror::local(space, on)),
             ("ktrlr.tab", crate::mirror::local(ctx, on)),
@@ -3274,6 +3283,28 @@ impl AppWindow {
         .map_err(|e| format!("cannot start a terminal: {e:#}"))?;
         self.born.borrow_mut().insert(addr.clone(), Instant::now());
         // Follow the launch folder until the first live folder report arrives.
+        if !cwd.is_empty() {
+            self.cwds.insert(addr.clone(), cwd.clone());
+        }
+        Ok((addr, cwd))
+    }
+
+    fn spawn_in_session(&mut self, program: Program, session: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>) -> Result<(String, String), String> {
+        let mut params = json!({ "session": session, "terminal": program.name, "tab": crate::mirror::local(ctx, on) });
+        if let Some(argv) = program.argv.filter(|a| !a.is_empty()) {
+            // session.open takes no env: a launcher's goes in front, as env(1) reads it.
+            let env = program.env.iter().map(|(k, v)| format!("{k}={v}"));
+            let argv: Vec<String> = if program.env.is_empty() { argv } else { ["env".to_owned()].into_iter().chain(env).chain(argv).collect() };
+            params["argv"] = json!(argv);
+            params["role"] = json!(program.role);
+        }
+        if let Some((cols, rows)) = size {
+            params["size"] = json!({ "cols": cols, "rows": rows });
+        }
+        let opened = session_open(params).map_err(|e| format!("cannot start a terminal in the session: {}", e.message))?;
+        let addr = opened["terminal"].as_str().map(|a| crate::mirror::qualify(crate::mirror::local(a, on), on)).ok_or("session.open answered no terminal")?;
+        let cwd = opened.pointer("/session/path").and_then(Value::as_str).unwrap_or_default().to_owned();
+        self.born.borrow_mut().insert(addr.clone(), Instant::now());
         if !cwd.is_empty() {
             self.cwds.insert(addr.clone(), cwd.clone());
         }
@@ -3319,7 +3350,8 @@ impl AppWindow {
         let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), BTreeMap::new(), folder, follow, &space, &ctx, on, size, window)?;
+        let (program, _) = self.new_terminal_program(argv, None, task, None, on)?;
+        let (addr, folder) = self.spawn(program, folder, follow, &space, &ctx, on, size, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -3334,12 +3366,12 @@ impl AppWindow {
     fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, launcher: Option<&str>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
         let space = self.tab_target(space)?;
         let on = self.machine_of(&space);
-        let (argv, env, folder) = self.new_terminal_program(argv, launcher, task, folder, on.as_deref())?;
+        let (program, folder) = self.new_terminal_program(argv, launcher, task, folder, on.as_deref())?;
         let follow = folder.is_none();
         let folder = folder.unwrap_or_else(|| self.folder_for(&space));
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(argv, env, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, folder) = self.spawn(program, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
         let tab = Tab::new(&ctx, name.trim(), &pane, &addr);
         // A session with no terminals has no space (closing its last tab dropped it): its first new terminal makes it again.
         match self.session_item(&space).filter(|_| self.model.space(&space).is_none()) {
@@ -3387,7 +3419,7 @@ impl AppWindow {
         let target_addr = self.model.address_of(&target);
         // A split stays on the machine of the pane it splits (else its space's).
         let on = target_addr.as_ref().and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
-        let (argv, env, folder) = self.new_terminal_program(argv, launcher, None, folder, on.as_deref())?;
+        let (program, folder) = self.new_terminal_program(argv, launcher, None, folder, on.as_deref())?;
         let follow = folder.is_none();
         let cwd = folder.unwrap_or_else(|| target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback));
         let new = self.model.fresh_id_on("p", on.as_deref());
@@ -3395,7 +3427,7 @@ impl AppWindow {
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx)
             .and_then(|_| self.initial_size(&root, &new, window));
-        let (addr, _) = self.spawn(argv, env, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, _) = self.spawn(program, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
         self.model.split(&target, axis, &new, &addr);
         Ok(json!({ "pane": new, "terminal": addr }))
     }
@@ -3404,10 +3436,12 @@ impl AppWindow {
     /// settings.json (its command in the person's shell, as `launcher.open`
     /// starts it, but in a pane), else an agent in a shell that stays (with
     /// the login PATH), else the machine's shell.
-    #[allow(clippy::type_complexity)]
-    fn new_terminal_program(&self, argv: Option<Vec<String>>, launcher: Option<&str>, task: Option<&str>, folder: Option<String>, on: Option<&str>) -> Result<(Option<Vec<String>>, BTreeMap<String, String>, Option<String>), String> {
+    fn new_terminal_program(&self, argv: Option<Vec<String>>, launcher: Option<&str>, task: Option<&str>, folder: Option<String>, on: Option<&str>) -> Result<(Program, Option<String>), String> {
         let Some(id) = launcher else {
-            return Ok((Self::agent_argv(argv.clone(), task, on).or(argv), BTreeMap::new(), folder));
+            let Some(program) = argv.as_ref().and_then(|a| a.first()).map(|p| program_name(p)) else {
+                return Ok((Program::shell(), folder));
+            };
+            return Ok((Program { argv: Self::agent_argv(argv.clone(), task, on).or(argv), env: BTreeMap::new(), name: program, role: "agent" }, folder));
         };
         if argv.is_some() {
             return Err("give argv or launcher, not both".into());
@@ -3421,7 +3455,8 @@ impl AppWindow {
             (false, None) => (None, folder),
         };
         let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
-        Ok((Some(crate::launchers::argv(&l.command, &shell(), login, cd.as_deref())), l.env.clone(), folder))
+        let argv = Some(crate::launchers::argv(&l.command, &shell(), login, cd.as_deref()));
+        Ok((Program { argv, env: l.env.clone(), name: program_name(id), role: "shell" }, folder))
     }
 
     /// A mod as a pane beside the target (a viewer next to the shell).
@@ -7052,6 +7087,45 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
 }
 
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
+/// What a new terminal runs, with the name and role a session gives it.
+struct Program {
+    argv: Option<Vec<String>>,
+    env: BTreeMap<String, String>,
+    name: String,
+    role: &'static str,
+}
+
+impl Program {
+    fn shell() -> Program {
+        Program { argv: None, env: BTreeMap::new(), name: "shell".into(), role: "shell" }
+    }
+}
+
+/// A terminal's name from what it runs: the program's file name (`claude`).
+fn program_name(program: &str) -> String {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    // session.open's rule for names: letters, digits, - and _, up to 40.
+    let name: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(40).collect();
+    if name.is_empty() { "shell".into() } else { name }
+}
+
+#[cfg(not(test))]
+fn session_open(params: Value) -> Result<Value, ktrlr_proto::RpcError> {
+    crate::daemon::call("session.open", params)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What tests asked the daemon's session.open for; the fake answers each.
+    static SESSION_OPENS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn session_open(params: Value) -> Result<Value, ktrlr_proto::RpcError> {
+    let n = SESSION_OPENS.with_borrow_mut(|o| { o.push(params.clone()); o.len() });
+    Ok(json!({ "session": { "id": params["session"], "path": "/r/app" }, "terminal": format!("st{n}") }))
+}
+
 fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
     let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
     let address = match result {
@@ -8475,6 +8549,49 @@ mod tests {
             let out = this.run_as("pane.detach", json!({ "pane": "pa" }), false, window, cx);
             assert!(out["tab"].is_string(), "{out}");
             assert!(this.run_as("tab.join", json!({ "id": "a", "target": "pa", "edge": "middle" }), false, window, cx)["error"].is_string());
+        });
+    }
+
+    #[test]
+    fn every_terminal_made_in_a_session_comes_from_the_daemon() {
+        in_own_process("session_terminals");
+    }
+
+    /// The sessions tree lists the terminals the daemon labeled for a session;
+    /// the tab bar lists the space's tabs. They agree only when every way of
+    /// making a terminal there goes through `session.open`.
+    #[gpui::test]
+    fn session_terminals(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("session_terminals") { return; }
+        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let entries = [
+                ("tab.new", json!({ "space": "s-1" })),
+                ("tab.new", json!({ "space": "s-1", "argv": ["/usr/local/bin/claude"] })),
+                ("pane.split", json!({ "direction": "right", "pane": "pa" })),
+                ("pane.split", json!({ "direction": "down", "pane": "pa", "argv": ["codex"] })),
+            ];
+            for (name, args) in entries {
+                let r = this.run_as(name, args.clone(), false, window, cx);
+                assert!(r.get("error").is_none(), "{name} {args}: {r}");
+            }
+            let asked = super::SESSION_OPENS.with_borrow(Clone::clone);
+            let shown: Vec<String> = this.model.space("s-1").unwrap().tabs.iter().flat_map(|t| crate::model::addresses(&t.root)).collect();
+            let answered: Vec<String> = (1..=asked.len()).map(|n| format!("st{n}")).collect();
+            assert_eq!(shown.iter().filter(|a| *a != "t1").cloned().collect::<Vec<_>>().len(), answered.len());
+            assert!(answered.iter().all(|a| shown.contains(a)), "the tab bar shows what the daemon started: {shown:?}");
+            let names: Vec<(&str, &str)> = asked.iter().map(|p| (p["terminal"].as_str().unwrap(), p["role"].as_str().unwrap_or("-"))).collect();
+            assert_eq!(names, [("shell", "-"), ("claude", "agent"), ("shell", "-"), ("codex", "agent")]);
+            assert!(asked.iter().all(|p| p["session"] == "s-1"));
+            // A split's terminal goes into the tab it splits, not a tab of its own.
+            assert_eq!(asked[2]["tab"], "a");
+            assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
         });
     }
 
