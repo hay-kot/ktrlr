@@ -799,7 +799,12 @@ The main ones:
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Ktrlr's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
   `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
-  a daemon session keeps it in its props as `ktrlr.color`, so every client sees it).
+  a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),
+  `session.notify {id?, on}` and `agent.notify {terminal, on}` (OS notifications, off
+  by default: turn them on for a session, so all its top-level agents notify, or for
+  one agent; a daemon session keeps the flag in its props as `ktrlr.notify`;
+  `spaces()[i].notify` and `agents()[i].notify` give the state; the `notify_on`
+  setting picks the events).
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
@@ -985,6 +990,12 @@ What's about the user, never a look:
   goes there when clicked. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/ktrlr`). Changes apply live,
   including the Play buttons in Settings > Alerts.
+- `notify_on`: `["blocked", "done"]` (the default; either one, or `[]`). Which
+  events send an OS notification to a session or agent that was opted in with
+  `session.notify` / `agent.notify` (or "Notify me" in its right-click menu):
+  an agent needs the person, or finished while they weren't looking at it.
+  Linux needs `notify-send`; Windows doesn't notify yet. The macOS app must
+  run from its bundle.
 - `core`: the herdr-core binary to use instead of the pinned one Ktrlr
   installs in `~/.local/share/ktrlr`. Ktrlr never takes `hc` from PATH.
   Read at start.

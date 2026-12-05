@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, spaces, window } from "ktrlr";
+import { agents, closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, spaces, window } from "ktrlr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
 import { sidebarSections, toggleSection } from "./sections.js";
 
@@ -62,7 +62,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "sections") return;
+    if (options.menu === "sections" || options.menu === "agent") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -128,8 +128,21 @@ export class SidebarMenu {
       ...(this.git && modEnabled("worktree") ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" && modEnabled("worktree") ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      { label: "Notify me", icon: "bell", checked: spaces().find(s => s.id === id)?.notify === true, action: () => {
+        closeOverlay(props().overlay);
+        run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
+      } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];
+  }
+
+  agentItems() {
+    const { terminal } = this.options;
+    const on = () => agents().find(a => a.address === terminal)?.notify === true;
+    return [{ label: "Notify me", icon: "bell", checked: on(), action: () => {
+      closeOverlay(props().overlay);
+      run("agent.notify", { terminal, on: !on() });
+    } }];
   }
 
   // Stays open, so several sections can be turned on or off in one go.
@@ -144,6 +157,7 @@ export class SidebarMenu {
 
   render(t) {
     const menu = this.options.menu === "space" ? this.spaceItems()
+      : this.options.menu === "agent" ? this.agentItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
     const selected = spaces().find(s => s.id === this.options.space)?.color ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)

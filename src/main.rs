@@ -8,6 +8,7 @@ mod control;
 mod launchers;
 mod core_bin;
 mod daemon;
+mod desktop_notify;
 mod events;
 mod files;
 mod keys;

@@ -35,6 +35,8 @@ pub const COMMANDS: &[Command] = &[
         "Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, or a remote) preselects the repository."),
     cmd("space.close", &[opt("id"), opt("confirmed")], "Close a space and end its terminals (asks first unless confirmed)."),
     cmd("session.color", &[opt("id"), opt("color")], "Mark a session (default: the shown one) with a color: a theme token such as ansi6, or #rrggbb; empty clears it. A daemon session keeps it with the session."),
+    cmd("session.notify", &[opt("id"), req("on")], "Turn OS (desktop) notifications on or off for a session (default: the shown one): it notifies when one of its agents needs you or finishes and you aren't looking at it. The events are settings.json `notify_on`. A daemon session keeps the flag with the session."),
+    cmd("agent.notify", &[req("terminal"), req("on")], "Turn OS (desktop) notifications on or off for one agent, by terminal address, on top of its session's."),
     cmd("space.rename", &[opt("id"), opt("name")], "Rename a space (asks the person when no name; an empty name: called after where its first terminal is again)."),
     cmd("space.move", &[req("id"), req("index")], "Move a space to a position (1 = first)."),
     cmd("tab.new", &[opt("name"), opt("space"), opt("folder"), opt("argv"), opt("task"), opt("mod"), opt("props"), opt("focus")],

@@ -1913,6 +1913,18 @@ impl AppWindow {
     }
 
     /// The parent chain's top: the agent a sub-agent belongs to in the agent order.
+    fn session_notifies(&self, id: &str) -> bool {
+        let daemon = crate::daemon::with_sessions(|d| d.items.get(id).map(|item| item["props"].clone()));
+        crate::sessions::notify::session_opted_in(daemon.as_ref(), mods::shared(crate::sessions::notify::SESSION_FLAGS).as_ref(), id)
+    }
+
+    /// Opted in by its own flag or by the session it lives in.
+    fn agent_notifies(&self, addr: &str) -> bool {
+        let space = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.space_of(&p)).map(|s| s.id.clone());
+        let session = space.is_some_and(|id| self.session_notifies(&id));
+        crate::sessions::notify::agent_opted_in(mods::shared(crate::sessions::notify::AGENT_FLAGS).as_ref(), addr, session)
+    }
+
     fn root_agent(&self, addr: &str) -> String {
         let mut cur = addr.to_owned();
         for _ in 0..32 {
@@ -2402,6 +2414,7 @@ impl AppWindow {
                 let mut json = model::space_json(m, p, i, branch.as_deref(), &home);
                 json["views"] = Value::Array(session_views.shown(&p.id, &view_kinds));
                 json["color"] = session_colors.get(&p.id).map_or(Value::Null, |c| json!(c));
+                json["notify"] = json!(self.session_notifies(&p.id));
                 json
             })
             .collect();
@@ -2439,6 +2452,7 @@ impl AppWindow {
                         "status": status, "app": a.and_then(|a| a.app.clone()), "program": self.program(addr), "title": title.unwrap_or_default(),
                         "seq": a.map(|a| a.seq).unwrap_or(0),
                         "since": self.live.get(addr).and_then(crate::events::agent_since),
+                        "notify": self.agent_notifies(addr),
                         "pinned": self.live.get(addr).and_then(|r| r.pointer("/labels/ktrlr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
                         "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
@@ -2859,6 +2873,7 @@ impl AppWindow {
         }
         let rec = self.live.get(addr);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone());
+        let notify = self.agent_notifies(addr) && crate::sessions::notify::event_wanted(alert, &self.person.notify_on);
         let name = rec
             .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
             .or_else(|| app.as_deref().map(crate::programs::name))
@@ -2873,6 +2888,9 @@ impl AppWindow {
             model::Alert::Blocked => (format!("{name} needs you"), "error"),
             model::Alert::Done => (format!("{name} finished"), "info"),
         };
+        if notify {
+            crate::desktop_notify::send(&title, place.as_deref().unwrap_or_default());
+        }
         let notification = json!({
             "title": title, "body": place, "level": level,
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
@@ -3515,6 +3533,17 @@ impl AppWindow {
         }
     }
 
+    /// Sets or clears `key` in a shared object of flags.
+    fn set_flag(store: &str, key: &str, on: bool) {
+        let mut flags = mods::shared(store).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        if on {
+            flags[key] = json!(true);
+        } else if let Some(o) = flags.as_object_mut() {
+            o.remove(key);
+        }
+        mods::set_shared(store.into(), flags);
+    }
+
     fn answer(&mut self, r: Result<Value, String>) {
         if let Err(e) = &r {
             tracing::warn!("{e}");
@@ -3733,6 +3762,31 @@ impl AppWindow {
                     }
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
+            }
+            "session.notify" => {
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to notify for") };
+                let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("session.notify needs on (true or false)") };
+                let daemon = crate::daemon::with_sessions(|d| d.items.contains_key(&id));
+                if daemon {
+                    let props = json!({ crate::sessions::notify::SESSION_PROP: on.then_some(true) });
+                    cx.background_executor()
+                        .spawn(async move {
+                            if let Err(e) = crate::daemon::call("session.update", json!({ "id": id, "props": props })) {
+                                tracing::warn!("session.notify: {e:?}");
+                            }
+                        })
+                        .detach();
+                } else {
+                    if self.model.space(&id).is_none() {
+                        return self.fail(format!("no session {id:?}"));
+                    }
+                    Self::set_flag(crate::sessions::notify::SESSION_FLAGS, &id, on);
+                }
+            }
+            "agent.notify" => {
+                let Some(terminal) = Self::owned(a, "terminal") else { return self.fail("agent.notify needs terminal") };
+                let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("agent.notify needs on (true or false)") };
+                Self::set_flag(crate::sessions::notify::AGENT_FLAGS, &terminal, on);
             }
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };

@@ -3,6 +3,7 @@
 //! that holds no daemon session still shows as one (`ModelSessions`), so plain
 //! terminals keep their place in the tree.
 
+pub mod notify;
 pub mod tree;
 
 use crate::model::{Model, priority};

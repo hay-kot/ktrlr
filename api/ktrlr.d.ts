@@ -155,6 +155,8 @@ export interface SpaceInfo {
   tabs: TabInfo[];
   /** The session's mark color (`session.color`): a theme token such as "ansi6", or "#rrggbb". */
   color: string | null;
+  /** OS notifications are on for the session (`session.notify`). */
+  notify: boolean;
   /** The view tabs open in it (`view.open`), shown beside its terminal tabs. While one
    *  is `active`, the space's main area shows that view instead of a terminal. */
   views: ViewTab[];
@@ -235,6 +237,8 @@ export interface AgentInfo {
   seq: number;
   /** Pinned with `terminal.pin`, on any Ktrlr client. */
   pinned: boolean;
+  /** OS notifications are on for this agent, by its own flag or its session's (`agent.notify`). */
+  notify: boolean;
   focused: boolean;
 }
 

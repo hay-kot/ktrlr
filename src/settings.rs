@@ -468,6 +468,8 @@ pub struct Person {
     /// How big the whole app is drawn (1 = as designed). The zoom keys change it.
     pub zoom: f32,
     pub sounds: Sounds,
+    /// Which events send an OS notification to an opted-in session or agent: "blocked", "done".
+    pub notify_on: Vec<String>,
     /// The herdr-core to use, when it isn't where Ktrlr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -570,6 +572,7 @@ impl Default for Person {
         Person {
             zoom: 1.0,
             sounds: Sounds::default(),
+            notify_on: vec!["blocked".into(), "done".into()],
             core: None,
             wsl: None,
             font: None,
