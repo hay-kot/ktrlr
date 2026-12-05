@@ -1,0 +1,70 @@
+[project]
+site_name = "ktrlr"
+site_description = "A desktop control plane for coding agents: sessions, tasks and terminals on every machine, driven from one window or from the ktrl CLI."
+site_url = "https://ktrlr.app/"
+repo_url = "https://github.com/hay-kot/ktrlr"
+repo_name = "hay-kot/ktrlr"
+docs_dir = "docs"
+site_dir = "build"
+extra_css = ["assets/stylesheets/ktrlr.css"]
+
+# Top-level sections show as tabs. Page files keep their paths under docs/,
+# so links from the landing page and between pages do not change.
+nav = [
+  { "Getting Started" = "start.md" },
+  { "Reference Guide" = [
+    { "Commands" = "docs/commands.md" },
+    { "The ktrl daemon protocol" = "docs/ktrl-protocol.md" },
+    { "Layouts and mods" = "docs/mods.md" },
+    { "App and mod guide" = "docs/guide.md" },
+    { "Shared state in labels" = "docs/labels.md" },
+    { "Security and privacy" = "docs/security.md" },
+  ] },
+  { "Blog" = "blog/index.md" },
+  { "Development" = [
+    { "Contributing" = "docs/contributing.md" },
+    { "Upstream" = "docs/upstream.md" },
+    { "Changelog" = "docs/changelog.md" },
+  ] },
+]
+
+[project.theme]
+language = "en"
+custom_dir = "overrides"
+logo = "assets/images/ktrlr.svg"
+favicon = "assets/images/ktrlr.svg"
+# Fonts are self-hosted from the app's own OFL fonts (see ktrlr.css), so the
+# site makes no request to Google Fonts.
+font = false
+# The landing page is a standalone template. Instant navigation would swap it
+# into the docs shell, so pages load normally.
+features = [
+  "content.code.copy",
+  "navigation.tabs",
+  "navigation.footer",
+  "navigation.indexes",
+  "navigation.path",
+  "navigation.sections",
+  "navigation.top",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+scheme = "slate"
+
+[project.plugins.blog]
+blog_dir = "blog"
+# Drafts show in `zensical serve` and stay out of `zensical build`.
+draft = false
+draft_on_serve = true
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+tables = {}
+toc.permalink = true
+pymdownx.highlight.anchor_linenums = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences = {}
+pymdownx.details = {}
