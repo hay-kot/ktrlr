@@ -279,6 +279,7 @@ mod tests {
     fn session(remote: &str, path: &str, state: State, at: i64) -> Session {
         Session {
             id: format!("id{at}"),
+            machine: crate::LOCAL_MACHINE.into(),
             name: format!("s{at}"),
             slug: format!("s{at}"),
             remote: remote.into(),

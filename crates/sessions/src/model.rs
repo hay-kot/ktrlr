@@ -71,6 +71,8 @@ impl Default for Launch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Session {
     pub id: String,
+    /// The machine the session runs on: `local` for the daemon's own.
+    pub machine: String,
     pub name: String,
     /// The name as a slug: unique among active and stopped sessions.
     pub slug: String,

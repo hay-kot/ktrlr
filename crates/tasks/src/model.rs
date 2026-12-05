@@ -146,6 +146,8 @@ impl JsonSchema for Timestamp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Item {
     pub id: String,
+    /// The machine that holds the item: `local` for the daemon's own.
+    pub machine: String,
     #[serde(rename = "type")]
     pub kind: ItemType,
     pub status: Status,

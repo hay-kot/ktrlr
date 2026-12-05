@@ -50,9 +50,13 @@ INSERT INTO sessions_next (id, name, slug, remote, repo, path, owned, state, pro
 DROP TABLE sessions;
 ALTER TABLE sessions_next RENAME TO sessions;
 CREATE INDEX sessions_state ON sessions(state);
+",
+// Every record names its machine (the multi-machine rule). Rows from before are this daemon's own.
+"
+ALTER TABLE sessions ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';
 "];
 
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch";
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine";
 
 /// The session records of one machine.
 pub struct SessionStore {
@@ -89,8 +93,8 @@ impl SessionStore {
     /// Inserts or replaces the record with this id.
     pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch)],
+            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine],
         )?;
         Ok(())
     }
@@ -101,8 +105,8 @@ impl SessionStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         tx.execute(
-            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch)],
+            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine],
         )?;
         tx.commit()?;
         Ok(())
@@ -226,6 +230,7 @@ pub fn random_chars(len: usize) -> String {
 pub fn new_session(id: String, name: String, path: String, remote: String, owned: bool, props: Map<String, Value>, now: Timestamp) -> Session {
     Session {
         id,
+        machine: crate::LOCAL_MACHINE.to_owned(),
         slug: name::slugify(&name),
         name,
         repo: crate::remote::owner_repo(&remote),
@@ -255,6 +260,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let launch: String = row.get(11)?;
     Ok(Session {
         id: row.get(0)?,
+        machine: row.get(12)?,
         name: row.get(1)?,
         slug: row.get(2)?,
         remote: row.get(3)?,
@@ -436,7 +442,8 @@ mod tests {
         let again = SessionStore::open(&path).unwrap();
         assert_eq!(again.list().unwrap().len(), 3);
         let version: u32 = again.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, MIGRATIONS.len() as u32);
+        assert_eq!(old.machine, "local", "rows from before the machine column are this daemon's own");
     }
 
     #[test]

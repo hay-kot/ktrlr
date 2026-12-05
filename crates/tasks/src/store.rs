@@ -16,7 +16,10 @@ const ITEM_PREFIX: &str = "t-";
 const COMMENT_PREFIX: &str = "tc-";
 
 /// Each entry upgrades the schema by one `user_version`.
-const MIGRATIONS: &[&str] = &[SCHEMA_V1];
+const MIGRATIONS: &[&str] = &[SCHEMA_V1, MACHINE_V2];
+
+/// The machine name a daemon gives its own records.
+const LOCAL_MACHINE: &str = "local";
 
 const SCHEMA_V1: &str = "
 CREATE TABLE task_items (
@@ -43,9 +46,12 @@ CREATE TABLE task_blockers (
 CREATE INDEX task_blockers_blocked ON task_blockers(blocked_id);
 ";
 
-const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at, props";
+// Every record names its machine (the multi-machine rule). Items from before are this daemon's own.
+const MACHINE_V2: &str = "ALTER TABLE task_items ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';";
 
-const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at, i.props";
+const ITEM_COLUMNS: &str = "id, type, status, title, desc, epic_id, parent_id, session_id, repo, tags, depth, created_at, updated_at, props, machine";
+
+const ALIASED_ITEM_COLUMNS: &str = "i.id, i.type, i.status, i.title, i.desc, i.epic_id, i.parent_id, i.session_id, i.repo, i.tags, i.depth, i.created_at, i.updated_at, i.props, i.machine";
 
 const NO_OPEN_CHILD: &str = "NOT EXISTS (SELECT 1 FROM task_items c WHERE c.parent_id = i.id AND c.status IN ('open', 'in_progress'))";
 const NO_OPEN_BLOCKER: &str = "NOT EXISTS (SELECT 1 FROM task_blockers b JOIN task_items k ON k.id = b.blocker_id WHERE b.blocked_id = i.id AND k.status IN ('open', 'in_progress'))";
@@ -127,6 +133,7 @@ impl TaskStore {
 
         let mut item = Item {
             id: String::new(),
+            machine: LOCAL_MACHINE.to_owned(),
             kind: new.kind,
             status: Status::Open,
             title: new.title,
@@ -426,6 +433,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     let raw_props: String = row.get(13)?;
     Ok(Item {
         id: row.get(0)?,
+        machine: row.get(14)?,
         kind: ItemType::parse(&kind).ok_or_else(|| bad(1, format!("unknown type {kind:?}")))?,
         status: Status::parse(&status).ok_or_else(|| bad(2, format!("unknown status {status:?}")))?,
         title: row.get(3)?,

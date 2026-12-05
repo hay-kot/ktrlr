@@ -538,7 +538,7 @@ fn reopening_a_file_keeps_data_and_refuses_a_newer_version() {
 
     rusqlite::Connection::open(&path).unwrap().pragma_update(None, "user_version", 99).unwrap();
     match TaskStore::open(&path) {
-        Err(TaskError::TooNew { found: 99, known: 1 }) => {}
+        Err(TaskError::TooNew { found: 99, known: 2 }) => {}
         other => panic!("expected TooNew, got {:?}", other.map(|_| ())),
     }
     std::fs::remove_dir_all(&dir).unwrap();

@@ -1565,7 +1565,7 @@
                 "$ref": "#/$defs/Launch"
               },
               "machine": {
-                "description": "The machine the session runs on.",
+                "description": "The machine the session runs on: `local` for the daemon's own.",
                 "type": "string"
               },
               "name": {
@@ -1627,6 +1627,7 @@
             },
             "required": [
               "id",
+              "machine",
               "name",
               "slug",
               "remote",
@@ -1638,7 +1639,6 @@
               "props",
               "created_at",
               "updated_at",
-              "machine",
               "terminals"
             ],
             "type": "object"
@@ -1918,7 +1918,7 @@
                 "$ref": "#/$defs/Launch"
               },
               "machine": {
-                "description": "The machine the session runs on.",
+                "description": "The machine the session runs on: `local` for the daemon's own.",
                 "type": "string"
               },
               "name": {
@@ -1980,6 +1980,7 @@
             },
             "required": [
               "id",
+              "machine",
               "name",
               "slug",
               "remote",
@@ -1991,7 +1992,6 @@
               "props",
               "created_at",
               "updated_at",
-              "machine",
               "terminals"
             ],
             "type": "object"
@@ -2315,7 +2315,7 @@
             "$ref": "#/$defs/Launch"
           },
           "machine": {
-            "description": "The machine the session runs on.",
+            "description": "The machine the session runs on: `local` for the daemon's own.",
             "type": "string"
           },
           "name": {
@@ -2377,6 +2377,7 @@
         },
         "required": [
           "id",
+          "machine",
           "name",
           "slug",
           "remote",
@@ -2388,7 +2389,6 @@
           "props",
           "created_at",
           "updated_at",
-          "machine",
           "terminals"
         ],
         "title": "SessionView",
@@ -2745,7 +2745,7 @@
             "$ref": "#/$defs/Launch"
           },
           "machine": {
-            "description": "The machine the session runs on.",
+            "description": "The machine the session runs on: `local` for the daemon's own.",
             "type": "string"
           },
           "name": {
@@ -2807,6 +2807,7 @@
         },
         "required": [
           "id",
+          "machine",
           "name",
           "slug",
           "remote",
@@ -2818,7 +2819,6 @@
           "props",
           "created_at",
           "updated_at",
-          "machine",
           "terminals"
         ],
         "title": "SessionView",
@@ -3017,7 +3017,7 @@
             "$ref": "#/$defs/Launch"
           },
           "machine": {
-            "description": "The machine the session runs on.",
+            "description": "The machine the session runs on: `local` for the daemon's own.",
             "type": "string"
           },
           "name": {
@@ -3079,6 +3079,7 @@
         },
         "required": [
           "id",
+          "machine",
           "name",
           "slug",
           "remote",
@@ -3090,7 +3091,6 @@
           "props",
           "created_at",
           "updated_at",
-          "machine",
           "terminals"
         ],
         "title": "SessionView",
@@ -3289,7 +3289,7 @@
             "$ref": "#/$defs/Launch"
           },
           "machine": {
-            "description": "The machine the session runs on.",
+            "description": "The machine the session runs on: `local` for the daemon's own.",
             "type": "string"
           },
           "name": {
@@ -3351,6 +3351,7 @@
         },
         "required": [
           "id",
+          "machine",
           "name",
           "slug",
           "remote",
@@ -3362,7 +3363,6 @@
           "props",
           "created_at",
           "updated_at",
-          "machine",
           "terminals"
         ],
         "title": "SessionView",
@@ -3576,7 +3576,7 @@
             "$ref": "#/$defs/Launch"
           },
           "machine": {
-            "description": "The machine the session runs on.",
+            "description": "The machine the session runs on: `local` for the daemon's own.",
             "type": "string"
           },
           "name": {
@@ -3638,6 +3638,7 @@
         },
         "required": [
           "id",
+          "machine",
           "name",
           "slug",
           "remote",
@@ -3649,7 +3650,6 @@
           "props",
           "created_at",
           "updated_at",
-          "machine",
           "terminals"
         ],
         "title": "SessionView",
@@ -3860,6 +3860,10 @@
           "id": {
             "type": "string"
           },
+          "machine": {
+            "description": "The machine that holds the item: `local` for the daemon's own.",
+            "type": "string"
+          },
           "parent_id": {
             "type": "string"
           },
@@ -3895,6 +3899,7 @@
         },
         "required": [
           "id",
+          "machine",
           "type",
           "status",
           "title",
@@ -4046,6 +4051,10 @@
               "id": {
                 "type": "string"
               },
+              "machine": {
+                "description": "The machine that holds the item: `local` for the daemon's own.",
+                "type": "string"
+              },
               "parent_id": {
                 "type": "string"
               },
@@ -4081,6 +4090,7 @@
             },
             "required": [
               "id",
+              "machine",
               "type",
               "status",
               "title",
@@ -4219,6 +4229,10 @@
           "id": {
             "type": "string"
           },
+          "machine": {
+            "description": "The machine that holds the item: `local` for the daemon's own.",
+            "type": "string"
+          },
           "parent_id": {
             "type": "string"
           },
@@ -4254,6 +4268,7 @@
         },
         "required": [
           "id",
+          "machine",
           "type",
           "status",
           "title",
@@ -4354,6 +4369,10 @@
               "id": {
                 "type": "string"
               },
+              "machine": {
+                "description": "The machine that holds the item: `local` for the daemon's own.",
+                "type": "string"
+              },
               "parent_id": {
                 "type": "string"
               },
@@ -4389,6 +4408,7 @@
             },
             "required": [
               "id",
+              "machine",
               "type",
               "status",
               "title",
@@ -4612,6 +4632,10 @@
           "id": {
             "type": "string"
           },
+          "machine": {
+            "description": "The machine that holds the item: `local` for the daemon's own.",
+            "type": "string"
+          },
           "parent_id": {
             "type": "string"
           },
@@ -4647,6 +4671,7 @@
         },
         "required": [
           "id",
+          "machine",
           "type",
           "status",
           "title",

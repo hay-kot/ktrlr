@@ -124,10 +124,7 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("task_comments", "comments on a task item"),
 ];
 
-const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
-    ("sessions", "hc-aceg60lv"),
-    ("task_items", "hc-aceg60lv"),
-];
+const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[];
 
 /// The newest definition of every table in the store crates. A migration's
 /// `<name>_next` replaces `<name>`.
@@ -144,6 +141,18 @@ fn tables() -> BTreeMap<String, String> {
             let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
             let body = &rest[..rest.find(");").unwrap_or(rest.len())];
             tables.insert(name.trim_end_matches("_next").to_owned(), body.to_owned());
+        }
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find("ALTER TABLE ") {
+            rest = &rest[at + "ALTER TABLE ".len()..];
+            let name = rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
+            let statement = &rest[..rest.find(';').unwrap_or(rest.len())];
+            if let Some(column) = statement.split_once(" ADD COLUMN ").map(|(_, c)| c) {
+                if let Some(body) = tables.get_mut(name) {
+                    body.push_str(",\n");
+                    body.push_str(column);
+                }
+            }
         }
     }
     tables
