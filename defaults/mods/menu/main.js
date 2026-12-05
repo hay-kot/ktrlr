@@ -41,8 +41,10 @@ function items(p, git) {
               ["Rename", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
-              // Any view kind can sit beside a terminal, as in a tab of its own.
-              ...viewKinds().map((v) => [`Split right with ${v.title}`, "pane.split", { direction: "right", pane: tg.pane, view: v.kind }]),
+              // A view kind sits beside a terminal in the spaces its `where` names (Tasks: sessions, not the plain terminals space).
+              ...viewKinds()
+                .filter((v) => !v.where?.length || v.where.includes(spaces().find((s) => s.id === tg.space)?.plain ? "terminals" : "sessions"))
+                .map((v) => [`Split right with ${v.title}`, "pane.split", { direction: "right", pane: tg.pane, view: v.kind }]),
               ["Zoom", "pane.zoom", { pane: tg.pane }],
             ]
           : []),

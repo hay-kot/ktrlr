@@ -1473,8 +1473,13 @@ impl AppWindow {
     /// A view pane's content: a kind the feature registry offers, with props
     /// that name the machine and, for a session, its repo as the scope.
     fn view_content(&self, space: &str, view: &str, props: Value) -> Result<Content, String> {
-        if !crate::features::views().iter().any(|v| v.kind == view) {
+        let Some(kind) = crate::features::views().into_iter().find(|v| v.kind == view) else {
             return Err(format!("no view kind {view:?} (see viewKinds())"));
+        };
+        let plain = self.model.space(space).map_or(space == model::terminals_space(self.machine_of(space).as_deref()), |s| s.holds_plain_terminals());
+        if !kind.fits(plain) {
+            let here = if plain { "the plain terminals space" } else { "a coding session" };
+            return Err(format!("{} doesn't open in {here} (where: {})", kind.title, kind.places.join(", ")));
         }
         let mut props = if props.is_object() { props } else { json!({}) };
         if props.get("machine").is_none() {
@@ -3200,7 +3205,7 @@ impl AppWindow {
     /// Starts a terminal for `space`, on `on` (another machine) or here. An
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
-    fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
+    fn spawn(&mut self, argv: Option<Vec<String>>, env: BTreeMap<String, String>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let labels: core_client::types::Labels = [
@@ -3215,6 +3220,7 @@ impl AppWindow {
             let mut spec = core_client::types::RunSpec::new(argv);
             spec.cwd = cwd;
             spec.labels = labels.clone();
+            spec.env.extend(env.clone());
             spec.on = on.map(str::to_owned);
             spec.size = size;
             spec.display = crate::terminal::initial_display(window);
@@ -3275,7 +3281,7 @@ impl AppWindow {
         let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, window)?;
+        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), BTreeMap::new(), folder, follow, &space, &ctx, on, size, window)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -3286,14 +3292,16 @@ impl AppWindow {
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
-    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
+    #[allow(clippy::too_many_arguments)]
+    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, launcher: Option<&str>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
         let space = self.tab_target(space)?;
+        let on = self.machine_of(&space);
+        let (argv, env, folder) = self.new_terminal_program(argv, launcher, task, folder, on.as_deref())?;
         let follow = folder.is_none();
         let folder = folder.unwrap_or_else(|| self.folder_for(&space));
-        let on = self.machine_of(&space);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, folder) = self.spawn(argv, env, folder, follow, &space, &ctx, on.as_deref(), size, window)?;
         self.model.place_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), &folder, focus);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -3322,23 +3330,48 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
-    fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<Value, String> {
+    fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, launcher: Option<&str>, folder: Option<String>, window: &Window) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
         let target_addr = self.model.address_of(&target);
+        // A split stays on the machine of the pane it splits (else its space's).
+        let on = target_addr.as_ref().and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
+        let (argv, env, folder) = self.new_terminal_program(argv, launcher, None, folder, on.as_deref())?;
         let follow = folder.is_none();
         let cwd = folder.unwrap_or_else(|| target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback));
-        // A split stays on the machine of the pane it splits (else its space's).
-        let on = target_addr.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
         let new = self.model.fresh_id_on("p", on.as_deref());
         let mut root = self.model.tab(&ctx).expect("target tab").root.clone();
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx)
             .and_then(|_| self.initial_size(&root, &new, window));
-        let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, _) = self.spawn(argv, env, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
         self.model.split(&target, axis, &new, &addr);
         Ok(json!({ "pane": new, "terminal": addr }))
+    }
+
+    /// What a new terminal runs, its env and its folder: a launcher from
+    /// settings.json (its command in the person's shell, as `launcher.open`
+    /// starts it, but in a pane), else an agent in a shell that stays (with
+    /// the login PATH), else the machine's shell.
+    #[allow(clippy::type_complexity)]
+    fn new_terminal_program(&self, argv: Option<Vec<String>>, launcher: Option<&str>, task: Option<&str>, folder: Option<String>, on: Option<&str>) -> Result<(Option<Vec<String>>, BTreeMap<String, String>, Option<String>), String> {
+        let Some(id) = launcher else {
+            return Ok((Self::agent_argv(argv.clone(), task, on).or(argv), BTreeMap::new(), folder));
+        };
+        if argv.is_some() {
+            return Err("give argv or launcher, not both".into());
+        }
+        let l = self.person.launchers.get(id).ok_or_else(|| format!("no launcher {id:?}: add it to settings.json launchers"))?;
+        let own = l.cwd.as_deref().filter(|c| !c.trim().is_empty());
+        // There, its own folder is changed to by its shell, where `~` is that machine's home.
+        let (cd, folder) = match (on.is_some(), own) {
+            (true, own) => (Some(own.unwrap_or_default().to_owned()), folder),
+            (false, Some(own)) => (None, Some(crate::launchers::cwd(Some(own), None, None, &home(), false))),
+            (false, None) => (None, folder),
+        };
+        let login = cfg!(target_os = "macos") || crate::wsl::active().is_some();
+        Ok((Some(crate::launchers::argv(&l.command, &shell(), login, cd.as_deref())), l.env.clone(), folder))
     }
 
     /// A mod as a pane beside the target (a viewer next to the shell).
@@ -3972,7 +4005,7 @@ impl AppWindow {
                     (Some(_), Some(_)) => Err("tab.new takes mod or view, not both".into()),
                     (Some(m), None) => self.new_mod_tab(Self::owned(a, "space"), name, m, props, focus),
                     (None, Some(v)) => self.new_view_tab(Self::owned(a, "space"), name, &v, props, focus),
-                    (None, None) => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
+                    (None, None) => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "launcher"), Self::arg(a, "task"), focus, window),
                 };
                 self.answer(r);
                 self.sync_pane_views(window, cx);
@@ -4054,7 +4087,7 @@ impl AppWindow {
                     (Some(_), Some(_)) => Err("pane.split takes mod or view, not both".into()),
                     (Some(name), None) => self.split_mod(Self::owned(a, "pane"), axis, name, props),
                     (None, Some(view)) => self.split_view(Self::owned(a, "pane"), axis, &view, props),
-                    (None, None) => self.split(Self::owned(a, "pane"), axis, Self::argv(a), None, window),
+                    (None, None) => self.split(Self::owned(a, "pane"), axis, Self::argv(a), Self::arg(a, "launcher"), None, window),
                 };
                 self.answer(r);
                 self.sync_pane_views(window, cx);
@@ -4147,13 +4180,13 @@ impl AppWindow {
             "terminal.open" => {
                 let argv = Self::argv(a);
                 let r = match Self::arg(a, "place").unwrap_or("tab") {
-                    "right" => self.split(None, Axis::Row, argv, Self::owned(a, "folder"), window),
-                    "down" => self.split(None, Axis::Column, argv, Self::owned(a, "folder"), window),
+                    "right" => self.split(None, Axis::Row, argv, None, Self::owned(a, "folder"), window),
+                    "down" => self.split(None, Axis::Column, argv, None, Self::owned(a, "folder"), window),
                     _ => {
                         let name = Self::owned(a, "name")
                             .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
                             .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, window)
+                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, None, true, window)
                     }
                 };
                 self.answer(r);
@@ -8050,6 +8083,8 @@ mod tests {
             let (one, two) = (this.pane_views.get(&split).cloned().expect("split view"), this.pane_views.get(&pane).cloned().expect("tab view"));
             assert_ne!(one.entity_id(), two.entity_id(), "two tasks panes keep their own filters");
             assert!(this.run_as("tab.new", json!({ "view": "nope" }), false, window, cx)["error"].as_str().unwrap().contains("no view kind"));
+            let plain = this.run_as("tab.new", json!({ "space": "terminals", "view": "tasks" }), false, window, cx);
+            assert!(plain["error"].as_str().is_some_and(|e| e.contains("plain terminals space")), "Tasks belongs to sessions: {plain}");
             this.run_as("pane.close", json!({ "pane": split }), false, window, cx);
             (split, pane)
         });

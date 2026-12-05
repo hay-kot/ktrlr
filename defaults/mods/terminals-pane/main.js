@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, props, run, home } from "ktrlr";
+import { panes, props, run, home, openOverlay } from "ktrlr";
 
 
 function folder(cwd) {
@@ -16,6 +16,18 @@ export default class TerminalsPane extends View {
     return panes().find((p) => p.pane === props()?.pane);
   }
 
+  // A click asks what goes in the new pane (the + menu's list, Terminal
+  // first) and hangs it from the icon; a modifier-click splits a terminal at once.
+  // A click asks what goes in the new pane (the + menu's list, Terminal
+  // first) and hangs it from the icon; a modifier-click splits a terminal at once.
+  splitButton(id, icon, split) {
+    return this.button(id, icon, e => {
+      const m = e?.modifiers ?? {};
+      if (m.shift || m.alt || m.control || m.platform) return run("pane.split", split);
+      openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 420, props: { split } });
+    });
+  }
+
   button(id, icon, command, args) {
     return div()
       .id(id)
@@ -24,9 +36,10 @@ export default class TerminalsPane extends View {
       .text_color("#5d6168")
       .cursor_pointer()
       .hover((s) => s.bg("#ffffff0d").text_color("#d6d8db"))
-      .on_click((_e, cx) => {
+      .on_click((e, cx) => {
         cx.stop_propagation();
-        run(command, args);
+        if (typeof command === "function") command(e);
+        else run(command, args);
       })
       .child(svg(`mods/pane/${icon}.svg`).size(15));
   }
@@ -54,8 +67,8 @@ export default class TerminalsPane extends View {
       )
       .child(div().flex_none().max_w(320).truncate().font_semibold().text_color(p.focused ? "#e8e9eb" : "#a9adb3").child(title))
       .child(div().flex_1().truncate().text_color("#8b8f95").child(dir))
-      .child(this.button(`th-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
-      .child(this.button(`th-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
+      .child(this.splitButton(`th-r-${pane}`, "split-right", { direction: "right", pane }))
+      .child(this.splitButton(`th-d-${pane}`, "split-down", { direction: "down", pane }))
       .child(this.button(`th-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
       .child(this.button(`th-x-${pane}`, "close", "pane.close", { pane }));
   }

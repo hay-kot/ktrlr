@@ -71,6 +71,17 @@ pub struct SessionView {
     pub icon: String,
     /// The `{ "view": ... }` content id the session's main area renders.
     pub view: String,
+    /// The spaces it belongs in: `sessions` (coding sessions), `terminals`
+    /// (the plain terminals space). Empty: both.
+    #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<String>,
+}
+
+impl SessionView {
+    /// Whether it is offered in a space: the plain terminals one, or a session.
+    pub fn fits(&self, plain: bool) -> bool {
+        self.places.is_empty() || self.places.iter().any(|w| w == if plain { "terminals" } else { "sessions" })
+    }
 }
 
 /// A top-level page. It is a whole layout (`layouts/<layout>.json`) with

@@ -174,6 +174,9 @@ export interface ViewKind {
   kind: string;
   title: string;
   icon: string;
+  /** The spaces it opens in: "sessions", "terminals" (the plain terminals
+   *  space). Empty: both. Menus offer it only there, and the app refuses it elsewhere. */
+  where: string[];
 }
 
 /** The kinds of view the + menu offers a space, in registry order. */
