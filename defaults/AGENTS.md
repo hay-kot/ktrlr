@@ -312,9 +312,11 @@ Properties any node can have:
 - `padding`: space inside the node's edge, px: `16` or `[vertical, horizontal]`.
 - row/column: `gap` (px between children), `divider` (`{ "width": 1, "color": "border" }`),
   `resizable` (default true: drag the boundary). This applies to that row/column only.
-  On a resizable boundary, the divider's optional `hover` color shows while the pointer
-  is over it and `active` while dragging (default: `hover`), e.g.
-  `{ "width": 1, "color": "#00000000", "hover": "accent" }` shows a line only then.
+  On a resizable boundary, the divider's `hover` color shows while the pointer
+  is over it and `active` while dragging. Both default to the theme's `drag`
+  color, so every edge looks the same; `{ "width": 1, "color": "#00000000" }`
+  shows a line only then. A boundary without a divider (pane gaps) shows a
+  `drag` line while it is hovered or dragged.
 - `movable` (default true): panes can be dragged by the app's top-center grip within a split tab.
   Unlike `resizable`, it inherits: the nearest explicit ancestor wins, through the
   tab tree and then the layout's tab block and its ancestors. Root `"movable": false`
@@ -1504,8 +1506,9 @@ All of it is in `ktrlr.d.ts`. In short:
   name: background (the terminals', cards), canvas (behind cards), chrome
   (sidebars, bars), surface, popover, raised, hover, selected, border,
   input (a stronger border), foreground, muted, dim, accent,
-  accent_foreground, solid and solid_foreground (a primary button),
-  selection, working, blocked, done, idle, unknown, ansi0..15; light and
+  accent_foreground, solid and solid_foreground (a primary button), drag
+  (every drag affordance: resizable edges, grips, a dragged tab, drop
+  lines; the accent unless a theme sets it), selection, working, blocked, done, idle, unknown, ansi0..15; light and
   dark themes name the same ones), `settings()` (with `dark`: the
   appearance now), `keys()`, `commands()` (every app
   command, its arguments and what it does, without commands of features

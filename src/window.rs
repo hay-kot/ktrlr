@@ -5633,12 +5633,16 @@ impl AppWindow {
         let row = axis == Axis::Row;
         let zoom = settings::zoom();
         let resizable = self.resizable_divider(n, index).is_some();
-        let hover_key = (resizable && n.divider.as_ref().is_some_and(|d| d.hover.is_some()))
-            .then(|| (n.id.clone(), index));
+        let hover_key = resizable.then(|| (n.id.clone(), index));
         let hovered = self.divider_window_hovered && self.drag.is_none()
             && hover_key.as_ref().is_some_and(|key| self.divider_hover.contains(key));
         let dragging = resizable && self.drag.as_ref().is_some_and(|d| d.container == n.id && d.index == index && d.axis == axis);
-        let line = n.divider.as_ref().map(|d| (d.width * zoom, c(d.color_for(hovered, dragging))));
+        // An edge drawn without a line (pane gaps) still lights up while it can be dragged.
+        let line = match &n.divider {
+            Some(d) => Some((d.width * zoom, c(d.color_for(hovered, dragging)))),
+            None if hovered || dragging => Some((zoom, c(settings::DRAG))),
+            None => None,
+        };
         let width = pane_size::separator_width(n, gap) * zoom;
         let mut sep = div().flex_none().relative().flex().items_center().justify_center();
         sep = if row { sep.w(px(width)).h_full() } else { sep.h(px(width)).w_full() };
@@ -5654,7 +5658,6 @@ impl AppWindow {
         if resizable {
             let container = n.id.clone();
             let hit = HANDLE.max(width);
-            let tracks_drag_color = n.divider.as_ref().is_some_and(|d| d.hover.is_some() || d.active.is_some());
             let handle = div()
                 .absolute()
                 .when(row, |d| d.top_0().bottom_0().left(px((width - hit) / 2.0)).w(px(hit)).cursor_col_resize())
@@ -5664,9 +5667,7 @@ impl AppWindow {
                         && this.require_document(space.machine.as_deref()).is_err() { return; }
                     this.drag = Some(Drag { container: container.clone(), index, axis });
                     cx.stop_propagation();
-                    if tracks_drag_color {
-                        cx.notify();
-                    }
+                    cx.notify();
                 }));
             if let Some(key) = hover_key {
                 let epoch = self.divider_hover_epoch;

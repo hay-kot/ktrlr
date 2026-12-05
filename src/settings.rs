@@ -447,8 +447,19 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
     }
+    // One drag color for every edge, divider, grip and tab (Hayden: the
+    // Agents panel's blue). It follows the final accent unless a theme sets it.
+    if !t.contains_key(DRAG)
+        && let Some(accent) = t.get("accent").cloned()
+    {
+        t.insert(DRAG.to_owned(), accent);
+    }
     t
 }
+
+/// The theme token every drag affordance uses: a resizable edge under the
+/// pointer or being dragged, a pane's grip, a dragged tab, a drop target.
+pub const DRAG: &str = "drag";
 
 /// settings.json: preferences used where a layout leaves its look unset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1167,6 +1178,14 @@ mod tests {
         let restored: Person = serde_json::from_str(&saved).unwrap();
         assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).terminal_rtl);
         assert!(serde_json::from_str::<Person>(r#"{"terminal_rtl":"yes"}"#).is_err());
+    }
+
+    #[test]
+    fn drag_follows_the_final_accent_unless_a_theme_sets_it() {
+        let accent = BTreeMap::from([("accent".into(), "#ff0000".into())]);
+        assert_eq!(resolve(&GRAPHITE, &accent)[DRAG], "#ff0000");
+        let own = BTreeMap::from([("accent".into(), "#ff0000".into()), (DRAG.into(), "#00ff00".into())]);
+        assert_eq!(resolve(&GRAPHITE, &own)[DRAG], "#00ff00");
     }
 
     #[test]

@@ -80,7 +80,7 @@ export default class PageBar extends View {
       .child(svg("mods/page-bar/close.svg").size(10));
 
     const tab = p => this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(28).pl(10).pr(p.pinned ? 10 : 6).gap(7).flex_none().items_center().rounded(8)
-      .border_1().border_color(p.active ? t.border : "#00000000").text_size(13)
+      .border_1().border_color(this.reorder.held(p.id) ? t.drag : p.active ? t.border : "#00000000").text_size(13)
       .text_color(p.active ? t.foreground : t.muted)
       .when(p.active, el => el.bg(t.background))
       .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))

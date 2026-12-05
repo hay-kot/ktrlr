@@ -66,7 +66,7 @@ impl AppWindow {
                 cx.stop_propagation();
             }))
             .children((0..2).map(|_| div().flex().gap(settings::z(3.)).children((0..3).map(|_| div().size(settings::z(2.)).rounded_full()
-                .bg(if dragging { c("foreground") } else { c("dim") })
+                .bg(if dragging { c(settings::DRAG) } else { c("dim") })
                 .group_hover("pane-grip", |s| s.bg(c("foreground")))))))
             .into_any_element())
     }
@@ -155,7 +155,7 @@ impl AppWindow {
                 None => {}
             }
             Some(div().absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height)
-                .bg(c("accent").opacity(0.18)).border_2().border_color(c("accent")).into_any_element())
+                .bg(c(settings::DRAG).opacity(0.18)).border_2().border_color(c(settings::DRAG)).into_any_element())
         });
         let this = cx.entity().downgrade();
         div().id("pane-drag-layer").absolute().inset_0()

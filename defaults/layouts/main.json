@@ -244,9 +244,7 @@
           "type": "column",
           "divider": {
             "width": 1,
-            "color": "border",
-            "hover": "accent",
-            "active": "accent"
+            "color": "border"
           },
           "children": [
             {

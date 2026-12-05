@@ -2,7 +2,7 @@
 // out of its way (a native `left` transition), and the drop runs
 // `command { id, index }` (1 = first). Copied in page-bar and session-tabs:
 // mods don't share files.
-import { run } from "ktrlr";
+import { run, theme } from "ktrlr";
 
 const SLIDE = { duration: 140, easing: "ease-out" };
 
@@ -37,7 +37,8 @@ export class Reorder {
   tab(el, id, plan) {
     el = el.relative().on_size_change(({ width }) => { this.widths[id] = width; });
     if (!plan) return el;
-    if (id === this.drag.id) return el.left(this.drag.dx).opacity(0.9);
+    // The tab in hand wears the drag color, as every drag surface does.
+    if (id === this.drag.id) return el.left(this.drag.dx).opacity(0.9).border_1().border_color(theme().drag);
     // The transition only while dragging: after the drop the tabs take their
     // new places at once, or each would slide back from where it was shifted.
     return el.left(plan.shift[id] ?? 0).transition("left", SLIDE);
@@ -74,6 +75,11 @@ export class Reorder {
       this.drag = null;
       cx.notify();
     }
+  }
+
+  // The tab in hand, for a bar that sets its own border after tab().
+  held(id) {
+    return this.drag?.id === id;
   }
 
   get dragging() {
