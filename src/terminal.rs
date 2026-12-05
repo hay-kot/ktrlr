@@ -205,6 +205,9 @@ pub struct TerminalView {
     /// A scroll thumb drag is: the px into the thumb it was grabbed at.
     scrollbar_grab: Option<f32>,
     selection_pointer: Point<Pixels>,
+    /// Where a plain press went down, until the pointer moves past
+    /// `DRAG_THRESHOLD`: a click with a little drift selects nothing.
+    selection_press: Option<Point<Pixels>>,
     selection_scroll: Option<Task<()>>,
     /// The terminal's folder, for links to relative paths.
     pub cwd: Option<PathBuf>,
@@ -402,6 +405,7 @@ impl TerminalView {
             published_selection: None,
             scrollbar_grab: None,
             selection_pointer: Point::default(),
+            selection_press: None,
             selection_scroll: None,
             cwd: None,
             link_handlers: Rc::default(),
@@ -1507,6 +1511,7 @@ impl TerminalView {
         self.selecting = true;
         self.selection_pointer = pos;
         self.extending = extend && self.selection().is_some();
+        self.selection_press = (!self.extending).then_some(pos);
         if self.extending {
             // This press bypasses the normal gesture, so end its click sequence.
             self.grid.borrow_mut().vt.reset_selection_gesture();
@@ -1524,7 +1529,7 @@ impl TerminalView {
                     let mut g = this.grid.borrow_mut();
                     let y = f32::from(this.selection_pointer.y - g.origin.y);
                     let lines = selection_scroll_lines(y, f32::from(g.cell.height), g.vt.rows);
-                    if lines != 0 {
+                    if lines != 0 && this.selection_press.is_none() {
                         g.vt.scroll_viewport(lines);
                         drop(g);
                         this.select(Select::Drag, this.selection_pointer, cx);
@@ -1539,6 +1544,10 @@ impl TerminalView {
 
     fn finish_selection(&mut self, pos: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         self.selecting = false;
+        // A press that never became a drag releases where it went down, so a
+        // few px of drift across a cell's midpoint selects no cell.
+        let pos = pos.map(|p| self.selection_press.take().unwrap_or(p));
+        self.selection_press = None;
         let mut g = self.grid.borrow_mut();
         g.buttons_down.retain(|b| *b != MouseButton::Left);
         if let Some(pos) = pos {
@@ -1635,6 +1644,16 @@ fn edge_arg(args: &Value) -> Result<ScrollTarget, String> {
 
 fn pages_to_lines(pages: f64, rows: u16) -> isize {
     (pages * f64::from(rows)).round() as isize
+}
+
+/// How far (logical px) a press moves before it drags a selection. Ghostty
+/// selects a cell as soon as the pointer crosses its midpoint, which turns a
+/// click with a hand tremor into a one-cell selection (hc-5jpf2gw3).
+const DRAG_THRESHOLD: f32 = 4.0;
+
+fn past_drag_threshold(press: Point<Pixels>, at: Point<Pixels>) -> bool {
+    let (dx, dy) = (f32::from(at.x - press.x), f32::from(at.y - press.y));
+    dx * dx + dy * dy > DRAG_THRESHOLD * DRAG_THRESHOLD
 }
 
 fn selection_scroll_lines(y: f32, cell_height: f32, rows: u16) -> isize {
@@ -3465,8 +3484,13 @@ impl Render for TerminalView {
                                     }
                                     if this.selecting {
                                         this.selection_pointer = ev.position;
+                                        if this.selection_press.is_some_and(|p| past_drag_threshold(p, ev.position)) {
+                                            this.selection_press = None;
+                                        }
                                         if ev.pressed_button == Some(MouseButton::Left) {
-                                            this.select(Select::Drag, ev.position, cx);
+                                            if this.selection_press.is_none() {
+                                                this.select(Select::Drag, ev.position, cx);
+                                            }
                                         } else {
                                             this.selection_scroll = None;
                                             this.finish_selection(Some(ev.position), cx);
@@ -3697,7 +3721,15 @@ impl Focusable for TerminalView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScrollTarget, pages_to_lines, scroll_target, scroll_state_changed};
+    use super::{ScrollTarget, pages_to_lines, past_drag_threshold, scroll_target, scroll_state_changed};
+
+    #[test]
+    fn a_click_with_a_little_drift_is_not_a_drag() {
+        let at = |x: f32, y: f32| gpui::point(gpui::px(x), gpui::px(y));
+        assert!(!past_drag_threshold(at(100.0, 100.0), at(103.0, 102.0)));
+        assert!(past_drag_threshold(at(100.0, 100.0), at(105.0, 100.0)));
+        assert!(past_drag_threshold(at(100.0, 100.0), at(97.0, 96.0)));
+    }
     use serde_json::{Value, json};
 
     #[test]
