@@ -2191,7 +2191,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   like typing), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait] [--if ready]`, `--key
   escape` to press keys. `--if idle|working|done|ready` types only on that
-  status (`ready` is idle or done). `ktrl terminal list|read|send|keys` do the same for any core terminal.
+  status (`ready` is idle or done); `--if-input-empty` types only into an
+  empty input box. `ktrl terminal list|read|send|keys` do the same for any core terminal.
   `ktrl session wait <session>... [--until done,blocked] [--timeout 600]`
   sleeps until one of them reaches a status (`ready` is idle or done; no
   `--until` is any change) instead of polling the list.

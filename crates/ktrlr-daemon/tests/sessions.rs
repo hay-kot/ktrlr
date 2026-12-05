@@ -595,6 +595,30 @@ fn an_agents_input_box_is_on_its_view_and_on_a_fresh_read() {
 }
 
 #[test]
+fn send_if_input_empty_types_only_into_an_empty_box() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("w");
+    create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
+    let rule = "─".repeat(40);
+    let screen = |text: String| h.fake.core.lock().unwrap().screens.insert(agent.clone(), text);
+    let send = |conn: &mut Conn| conn.call("session.send", json!({"session": "s", "text": "/clear", "if_input_empty": true}));
+
+    screen(format!("{rule}\n❯ my draft\n{rule}\n"));
+    let refused = send(&mut conn).unwrap_err();
+    assert_eq!((kind(&refused), refused["data"]["detail"]["text"].as_str()), ("conflict", Some("my draft")), "{refused}");
+    screen("Do you want to proceed?\n❯ 1. Yes\n".into());
+    assert_eq!(kind(&send(&mut conn).unwrap_err()), "conflict", "no box: it cannot tell");
+    assert!(h.fake.core.lock().unwrap().sent.is_empty());
+
+    screen(format!("{rule}\n❯\u{a0}\n{rule}\n"));
+    send(&mut conn).unwrap();
+    assert_eq!(h.fake.core.lock().unwrap().sent.len(), 1);
+    assert_eq!(kind(&conn.call("session.send", json!({"session": "s", "key": ["enter"], "if_input_empty": true})).unwrap_err()), "invalid");
+}
+
+#[test]
 fn an_orchestrator_reads_and_types_into_a_session() {
     let h = Harness::start();
     let mut conn = h.conn();

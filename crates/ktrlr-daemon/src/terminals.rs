@@ -188,6 +188,15 @@ pub(crate) fn send_text(terminals: &dyn Terminals, address: &str, text: &str, op
         }
         core_options.only_if = Some("idle".to_owned());
     }
+    if options.if_input_empty {
+        // Core's own wait for a person's unsent draft covers keys typed between this read and the delivery.
+        let screen = terminals.read(address, 0)?;
+        match sessions::input::read(&screen.text) {
+            Some(input) if input.text.is_empty() => {}
+            Some(input) => return Err(RpcError::new(ErrorKind::Conflict, format!("{address}'s input box holds {:?}; nothing typed", input.text)).detail(serde_json::to_value(&input).unwrap_or_default())),
+            None => return Err(RpcError::new(ErrorKind::Conflict, format!("{address} shows no input box; nothing typed"))),
+        }
+    }
     terminals.send(address, text, &core_options)
 }
 

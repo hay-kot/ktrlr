@@ -815,8 +815,8 @@ impl Validate for SessionSendIn {
             (None, true) => return Err(invalid("give text, or key to press")),
             _ => {}
         }
-        if !self.keys.is_empty() && (self.options.wait || self.options.only_if.is_some() || self.options.force) {
-            return Err(invalid("if, force and wait apply to text only"));
+        if !self.keys.is_empty() && (self.options.wait || self.options.only_if.is_some() || self.options.force || self.options.if_input_empty) {
+            return Err(invalid("if, if_input_empty, force and wait apply to text only"));
         }
         self.options.check()
     }

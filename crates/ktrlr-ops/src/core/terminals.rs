@@ -132,6 +132,10 @@ pub struct SendText {
     #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
     #[arg(long = "if", value_name = "STATUS")]
     pub only_if: Option<String>,
+    /// Type only when the program's input box shows empty on its screen right before the send. No box on the screen (a dialog, a menu) refuses too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub if_input_empty: bool,
     /// Type even when the program reports blocked.
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
@@ -196,7 +200,7 @@ impl Op for TerminalSend {
         toolset: TOOLSET,
         summary: "Type text into a terminal and press enter",
         guidance: "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: \
-                   it is waiting on a person. if types only when the status matches, else the call is a conflict. \
+                   it is waiting on a person. if types only when the status matches, and if_input_empty only when its input box shows empty; else the call is a conflict and nothing is typed. \
                    wait holds the answer until the turn the text starts has ended.",
     };
     type In = TerminalSendIn;

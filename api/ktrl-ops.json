@@ -7265,6 +7265,10 @@
               "null"
             ]
           },
+          "if_input_empty": {
+            "description": "Type only when the program's input box shows empty on its screen right before the send. No box on the screen (a dialog, a menu) refuses too.",
+            "type": "boolean"
+          },
           "key": {
             "description": "A key to press instead of text, in herdr-core's names: enter, esc, ctrl+c, ... Repeat for more, in order.",
             "items": {
@@ -10975,7 +10979,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: it is waiting on a person. if types only when the status matches, else the call is a conflict. wait holds the answer until the turn the text starts has ended.",
+      "guidance": "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: it is waiting on a person. if types only when the status matches, and if_input_empty only when its input box shows empty; else the call is a conflict and nothing is typed. wait holds the answer until the turn the text starts has ended.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "How `terminal.send` and `session.send` type text: shared so both read the same.",
@@ -10990,6 +10994,10 @@
               "string",
               "null"
             ]
+          },
+          "if_input_empty": {
+            "description": "Type only when the program's input box shows empty on its screen right before the send. No box on the screen (a dialog, a menu) refuses too.",
+            "type": "boolean"
           },
           "terminal": {
             "description": "The terminal's address.",
