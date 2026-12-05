@@ -2,6 +2,777 @@
   "generation": 1,
   "ops": [
     {
+      "effect": "write",
+      "guidance": "Runs `hc machine add` so core knows the machine, copies this daemon's ktrl beside hc on the machine, then opens the link and waits for hello. The work is a run of kind machine.add; follow it with run.show or run.logs. A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. With wait the call holds until the run ends and answers the machine or the error. The install is skipped for a machine whose daemon.json entry sets machines.<name>.argv.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "name": {
+            "description": "What to call it. Default: the target's host.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "How ssh reaches the machine: `vps`, `me@10.0.0.7`, `me@10.0.0.7:2222`, or a Host from ~/.ssh/config.",
+            "type": "string"
+          },
+          "wait": {
+            "description": "Answer when the add has ended. Default: answer at once with the run that does it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "MachineAddIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.add",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineView": {
+            "properties": {
+              "core_state": {
+                "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "core_version": {
+                "description": "The version of herdr-core on the machine, from core's list.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why the link is not connected: the last failure, with what the transport printed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the link last heard from the machine."
+              },
+              "link": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The state of this daemon's link to the machine's ktrl daemon."
+              },
+              "machine_id": {
+                "description": "The id the machine's daemon made for itself. A link refuses a different id until it is accepted.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
+                "type": "string"
+              },
+              "target": {
+                "description": "How ssh reaches it, from core. Absent for `local`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The version of ktrl on the machine, from its last hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "warning": {
+                "description": "A problem on a connected link, for example text a login shell printed before hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "link"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/MachineView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The machine as it is when the call answers. Absent while core has not listed it yet."
+          },
+          "name": {
+            "description": "The name the machine has in core's list.",
+            "type": "string"
+          },
+          "run_id": {
+            "description": "The `machine.add` run: its steps are adding the machine to core, installing ktrl there and opening the link.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "run_id"
+        ],
+        "title": "MachineAddOut",
+        "type": "object"
+      },
+      "summary": "Add a machine reached with ssh and link its daemon",
+      "toolset": "machines"
+    },
+    {
+      "effect": "write",
+      "guidance": "Starts a new attempt at once and answers when it has ended. A link in identity_changed stays there until accept is set, because the name now reaches another daemon than before.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "accept": {
+            "description": "Take the machine's new id when it changed, as for a rebuilt machine. Without it a changed id keeps the link in identity_changed.",
+            "type": "boolean"
+          },
+          "machine": {
+            "description": "The machine's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "title": "MachineConnectIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.connect",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineView": {
+            "properties": {
+              "core_state": {
+                "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "core_version": {
+                "description": "The version of herdr-core on the machine, from core's list.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why the link is not connected: the last failure, with what the transport printed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the link last heard from the machine."
+              },
+              "link": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The state of this daemon's link to the machine's ktrl daemon."
+              },
+              "machine_id": {
+                "description": "The id the machine's daemon made for itself. A link refuses a different id until it is accepted.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
+                "type": "string"
+              },
+              "target": {
+                "description": "How ssh reaches it, from core. Absent for `local`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The version of ktrl on the machine, from its last hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "warning": {
+                "description": "A problem on a connected link, for example text a login shell printed before hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "link"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "$ref": "#/$defs/MachineView",
+            "description": "The machine once the attempt has ended: connected, or why not."
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "title": "MachineConnectOut",
+        "type": "object"
+      },
+      "summary": "Reconnect to a machine now, without waiting for the backoff",
+      "toolset": "machines"
+    },
+    {
+      "effect": "read",
+      "guidance": "Reads herdr-core's machine list, then answers each machine with the state of this daemon's link to its ktrl daemon: connecting, connected, offline, incompatible, identity_changed, needs_login, host_key or not_installed. Temporary machines are left out. A machine that is not connected has an error that says why.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "MachineListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.list",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineView": {
+            "properties": {
+              "core_state": {
+                "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "core_version": {
+                "description": "The version of herdr-core on the machine, from core's list.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why the link is not connected: the last failure, with what the transport printed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the link last heard from the machine."
+              },
+              "link": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The state of this daemon's link to the machine's ktrl daemon."
+              },
+              "machine_id": {
+                "description": "The id the machine's daemon made for itself. A link refuses a different id until it is accepted.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
+                "type": "string"
+              },
+              "target": {
+                "description": "How ssh reaches it, from core. Absent for `local`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The version of ktrl on the machine, from its last hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "warning": {
+                "description": "A problem on a connected link, for example text a login shell printed before hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "link"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "core_error": {
+            "description": "Why core's list could not be read; the machines above are then the last ones known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machines": {
+            "description": "`local` first, then core's machines by name.",
+            "items": {
+              "$ref": "#/$defs/MachineView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machines"
+        ],
+        "title": "MachineListOut",
+        "type": "object"
+      },
+      "summary": "List the machines and the state of the link to each",
+      "toolset": "machines"
+    },
+    {
+      "effect": "write",
+      "guidance": "Closes the link, drops what the daemon kept for the machine, then runs `hc machine rm`. Data and terminals on the machine stay where they are.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "title": "MachineRemoveIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.remove",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "title": "MachineRemoveOut",
+        "type": "object"
+      },
+      "summary": "Close the link to a machine and forget it",
+      "toolset": "machines"
+    },
+    {
+      "effect": "write",
+      "guidance": "Runs `hc machine rename` and moves the link and the machine's id to the new name. A daemon.json entry under machines.<old name> does not move; edit it by hand.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine's name now.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Its new name. Ids and addresses with the old name stop working.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "name"
+        ],
+        "title": "MachineRenameIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.rename",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineView": {
+            "properties": {
+              "core_state": {
+                "description": "Core's own state for the machine: connecting, connected, needs_login or unreachable.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "core_version": {
+                "description": "The version of herdr-core on the machine, from core's list.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Why the link is not connected: the last failure, with what the transport printed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "last_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the link last heard from the machine."
+              },
+              "link": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The state of this daemon's link to the machine's ktrl daemon."
+              },
+              "machine_id": {
+                "description": "The id the machine's daemon made for itself. A link refuses a different id until it is accepted.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
+                "type": "string"
+              },
+              "target": {
+                "description": "How ssh reaches it, from core. Absent for `local`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "version": {
+                "description": "The version of ktrl on the machine, from its last hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "warning": {
+                "description": "A problem on a connected link, for example text a login shell printed before hello.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "link"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "$ref": "#/$defs/MachineView"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "title": "MachineRenameOut",
+        "type": "object"
+      },
+      "summary": "Give a machine a new name",
+      "toolset": "machines"
+    },
+    {
+      "effect": "write",
+      "guidance": "Runs `hc machine update`, copies this daemon's ktrl beside hc on the machine, then reconnects the link. Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine's name.",
+            "type": "string"
+          },
+          "wait": {
+            "description": "Answer when the update has ended. Default: answer at once with the run that does it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "machine"
+        ],
+        "title": "MachineUpdateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "machine.update",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "run_id": {
+            "description": "The `machine.update` run.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "run_id"
+        ],
+        "title": "MachineUpdateOut",
+        "type": "object"
+      },
+      "summary": "Update herdr-core and ktrl on a machine to this daemon's versions",
+      "toolset": "machines"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the repositories from the daemon.json repos entries, the folders under its workspaces (daemon.json), and the checkouts of stored sessions, one per remote. Pass a repo's remote (or its path when the remote is empty) to session.create. last_used is the time of its newest session, and source says where the entry came from. Every repository names its machine; a path is a folder on that machine.",
       "input_schema": {

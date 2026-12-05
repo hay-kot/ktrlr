@@ -22,6 +22,12 @@ use serde_json::{Value, json};
 /// Ops without a two-machine test yet. Routing to another machine is
 /// hc-jtfeobb8; each op leaves this list with the test that proves it.
 const PENDING: &[(&str, &str)] = &[
+    ("machine.add", "acts on this hub's machine list, not on a machine's data; covered in tests/machines.rs"),
+    ("machine.connect", "acts on this hub's link to a machine; covered in tests/machines.rs"),
+    ("machine.list", "reads this hub's machine list; covered in tests/machines.rs"),
+    ("machine.remove", "acts on this hub's machine list; covered in tests/machines.rs"),
+    ("machine.rename", "acts on this hub's machine list; covered in tests/machines.rs"),
+    ("machine.update", "acts on this hub's machine list and the install on the machine; covered in tests/machines.rs"),
     ("repo.list", "hc-jtfeobb8"),
     ("run.cancel", "hc-jtfeobb8"),
     ("run.exec", "hc-jtfeobb8"),

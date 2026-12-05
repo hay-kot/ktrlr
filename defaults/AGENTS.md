@@ -1867,15 +1867,34 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   command's process group), `ktrl run retry <run>` (a new run linked by
   `retry_of`). The daemon keeps the newest 200 finished runs, and marks runs it
   left unfinished as failed when it restarts.
+- Machines are the other computers the daemon reaches over ssh. herdr-core
+  keeps the list (`hc machine ls`); the daemon links to each one's ktrl daemon
+  and reports the link. `ktrl machine list` shows `local` first, then every
+  machine with its `link` (`connecting`, `connected`, `offline`,
+  `incompatible`, `identity_changed`, `needs_login`, `host_key` or
+  `not_installed`), `version`, `core_version`, `machine_id`, `last_seen` and
+  the `error` that explains a link that is not connected. `ktrl machine add
+  <ssh target> [--name n] [--wait]` adds it to core, copies ktrl beside hc
+  there and opens the link, as a `machine.add` run (`ktrl run show <run_id>`).
+  `ktrl machine update|remove|rename <machine> ...` wrap `hc machine`, and
+  `ktrl machine connect <machine> [--accept]` reconnects now. `--accept` takes
+  a new machine id after a machine was rebuilt; without it the link stays in
+  `identity_changed`. A link retries after 1 s, 2 s, 5 s, then every 30 s.
+  Sessions, tasks and runs still act on this machine only.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
-  (topics `tasks`, `sessions`, `config`, `runs`).
+  (topics `tasks`, `sessions`, `config`, `runs`, `machines`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are
   `daemon.json` in this folder: `log` (a tracing filter, default `info`),
   `workspaces` (folders whose direct children are repos, `~` expands) and
   `repos` (`[{ "remote": "git@github.com:acme/app.git", "path": "~/src/app", "clone": "worktree" }]`,
-  `path` optional; `clone` is `full` or `worktree`, how its sessions check it out). Edits apply live; a bad edit keeps the last good
+  `path` optional; `clone` is `full` or `worktree`, how its sessions check it out),
+  `machines` (`{ "box": { "argv": ["ssh", "-T", "box", "--", "ktrl", "daemon", "stdio"] } }`:
+  the command that reaches that machine's `ktrl daemon stdio`, in place of the
+  ssh command ktrl builds from core's target; it also skips the ktrl install)
+  and `link` (`connect_ms`, `read_ms`, `write_ms`, `silence_ms`,
+  `backoff_ms`: the deadlines of a link, in milliseconds). Edits apply live; a bad edit keeps the last good
   config, writes the reason to `daemon.error` and sends a `config.invalid`
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the

@@ -1,0 +1,556 @@
+//! Other machines, from this daemon's side (remote-machines design, slice 1).
+//!
+//! herdr-core owns the list of machines (`hc machine ls`); this daemon keeps
+//! only per-machine link state, keyed by core's name. Each non-temporary
+//! machine gets a link thread (`link`) that opens two relays to the machine's
+//! `ktrl daemon stdio`, a call stream and an events stream, and reports the
+//! link's state as `machine.updated` events. The ops here wrap `hc machine`
+//! and run the long steps as runs.
+//!
+//! A daemon serves only its own data. This daemon never relays what another
+//! machine's daemon reaches through links of its own.
+
+mod catalog;
+mod link;
+mod relay;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineAdd, MachineAddIn, MachineAddOut, MachineConnect, MachineConnectIn, MachineConnectOut, MachineList, MachineListOut, MachineRemove, MachineRemoveIn, MachineRemoveOut, MachineRename, MachineRenameIn, MachineRenameOut, MachineUpdate, MachineUpdateIn, MachineUpdateOut, MachineView};
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
+use ktrlr_tasks::Timestamp;
+use runs::Links;
+use serde_json::Value;
+
+pub use catalog::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller};
+use catalog::{CHANGE_TIMEOUT, CoreMachine, default_argv, hc_error, host_of};
+use link::{Progress, Wake};
+
+use crate::config::Config;
+use crate::run_service::{RunHandle, RunSpec, start};
+use crate::session_runs::in_step;
+use crate::{Inner, Router, State, lock};
+
+const ADD_KIND: &str = "machine.add";
+const UPDATE_KIND: &str = "machine.update";
+/// How often the hub reads core's list again, so an `hc machine add` from a terminal is noticed.
+const CATALOG_INTERVAL: Duration = Duration::from_secs(30);
+/// How long `stop` waits for link threads to end.
+const STOP_WAIT: Duration = Duration::from_secs(2);
+
+/// What the daemon keeps for one machine of core's list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Entry {
+    pub target: Option<String>,
+    pub core_state: Option<String>,
+    pub core_version: Option<String>,
+    pub link: LinkState,
+    pub version: Option<String>,
+    pub machine_id: Option<String>,
+    pub last_seen: Option<Timestamp>,
+    pub error: Option<String>,
+    pub warning: Option<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct LinkTable {
+    pub entries: BTreeMap<String, Entry>,
+    /// Why the newest read of core's list failed; None when it worked.
+    pub core_error: Option<String>,
+}
+
+/// The machine ids this hub has seen, by machine name. A name that starts to answer with another id is a different machine.
+pub(crate) struct Peers {
+    path: PathBuf,
+    ids: Mutex<BTreeMap<String, String>>,
+}
+
+impl Peers {
+    fn open(path: PathBuf) -> Self {
+        let ids = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        Peers { path, ids: Mutex::new(ids) }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<String> {
+        lock(&self.ids).get(name).cloned()
+    }
+
+    pub(crate) fn set(&self, name: &str, id: &str) {
+        let mut ids = lock(&self.ids);
+        if ids.get(name).is_some_and(|known| known == id) {
+            return;
+        }
+        ids.insert(name.to_owned(), id.to_owned());
+        self.save(&ids);
+    }
+
+    fn remove(&self, name: &str) {
+        let mut ids = lock(&self.ids);
+        if ids.remove(name).is_some() {
+            self.save(&ids);
+        }
+    }
+
+    fn rename(&self, from: &str, to: &str) {
+        let mut ids = lock(&self.ids);
+        if let Some(id) = ids.remove(from) {
+            ids.insert(to.to_owned(), id);
+            self.save(&ids);
+        }
+    }
+
+    fn save(&self, ids: &BTreeMap<String, String>) {
+        let written = serde_json::to_vec_pretty(ids).map_err(std::io::Error::other).and_then(|bytes| {
+            let part = self.path.with_extension("json.part");
+            std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &self.path))
+        });
+        if let Err(e) = written {
+            tracing::warn!(error = %e, path = %self.path.display(), "cannot save the machine ids");
+        }
+    }
+}
+
+/// This daemon's own id: made once, kept in its data home.
+fn own_machine_id(data_home: &Path) -> std::io::Result<String> {
+    let path = data_home.join("machine_id");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let id = text.trim();
+        if !id.is_empty() {
+            return Ok(id.to_owned());
+        }
+    }
+    let id = format!("m-{}", sessions::random_chars(16));
+    std::fs::write(&path, format!("{id}\n"))?;
+    Ok(id)
+}
+
+struct Worker {
+    wake: Arc<Wake>,
+    progress: Arc<Progress>,
+    argv_in_use: Arc<Mutex<Option<Vec<String>>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+pub(crate) struct Hub {
+    catalog: Option<Arc<dyn MachineCatalog>>,
+    installer: Arc<dyn Installer>,
+    pub(crate) machine_id: String,
+    pub(crate) peers: Peers,
+    workers: Mutex<BTreeMap<String, Worker>>,
+    /// Reading core's list and starting or stopping links happen one at a time.
+    sync_lock: Mutex<()>,
+    manager: Arc<Wake>,
+}
+
+impl Hub {
+    pub(crate) fn open(data_home: &Path, catalog: Option<Arc<dyn MachineCatalog>>, installer: Option<Arc<dyn Installer>>) -> std::io::Result<Hub> {
+        Ok(Hub {
+            catalog,
+            installer: installer.unwrap_or_else(|| Arc::new(SshInstaller)),
+            machine_id: own_machine_id(data_home)?,
+            peers: Peers::open(data_home.join("machine-peers.json")),
+            workers: Mutex::default(),
+            sync_lock: Mutex::new(()),
+            manager: Arc::new(Wake::default()),
+        })
+    }
+
+    fn progress(&self, name: &str) -> Option<Arc<Progress>> {
+        lock(&self.workers).get(name).map(|w| Arc::clone(&w.progress))
+    }
+
+    /// Ends every link thread and waits a little for them.
+    pub(crate) fn stop(&self) {
+        self.manager.stop();
+        let mut handles = Vec::new();
+        for worker in lock(&self.workers).values_mut() {
+            worker.wake.stop();
+            handles.extend(worker.handle.take());
+        }
+        let until = Instant::now() + STOP_WAIT;
+        while handles.iter().any(|h| !h.is_finished()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.manager.stop();
+        for worker in lock(&self.workers).values() {
+            worker.wake.stop();
+        }
+    }
+}
+
+/// The command that reaches a machine: the daemon.json override, else ssh to core's target.
+pub(crate) fn effective_argv(config: &Config, name: &str, target: Option<&str>) -> Option<Vec<String>> {
+    config.machines.get(name).and_then(|m| m.argv.clone()).or_else(|| target.map(default_argv))
+}
+
+fn has_argv_override(inner: &Inner, name: &str) -> bool {
+    lock(&inner.config).machines.get(name).is_some_and(|m| m.argv.is_some())
+}
+
+pub(crate) fn view(name: &str, entry: &Entry) -> MachineView {
+    // Core knows a login is needed before ssh says so; a link that is only offline then shows the cause.
+    let link = if entry.link == LinkState::Offline && entry.core_state.as_deref() == Some("needs_login") { LinkState::NeedsLogin } else { entry.link };
+    MachineView {
+        name: name.to_owned(),
+        target: entry.target.clone(),
+        link,
+        core_state: entry.core_state.clone(),
+        version: entry.version.clone(),
+        core_version: entry.core_version.clone(),
+        machine_id: entry.machine_id.clone(),
+        last_seen: entry.last_seen,
+        error: entry.error.clone(),
+        warning: entry.warning.clone(),
+    }
+}
+
+fn local_view(inner: &Inner) -> MachineView {
+    MachineView { name: LOCAL.to_owned(), target: None, link: LinkState::Connected, core_state: None, version: Some(env!("CARGO_PKG_VERSION").to_owned()), core_version: None, machine_id: Some(inner.machines.machine_id.clone()), last_seen: None, error: None, warning: None }
+}
+
+/// The other machines as `machine.list` has them, for the events snapshot.
+pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
+    state.links.entries.iter().map(|(name, entry)| serde_json::to_value(view(name, entry)).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))).collect()
+}
+
+/// Applies `change` to the machine's entry and announces `machine.updated` when something a client shows changed.
+/// `last_seen` alone does not count: it moves with every heartbeat.
+pub(crate) fn change(state: &mut State, name: &str, change: impl FnOnce(&mut Entry)) {
+    let Some(entry) = state.links.entries.get_mut(name) else { return };
+    let before = entry.clone();
+    change(entry);
+    let mut same = before;
+    same.last_seen = entry.last_seen;
+    if same != *entry {
+        let data = serde_json::to_value(view(name, entry)).expect("a machine view is JSON");
+        state.hub.publish(Topic::Machines, "machine.updated", data);
+    }
+}
+
+pub(crate) fn update(inner: &Inner, name: &str, apply: impl FnOnce(&mut Entry)) {
+    change(&mut inner.state(), name, apply);
+}
+
+/// Reads core's list and makes the entries and link threads match it.
+pub(crate) fn sync(inner: &Arc<Inner>) -> Result<Vec<CoreMachine>, RpcError> {
+    let hub = &inner.machines;
+    let Some(catalog) = &hub.catalog else { return Ok(Vec::new()) };
+    let _one_at_a_time = lock(&hub.sync_lock);
+    let listed = catalog::list(catalog.as_ref());
+    let machines = match listed {
+        Ok(machines) => machines,
+        Err(e) => {
+            inner.state().links.core_error = Some(e.message.clone());
+            return Err(e);
+        }
+    };
+
+    let gone: Vec<String> = {
+        let mut state = inner.state();
+        state.links.core_error = None;
+        for m in &machines {
+            if !state.links.entries.contains_key(&m.name) {
+                let entry = Entry::new(m.target.clone());
+                state.links.entries.insert(m.name.clone(), entry);
+                let data = serde_json::to_value(view(&m.name, &state.links.entries[&m.name])).expect("a machine view is JSON");
+                state.hub.publish(Topic::Machines, "machine.updated", data);
+            }
+            change(&mut state, &m.name, |entry| {
+                entry.target = m.target.clone();
+                entry.core_state = m.state.clone();
+                entry.core_version = m.version.clone();
+            });
+        }
+        let gone: Vec<String> = state.links.entries.keys().filter(|name| !machines.iter().any(|m| &m.name == *name)).cloned().collect();
+        for name in &gone {
+            state.links.entries.remove(name);
+            state.hub.publish(Topic::Machines, "machine.removed", serde_json::json!({ "name": name }));
+        }
+        gone
+    };
+
+    let mut workers = lock(&hub.workers);
+    for name in &gone {
+        if let Some(worker) = workers.remove(name) {
+            worker.wake.stop();
+        }
+    }
+    if !hub.manager.stopped() {
+        for m in &machines {
+            if !workers.contains_key(&m.name) {
+                workers.insert(m.name.clone(), spawn_worker(inner, &m.name));
+            }
+        }
+    }
+    Ok(machines)
+}
+
+fn spawn_worker(inner: &Arc<Inner>, name: &str) -> Worker {
+    let wake = Arc::new(Wake::default());
+    let progress = Arc::new(Progress::default());
+    let argv_in_use = Arc::new(Mutex::new(None));
+    let (weak, thread_name) = (Arc::downgrade(inner), name.to_owned());
+    let (w, p, a) = (Arc::clone(&wake), Arc::clone(&progress), Arc::clone(&argv_in_use));
+    let handle = std::thread::Builder::new().name(format!("ktrl-link-{name}")).spawn(move || link::run(weak, thread_name, w, p, a));
+    if let Err(e) = &handle {
+        tracing::error!(error = %e, machine = name, "cannot start a link thread");
+    }
+    Worker { wake, progress, argv_in_use, handle: handle.ok() }
+}
+
+/// Starts the thread that reads core's list now and every 30 s.
+pub(crate) fn start_manager(inner: &Arc<Inner>) {
+    let weak = Arc::downgrade(inner);
+    let wake = Arc::clone(&inner.machines.manager);
+    let spawned = std::thread::Builder::new().name("ktrl-machines".into()).spawn(move || {
+        loop {
+            let Some(inner) = weak.upgrade() else { return };
+            if let Err(e) = sync(&inner) {
+                tracing::debug!(error = %e.message, "cannot read core's machine list");
+            }
+            drop(inner);
+            if matches!(wake.wait(Some(CATALOG_INTERVAL)), link::Woken::Stopped) {
+                return;
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start the machine list thread");
+    }
+}
+
+/// `daemon.json` changed: a link whose transport command is not the one it runs reconnects with the new one.
+pub(crate) fn config_changed(inner: &Arc<Inner>) {
+    let config = lock(&inner.config).clone();
+    let targets: Vec<(String, Option<String>)> = inner.state().links.entries.iter().map(|(name, e)| (name.clone(), e.target.clone())).collect();
+    let workers = lock(&inner.machines.workers);
+    for (name, target) in targets {
+        let Some(worker) = workers.get(&name) else { continue };
+        if effective_argv(&config, &name, target.as_deref()) != *lock(&worker.argv_in_use) {
+            worker.wake.kick(false);
+        }
+    }
+}
+
+pub(crate) fn stop(inner: &Inner) {
+    inner.machines.stop();
+}
+
+fn no_machine(name: &str) -> RpcError {
+    RpcError::new(ErrorKind::NotFound, format!("no machine {name:?} in core's list")).hint("ktrl machine list shows them; ktrl machine add adds one")
+}
+
+fn needs_core(inner: &Inner) -> Result<Arc<dyn MachineCatalog>, RpcError> {
+    inner.machines.catalog.clone().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "this daemon has no herdr-core to keep a machine list"))
+}
+
+/// Runs `hc machine <args>` as a step of a run: the command and everything it prints go to the log.
+fn hc_step(catalog: &dyn MachineCatalog, step: &crate::run_service::StepHandle, args: &[&str]) -> Result<HcOutput, RpcError> {
+    step.log(&format!("$ hc {}", args.join(" ")));
+    let output = catalog.hc(args, CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
+    for line in output.stdout.lines().chain(output.stderr.lines()) {
+        step.log(line);
+    }
+    if output.code != 0 {
+        return Err(hc_error(&output));
+    }
+    Ok(output)
+}
+
+/// Waits until an attempt that started after `before` has ended, or `timeout` passes.
+fn settle(progress: &Progress, before: u64, timeout: Duration) {
+    let until = Instant::now() + timeout;
+    while !progress.settled_after(before) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn settle_timeout(inner: &Inner) -> Duration {
+    let link = lock(&inner.config).link.clone();
+    link.connect() * 2 + link.read() + Duration::from_secs(1)
+}
+
+fn view_of(inner: &Inner, name: &str) -> Result<MachineView, RpcError> {
+    inner.state().links.entries.get(name).map(|e| view(name, e)).ok_or_else(|| no_machine(name))
+}
+
+fn cancelled() -> RpcError {
+    RpcError::new(ErrorKind::Conflict, "the run was cancelled")
+}
+
+/// Runs `work` as the body of a run on its own thread. The receiver answers once the run has ended.
+fn run_in_thread(inner: &Arc<Inner>, kind: &str, title: String, work: impl FnOnce(&RunHandle) -> Result<(), RpcError> + Send + 'static) -> Result<(String, Receiver<Result<(), RpcError>>), RpcError> {
+    let handle = start(inner, RunSpec { kind: kind.to_owned(), title, links: Links::default() })?;
+    let run_id = handle.run().id.clone();
+    let (tx, rx) = channel();
+    std::thread::Builder::new()
+        .name("ktrl-machine-run".into())
+        .spawn(move || {
+            let outcome = work(&handle).map_err(|e| if handle.is_cancelled() { cancelled() } else { e });
+            handle.finish(outcome.as_ref().map(|_| ()).map_err(|e| e.message.clone()));
+            let _ = tx.send(outcome);
+        })
+        .map_err(|e| {
+            tracing::error!(error = %e, "cannot start a machine run thread");
+            RpcError::new(ErrorKind::Internal, "internal error")
+        })?;
+    Ok((run_id, rx))
+}
+
+fn install_step(inner: &Arc<Inner>, run: &RunHandle, name: &str) -> Result<(), RpcError> {
+    in_step(run, "Install ktrl", |step| {
+        if has_argv_override(inner, name) {
+            step.log(&format!("skipped: machines.{name}.argv in daemon.json replaces the ssh transport"));
+            return Ok(());
+        }
+        let target = inner.state().links.entries.get(name).and_then(|e| e.target.clone()).ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core lists no ssh target for {name}")))?;
+        inner.machines.installer.install(&target, &|line| step.log(line))
+    })
+}
+
+fn open_link_step(inner: &Arc<Inner>, run: &RunHandle, name: &str, before: u64, kick: bool) -> Result<(), RpcError> {
+    in_step(run, "Open the link", |step| {
+        let progress = inner.machines.progress(name).ok_or_else(|| no_machine(name))?;
+        if kick && let Some(worker) = lock(&inner.machines.workers).get(name) {
+            worker.wake.kick(false);
+        }
+        settle(&progress, before, settle_timeout(inner));
+        let machine = view_of(inner, name)?;
+        step.log(&format!("{name}: {}", machine.link.as_str()));
+        if machine.link == LinkState::Connected {
+            return Ok(());
+        }
+        let why = machine.error.unwrap_or_else(|| "the link did not come up in time".to_owned());
+        Err(RpcError::new(ErrorKind::Unavailable, format!("{name} is {}: {why}", machine.link.as_str())))
+    })
+}
+
+fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcError> {
+    let catalog = needs_core(inner)?;
+    let wanted = input.name.clone().unwrap_or_else(|| host_of(&input.target));
+    let target = input.target.clone();
+    let (worker_inner, found) = (Arc::clone(inner), Arc::new(Mutex::new(wanted.clone())));
+    let resolved = Arc::clone(&found);
+    let (run_id, outcome) = run_in_thread(inner, ADD_KIND, format!("Add machine {}", input.target), move |run| {
+        let inner = &worker_inner;
+        in_step(run, "Add to herdr-core", |step| {
+            let mut args = vec!["machine", "add", target.as_str(), "--json"];
+            if let Some(name) = &input.name {
+                args.extend(["--name", name.as_str()]);
+            }
+            hc_step(catalog.as_ref(), step, &args)?;
+            let listed = sync(inner)?;
+            let host = host_of(&target);
+            let m = listed.iter().find(|m| m.name == wanted).or_else(|| input.name.is_none().then(|| listed.iter().find(|m| m.target.as_deref() == Some(target.as_str()) || m.host.as_deref() == Some(host.as_str()))).flatten()).ok_or_else(|| RpcError::new(ErrorKind::Unavailable, format!("core did not list {wanted} after adding it")))?;
+            *lock(&resolved) = m.name.clone();
+            Ok(())
+        })?;
+        let name = lock(&resolved).clone();
+        if run.is_cancelled() {
+            return Err(cancelled());
+        }
+        install_step(inner, run, &name)?;
+        open_link_step(inner, run, &name, 0, false)
+    })?;
+    if input.wait {
+        outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
+    }
+    let name = lock(&found).clone();
+    Ok(MachineAddOut { machine: view_of(inner, &name).ok(), name, run_id })
+}
+
+fn update_machine(inner: &Arc<Inner>, input: MachineUpdateIn) -> Result<MachineUpdateOut, RpcError> {
+    let catalog = needs_core(inner)?;
+    require_listed(inner, &input.machine)?;
+    let name = input.machine.clone();
+    let worker_inner = Arc::clone(inner);
+    let (run_id, outcome) = run_in_thread(inner, UPDATE_KIND, format!("Update machine {name}"), {
+        let name = name.clone();
+        move |run| {
+            let inner = &worker_inner;
+            in_step(run, "Update herdr-core", |step| hc_step(catalog.as_ref(), step, &["machine", "update", &name, "--json"]).map(|_| ()))?;
+            sync(inner)?;
+            install_step(inner, run, &name)?;
+            let before = inner.machines.progress(&name).map_or(0, |p| p.started.load(std::sync::atomic::Ordering::SeqCst));
+            open_link_step(inner, run, &name, before, true)
+        }
+    })?;
+    if input.wait {
+        outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
+    }
+    Ok(MachineUpdateOut { machine: name, run_id })
+}
+
+/// Refreshes core's list and refuses a name it does not hold.
+fn require_listed(inner: &Arc<Inner>, name: &str) -> Result<(), RpcError> {
+    let listed = sync(inner)?;
+    if listed.iter().any(|m| m.name == name) { Ok(()) } else { Err(no_machine(name)) }
+}
+
+fn remove(inner: &Arc<Inner>, input: MachineRemoveIn) -> Result<MachineRemoveOut, RpcError> {
+    let catalog = needs_core(inner)?;
+    require_listed(inner, &input.machine)?;
+    let output = catalog.hc(&["machine", "rm", &input.machine, "--json"], CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
+    if output.code != 0 {
+        return Err(hc_error(&output));
+    }
+    inner.machines.peers.remove(&input.machine);
+    sync(inner)?;
+    Ok(MachineRemoveOut { machine: input.machine })
+}
+
+fn connect(inner: &Arc<Inner>, input: MachineConnectIn) -> Result<MachineConnectOut, RpcError> {
+    if inner.machines.progress(&input.machine).is_none() {
+        require_listed(inner, &input.machine)?;
+    }
+    let progress = inner.machines.progress(&input.machine).ok_or_else(|| no_machine(&input.machine))?;
+    let before = progress.started.load(std::sync::atomic::Ordering::SeqCst);
+    if let Some(worker) = lock(&inner.machines.workers).get(&input.machine) {
+        worker.wake.kick(input.accept);
+    }
+    settle(&progress, before, settle_timeout(inner));
+    Ok(MachineConnectOut { machine: view_of(inner, &input.machine)? })
+}
+
+fn rename(inner: &Arc<Inner>, input: MachineRenameIn) -> Result<MachineRenameOut, RpcError> {
+    let catalog = needs_core(inner)?;
+    require_listed(inner, &input.machine)?;
+    let output = catalog.hc(&["machine", "rename", &input.machine, &input.name, "--json"], CHANGE_TIMEOUT).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}")))?;
+    if output.code != 0 {
+        return Err(hc_error(&output));
+    }
+    inner.machines.peers.rename(&input.machine, &input.name);
+    sync(inner)?;
+    if let Some(progress) = inner.machines.progress(&input.name) {
+        settle(&progress, 0, settle_timeout(inner));
+    }
+    Ok(MachineRenameOut { machine: view_of(inner, &input.name)? })
+}
+
+fn list(inner: &Arc<Inner>) -> MachineListOut {
+    // A failed read keeps the last list; the error is in `core_error` and in the entry state.
+    let _ = sync(inner);
+    let state = inner.state();
+    let mut machines = vec![local_view(inner)];
+    machines.extend(state.links.entries.iter().map(|(name, entry)| view(name, entry)));
+    MachineListOut { machines, core_error: state.links.core_error.clone() }
+}
+
+pub fn machine_handlers(router: &mut Router) {
+    router.bind_free::<MachineList>(|inner, _, _| Ok(list(inner)));
+    router.bind_free::<MachineAdd>(|inner, _, input| add(inner, input));
+    router.bind_free::<MachineUpdate>(|inner, _, input| update_machine(inner, input));
+    router.bind_free::<MachineRemove>(|inner, _, input| remove(inner, input));
+    router.bind_free::<MachineConnect>(|inner, _, input| connect(inner, input));
+    router.bind_free::<MachineRename>(|inner, _, input| rename(inner, input));
+}

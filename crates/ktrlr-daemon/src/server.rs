@@ -60,6 +60,7 @@ impl Daemon {
         if let Some(socket) = lock(&inner.socket).clone() {
             let _ = UnixStream::connect(socket);
         }
+        crate::machines::stop(inner);
         inner.state().hub.close();
         for stream in lock(&inner.connections).streams.values() {
             let _ = stream.shutdown(Shutdown::Both);
@@ -188,7 +189,7 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     }
     let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
-    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), methods, features: vec!["events".into(), "runs".into(), "sessions".into(), "tasks".into(), "terminals".into()] };
+    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), machine_id: inner.machines.machine_id.clone(), methods, features: vec!["events".into(), "runs".into(), "sessions".into(), "tasks".into(), "terminals".into()] };
     let result = serde_json::to_value(result).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     Ok((result, params))
 }
@@ -219,6 +220,7 @@ fn status(inner: &Inner) -> Value {
     let paths = &inner.options.paths;
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "machine_id": inner.machines.machine_id,
         "pid": std::process::id(),
         "socket": lock(&inner.socket).clone().unwrap_or_else(|| paths.socket.clone()),
         "data_home": paths.data_home,

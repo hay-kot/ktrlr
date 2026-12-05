@@ -97,6 +97,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Runs) {
         snapshot.runs = Some(crate::run_service::snapshot(state)?);
     }
+    if topics.is_empty() || topics.contains(&Topic::Machines) {
+        snapshot.machines = Some(crate::machines::snapshot(state)?);
+    }
     Ok(snapshot)
 }
 

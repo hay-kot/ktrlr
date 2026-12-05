@@ -1,5 +1,6 @@
 //! `<config home>/daemon.json`: the daemon's own settings, reloaded while it runs.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -25,6 +26,64 @@ pub struct Config {
     pub workspaces: Vec<String>,
     /// Repositories to offer beside the discovered ones.
     pub repos: Vec<RepoEntry>,
+    /// Per-machine settings, keyed by the machine's name in core's list.
+    pub machines: BTreeMap<String, MachineEntry>,
+    /// Deadlines and backoff of the links to other machines.
+    pub link: LinkConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineEntry {
+    /// The command that reaches this machine's `ktrl daemon stdio`, replacing the ssh command ktrl builds from core's target.
+    /// Tests and odd setups use it; setting it also skips the ktrl install of `machine.add`.
+    pub argv: Option<Vec<String>>,
+}
+
+/// Times in milliseconds. The defaults are the design's deadlines (remote-machines, Decision 7).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LinkConfig {
+    /// Start the transport and receive hello.
+    pub connect_ms: u64,
+    /// Wait for the reply to a request.
+    pub read_ms: u64,
+    /// Write one line to the transport.
+    pub write_ms: u64,
+    /// Without any line from the events stream for this long, the machine is offline.
+    pub silence_ms: u64,
+    /// The wait before each reconnect attempt; the last one repeats.
+    pub backoff_ms: Vec<u64>,
+}
+
+impl Default for LinkConfig {
+    fn default() -> Self {
+        LinkConfig { connect_ms: 5_000, read_ms: 10_000, write_ms: 15_000, silence_ms: 60_000, backoff_ms: vec![1_000, 2_000, 5_000, 30_000] }
+    }
+}
+
+impl LinkConfig {
+    pub fn connect(&self) -> Duration {
+        Duration::from_millis(self.connect_ms)
+    }
+
+    pub fn read(&self) -> Duration {
+        Duration::from_millis(self.read_ms)
+    }
+
+    pub fn write(&self) -> Duration {
+        Duration::from_millis(self.write_ms)
+    }
+
+    pub fn silence(&self) -> Duration {
+        Duration::from_millis(self.silence_ms)
+    }
+
+    /// The wait after `failures` failed attempts in a row, counting from zero.
+    pub fn backoff(&self, failures: usize) -> Duration {
+        let last = self.backoff_ms.len().saturating_sub(1);
+        Duration::from_millis(self.backoff_ms.get(failures.min(last)).copied().unwrap_or(30_000))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -39,7 +98,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default() }
     }
 }
 
@@ -79,6 +138,20 @@ fn read(home: &Path) -> Result<Config, String> {
     EnvFilter::try_new(&config.log).map_err(|e| format!("{}: invalid log filter {:?}: {e}", path.display(), config.log))?;
     if let Some(i) = config.repos.iter().position(|r| r.remote.trim().is_empty()) {
         return Err(format!("{}: repos[{i}] has an empty remote", path.display()));
+    }
+    for (name, machine) in &config.machines {
+        if !ktrlr_ops::core::machines::valid_machine_name(name) {
+            return Err(format!("{}: machines.{name:?} is not a machine name", path.display()));
+        }
+        if let Some(argv) = &machine.argv
+            && argv.first().is_none_or(|program| program.trim().is_empty())
+        {
+            return Err(format!("{}: machines.{name}.argv needs a program", path.display()));
+        }
+    }
+    let link = &config.link;
+    if [link.connect_ms, link.read_ms, link.write_ms, link.silence_ms].contains(&0) || link.backoff_ms.is_empty() || link.backoff_ms.contains(&0) {
+        return Err(format!("{}: link times must be above zero, and backoff_ms needs at least one", path.display()));
     }
     Ok(config)
 }
@@ -193,6 +266,22 @@ mod tests {
     fn a_repo_without_a_remote_is_an_error() {
         for text in [r#"{"repos": [{"remote": " "}]}"#, r#"{"repos": [{"path": "/x"}]}"#, r#"{"repos": [{"remote": "a:b/c", "branch": "x"}]}"#] {
             let dir = tempfile::tempdir().unwrap();
+            write(dir.path(), text);
+            assert_eq!(load(dir.path(), &Config::default()), Config::default(), "{text}");
+            assert!(error_file(dir.path()).is_some(), "{text}");
+        }
+    }
+
+    #[test]
+    fn machine_argv_and_link_times_parse_and_bad_ones_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), r#"{"machines": {"box": {"argv": ["ssh", "box"]}}, "link": {"silence_ms": 500, "backoff_ms": [100]}}"#);
+        let config = load(dir.path(), &Config::default());
+        assert_eq!(config.machines["box"].argv, Some(vec!["ssh".to_owned(), "box".to_owned()]));
+        assert_eq!((config.link.silence(), config.link.backoff(0), config.link.backoff(7), config.link.connect()), (Duration::from_millis(500), Duration::from_millis(100), Duration::from_millis(100), Duration::from_secs(5)));
+        assert_eq!(error_file(dir.path()), None);
+
+        for text in [r#"{"machines": {"a/b": {}}}"#, r#"{"machines": {"box": {"argv": []}}}"#, r#"{"link": {"read_ms": 0}}"#, r#"{"link": {"backoff_ms": []}}"#, r#"{"link": {"nope": 1}}"#] {
             write(dir.path(), text);
             assert_eq!(load(dir.path(), &Config::default()), Config::default(), "{text}");
             assert!(error_file(dir.path()).is_some(), "{text}");

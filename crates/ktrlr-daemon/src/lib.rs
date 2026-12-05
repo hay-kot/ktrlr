@@ -6,6 +6,7 @@ mod agent_sessions;
 pub mod config;
 mod events;
 mod logging;
+mod machines;
 mod platform;
 mod router;
 mod run_service;
@@ -30,6 +31,7 @@ pub use events::{EventHub, Subscription, snapshot};
 pub use logging::{LogHandle, init_logging};
 pub use router::{Ctx, Router};
 pub use agent_sessions::session_handlers;
+pub use machines::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller, machine_handlers};
 pub use run_service::run_handlers;
 pub use tasks::task_handlers;
 pub use terminals::{ChangeStream, CoreLink, Terminals, terminal_handlers};
@@ -40,6 +42,7 @@ pub fn all_handlers(router: &mut Router) {
     terminal_handlers(router);
     session_handlers(router);
     run_handlers(router);
+    machine_handlers(router);
 }
 
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
@@ -57,11 +60,15 @@ pub struct DaemonOptions {
     /// The core the terminal and session ops use. Unset: the pinned core,
     /// connected on first use. Tests put a fake here.
     pub terminals: Option<Arc<dyn Terminals>>,
+    /// Where the machine list comes from: core's `hc machine`. Unset: no machines, so a daemon that tests open on their own never reads the real list.
+    pub machines: Option<Arc<dyn MachineCatalog>>,
+    /// Puts ktrl on a machine for `machine.add`. Unset: copy over ssh.
+    pub installer: Option<Arc<dyn Installer>>,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None }
     }
 }
 
@@ -71,13 +78,15 @@ pub struct State {
     pub sessions: SessionStore,
     pub runs: RunStore,
     pub(crate) live: agent_sessions::LiveSessions,
+    /// The links to other machines, as the link threads report them.
+    pub(crate) links: machines::LinkTable,
     /// Why the newest edit of `daemon.json` was refused; None when it applied.
     pub(crate) config_error: Option<String>,
 }
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), config_error: None }
+        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None }
     }
 }
 
@@ -93,6 +102,7 @@ struct Inner {
     /// The last good `daemon.json`, replaced by the watcher.
     config: Arc<Mutex<Config>>,
     terminals: Arc<dyn Terminals>,
+    machines: machines::Hub,
     runs: run_service::Runs,
     /// Where the daemon clones session checkouts.
     repos_dir: PathBuf,
@@ -144,14 +154,18 @@ impl Daemon {
             *lock(&shared) = config;
             if let Some(inner) = reach.get().and_then(Weak::upgrade) {
                 let kind = if error.is_some() { "config.invalid" } else { "config.changed" };
-                let mut state = inner.state();
-                state.config_error = error.clone();
-                state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
+                {
+                    let mut state = inner.state();
+                    state.config_error = error.clone();
+                    state.hub.publish(Topic::Config, kind, serde_json::json!({ "file": config::FILE, "error": error }));
+                }
+                machines::config_changed(&inner);
             }
         })?;
         let mut router = Router::default();
         all_handlers(&mut router);
         let terminals = options.terminals.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned()));
+        let hub = machines::Hub::open(&options.paths.data_home, options.machines.clone(), options.installer.clone())?;
         let mut state = State::new(tasks, sessions, runs);
         state.config_error = initial_error;
         let resume = agent_sessions::has_active(&state);
@@ -160,6 +174,7 @@ impl Daemon {
             router,
             config: live_config,
             terminals,
+            machines: hub,
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
@@ -173,6 +188,7 @@ impl Daemon {
         };
         let inner = Arc::new(inner);
         let _ = daemon.set(Arc::downgrade(&inner));
+        machines::start_manager(&inner);
         // Sessions from before a restart keep their status current without waiting for a call.
         if resume {
             agent_sessions::ensure_watching(&inner);

@@ -26,6 +26,7 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
     let log = crate::init_logging(&crate::Config::default());
     let mut options = DaemonOptions::new(paths.clone());
     options.on_config = Some(std::sync::Arc::new(move |config| log.apply(config)));
+    options.machines = Some(std::sync::Arc::new(crate::HcMachines::pinned()));
     let daemon = Daemon::open(options)?;
     stop_when_gone(&daemon);
     // The lock proves no daemon of ours is running, so a file that does not

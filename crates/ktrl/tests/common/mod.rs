@@ -16,14 +16,58 @@ pub struct Scratch {
     pub dir: TempDir,
 }
 
+/// A stand-in for `hc` that answers only `hc machine ...`, from files in the scratch folder:
+/// `machines.json` is what `machine ls` prints, `after-<verb>.json` replaces it once that verb has run,
+/// `fail-<verb>.json` is printed on stderr with exit 1 instead, and `hc-calls.log` records every call.
+/// Without it a test daemon would read the real core's machines and link to them.
+const FAKE_HC: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+echo "$*" >> "$d/hc-calls.log"
+case "$1 $2" in
+  "machine ls") cat "$d/machines.json" ;;
+  "machine add"|"machine rm"|"machine update"|"machine rename")
+    if [ -f "$d/fail-$2.json" ]; then cat "$d/fail-$2.json" >&2; exit 1; fi
+    if [ -f "$d/after-$2.json" ]; then cp "$d/after-$2.json" "$d/machines.json"; fi
+    echo '{}' ;;
+  *) echo "fake hc: $*" >&2; exit 2 ;;
+esac
+"#;
+
 impl Scratch {
     pub fn new() -> Self {
-        Scratch {
+        let scratch = Scratch {
             dir: tempfile::Builder::new()
                 .prefix("ktrl-")
                 .tempdir_in("/tmp")
                 .unwrap(),
-        }
+        };
+        scratch.write_executable("hc", FAKE_HC);
+        scratch.write_file("machines.json", r#"{"machines":[]}"#);
+        scratch
+    }
+
+    pub fn path(&self, name: &str) -> std::path::PathBuf {
+        self.dir.path().join(name)
+    }
+
+    pub fn write_file(&self, name: &str, text: &str) {
+        std::fs::write(self.path(name), text).unwrap();
+    }
+
+    pub fn write_executable(&self, name: &str, text: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        self.write_file(name, text);
+        std::fs::set_permissions(self.path(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Replaces this daemon's `daemon.json`. A running daemon applies it live.
+    pub fn write_daemon_json(&self, json: &serde_json::Value) {
+        std::fs::create_dir_all(self.path("config")).unwrap();
+        self.write_file("config/daemon.json", &json.to_string());
+    }
+
+    pub fn hc_calls(&self) -> String {
+        std::fs::read_to_string(self.path("hc-calls.log")).unwrap_or_default()
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
@@ -34,6 +78,8 @@ impl Scratch {
             .env("KTRLR_DATA_HOME", root.join("data"))
             .env("KTRLR_APP_HOME", root.join("config"))
             .env("KTRLR_SOCKET", root.join("s.sock"))
+            .env("KTRLR_HC", root.join("hc"))
+            .env("KTRLR_HC_SESSION", "ktrl-test")
             // A test run that is killed skips Drop; the daemon then stops on its own.
             .env("KTRLR_DAEMON_EXIT_WITH", std::process::id().to_string())
             .env_remove("XDG_RUNTIME_DIR")
@@ -81,6 +127,8 @@ impl Scratch {
             var("KTRLR_DATA_HOME", &root.join("data")),
             var("KTRLR_APP_HOME", &root.join("config")),
             var("KTRLR_SOCKET", &root.join("s.sock")),
+            var("KTRLR_HC", &root.join("hc")),
+            "KTRLR_HC_SESSION=ktrl-test".into(),
             format!("KTRLR_DAEMON_EXIT_WITH={}", std::process::id()),
             KTRL.into(),
             "daemon".into(),

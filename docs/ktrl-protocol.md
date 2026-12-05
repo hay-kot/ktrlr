@@ -74,12 +74,13 @@ The first call on every connection. Any other call before it fails with `invalid
 // params, all optional
 { "generation": 1, "client": "acme-board 0.3", "caller": "sess-42" }
 // result
-{ "generation": 1, "version": "0.1.0", "features": ["events", "runs", "sessions", "tasks", "terminals"],
+{ "generation": 1, "version": "0.1.0", "machine_id": "m-4k2j9x0ab7c1d3ef", "features": ["events", "runs", "sessions", "tasks", "terminals"],
   "methods": ["daemon.status", "daemon.stop", "events.subscribe", "hello", "task.comment", "task.create", "..."] }
 ```
 
 - `generation`: send the generation you were written for. A daemon that does not speak it fails with `unsupported_generation`, and the hint names the one it speaks. Leave it out to skip the check.
 - `caller`: who this connection acts for. Ops that assign work (`assign` on `task.create`, `task.update` and `task.next`) use it. `ktrl` and `ktrl mcp` send `$KTRLR_SESSION`. It is any string the client chooses. The daemon does not look it up.
+- `machine_id`: a random id the daemon makes once and keeps in its data home. A hub stores the id it saw for each machine name, and refuses a link whose id changed until `machine.connect` is told to accept it (see Machines). A daemon from before this field sends no id, and the hub shows it as `incompatible`.
 - `methods` and `features`: read them to see what this daemon offers. There is no negotiation round.
 
 ## Ops
@@ -215,18 +216,37 @@ Core ops. A run is one piece of background work the daemon does: a command, a se
 - **Limits.** A run keeps 8 MiB of log; after that one `system` line says it was cut. The daemon keeps the newest 200 finished runs and deletes the rest with their steps and lines.
 - **Restart.** A run still `queued` or `running` when the daemon starts is marked `failed` with the error `the daemon restarted`. Nothing is started again.
 
+### Machines
+
+Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon keeps one link per non-temporary machine and does not store a second list. A link is two relays, a call stream and an events stream, each the command `ssh ... <remote ktrl> daemon stdio` (or `machines.<name>.argv` in `daemon.json`), each starting with `hello`. The events stream subscribes, and its traffic, including the 15 s heartbeat, is the liveness signal. A daemon serves only its own data: it never relays what another machine's daemon reaches through links of its own.
+
+| Method | What it does |
+| --- | --- |
+| `machine.list` | `{ machines, core_error? }`: `local` first, then core's machines by name, each with `link`, `target`, `core_state`, `version`, `core_version`, `machine_id`, `last_seen`, `error` and `warning` |
+| `machine.add` | `hc machine add`, then copies `ktrl` beside `hc` on the machine, then opens the link. A `machine.add` run does it, with the steps `Add to herdr-core`, `Install ktrl` and `Open the link`. Answers `{ name, run_id, machine? }` at once, or when the run ends with `wait` |
+| `machine.update` | `hc machine update`, the same install, then a reconnect, as a `machine.update` run |
+| `machine.remove` | `hc machine rm`, then closes the link and forgets the machine's id |
+| `machine.connect` | Reconnects now, skipping the backoff, and answers `{ machine }` when the attempt has ended. `accept` takes a changed `machine_id` |
+| `machine.rename` | `hc machine rename`, then moves the link and the machine's id to the new name |
+
+- **Link states.** `connecting`, `connected`, `offline`, `incompatible` (another protocol generation, or no `machine_id`), `identity_changed`, and, from core's list or ssh's own message, `needs_login`, `host_key` and `not_installed`. `incompatible` and `identity_changed` wait for `machine.connect` (or an edit of `argv`); every other failure retries with a backoff of 1 s, 2 s, 5 s, then every 30 s.
+- **Deadlines.** `daemon.json` `link`: `connect_ms` (5000: start the transport and receive `hello`), `read_ms` (10000: a reply), `write_ms` (15000: one line), `silence_ms` (60000: no line from the events stream means offline) and `backoff_ms` (`[1000, 2000, 5000, 30000]`, the last repeats). `machines.<name>.argv` replaces the whole transport command and skips the install.
+- **Noisy login shells.** Lines before the `hello` reply that are not that reply are skipped, up to 64 KiB. The link is then `connected` with a `warning` that quotes the first one.
+- **Not routed yet.** Session, task and run ops still act on this daemon's own machine. A link only opens, stays up and reports its state.
+
 ## Events
 
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic: tasks, sessions, config, runs
+// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "machine": "local", "tasks": [ /* every item, all statuses, oldest first */ ] } }
 // with "sessions": "snapshot": { "sessions": [ /* every session that holds a name, as session.show has it */ ] }
 // with "config": "snapshot": { "config": { "file": "daemon.json", "error": null /* or why the last edit was refused */ } }
 // with "runs": "snapshot": { "runs": [ /* every run that has not ended, as run.show has it */ ] }
+// with "machines": "snapshot": { "machines": [ /* every machine but local, as machine.list has it */ ] }
 ```
 
 Every snapshot and event names its `machine`: `local` is the daemon's own machine, and a daemon that relays another machine's events names that machine. `seq` counts one machine's events, so a client that merges machines keeps a seq per machine.
@@ -246,6 +266,8 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"event","params":{"seq":49,"machine":"local","type":"run.created","data":{ "run": { /* run */ }, "steps": [] }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":50,"machine":"local","type":"run.updated","data":{ "run": { /* run */ }, "steps": [ /* step */ ] }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":51,"machine":"local","type":"run.log","data":{ "run_id": "r-k3j9x0ab", "lines": [ /* log lines, each with its id */ ] }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":52,"machine":"local","type":"machine.updated","data":{ /* machine, as machine.list has it */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":53,"machine":"local","type":"machine.removed","data":{ "name": "box" }}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":44}}
 {"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"machine":"local","tasks":[ /* ... */ ]}}}
 ```
@@ -253,6 +275,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 - **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or its state changes (stopped, recycled). A deleted task sends `task.deleted` with `{ "id": ... }` only, plus `task.updated` for each item whose `blocked` moved. A deleted session sends `session.deleted` with `{ "id": ... }` only: drop it. One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
 - **Runs.** `run.created` and `run.updated` carry the whole run with its steps, as `run.show` has them: replace the one with that id. `run.updated` follows a status change and every step that starts or ends. `run.log` carries a batch of log lines, in order and with their ids; the daemon sends one about every 250 ms while a run writes, and again when a step or the run ends. Append the lines to that run's log, and drop any whose `id` you already have. To catch up on a run you did not watch, read `run.logs` with `after`.
 - **Config.** `config.changed` follows an edit of `daemon.json` that the daemon applied. `config.invalid` follows one it refused; it keeps running on the last good config. Read the new values through the ops that use them (`repo.list` for `workspaces` and `repos`).
+- **Machines.** `machine.updated` carries the whole machine and follows a change of its link state, version, id, error or warning (not `last_seen`, which moves with every heartbeat). Its `machine` field is `local`: these events describe this daemon's links. `machine.removed` follows a machine that left core's list.
 - **seq.** It rises by one for each event across all topics. It starts again when the daemon restarts, so take a fresh snapshot after you reconnect.
 - **heartbeat.** It comes every 15 s while nothing else is sent.
 - **missed.** It replaces events a slow subscriber lost. Each subscriber has a queue of 1024 lines. When it fills, the daemon drops the queue and sends `missed` with a fresh snapshot. Replace your state with it, and drop any event whose `seq` is not above the snapshot's.
@@ -260,18 +283,18 @@ After the reply, the connection carries only notifications. Lines you send are r
 
 ## Daemon methods
 
-- `daemon.status` returns `{ version, pid, socket, data_home, config_home, started_at }`.
+- `daemon.status` returns `{ version, machine_id, pid, socket, data_home, config_home, started_at }`.
 - `daemon.stop` replies `{}`, then closes every connection and exits.
 
 `ktrl` and the ktrlr app share one version with the daemon. Each stops and restarts a daemon that is older than itself, so a client never talks to a daemon that lacks its ops. A newer daemon is kept: it speaks the same generation, and other clients may need it. The app says so in its status.
 
 ## Config
 
-`<config>/daemon.json` is optional. Keys: `log`, a [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) that defaults to `info`; `workspaces`, a list of folders whose direct children are repositories (`~` expands; default none); and `repos`, a list of `{ "remote": "...", "path": "...", "clone": "worktree" }` entries where `remote` is required, `path` is an optional local checkout of it, and `clone` (`full` or `worktree`) is how its sessions check it out when `session.create` gives none. The daemon applies edits live, with no restart, and sends a `config` event (every key the daemon reads must reload live). A bad edit keeps the last good config and writes the reason to `<config>/daemon.error`, and the next good edit removes that file.
+`<config>/daemon.json` is optional. Keys: `log`, a [tracing filter](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) that defaults to `info`; `workspaces`, a list of folders whose direct children are repositories (`~` expands; default none); and `repos`, a list of `{ "remote": "...", "path": "...", "clone": "worktree" }` entries where `remote` is required, `path` is an optional local checkout of it, and `clone` (`full` or `worktree`) is how its sessions check it out when `session.create` gives none. `machines` is `{ "<name>": { "argv": [...] } }`, the transport command of that machine in core's list, and `link` holds the link deadlines (see Machines). A changed `argv` reconnects that machine's link at once. The daemon applies edits live, with no restart, and sends a `config` event (every key the daemon reads must reload live). A bad edit keeps the last good config and writes the reason to `<config>/daemon.error`, and the next good edit removes that file.
 
 ## MCP
 
-`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator polls `session_list` and uses `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts (topics `tasks`, `sessions`, `config`, `runs`).
+`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator polls `session_list` and uses `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts (topics `tasks`, `sessions`, `config`, `runs`, `machines`).
 
 - **Tools.** Each tool is an op with `.` replaced by `_` (`task_create`). It has the op's input schema, and `annotations.readOnlyHint` for read ops. For protocol `2025-06-18` it also has `title`, `outputSchema` and `structuredContent`. Older versions (`2025-03-26`, `2024-11-05`) get the text result only.
 - **Errors.** A daemon error comes back as a tool result with `isError: true` and the text `<kind>: <message>`, so the model can read it and correct its call.

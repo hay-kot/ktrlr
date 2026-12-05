@@ -1,0 +1,366 @@
+//! Machines: the other computers this daemon links to. The list itself is
+//! herdr-core's (`hc machine ls`); these ops add the daemon's own link to each
+//! one and keep core and the daemon changing together.
+
+use clap::Args;
+use ktrlr_proto::{ErrorKind, RpcError};
+use ktrlr_tasks::Timestamp;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::core::tasks::is_false;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+const TOOLSET: &str = "machines";
+
+/// The name of the daemon's own machine in every list.
+pub const LOCAL: &str = "local";
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// A machine name as core takes it: no spaces or slashes, because `box/t7` splits at the slash.
+pub fn valid_machine_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn check_machine(machine: &str) -> Result<(), RpcError> {
+    if machine.trim().is_empty() {
+        return Err(invalid("give the machine's name"));
+    }
+    Ok(())
+}
+
+fn check_new_name(name: &str) -> Result<(), RpcError> {
+    if name == LOCAL {
+        return Err(invalid("local names this daemon's own machine; pick another name"));
+    }
+    if !valid_machine_name(name) {
+        return Err(invalid(format!("machine name {name:?}: use letters, digits, - _ and ., up to 64")));
+    }
+    Ok(())
+}
+
+/// The state of the daemon's link to a machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    /// The relays are starting, or waiting for hello.
+    Connecting,
+    /// Hello matched and the events stream is alive.
+    Connected,
+    /// The relay ended, the connect failed, or no heartbeat came for the silence limit.
+    Offline,
+    /// The machine speaks another protocol generation, or has no machine id.
+    Incompatible,
+    /// The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.
+    IdentityChanged,
+    /// Core says the machine's ssh login needs an answer.
+    NeedsLogin,
+    /// ssh refused the host key.
+    HostKey,
+    /// ktrl is not installed on the machine at the expected path.
+    NotInstalled,
+}
+
+impl LinkState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkState::Connecting => "connecting",
+            LinkState::Connected => "connected",
+            LinkState::Offline => "offline",
+            LinkState::Incompatible => "incompatible",
+            LinkState::IdentityChanged => "identity_changed",
+            LinkState::NeedsLogin => "needs_login",
+            LinkState::HostKey => "host_key",
+            LinkState::NotInstalled => "not_installed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineView {
+    /// The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.
+    pub name: String,
+    /// How ssh reaches it, from core. Absent for `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The state of this daemon's link to the machine's ktrl daemon.
+    pub link: LinkState,
+    /// Core's own state for the machine: connecting, connected, needs_login or unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_state: Option<String>,
+    /// The version of ktrl on the machine, from its last hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The version of herdr-core on the machine, from core's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_version: Option<String>,
+    /// The id the machine's daemon made for itself. A link refuses a different id until it is accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    /// When the link last heard from the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<Timestamp>,
+    /// Why the link is not connected: the last failure, with what the transport printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// A problem on a connected link, for example text a login shell printed before hello.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineListIn {}
+
+impl Validate for MachineListIn {}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineListOut {
+    /// `local` first, then core's machines by name.
+    pub machines: Vec<MachineView>,
+    /// Why core's list could not be read; the machines above are then the last ones known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_error: Option<String>,
+}
+
+pub struct MachineList;
+
+impl Op for MachineList {
+    const SPEC: Spec = Spec {
+        name: "machine.list",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "List the machines and the state of the link to each",
+        guidance: "Reads herdr-core's machine list, then answers each machine with the state of this daemon's link to its ktrl daemon: \
+                   connecting, connected, offline, incompatible, identity_changed, needs_login, host_key or not_installed. \
+                   Temporary machines are left out. A machine that is not connected has an error that says why.",
+    };
+    type In = MachineListIn;
+    type Out = MachineListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineAddIn {
+    /// How ssh reaches the machine: `vps`, `me@10.0.0.7`, `me@10.0.0.7:2222`, or a Host from ~/.ssh/config.
+    #[arg(index = 1)]
+    pub target: String,
+    /// What to call it. Default: the target's host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Answer when the add has ended. Default: answer at once with the run that does it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub wait: bool,
+}
+
+impl Validate for MachineAddIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.target.trim().is_empty() {
+            return Err(invalid("give the machine's ssh target"));
+        }
+        match &self.name {
+            Some(name) => check_new_name(name),
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineAddOut {
+    /// The name the machine has in core's list.
+    pub name: String,
+    /// The `machine.add` run: its steps are adding the machine to core, installing ktrl there and opening the link.
+    pub run_id: String,
+    /// The machine as it is when the call answers. Absent while core has not listed it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineView>,
+}
+
+pub struct MachineAdd;
+
+impl Op for MachineAdd {
+    const SPEC: Spec = Spec {
+        name: "machine.add",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Add a machine reached with ssh and link its daemon",
+        guidance: "Runs `hc machine add` so core knows the machine, copies this daemon's ktrl beside hc on the machine, then opens the link and waits for hello. \
+                   The work is a run of kind machine.add; follow it with run.show or run.logs. \
+                   A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. \
+                   With wait the call holds until the run ends and answers the machine or the error. \
+                   The install is skipped for a machine whose daemon.json entry sets machines.<name>.argv.",
+    };
+    type In = MachineAddIn;
+    type Out = MachineAddOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineUpdateIn {
+    /// The machine's name.
+    #[arg(index = 1)]
+    pub machine: String,
+    /// Answer when the update has ended. Default: answer at once with the run that does it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub wait: bool,
+}
+
+impl Validate for MachineUpdateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.machine == LOCAL {
+            return Err(invalid("local is this daemon's own machine and cannot be updated this way"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineUpdateOut {
+    pub machine: String,
+    /// The `machine.update` run.
+    pub run_id: String,
+}
+
+pub struct MachineUpdate;
+
+impl Op for MachineUpdate {
+    const SPEC: Spec = Spec {
+        name: "machine.update",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Update herdr-core and ktrl on a machine to this daemon's versions",
+        guidance: "Runs `hc machine update`, copies this daemon's ktrl beside hc on the machine, then reconnects the link. \
+                   Offer it when a machine reports incompatible or an older version. Terminals on the machine keep running.",
+    };
+    type In = MachineUpdateIn;
+    type Out = MachineUpdateOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineRemoveIn {
+    /// The machine's name.
+    #[arg(index = 1)]
+    pub machine: String,
+}
+
+impl Validate for MachineRemoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.machine == LOCAL {
+            return Err(invalid("local is this daemon's own machine and cannot be removed"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineRemoveOut {
+    pub machine: String,
+}
+
+pub struct MachineRemove;
+
+impl Op for MachineRemove {
+    const SPEC: Spec = Spec {
+        name: "machine.remove",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Close the link to a machine and forget it",
+        guidance: "Closes the link, drops what the daemon kept for the machine, then runs `hc machine rm`. \
+                   Data and terminals on the machine stay where they are.",
+    };
+    type In = MachineRemoveIn;
+    type Out = MachineRemoveOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineConnectIn {
+    /// The machine's name.
+    #[arg(index = 1)]
+    pub machine: String,
+    /// Take the machine's new id when it changed, as for a rebuilt machine. Without it a changed id keeps the link in identity_changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub accept: bool,
+}
+
+impl Validate for MachineConnectIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.machine == LOCAL {
+            return Err(invalid("local is this daemon's own machine; there is no link to open"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineConnectOut {
+    /// The machine once the attempt has ended: connected, or why not.
+    pub machine: MachineView,
+}
+
+pub struct MachineConnect;
+
+impl Op for MachineConnect {
+    const SPEC: Spec = Spec {
+        name: "machine.connect",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Reconnect to a machine now, without waiting for the backoff",
+        guidance: "Starts a new attempt at once and answers when it has ended. \
+                   A link in identity_changed stays there until accept is set, because the name now reaches another daemon than before.",
+    };
+    type In = MachineConnectIn;
+    type Out = MachineConnectOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct MachineRenameIn {
+    /// The machine's name now.
+    #[arg(index = 1)]
+    pub machine: String,
+    /// Its new name. Ids and addresses with the old name stop working.
+    #[arg(index = 2)]
+    pub name: String,
+}
+
+impl Validate for MachineRenameIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.machine == LOCAL {
+            return Err(invalid("local is this daemon's own machine and cannot be renamed"));
+        }
+        check_new_name(&self.name)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineRenameOut {
+    pub machine: MachineView,
+}
+
+pub struct MachineRename;
+
+impl Op for MachineRename {
+    const SPEC: Spec = Spec {
+        name: "machine.rename",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Give a machine a new name",
+        guidance: "Runs `hc machine rename` and moves the link and the machine's id to the new name. \
+                   A daemon.json entry under machines.<old name> does not move; edit it by hand.",
+    };
+    type In = MachineRenameIn;
+    type Out = MachineRenameOut;
+}

@@ -38,6 +38,14 @@ pub trait Terminals: Send + Sync {
     fn watch(&self) -> Result<Box<dyn ChangeStream>, RpcError>;
 }
 
+/// `KTRLR_HC`, else the core the app installs under the home folder.
+pub(crate) fn pinned_hc() -> PathBuf {
+    std::env::var_os("KTRLR_HC").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::home_dir().unwrap_or_else(|| "/".into());
+        core_client::pin::pinned_dir(&home).join("hc")
+    })
+}
+
 /// The pinned herdr-core, in the app's core session (`HC_SESSION`, from
 /// `KTRLR_HC_SESSION` or `ktrlr`), connected on first use and again after a loss.
 pub struct CoreLink {
@@ -48,11 +56,7 @@ pub struct CoreLink {
 impl CoreLink {
     /// `KTRLR_HC`, else the core the app installs under the home folder.
     pub fn pinned() -> Self {
-        let hc = std::env::var_os("KTRLR_HC").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
-            let home = std::env::home_dir().unwrap_or_else(|| "/".into());
-            core_client::pin::pinned_dir(&home).join("hc")
-        });
-        CoreLink { hc, core: Mutex::new(None) }
+        CoreLink { hc: pinned_hc(), core: Mutex::new(None) }
     }
 
     fn command(&self) -> Command {

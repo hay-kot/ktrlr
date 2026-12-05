@@ -59,7 +59,7 @@ fn check_cancel(run: &RunHandle) -> Result<(), RpcError> {
 }
 
 /// Runs `work` as the next step of the run and ends the step with its outcome.
-fn in_step<T, E>(run: &RunHandle, title: &str, work: impl FnOnce(&StepHandle) -> Result<T, E>) -> Result<T, E> {
+pub(crate) fn in_step<T, E>(run: &RunHandle, title: &str, work: impl FnOnce(&StepHandle) -> Result<T, E>) -> Result<T, E> {
     let step = run.step(title);
     let result = work(&step);
     step.finish(match (&result, run.is_cancelled()) {

@@ -1,0 +1,331 @@
+#![cfg(unix)]
+//! The hub's links to other machines and the `machine.*` ops. The local daemon
+//! reads its machine list from a fake `hc` (`common::FAKE_HC`) and reaches the
+//! machine `box` through `machines.box.argv` in `daemon.json`: a second daemon
+//! behind `ktrl daemon stdio` (the relay ssh runs), or a shell script that
+//! plays a misbehaving daemon.
+
+mod common;
+
+use std::io::{BufRead, BufReader};
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use common::{Machines, REMOTE, Scratch};
+use serde_json::{Value, json};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn box_listed(local: &Scratch) {
+    local.write_file("machines.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected", "version": "0.1.23"}]}).to_string());
+}
+
+fn config(argv: &[String], link: Value) -> Value {
+    json!({"machines": {REMOTE: {"argv": argv}}, "link": link})
+}
+
+fn machine(local: &Scratch, name: &str) -> Value {
+    local.json(&["machine", "list"])["machines"].as_array().unwrap().iter().find(|m| m["name"] == name).cloned().unwrap_or(Value::Null)
+}
+
+fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !probe() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn wait_for_link(local: &Scratch, name: &str, link: &str) -> Value {
+    let mut last = Value::Null;
+    wait_for(&format!("{name} to be {link}"), || {
+        last = machine(local, name);
+        last["link"] == link
+    });
+    last
+}
+
+/// A script that plays a daemon: it answers `hello` and `events.subscribe`, sends no heartbeat,
+/// and prints `banner` first. It reads its machine id from `fake-remote.id` at each start.
+fn fake_remote(local: &Scratch, id: &str, banner: &str, generation: u32) -> Vec<String> {
+    local.write_file("fake-remote.id", id);
+    let script = format!(
+        r#"#!/bin/sh
+{banner}
+id=$(cat "{id_file}")
+while IFS= read -r line; do
+  case "$line" in
+    *'"hello"'*) printf '{{"jsonrpc":"2.0","id":1,"result":{{"generation":{generation},"version":"9.9.9","machine_id":"%s","methods":[],"features":[]}}}}\n' "$id" ;;
+    *events.subscribe*) printf '{{"jsonrpc":"2.0","id":2,"result":{{"seq":0,"snapshot":{{"machine":"local"}}}}}}\n' ;;
+  esac
+done
+"#,
+        id_file = local.path("fake-remote.id").display()
+    );
+    local.write_executable("fake-remote.sh", &script);
+    vec!["sh".into(), local.path("fake-remote.sh").display().to_string()]
+}
+
+#[test]
+fn a_machine_in_cores_list_links_and_machine_list_shows_it_connected() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+
+    let listed = machines.local.json(&["machine", "list"]);
+    assert_eq!(listed["machines"][0]["name"], "local");
+    assert_eq!(listed["machines"][0]["link"], "connected");
+    let own_id = listed["machines"][0]["machine_id"].as_str().unwrap().to_owned();
+    assert_eq!(own_id, machines.local.json(&["daemon", "status"])["machine_id"].as_str().unwrap());
+
+    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let remote_id = machines.remote.json(&["daemon", "status"])["machine_id"].as_str().unwrap().to_owned();
+    assert_eq!(linked["machine_id"], remote_id.as_str());
+    assert_ne!(remote_id, own_id, "two daemons must not share a machine id");
+    assert_eq!((linked["version"].as_str(), linked["core_version"].as_str(), linked["target"].as_str()), (Some(VERSION), Some("0.1.23"), Some("box.example")));
+    assert!(linked["last_seen"].is_string() && linked["error"].is_null(), "{linked}");
+}
+
+#[test]
+fn a_remote_that_stops_goes_offline_and_machine_connect_brings_it_back() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    // A long backoff keeps the machine offline until machine.connect asks.
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({"backoff_ms": [600000]})));
+    let before = wait_for_link(&machines.local, REMOTE, "connected");
+
+    assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    let offline = wait_for_link(&machines.local, REMOTE, "offline");
+    assert!(offline["error"].as_str().unwrap().contains("ended"), "{offline}");
+
+    let back = machines.local.json(&["machine", "connect", REMOTE]);
+    assert_eq!(back["machine"]["link"], "connected", "{back}");
+    assert_eq!(back["machine"]["machine_id"], before["machine_id"], "the remote keeps its id across a restart");
+}
+
+#[test]
+fn a_remote_that_goes_quiet_is_offline_after_the_silence_limit() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-quiet", "", 1);
+    machines.local.write_daemon_json(&config(&argv, json!({"silence_ms": 600, "backoff_ms": [600000]})));
+
+    let offline = wait_for_link(&machines.local, REMOTE, "offline");
+    assert!(offline["error"].as_str().unwrap().contains("no heartbeat"), "{offline}");
+}
+
+#[test]
+fn editing_the_silence_limit_in_daemon_json_applies_to_a_running_link() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-live", "", 1);
+    machines.local.write_daemon_json(&config(&argv, json!({"backoff_ms": [600000]})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+
+    machines.local.write_daemon_json(&config(&argv, json!({"silence_ms": 400, "backoff_ms": [600000]})));
+    let offline = wait_for_link(&machines.local, REMOTE, "offline");
+    assert!(offline["error"].as_str().unwrap().contains("no heartbeat"), "{offline}");
+}
+
+#[test]
+fn a_noisy_login_shell_before_hello_still_connects_with_a_warning() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-noisy", "echo 'Welcome to box, last login yesterday'; echo '{\"not\": \"jsonrpc\"}'", 1);
+    machines.local.write_daemon_json(&config(&argv, json!({})));
+
+    let linked = wait_for_link(&machines.local, REMOTE, "connected");
+    let warning = linked["warning"].as_str().unwrap();
+    assert!(warning.contains("login shell printed") && warning.contains("Welcome to box"), "{linked}");
+}
+
+#[test]
+fn more_than_64_kib_of_noise_before_hello_is_a_failed_link() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-loud", "yes 'noise noise noise noise noise noise noise noise' | head -c 200000", 1);
+    machines.local.write_daemon_json(&config(&argv, json!({"backoff_ms": [600000]})));
+
+    let failed = wait_for_link(&machines.local, REMOTE, "offline");
+    assert!(failed["error"].as_str().unwrap().contains("64 KiB"), "{failed}");
+}
+
+#[test]
+fn another_protocol_generation_is_incompatible() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-old", "", 2);
+    machines.local.write_daemon_json(&config(&argv, json!({})));
+
+    let linked = wait_for_link(&machines.local, REMOTE, "incompatible");
+    assert!(linked["error"].as_str().unwrap().contains("generation 2"), "{linked}");
+}
+
+#[test]
+fn a_changed_machine_id_is_identity_changed_until_connect_accepts_it() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-first", "", 1);
+    machines.local.write_daemon_json(&config(&argv, json!({})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+
+    // The name now reaches another daemon, as after a rebuilt machine or a reused ssh target.
+    machines.local.write_file("fake-remote.id", "m-second");
+    let changed = machines.local.json(&["machine", "connect", REMOTE]);
+    assert_eq!(changed["machine"]["link"], "identity_changed", "{changed}");
+    let error = changed["machine"]["error"].as_str().unwrap();
+    assert!(error.contains("m-second") && error.contains("m-first"), "{error}");
+
+    let accepted = machines.local.json(&["machine", "connect", REMOTE, "--accept"]);
+    assert_eq!((accepted["machine"]["link"].as_str(), accepted["machine"]["machine_id"].as_str()), (Some("connected"), Some("m-second")), "{accepted}");
+    let again = machines.local.json(&["machine", "connect", REMOTE]);
+    assert_eq!(again["machine"]["link"], "connected", "the accepted id is the known one now: {again}");
+}
+
+#[test]
+fn editing_the_argv_in_daemon_json_reconnects_a_running_daemon() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    machines.local.write_daemon_json(&config(&["false".to_owned()], json!({"backoff_ms": [600000]})));
+    wait_for_link(&machines.local, REMOTE, "offline");
+
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({"backoff_ms": [600000]})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+
+    // A bad edit keeps the last good argv and the link.
+    machines.local.write_file("config/daemon.json", "{ nope");
+    wait_for("daemon.error", || machines.local.path("config/daemon.error").exists());
+    assert_eq!(machine(&machines.local, REMOTE)["link"], "connected");
+}
+
+#[test]
+fn state_changes_are_announced_as_machine_updated_events() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-events", "", 1);
+    machines.local.write_daemon_json(&config(&argv, json!({})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+
+    let mut command = machines.local.command(&["events", "--topic", "machines"]);
+    let mut follower = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let (tx, lines) = mpsc::channel();
+    let stdout = follower.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let reply: Value = serde_json::from_str(&lines.recv_timeout(Duration::from_secs(20)).unwrap()).unwrap();
+    let snapshot = reply["snapshot"]["machines"].as_array().unwrap();
+    assert_eq!((snapshot.len(), snapshot[0]["name"].as_str(), snapshot[0]["link"].as_str()), (1, Some(REMOTE), Some("connected")), "{reply}");
+
+    machines.local.write_file("fake-remote.id", "m-other");
+    machines.local.json(&["machine", "connect", REMOTE]);
+    let event = loop {
+        let line = lines.recv_timeout(Duration::from_secs(20)).expect("a machine.updated event");
+        let line: Value = serde_json::from_str(&line).unwrap();
+        if line["method"] == "event" && line["params"]["data"]["link"] == "identity_changed" {
+            break line;
+        }
+    };
+    assert_eq!((event["params"]["type"].as_str(), event["params"]["data"]["name"].as_str()), (Some("machine.updated"), Some(REMOTE)));
+    let _ = follower.kill();
+    let _ = follower.wait();
+}
+
+#[test]
+fn machine_add_adds_to_core_then_links_and_the_run_records_the_steps() {
+    let machines = Machines::new();
+    // The override stands for the install: it skips it, as the guidance says.
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+    machines.local.write_file("after-add.json", &json!({"machines": [{"name": REMOTE, "target": "box.example", "host": "box.example", "state": "connected"}]}).to_string());
+
+    let added = machines.local.json(&["machine", "add", "box.example", "--name", REMOTE, "--wait"]);
+    assert_eq!(added["name"], REMOTE);
+    assert_eq!(added["machine"]["link"], "connected", "{added}");
+    assert!(machines.local.hc_calls().contains("machine add box.example --json --name box"), "{}", machines.local.hc_calls());
+
+    let run = machines.local.json(&["run", "show", added["run_id"].as_str().unwrap()]);
+    assert_eq!((run["run"]["kind"].as_str(), run["run"]["status"].as_str()), (Some("machine.add"), Some("succeeded")), "{run}");
+    let steps: Vec<&str> = run["steps"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
+    assert_eq!(steps, ["Add to herdr-core", "Install ktrl", "Open the link"]);
+}
+
+#[test]
+fn machine_add_without_wait_answers_at_once_and_a_core_failure_fails_the_run() {
+    let machines = Machines::new();
+    machines.local.write_file("fail-add.json", r#"{"error":{"kind":"host_key","message":"host key for box.example changed"}}"#);
+
+    let started = machines.local.json(&["machine", "add", "box.example", "--name", REMOTE]);
+    let run_id = started["run_id"].as_str().unwrap().to_owned();
+    wait_for("the add run to fail", || machines.local.json(&["run", "show", &run_id])["run"]["status"] == "failed");
+    let run = machines.local.json(&["run", "show", &run_id]);
+    assert!(run["run"]["error"].as_str().unwrap().contains("host key for box.example changed"), "{run}");
+    assert_eq!(machine(&machines.local, REMOTE), Value::Null, "a failed add leaves no machine behind");
+}
+
+#[test]
+fn machine_remove_closes_the_link_and_asks_core_to_forget_it() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.write_file("after-rm.json", r#"{"machines":[]}"#);
+
+    assert_eq!(machines.local.json(&["machine", "remove", REMOTE])["machine"], REMOTE);
+    assert!(machines.local.hc_calls().contains("machine rm box --json"));
+    let names: Vec<String> = machines.local.json(&["machine", "list"])["machines"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(names, ["local"]);
+
+    let missing = machines.local.run(&["machine", "remove", "nobody"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", String::from_utf8_lossy(&missing.stderr));
+}
+
+#[test]
+fn machine_rename_moves_the_link_and_keeps_the_machine_id() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    let argv = fake_remote(&machines.local, "m-rename", "", 1);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": argv}, "crate": {"argv": argv}}}));
+    wait_for_link(&machines.local, REMOTE, "connected");
+    machines.local.write_file("after-rename.json", &json!({"machines": [{"name": "crate", "target": "box.example", "state": "connected"}]}).to_string());
+
+    let renamed = machines.local.json(&["machine", "rename", REMOTE, "crate"]);
+    assert_eq!((renamed["machine"]["name"].as_str(), renamed["machine"]["link"].as_str(), renamed["machine"]["machine_id"].as_str()), (Some("crate"), Some("connected"), Some("m-rename")), "{renamed}");
+    assert_eq!(machine(&machines.local, REMOTE), Value::Null);
+}
+
+#[test]
+fn machine_update_runs_core_update_and_reconnects() {
+    let machines = Machines::new();
+    box_listed(&machines.local);
+    machines.local.write_daemon_json(&config(&machines.remote.stdio_argv(), json!({})));
+    wait_for_link(&machines.local, REMOTE, "connected");
+
+    let updated = machines.local.json(&["machine", "update", REMOTE, "--wait"]);
+    assert_eq!(updated["machine"], REMOTE);
+    assert!(machines.local.hc_calls().contains("machine update box --json"));
+    let run = machines.local.json(&["run", "show", updated["run_id"].as_str().unwrap()]);
+    assert_eq!(run["run"]["status"], "succeeded", "{run}");
+    assert_eq!(machine(&machines.local, REMOTE)["link"], "connected");
+}
+
+#[test]
+fn an_unreadable_core_list_is_reported_and_local_still_lists() {
+    let machines = Machines::new();
+    std::fs::remove_file(machines.local.path("machines.json")).unwrap();
+    let listed = machines.local.json(&["machine", "list"]);
+    assert_eq!(listed["machines"].as_array().unwrap().len(), 1);
+    assert!(listed["core_error"].as_str().unwrap().contains("hc"), "{listed}");
+}
+
+#[test]
+fn local_cannot_be_removed_renamed_or_connected() {
+    let machines = Machines::new();
+    for args in [&["machine", "remove", "local"][..], &["machine", "rename", "local", "x"], &["machine", "connect", "local"], &["machine", "add", "x", "--name", "local"]] {
+        assert_eq!(machines.local.run(args).status.code(), Some(2), "{args:?}");
+    }
+}

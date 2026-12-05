@@ -187,6 +187,10 @@ pub struct HelloParams {
 pub struct HelloResult {
     pub generation: u32,
     pub version: String,
+    /// A random id this daemon made once and keeps in its data home. A hub stores it per machine name, so a name that starts to reach another daemon is noticed.
+    /// Empty from a daemon that predates it.
+    #[serde(default)]
+    pub machine_id: String,
     pub methods: Vec<String>,
     pub features: Vec<String>,
 }
@@ -200,10 +204,12 @@ pub enum Topic {
     Config,
     /// Background work: runs, their steps and their log lines as they are written.
     Runs,
+    /// The daemon's links to other machines: `machine.updated` when a link changes state.
+    Machines,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -238,6 +244,9 @@ pub struct Snapshot {
     /// Runs that have not ended, each as `run.show` has it: `{ "run": ..., "steps": [...] }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs: Option<Vec<Value>>,
+    /// The other machines this daemon links to, each as `machine.list` has it. This daemon's own machine is not in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machines: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,0 +1,325 @@
+//! The link to one machine: a thread that opens the call and events
+//! relays, watches the events heartbeat, and reconnects with a backoff.
+//! Only the link decides a machine's state: a failed call is that call's
+//! error, never a reason to mark the machine offline.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use ktrlr_ops::core::machines::LinkState;
+use ktrlr_proto::request;
+use ktrlr_tasks::Timestamp;
+use serde_json::json;
+
+use super::relay::{HandshakeError, Input, Line, Relay, Stream, hello, reply_to};
+use super::{Entry, update};
+use crate::config::LinkConfig;
+use crate::{Inner, lock};
+
+/// How a thread sleeps until something happens to it.
+#[derive(Default)]
+pub(super) struct Wake {
+    state: Mutex<WakeState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct WakeState {
+    stop: bool,
+    kicked: bool,
+    accept: bool,
+}
+
+pub(super) enum Woken {
+    Stopped,
+    Kicked,
+    Timeout,
+}
+
+impl Wake {
+    /// Ends the thread's sleep and asks it to try again now. `accept` takes a changed machine id.
+    pub(super) fn kick(&self, accept: bool) {
+        let mut state = lock(&self.state);
+        state.kicked = true;
+        state.accept |= accept;
+        self.changed.notify_all();
+    }
+
+    pub(super) fn stop(&self) {
+        lock(&self.state).stop = true;
+        self.changed.notify_all();
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        lock(&self.state).stop
+    }
+
+    fn take_kick(&self) -> bool {
+        std::mem::take(&mut lock(&self.state).kicked)
+    }
+
+    fn take_accept(&self) -> bool {
+        std::mem::take(&mut lock(&self.state).accept)
+    }
+
+    /// Sleeps for `timeout`, or until a kick or stop when there is none.
+    pub(super) fn wait(&self, timeout: Option<Duration>) -> Woken {
+        let until = timeout.map(|t| Instant::now() + t);
+        let mut state = lock(&self.state);
+        loop {
+            if state.stop {
+                return Woken::Stopped;
+            }
+            if std::mem::take(&mut state.kicked) {
+                return Woken::Kicked;
+            }
+            state = match until {
+                Some(until) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Woken::Timeout;
+                    }
+                    self.changed.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0
+                }
+                None => self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+    }
+}
+
+/// How many attempts the link has started and ended, so `machine.connect` can wait for the one it asked for.
+#[derive(Default)]
+pub(super) struct Progress {
+    pub started: AtomicU64,
+    pub finished: AtomicU64,
+}
+
+impl Progress {
+    /// True once an attempt that began after `before` started has ended.
+    pub(super) fn settled_after(&self, before: u64) -> bool {
+        let started = self.started.load(Ordering::SeqCst);
+        started > before && self.finished.load(Ordering::SeqCst) >= started
+    }
+}
+
+/// What one attempt reads from config and core's list, taken when it starts.
+struct Settings {
+    argv: Option<Vec<String>>,
+    link: LinkConfig,
+}
+
+fn settings(inner: &Inner, name: &str) -> Settings {
+    let config = lock(&inner.config).clone();
+    let target = inner.state().links.entries.get(name).and_then(|e| e.target.clone());
+    Settings { argv: super::effective_argv(&config, name, target.as_deref()), link: config.link }
+}
+
+struct Established {
+    _call: Relay,
+    _events: Relay,
+    inbox: Receiver<Input>,
+    version: String,
+    machine_id: String,
+    warning: Option<String>,
+}
+
+struct Failed {
+    state: LinkState,
+    error: String,
+}
+
+fn offline(error: impl Into<String>) -> Failed {
+    Failed { state: LinkState::Offline, error: error.into() }
+}
+
+/// What the transport's stderr says about why it ended, in the vocabulary of core's states.
+fn classify(stderr: &str) -> LinkState {
+    let lower = stderr.to_lowercase();
+    if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
+        LinkState::HostKey
+    } else if lower.contains("permission denied") {
+        LinkState::NeedsLogin
+    } else if lower.contains("no such file or directory") || lower.contains("command not found") {
+        LinkState::NotInstalled
+    } else {
+        LinkState::Offline
+    }
+}
+
+fn transport_failure(what: &str, relay: &Relay) -> Failed {
+    // The stderr thread may still be reading what the transport printed last.
+    std::thread::sleep(Duration::from_millis(50));
+    let stderr = relay.stderr();
+    let tail: String = stderr.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
+    let error = if tail.is_empty() { what.to_owned() } else { format!("{what}: {tail}") };
+    Failed { state: classify(&stderr), error }
+}
+
+fn failure_of(error: HandshakeError, relay: &Relay) -> Failed {
+    match error {
+        HandshakeError::Transport(what) => transport_failure(&what, relay),
+        HandshakeError::Generation(what) => Failed { state: LinkState::Incompatible, error: what },
+    }
+}
+
+fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wake: &Wake) -> Result<Established, Failed> {
+    let Some(argv) = &settings.argv else {
+        return Err(offline(format!("core lists no ssh target for {name} and daemon.json has no machines.{name}.argv")));
+    };
+    let stop = || wake.stopped();
+    let link = &settings.link;
+    let (tx, inbox) = channel();
+
+    let call = Relay::spawn(argv, Stream::Call, tx.clone()).map_err(|e| offline(e.to_string()))?;
+    let greeting = hello(&call, &inbox, link.connect(), link.write(), &stop).map_err(|e| failure_of(e, &call))?;
+    let machine_id = greeting.result.machine_id.clone();
+    if machine_id.is_empty() {
+        return Err(Failed { state: LinkState::Incompatible, error: format!("ktrl {} on the machine sent no machine id: it is older than this daemon", greeting.result.version) });
+    }
+    let Some(inner) = weak.upgrade() else { return Err(offline("the daemon is stopping")) };
+    let known = inner.machines.peers.get(name);
+    if let Some(known) = known.filter(|known| *known != machine_id && !accept) {
+        return Err(Failed { state: LinkState::IdentityChanged, error: format!("{name} now answers as machine {machine_id}, not {known}; run machine.connect with accept if the machine was rebuilt") });
+    }
+    drop(inner);
+
+    let events = Relay::spawn(argv, Stream::Events, tx).map_err(|e| offline(e.to_string()))?;
+    let second = hello(&events, &inbox, link.connect(), link.write(), &stop).map_err(|e| failure_of(e, &events))?;
+    if second.result.machine_id != machine_id {
+        return Err(offline("the call and events streams reached different daemons"));
+    }
+    events.send(&request(json!(2), "events.subscribe", json!({ "topics": ["config"] })), link.write()).map_err(offline)?;
+    match reply_to(&inbox, Stream::Events, 2, link.read(), &stop) {
+        Ok((Ok(_), _)) => {}
+        Ok((Err(e), _)) => return Err(offline(format!("events.subscribe refused: {}", e.message))),
+        Err(what) => return Err(transport_failure(&what, &events)),
+    }
+    if let Some(inner) = weak.upgrade() {
+        inner.machines.peers.set(name, &machine_id);
+    }
+    let warning = greeting.noise.or(second.noise);
+    Ok(Established { _call: call, _events: events, inbox, version: greeting.result.version, machine_id, warning })
+}
+
+/// Why a connected link ended.
+enum Ended {
+    Stopped,
+    Kicked,
+    Lost(String),
+}
+
+/// Holds the link until the events stream goes quiet, a relay ends, or someone asks for a reconnect.
+fn watch(weak: &Weak<Inner>, name: &str, link: &Established, wake: &Wake) -> Ended {
+    let mut last_heard = Instant::now();
+    loop {
+        if wake.stopped() {
+            return Ended::Stopped;
+        }
+        if wake.take_kick() {
+            return Ended::Kicked;
+        }
+        match link.inbox.recv_timeout(Duration::from_millis(100)) {
+            Ok(Input { stream: Stream::Events, line: Line::Text(_) }) => {
+                last_heard = Instant::now();
+                if let Some(inner) = weak.upgrade() {
+                    update(&inner, name, |entry| entry.last_seen = Some(Timestamp::now()));
+                }
+            }
+            Ok(Input { line: Line::Text(_), .. }) => {}
+            Ok(Input { stream, line: Line::Eof }) => return Ended::Lost(format!("the {} stream ended", if stream == Stream::Events { "events" } else { "call" })),
+            Err(RecvTimeoutError::Disconnected) => return Ended::Lost("the transport ended".to_owned()),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        let Some(inner) = weak.upgrade() else { return Ended::Stopped };
+        let silence = lock(&inner.config).link.silence();
+        if last_heard.elapsed() > silence {
+            return Ended::Lost(format!("no heartbeat for {} s", silence.as_secs_f32()));
+        }
+    }
+}
+
+fn set_failure(weak: &Weak<Inner>, name: &str, failed: &Failed) {
+    if let Some(inner) = weak.upgrade() {
+        update(&inner, name, |entry| {
+            entry.link = failed.state;
+            entry.error = Some(failed.error.clone());
+            entry.warning = None;
+        });
+    }
+}
+
+/// The thread of one machine's link. It ends when `wake` is stopped or the daemon is gone.
+pub(super) fn run(weak: Weak<Inner>, name: String, wake: Arc<Wake>, progress: Arc<Progress>, argv_in_use: Arc<Mutex<Option<Vec<String>>>>) {
+    let mut failures = 0usize;
+    let mut show_connecting = true;
+    loop {
+        if wake.stopped() {
+            return;
+        }
+        let Some(inner) = weak.upgrade() else { return };
+        let settings = settings(&inner, &name);
+        *lock(&argv_in_use) = settings.argv.clone();
+        if show_connecting {
+            update(&inner, &name, |entry| {
+                entry.link = LinkState::Connecting;
+                entry.error = None;
+            });
+        }
+        drop(inner);
+        progress.started.fetch_add(1, Ordering::SeqCst);
+        let accept = wake.take_accept();
+        let result = attempt(&weak, &name, &settings, accept, &wake);
+
+        let pause = match result {
+            Err(failed) => {
+                set_failure(&weak, &name, &failed);
+                progress.finished.fetch_add(1, Ordering::SeqCst);
+                let pause = match failed.state {
+                    // Retrying cannot fix these: a person answers with machine.connect or machine.update.
+                    LinkState::Incompatible | LinkState::IdentityChanged => None,
+                    _ => Some(settings.link.backoff(failures)),
+                };
+                failures += 1;
+                pause
+            }
+            Ok(link) => {
+                let Some(inner) = weak.upgrade() else { return };
+                update(&inner, &name, |entry| {
+                    entry.link = LinkState::Connected;
+                    entry.version = Some(link.version.clone());
+                    entry.machine_id = Some(link.machine_id.clone());
+                    entry.last_seen = Some(Timestamp::now());
+                    entry.error = None;
+                    entry.warning = link.warning.clone();
+                });
+                drop(inner);
+                progress.finished.fetch_add(1, Ordering::SeqCst);
+                failures = 0;
+                match watch(&weak, &name, &link, &wake) {
+                    Ended::Stopped => return,
+                    Ended::Kicked => {
+                        show_connecting = true;
+                        continue;
+                    }
+                    Ended::Lost(why) => {
+                        set_failure(&weak, &name, &Failed { state: LinkState::Offline, error: why });
+                        Some(settings.link.backoff(0))
+                    }
+                }
+            }
+        };
+        match wake.wait(pause) {
+            Woken::Stopped => return,
+            Woken::Kicked => show_connecting = true,
+            Woken::Timeout => show_connecting = false,
+        }
+    }
+}
+
+impl Entry {
+    pub(super) fn new(target: Option<String>) -> Self {
+        Entry { target, core_state: None, core_version: None, link: LinkState::Connecting, version: None, machine_id: None, last_seen: None, error: None, warning: None }
+    }
+}
