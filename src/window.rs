@@ -2828,6 +2828,8 @@ impl AppWindow {
         if self.window_active {
             let visible = self.visible_addresses();
             self.model.mark_seen(&visible);
+            let visible_tabs: Vec<String> = self.shown_chrome().visible_blocks().iter().filter_map(|n| self.model.tab_of(&n.id)).map(|c| c.id.clone()).collect();
+            self.model.mark_tabs_seen(&visible_tabs);
         }
         self.share_seen(cx);
         self.publish_model(cx);

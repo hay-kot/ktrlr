@@ -56,6 +56,9 @@ struct TabView {
     before: Vec<String>,
     zoomed: Option<String>,
     settled: Option<u64>,
+    // Screen-only like `settled`, but kept out of view.json: it is lost on restart.
+    #[serde(skip)]
+    unseen: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -137,7 +140,7 @@ impl Document {
                 .map(|t| {
                     let mut root = t.root.clone();
                     map_node(&mut root, &map);
-                    Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, rest: t.rest.clone() }
+                    Tab { id: map(&t.id), name: t.name.clone(), root, focused: None, before: vec![], zoomed: None, settled: None, unseen: false, rest: t.rest.clone() }
                 })
                 .collect(),
             rest: s.rest.clone(),
@@ -154,7 +157,7 @@ impl View {
             active: model.active.clone(),
             recent: model.recent.clone(),
             spaces: model.spaces.iter().map(|s| (s.id.clone(), s.active.clone())).collect(),
-            tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled })).collect(),
+            tabs: model.tabs().map(|t| (t.id.clone(), TabView { focused: t.focused.clone(), before: t.before.clone(), zoomed: t.zoomed.clone(), settled: t.settled, unseen: t.unseen })).collect(),
             attention: model.agents.iter().map(|(a, s)| (a.clone(), Seen { word: s.word.clone(), seen: s.seen })).collect(),
         }
     }
@@ -211,6 +214,7 @@ impl View {
                     t.zoomed = v.zoomed.as_ref().filter(|id| t.root.panes().len() >= 2 && t.root.find(id).is_some()).cloned();
                     t.before = v.before.iter().filter(|id| t.root.find(id).is_some()).cloned().collect();
                     t.settled = v.settled;
+                    t.unseen = v.unseen;
                 }
                 if t.focused.is_none() {
                     t.focused = t.root.panes().first().map(|n| n.id.clone());
@@ -249,6 +253,21 @@ mod tests {
         view.apply(&mut other);
         assert_eq!(other.tab("t").unwrap().zoomed.as_deref(), Some("p"));
         assert_eq!(other.tab("t").unwrap().settled, Some(12));
+    }
+    #[test]
+    fn unseen_survives_a_document_reload_and_is_not_saved() {
+        let mut m = model();
+        m.tab_mut("t").unwrap().unseen = true;
+        let doc = Document::capture(&m, None);
+        let view = View::capture(&m);
+        assert!(!serde_json::to_string(&view).unwrap().contains("unseen"));
+        doc.replace(&mut m, None);
+        view.apply(&mut m);
+        assert!(m.tab("t").unwrap().unseen);
+        let mut fresh = Model::default();
+        doc.replace(&mut fresh, None);
+        serde_json::from_str::<View>(&serde_json::to_string(&view).unwrap()).unwrap().apply(&mut fresh);
+        assert!(!fresh.tab("t").unwrap().unseen);
     }
     #[test]
     fn a_single_pane_does_not_restore_zoom() {

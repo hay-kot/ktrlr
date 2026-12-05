@@ -22,6 +22,9 @@ pub struct Tab {
     /// Put away (ms since the epoch): out of the lists, still running. Comes
     /// back when it's shown or one of its agents needs the person.
     pub settled: Option<u64>,
+    /// Something opened in it (drive.show) that this screen has not shown yet.
+    /// Screen-only: never written to the core document.
+    pub unseen: bool,
     /// Fields of its document entry this build doesn't read (a newer build's),
     /// written back as they were.
     pub rest: serde_json::Map<String, serde_json::Value>,
@@ -154,6 +157,7 @@ impl Tab {
             root: Node::container(id, Axis::Row, vec![pane]),
             zoomed: None,
             settled: None,
+            unseen: false,
             rest: Default::default(),
         }
     }
@@ -712,6 +716,18 @@ impl Model {
         changed
     }
 
+    /// Clears `unseen` on these tabs. True when one changed.
+    pub fn mark_tabs_seen(&mut self, tabs: &[String]) -> bool {
+        let mut changed = false;
+        for c in self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()) {
+            if c.unseen && tabs.contains(&c.id) {
+                c.unseen = false;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Core's turn and the shared seen turn for an agent; true when either changed.
     pub fn set_turn(&mut self, address: &str, turn: u64, seen_turn: Option<u64>) -> bool {
         let Some(a) = self.agents.get_mut(address) else { return false };
@@ -813,6 +829,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
                 "zoomed": c.zoomed.is_some(),
                 "settled": c.settled.is_some(),
                 "settled_at": c.settled,
+                "unseen": c.unseen,
                 "changed_at": m.changed_at(c),
                 "working_since": m.working_since(c),
             })
@@ -1015,6 +1032,19 @@ mod tests {
         let mut stale = Model { active: Some("gone".into()), ..Model::default() };
         stale.add_space_unshown("p9", "", "/c", Tab::new("c9", "", "x9", "t9"));
         assert_eq!(stale.active.as_deref(), Some("p9"), "a stale id shows nothing, so the new space is shown");
+    }
+
+    #[test]
+    fn mark_tabs_seen_clears_only_the_given_tabs() {
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        for id in ["c1", "c2"] {
+            m.tab_mut(id).unwrap().unseen = true;
+        }
+        assert!(m.mark_tabs_seen(&["c1".into()]));
+        assert!(!m.tab("c1").unwrap().unseen);
+        assert!(m.tab("c2").unwrap().unseen);
+        assert!(!m.mark_tabs_seen(&["c1".into(), "gone".into()]), "nothing left to clear");
     }
 
     #[test]

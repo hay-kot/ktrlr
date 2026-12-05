@@ -204,6 +204,8 @@ export interface TabInfo {
   settled: boolean;
   /** ms since the epoch, or null. */
   settled_at: number | null;
+  /** An agent opened something in it that this screen has not shown yet (drive.show). Clears when the tab is shown. */
+  unseen: boolean;
   /** When something in it last changed state (null: nothing since the app started). */
   changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
