@@ -10,6 +10,7 @@ mod floats;
 mod movable;
 mod pane_drag;
 mod pane_size;
+mod session_tree;
 mod titlebar;
 
 use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderContent, Kind, Line, Node, PaneFrame, Size as Span};
@@ -596,6 +597,10 @@ pub struct AppWindow {
     place_write: Option<Task<()>>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
+    session_tree: crate::sessions::tree::TreeState,
+    session_tree_focus: FocusHandle,
+    /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
+    session_tree_keys: bool,
 }
 
 impl AppWindow {
@@ -711,6 +716,9 @@ impl AppWindow {
             _place: None,
             place_write: None,
             _visibility: None,
+            session_tree: Default::default(),
+            session_tree_focus: cx.focus_handle(),
+            session_tree_keys: false,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
         w._place = Some(cx.observe_window_bounds(window, |this, window, cx| {
@@ -3694,6 +3702,12 @@ impl AppWindow {
                 self.agent = self.model.address_of(&p);
                 self.swapped.remove(&p);
             }
+            "sessions.focus" => {
+                if let Err(error) = self.focus_session_tree(window, cx) {
+                    return self.fail(error);
+                }
+                return;
+            }
             "pane.go" => {
                 let dir = Self::arg(a, "direction").unwrap_or_default();
                 if !matches!(dir, "left" | "right" | "up" | "down") {
@@ -5248,6 +5262,7 @@ impl AppWindow {
                 None => div().into_any_element(),
             },
             Content::Mod { .. } => self.render_slot(&n.id, cx),
+            Content::View { view } => self.render_view(&n.id, view, cx),
             Content::Agent { .. } => match self.shown_agent() {
                 Some(addr) => match self.agent_view(&n.id, &addr) {
                     Some(t) => div().size_full().child(shown_terminal(&t.view, cx)).into_any_element(),
@@ -5925,16 +5940,17 @@ pub static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// The repo a folder is in (a worktree counts as its main checkout's), else the
 /// folder itself, and the branch; and whether it is a repo (or git couldn't say).
 fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, bool) {
-    let none = model::FolderInfo { top: cwd.into(), branch: None };
+    let none = model::FolderInfo { top: cwd.into(), branch: None, repo: None, origin: None };
     if on.is_none() && cwd == home {
         return (none, false);
     }
-    let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD"].map(str::to_owned);
-    let ran = match on {
-        Some(m) => mods::run_remote(m, "git", &args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
-        None if crate::wsl::active().is_some() => crate::wsl::command("git", None).args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
-        None => crate::spawn::command("git").args(&args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
+    let args = ["-C", cwd, "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD", "--path-format=absolute", "--git-common-dir"].map(str::to_owned);
+    let git = |args: &[String]| match on {
+        Some(m) => mods::run_remote(m, "git", args, None).ok().map(|(code, out, err)| (code == 0, out, err)),
+        None if crate::wsl::active().is_some() => crate::wsl::command("git", None).args(args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
+        None => crate::spawn::command("git").args(args).output().ok().map(|o| (o.status.success(), o.stdout, o.stderr)),
     };
+    let ran = git(&args);
     let Some((true, out, _)) = ran else {
         // Only git's own "no" means no repo; a failed run, a repo without commits
         // or one git won't read are asked again.
@@ -5942,9 +5958,15 @@ fn folder_info(cwd: &str, home: &str, on: Option<&str>) -> (model::FolderInfo, b
         return (none, !no);
     };
     let out: Vec<String> = String::from_utf8_lossy(&out).lines().map(str::to_owned).collect();
-    let [top, head] = out.as_slice() else { return (none, true) };
+    let [top, head, rest @ ..] = out.as_slice() else { return (none, true) };
     let branch = (head != "HEAD").then(|| head.clone());
-    (model::FolderInfo { top: top.clone(), branch }, true)
+    // git before 2.31 (an old remote) echoes --path-format back and gives a relative common dir.
+    let repo = rest.last().filter(|common| common.starts_with('/') || common.get(1..2) == Some(":")).cloned();
+    let origin = git(&["-C", cwd, "remote", "get-url", "origin"].map(str::to_owned))
+        .filter(|(ok, _, _)| *ok)
+        .map(|(_, out, _)| String::from_utf8_lossy(&out).trim().to_owned())
+        .filter(|url| !url.is_empty());
+    (model::FolderInfo { top: top.clone(), branch, repo, origin }, true)
 }
 
 fn terminal_block<'a>(chrome: &'a Node, focused: Option<&str>) -> Option<&'a Node> {
@@ -6319,6 +6341,7 @@ impl Render for AppWindow {
             self.publish(cx);
         }
         self.publish_focused_selection(window, cx);
+        self.session_tree_keys = self.session_tree_focus.is_focused(window);
         self.tick_floats(window);
         self.apply_titlebar(window);
         self.apply_blur(window);

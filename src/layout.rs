@@ -32,6 +32,8 @@ pub enum Content {
     },
     /// An agent's terminal, full size (`"focused"`: the selected agent).
     Agent { agent: String },
+    /// A first-party view the app draws itself (`"sessions"`: the coding-sessions tree).
+    View { view: String },
 }
 
 /// Which side of its node a floating block sits on. Left/right make it

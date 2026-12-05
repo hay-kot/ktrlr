@@ -1,0 +1,376 @@
+//! The sidebar tree as rows: machine (only when sessions span more than one) >
+//! repo > session > terminal. Pure, so the expand, status and keyboard rules
+//! are testable without a window.
+
+use super::{Session, rollup};
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NodeId {
+    Machine(Option<String>),
+    Repo { machine: Option<String>, repo: Option<String> },
+    Session(String),
+    Terminal { session: String, pane: String },
+}
+
+impl NodeId {
+    /// What remembers a node's expand state.
+    pub fn key(&self) -> String {
+        let m = |machine: &Option<String>| machine.clone().unwrap_or_default();
+        match self {
+            NodeId::Machine(machine) => format!("m\0{}", m(machine)),
+            NodeId::Repo { machine, repo } => format!("r\0{}\0{}", m(machine), repo.clone().unwrap_or_default()),
+            NodeId::Session(id) => format!("s\0{id}"),
+            NodeId::Terminal { pane, .. } => format!("t\0{pane}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub id: NodeId,
+    pub depth: usize,
+    pub label: String,
+    /// A session's branch.
+    pub detail: Option<String>,
+    /// What needs the person most under this node.
+    pub status: Option<&'static str>,
+    /// Sessions under a machine or repo; terminals under a session.
+    pub count: usize,
+    /// None: nothing to expand.
+    pub expanded: Option<bool>,
+    /// The shown session, or the focused terminal.
+    pub active: bool,
+    /// A terminal row that is its session's last: its connector ends here.
+    pub last: bool,
+    /// A terminal's program: an agent, and its icon (path, one-color glyph).
+    pub agent: bool,
+    pub icon: Option<(String, bool)>,
+}
+
+/// Expand overrides and the keyboard cursor. Everything starts open.
+#[derive(Default)]
+pub struct TreeState {
+    overrides: HashMap<String, bool>,
+    pub cursor: Option<NodeId>,
+}
+
+/// What a key or click asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    /// Show a session, or focus a terminal.
+    Open(NodeId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    Enter,
+}
+
+impl TreeState {
+    fn is_expanded(&self, id: &NodeId) -> bool {
+        self.overrides.get(&id.key()).copied().unwrap_or(true)
+    }
+
+    pub fn toggle(&mut self, row: &Row) {
+        if let Some(open) = row.expanded {
+            self.overrides.insert(row.id.key(), !open);
+        }
+    }
+
+    pub fn rows(&self, sessions: &[Session]) -> Vec<Row> {
+        let mut machines: BTreeMap<Option<String>, BTreeMap<Option<(String, String)>, Vec<&Session>>> = BTreeMap::new();
+        for s in sessions {
+            let repo = s.repo.as_ref().map(|r| (r.name.to_lowercase() + "\0" + &r.key, r.name.clone()));
+            machines.entry(s.machine.clone()).or_default().entry(repo).or_default().push(s);
+        }
+        let by_machine = machines.len() > 1;
+        let mut rows = Vec::new();
+        for (machine, repos) in machines {
+            let mut depth = 0;
+            if by_machine {
+                let id = NodeId::Machine(machine.clone());
+                let all = || repos.values().flatten();
+                let open = self.is_expanded(&id);
+                rows.push(Row {
+                    label: machine.clone().unwrap_or_else(|| "This computer".into()),
+                    detail: None,
+                    status: rollup(all().map(|s| s.status())),
+                    count: all().count(),
+                    expanded: Some(open),
+                    active: false,
+                    last: false,
+                    agent: false,
+                    icon: None,
+                    depth,
+                    id,
+                });
+                if !open {
+                    continue;
+                }
+                depth += 1;
+            }
+            // Folders outside git go last, under "Other folders".
+            let (other, repos): (Vec<_>, Vec<_>) = repos.into_iter().partition(|(r, _)| r.is_none());
+            for (repo, list) in repos.into_iter().chain(other) {
+                let id = NodeId::Repo { machine: machine.clone(), repo: repo.as_ref().map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()) };
+                let open = self.is_expanded(&id);
+                rows.push(Row {
+                    label: repo.map_or_else(|| "Other folders".into(), |(_, name)| name),
+                    detail: None,
+                    status: rollup(list.iter().map(|s| s.status())),
+                    count: list.len(),
+                    expanded: Some(open),
+                    active: false,
+                    last: false,
+                    agent: false,
+                    icon: None,
+                    depth,
+                    id,
+                });
+                if open {
+                    for s in list {
+                        self.session_rows(s, depth + 1, &mut rows);
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    fn session_rows(&self, s: &Session, depth: usize, rows: &mut Vec<Row>) {
+        let id = NodeId::Session(s.id.clone());
+        let open = self.is_expanded(&id);
+        rows.push(Row {
+            label: s.name.clone(),
+            detail: s.branch.clone(),
+            status: s.status(),
+            count: s.terminals.len(),
+            expanded: (!s.terminals.is_empty()).then_some(open),
+            active: s.active,
+            last: false,
+            agent: false,
+            icon: None,
+            depth,
+            id,
+        });
+        if !open {
+            return;
+        }
+        for (i, t) in s.terminals.iter().enumerate() {
+            rows.push(Row {
+                id: NodeId::Terminal { session: s.id.clone(), pane: t.pane.clone() },
+                depth: depth + 1,
+                label: t.label.clone(),
+                detail: None,
+                status: t.status,
+                count: 0,
+                expanded: None,
+                active: t.focused,
+                last: i + 1 == s.terminals.len(),
+                agent: t.agent,
+                icon: t.icon.clone(),
+            });
+        }
+    }
+
+    /// Where the cursor is among `rows`: its node, else the shown session.
+    pub fn cursor_at(&self, rows: &[Row]) -> Option<usize> {
+        self.cursor
+            .as_ref()
+            .and_then(|c| rows.iter().position(|r| &r.id == c))
+            .or_else(|| rows.iter().position(|r| r.active && matches!(r.id, NodeId::Session(_))))
+    }
+
+    /// Moves the cursor or changes expand state; Enter opens. `rows` are the
+    /// visible rows before the key.
+    pub fn key(&mut self, key: Key, rows: &[Row]) -> Option<Action> {
+        if rows.is_empty() {
+            return None;
+        }
+        let Some(at) = self.cursor_at(rows) else {
+            self.cursor = Some(rows[0].id.clone());
+            return None;
+        };
+        let row = &rows[at];
+        let to = match key {
+            Key::Up => at.saturating_sub(1),
+            Key::Down => (at + 1).min(rows.len() - 1),
+            Key::Home => 0,
+            Key::End => rows.len() - 1,
+            Key::Right => match row.expanded {
+                Some(false) => {
+                    self.toggle(row);
+                    at
+                }
+                Some(true) if rows.get(at + 1).is_some_and(|r| r.depth > row.depth) => at + 1,
+                _ => at,
+            },
+            Key::Left => match row.expanded {
+                Some(true) => {
+                    self.toggle(row);
+                    at
+                }
+                _ => rows[..at].iter().rposition(|r| r.depth < row.depth).unwrap_or(at),
+            },
+            Key::Enter => {
+                self.cursor = Some(row.id.clone());
+                return match row.id {
+                    NodeId::Session(_) | NodeId::Terminal { .. } => Some(Action::Open(row.id.clone())),
+                    _ => {
+                        self.toggle(row);
+                        None
+                    }
+                };
+            }
+        };
+        self.cursor = Some(rows[to].id.clone());
+        None
+    }
+
+    /// A click: the cursor moves there; a machine or repo toggles, the rest open.
+    pub fn click(&mut self, row: &Row) -> Option<Action> {
+        self.cursor = Some(row.id.clone());
+        match row.id {
+            NodeId::Session(_) | NodeId::Terminal { .. } => Some(Action::Open(row.id.clone())),
+            _ => {
+                self.toggle(row);
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Repo, SessionTerminal};
+    use super::*;
+
+    fn term(pane: &str, status: Option<&'static str>) -> SessionTerminal {
+        SessionTerminal { address: format!("t-{pane}"), pane: pane.into(), label: pane.into(), status, agent: status.is_some(), ..Default::default() }
+    }
+
+    fn session(id: &str, machine: Option<&str>, repo: Option<&str>, terminals: Vec<SessionTerminal>) -> Session {
+        Session {
+            id: id.into(),
+            machine: machine.map(str::to_owned),
+            repo: repo.map(|r| Repo { key: format!("/src/{r}/.git"), name: r.into() }),
+            name: id.into(),
+            branch: None,
+            active: false,
+            terminals,
+        }
+    }
+
+    fn outline(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| {
+                let mark = match r.expanded {
+                    Some(true) => "v ",
+                    Some(false) => "> ",
+                    None => "",
+                };
+                format!("{}{mark}{}{}", "  ".repeat(r.depth), r.label, r.status.map(|s| format!(" [{s}]")).unwrap_or_default())
+            })
+            .collect()
+    }
+
+    fn sample() -> Vec<Session> {
+        let mut api = session("api", None, Some("ktrlr"), vec![term("p1", Some("working")), term("p2", None)]);
+        api.active = true;
+        vec![
+            api,
+            session("docs", None, Some("ktrlr"), vec![term("p3", Some("blocked"))]),
+            session("notes", None, None, vec![term("p4", None)]),
+            session("hive", None, Some("Hive"), vec![]),
+        ]
+    }
+
+    #[test]
+    fn one_machine_groups_by_repo_with_rolled_up_status() {
+        let rows = TreeState::default().rows(&sample());
+        assert_eq!(outline(&rows), [
+            "v Hive",
+            "  hive",
+            "v ktrlr [blocked]",
+            "  v api [working]",
+            "    p1 [working]",
+            "    p2",
+            "  v docs [blocked]",
+            "    p3 [blocked]",
+            "v Other folders",
+            "  v notes",
+            "    p4",
+        ]);
+        assert!(rows[5].last && !rows[4].last, "p2 ends api's terminals, p1 does not");
+    }
+
+    #[test]
+    fn a_second_machine_adds_a_machine_level() {
+        let mut sessions = sample();
+        sessions.push(session("box-api", Some("box"), Some("ktrlr"), vec![term("p9", Some("done"))]));
+        let rows = TreeState::default().rows(&sessions);
+        let top: Vec<_> = outline(&rows).into_iter().filter(|l| !l.starts_with(' ')).collect();
+        assert_eq!(top, ["v This computer [blocked]", "v box [done]"]);
+        assert_eq!(rows.last().unwrap().depth, 3, "box-api's terminal, under box > ktrlr > box-api");
+    }
+
+    #[test]
+    fn arrows_move_expand_and_collapse() {
+        let sessions = sample();
+        let mut state = TreeState::default();
+        let mut rows = state.rows(&sessions);
+        assert_eq!(rows[state.cursor_at(&rows).unwrap()].label, "api", "the cursor starts on the shown session");
+        for _ in 0..3 {
+            state.key(Key::Down, &rows);
+        }
+        assert_eq!(state.cursor, Some(NodeId::Session("docs".into())));
+        state.key(Key::Left, &rows);
+        rows = state.rows(&sessions);
+        assert!(outline(&rows).contains(&"  > docs [blocked]".to_owned()), "left on an open session closes it");
+        state.key(Key::Right, &rows);
+        rows = state.rows(&sessions);
+        assert!(outline(&rows).contains(&"  v docs [blocked]".to_owned()));
+        state.key(Key::Right, &rows);
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "docs".into(), pane: "p3".into() }));
+        assert_eq!(state.key(Key::Enter, &rows), Some(Action::Open(NodeId::Terminal { session: "docs".into(), pane: "p3".into() })));
+        state.key(Key::Left, &rows);
+        assert_eq!(state.cursor, Some(NodeId::Session("docs".into())), "left on a leaf goes to its parent");
+        state.key(Key::Home, &rows);
+        assert_eq!(state.key(Key::Enter, &rows), None, "enter on a repo toggles it");
+        rows = state.rows(&sessions);
+        assert_eq!(outline(&rows)[..2], ["> Hive".to_owned(), "v ktrlr [blocked]".to_owned()]);
+        state.key(Key::End, &rows);
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "notes".into(), pane: "p4".into() }));
+        state.key(Key::Down, &rows);
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "notes".into(), pane: "p4".into() }), "down stops at the end");
+    }
+
+    #[test]
+    fn clicks_toggle_groups_and_open_sessions() {
+        let sessions = sample();
+        let mut state = TreeState::default();
+        let rows = state.rows(&sessions);
+        let docs = rows.iter().find(|r| r.label == "docs").unwrap();
+        assert_eq!(state.click(docs), Some(Action::Open(NodeId::Session("docs".into()))));
+        let ktrlr = rows.iter().find(|r| r.label == "ktrlr").unwrap();
+        assert_eq!(state.click(ktrlr), None);
+        assert!(!outline(&state.rows(&sessions)).iter().any(|l| l.contains("api")));
+    }
+
+    #[test]
+    fn a_cursor_on_a_node_that_went_away_falls_back_to_the_shown_session() {
+        let sessions = sample();
+        let mut state = TreeState { cursor: Some(NodeId::Session("gone".into())), ..Default::default() };
+        let rows = state.rows(&sessions);
+        assert_eq!(rows[state.cursor_at(&rows).unwrap()].label, "api");
+        state.key(Key::Down, &rows);
+        assert_eq!(state.cursor, Some(NodeId::Terminal { session: "api".into(), pane: "p1".into() }));
+    }
+}

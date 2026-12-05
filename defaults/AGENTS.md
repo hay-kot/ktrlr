@@ -270,7 +270,9 @@ A layout is a tree of nodes. Four types:
   terminals as it arranges them), or `{ "agent": "focused" }`. An agent block
   shows one terminal at full size. It shows the agent chosen by `agent.focus`,
   `agent.select`, `agent.next` or `agent.prev`. Otherwise it shows the focused
-  pane's agent or the first agent in navigation order.
+  pane's agent or the first agent in navigation order. `{ "view": "sessions" }`
+  is the app's own sessions tree: repo > session > its terminals, with each
+  agent's status (machines on top when sessions are on more than one).
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
   `"header"` (a mod that draws tabs, or `"tabs"` for a plain built-in strip).
@@ -887,6 +889,9 @@ The main ones:
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
+- Sessions: `sessions.focus` gives the sessions tree the keyboard (arrows move,
+  right and left open and close, Enter shows a session or focuses a terminal,
+  Escape goes back to the pane).
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
   (personal tree edits; on shipped layouts only click/look fields change),
@@ -1079,7 +1084,8 @@ a feature that is off leaves nothing behind (no panels, menu entries,
 palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
 and agents can use every feature either way.
 
-The features: `sessions` (Coding sessions: the Files and Changes panels and
+The features: `sessions` (Coding sessions: the sessions tree in the sidebar,
+which takes the plain spaces list's place, the Files and Changes panels and
 the worktree dialogs; on by default), `chats`, `tasks`, `drive` and `inbox`
 (off by default; their views are still to come).
 

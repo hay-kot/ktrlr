@@ -28,6 +28,17 @@ pub struct Feature {
     pub default: bool,
     #[serde(default)]
     pub adds: Adds,
+    /// What it stands in for while it is on: the plain spaces list gives way
+    /// to the sessions tree, and comes back when sessions are turned off.
+    #[serde(default)]
+    pub hides: Hides,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Hides {
+    /// Layout node ids.
+    pub nodes: Vec<String>,
 }
 
 /// What a feature adds to the UI. Each name belongs to at most one feature.
@@ -189,7 +200,11 @@ pub fn layout_enabled(name: &str) -> bool {
 }
 
 pub fn node_enabled(id: &str) -> bool {
-    registry().iter().all(|f| enabled(&f.id) || !f.adds.nodes.iter().any(|n| n == id))
+    registry().iter().all(|f| {
+        let on = enabled(&f.id);
+        let owns = |names: &[String]| names.iter().any(|n| n == id);
+        (on || !owns(&f.adds.nodes)) && (!on || !owns(&f.hides.nodes))
+    })
 }
 
 /// Why a mod or command can't run now, if a disabled feature owns it.
@@ -276,6 +291,14 @@ mod tests {
         assert!(refusal(mod_owner("files")).unwrap().contains("Coding sessions"));
         assert!(refusal(mod_owner("agents")).is_none());
         assert!(layout_enabled("main") && node_enabled("sidebar"));
+    }
+
+    #[test]
+    fn the_sessions_tree_stands_in_for_the_spaces_list() {
+        reset_for_test();
+        assert!(node_enabled("sessions") && !node_enabled("spaces"));
+        install(parse(r#"{ "sessions": false }"#).unwrap());
+        assert!(!node_enabled("sessions") && node_enabled("spaces"));
     }
 
     #[test]

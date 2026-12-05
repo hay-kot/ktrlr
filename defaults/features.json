@@ -5,7 +5,8 @@
       "title": "Coding sessions",
       "about": "Work in a git checkout: a Files panel to read the code, a Changes panel with every diff and a commit box, and worktrees so each agent gets its own branch.",
       "default": true,
-      "adds": { "mods": ["files", "changes", "worktree"] }
+      "adds": { "mods": ["files", "changes", "worktree"], "nodes": ["sessions"], "commands": ["sessions.focus"] },
+      "hides": { "nodes": ["spaces"] }
     },
     {
       "id": "chats",

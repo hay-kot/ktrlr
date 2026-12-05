@@ -58,7 +58,12 @@ ktrlr do tab.new --name "fix login" --argv '["claude"]' --task "Look at the logi
 ktrlr do pane.split --direction right --pane p12
 ktrlr do agent.focus --terminal t7
 ktrlr do agent.select --index 3
+ktrlr do sessions.focus
 ```
+
+The sidebar's sessions tree groups spaces by repo (worktrees under their
+repo), then lists each session's terminals with agent status.
+`sessions.focus` hands it the keyboard.
 
 `agent.select` uses the same navigation order as `agent.next` (1 = first).
 In `keys.json`, `agent.select:3` selects the third agent in that order.

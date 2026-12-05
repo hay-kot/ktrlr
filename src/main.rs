@@ -29,6 +29,7 @@ mod process_cwd;
 mod programs;
 mod record;
 mod remote_shell;
+mod sessions;
 mod settings;
 mod setup;
 mod sound;

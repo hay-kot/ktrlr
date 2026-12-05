@@ -250,6 +250,17 @@
           },
           "children": [
             {
+              "id": "sessions",
+              "type": "block",
+              "size": {
+                "weight": 2
+              },
+              "min": 120,
+              "content": {
+                "view": "sessions"
+              }
+            },
+            {
               "id": "spaces",
               "type": "block",
               "size": {
