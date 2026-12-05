@@ -70,6 +70,13 @@ Keep the names that belong to core: `herdr-core`, `hc`, `HC_*`, `HERDR_RELEASES_
 
 The app keeps view state (tabs, splits, focus). The daemon owns everything else (sessions, tasks, Drive, diffs, config). First-party views are Rust. Mods are the plugin layer: they render into slots that ktrlr declares and do not rebuild the window. When a change does not fit that split, ask Hayden before you build it.
 
+Every feature is multi-machine from the start (`.hive/design-docs/ktrlr-architecture.md`, Topology > "Rule: every feature is multi-machine from the start"). The app is a view pane over its local daemon, and the daemon reaches the other machines. This covers sessions, tasks, chats, inboxes, workspaces, Drive, diffs, tracked repos and config, not only terminals:
+
+- The app reads and writes domain data only through daemon ops and events. It never opens a store, scans folders, runs git or reads domain config itself. If a view needs something, add an op.
+- Every record and id names its machine (`box/t7`, `box/session/<id>`), even while `local` is the only one.
+- Lists merge every machine with a machine label or group, and create flows ask which machine (default local).
+- Code that assumes the app and the daemon share a disk, or that there is one daemon, is a bug: fix it when you find it.
+
 The mod API (`gpui-kit.d.ts` and `defaults/ktrlr.d.ts`) is locked in `api/` and `api/released/`. After you add to it, run `just api-update` so the new declarations show in the diff. ktrlr has no releases, so a breaking change is allowed: make it on purpose, update the shipped mods and layouts that use it, and accept it with `just api-bless`.
 
 `ktrlr --skill` prints the window manual in `src/SKILL.md`. Keep it current when you change agent-facing behavior.
