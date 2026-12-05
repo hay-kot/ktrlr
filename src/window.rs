@@ -4193,6 +4193,8 @@ impl AppWindow {
         let name = name.to_owned();
         let verb = Verb::from_command(&name);
         let since = std::time::Instant::now();
+        // A retry of a call the machine did not answer repeats its key, so the machine runs it once.
+        let retry_key = self.failures.get(&id).filter(|f| Some(f.verb) == verb).and_then(|f| f.op_id.clone());
         let optimistic = verb.filter(|v| *v == Verb::Stop || confirmed || force);
         if let Some(verb) = optimistic {
             self.failures.remove(&id);
@@ -4203,6 +4205,9 @@ impl AppWindow {
         let mut params = json!({ "session": id });
         if force {
             params["force"] = json!(true);
+        }
+        if let Some(key) = retry_key {
+            params["op_id"] = json!(key);
         }
         let calls = self.session_calls.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -4235,7 +4240,7 @@ impl AppWindow {
                     let item = d.items.get(&id);
                     (item.and_then(|s| s["state"].as_str()).unwrap_or_default().to_owned(), item.and_then(|s| s["run_id"].as_str()).map(str::to_owned))
                 });
-                this.failures.insert(id, Failure { verb, state, run_id });
+                this.failures.insert(id, Failure { verb, state, run_id, op_id: e.retry_op_id().map(str::to_owned) });
                 this.publish_model(cx);
                 this.notice_error(&format!("{} of \"{label}\" failed", verb.word()), &message, window, cx);
                 cx.notify();

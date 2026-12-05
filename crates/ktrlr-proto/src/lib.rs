@@ -170,6 +170,13 @@ impl RpcError {
     pub fn kind(&self) -> ErrorKind {
         self.data.kind
     }
+
+    /// The `op_id` to repeat when this error says the write may have applied: the call was sent and not answered.
+    /// Repeating the call with the same `op_id` is safe, because the machine answers a repeat with its first result.
+    pub fn retry_op_id(&self) -> Option<&str> {
+        let detail = self.data.detail.as_ref()?;
+        if detail.get("may_have_applied")?.as_bool()? { detail.get("op_id")?.as_str() } else { None }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

@@ -41,7 +41,7 @@ Errors use herdr-core's shape. `hint` is always present, and empty when there is
 {"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"no task t-abc12345","data":{"kind":"not_found","hint":""}}}
 ```
 
-`data` may also carry `detail`: structured facts a client can act on. It is left out when there are none. Today only a `conflict` from `session.recycle` and `session.delete` has one, the session's risk (below).
+`data` may also carry `detail`: structured facts a client can act on. It is left out when there are none. A `conflict` from `session.recycle` and `session.delete` has the session's risk (below). An `unavailable` for a write that may have applied has `{ "op_id": "...", "may_have_applied": true }` (see Idempotency keys).
 
 | code | `kind` | when |
 | --- | --- | --- |
@@ -234,6 +234,16 @@ Core ops. herdr-core owns the list of machines (`hc machine ls`); the daemon kee
 - **Link states.** `connecting`, `connected`, `offline`, `incompatible` (another protocol generation, or no `machine_id`), `identity_changed`, and, from core's list or ssh's own message, `needs_login`, `host_key` and `not_installed`. `incompatible` and `identity_changed` wait for `machine.connect` (or an edit of `argv`); every other failure retries with a backoff of 1 s, 2 s, 5 s, then every 30 s.
 - **Deadlines.** `daemon.json` `link`: `connect_ms` (5000: start the transport and receive `hello`), `read_ms` (10000: the reply to a read), `write_ms` (15000: one line), `list_ms` (3000: one machine's part of a merged list), `change_ms` (15000: the reply to a call that changes something), `silence_ms` (60000: no line from the events stream means offline) and `backoff_ms` (`[1000, 2000, 5000, 30000]`, the last repeats). `machines.<name>.argv` replaces the whole transport command and skips the install.
 - **Noisy login shells.** Lines before the `hello` reply that are not that reply are skipped, up to 64 KiB. The link is then `connected` with a `warning` that quotes the first one.
+#### Idempotency keys (`op_id`)
+
+A write can carry `op_id` in its params: a string of 1 to 128 characters, a UUID by convention. It is not part of any op's input schema. The daemon removes it before the op reads its params, so it works on every write of `session.*`, `run.*` and `task.*` and the op schemas do not list it. A read ignores it.
+
+- **Same key, same call.** The daemon that runs the write keeps the key and its reply for an hour, in `op_ids.db` in its data folder. A repeat with the same key, the same method and the same params gets the first reply and runs nothing. The key survives a daemon restart. Only a successful reply is kept: a write that failed changed nothing, so a repeat runs again.
+- **A key names one call.** The same key with another method or other params is a `conflict` and runs nothing. A repeat that arrives while the first still runs waits for it and gets its reply.
+- **The hub adds a key.** A write the hub forwards to another machine carries the caller's `op_id`, or one the hub makes (a UUID). The hub's call may reach the machine and lose the reply. Then the hub's `unavailable` says "box did not answer in N s; the change may have applied. Retrying with the same op_id is safe" (or "the link to box dropped during the call; ..."), and `data.detail` is `{ "op_id": "...", "may_have_applied": true }`. Repeat the call with that `op_id` and the machine answers with the first result.
+- **"Nothing changed" is different.** "box is offline; nothing changed" means the call was never sent. It needs no key.
+- **`ktrl`** takes `--op-id <UUID>` on every write. The app repeats the key on Retry for a create or a session stop, recycle or delete that the machine did not answer.
+
 #### Routing session ops
 
 The hub routes the `session.*`, `task.*`, `run.*` and `repo.list` ops.

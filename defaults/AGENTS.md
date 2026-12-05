@@ -1904,6 +1904,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the prompt), `ktrl session delete <session>` gives up. Creating and
   failed sessions cannot be stopped, started or recycled. A recycle is a
   run too, but the call waits for it.
+- A write to another machine can fail with `unavailable` and "the change may
+  have applied": the call was sent and the reply did not arrive. The error's
+  `detail.op_id` is a key. Repeat the same command with `--op-id <key>` (any
+  `session`, `run` or `task` write takes it, and so does a new UUID you pick
+  for a first call) and the machine answers with the first result instead of
+  doing it twice. "box is offline; nothing changed" was never sent and needs
+  no key.
 - To drive sessions: `ktrl session list` (each agent's status: blocked,
   working, done, idle), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait]`, `--key escape` to press

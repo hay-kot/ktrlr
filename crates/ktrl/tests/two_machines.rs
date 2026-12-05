@@ -657,6 +657,34 @@ fn a_subscriber_that_starts_later_still_gets_the_snapshot() {
     assert_eq!(snapshot["params"]["snapshot"]["machine"], REMOTE);
 }
 
+#[test]
+fn a_reconnect_sends_one_snapshot_that_holds_what_changed_while_unlinked_and_no_duplicate_events() {
+    let machines = Machines::new();
+    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    machines.remote.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
+    // A long backoff keeps the hub unlinked until `machine connect` asks.
+    machines.link(json!({"backoff_ms": [600000]}));
+    let (mut events, _) = subscribe(&machines.local);
+    let first = events.next_line(Duration::from_secs(10), |line| line["method"] == "snapshot").expect("a snapshot for box");
+    assert_eq!(first["params"]["snapshot"]["sessions"][0]["name"], SAME_NAME);
+
+    assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    machines.local.wait_for_link(REMOTE, "offline");
+    // The change goes through the remote's own `ktrl`, which starts its daemon again while the hub stays unlinked.
+    machines.remote.json(&["session", "update", SAME_ID, "--name", "Changed while unlinked"]);
+    assert_eq!(machines.local.link_state(REMOTE), "offline");
+    machines.local.json(&["machine", "connect", REMOTE]);
+
+    let snapshot = events.next_line(Duration::from_secs(10), |line| line["method"] == "snapshot").expect("one snapshot after the reconnect");
+    assert_eq!((snapshot["params"]["snapshot"]["machine"].as_str(), snapshot["params"]["snapshot"]["sessions"][0]["name"].as_str()), (Some(REMOTE), Some("Changed while unlinked")), "{snapshot}");
+
+    // The next line from box is the next change, so the reconnect sent no second snapshot and replayed no event of the change it already holds.
+    machines.remote.json(&["session", "update", SAME_ID, "--name", "After"]);
+    let next = events.next_line(Duration::from_secs(10), |line| line["method"] == "snapshot" || is_event_of(REMOTE)(line)).expect("the next change");
+    assert_eq!((next["method"].as_str(), next["params"]["data"]["name"].as_str()), (Some("event"), Some("After")), "{next}");
+}
+
 // ---- offline ------------------------------------------------------------------
 
 #[test]

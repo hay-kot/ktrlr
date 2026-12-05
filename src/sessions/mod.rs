@@ -116,6 +116,8 @@ pub struct Note {
     pub tip: Option<String>,
     /// The run behind the note, which a click on it opens.
     pub run_id: Option<String>,
+    /// The lifecycle command a click on the note repeats: a call the machine did not answer.
+    pub retry: Option<&'static str>,
 }
 
 /// Where a daemon session keeps its color: a client prop, namespaced per

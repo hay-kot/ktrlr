@@ -24,6 +24,14 @@ impl Verb {
         }
     }
 
+    pub fn command(self) -> &'static str {
+        match self {
+            Verb::Stop => "session.stop",
+            Verb::Recycle => "session.recycle",
+            Verb::Delete => "session.delete",
+        }
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Verb::Stop => "stop",
@@ -53,6 +61,8 @@ pub struct Failure {
     pub state: String,
     /// The failed run, when the daemon recorded one (`run_id` on the session).
     pub run_id: Option<String>,
+    /// Set when the machine did not answer and the call may have applied: the key a retry repeats.
+    pub op_id: Option<String>,
 }
 
 /// `sessions` as the tree shows them while calls run or after they failed.
@@ -69,7 +79,10 @@ pub fn apply(sessions: Vec<Session>, pending: &HashMap<String, Pending>, failure
                 s.note = Some(Note { text: "stopping\u{2026}".into(), ..Note::default() });
             } else if let Some(f) = failures.get(&s.id) {
                 let run_id = run_id(&s.id).or_else(|| f.run_id.clone());
-                s.note = Some(Note { text: format!("{} failed", f.verb.word()), failed: true, run_id, ..Note::default() });
+                s.note = Some(match &f.op_id {
+                    Some(_) => Note { text: format!("{} unanswered", f.verb.word()), failed: true, tip: Some(format!("The machine did not answer, and the {} may have applied. Click to retry; a repeat is safe.", f.verb.word())), retry: Some(f.verb.command()), ..Note::default() },
+                    None => Note { text: format!("{} failed", f.verb.word()), failed: true, run_id, ..Note::default() },
+                });
             }
             Some(s)
         })
@@ -128,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_failure_marks_the_row_and_carries_the_run() {
-        let failures = HashMap::from([("s-1".into(), Failure { verb: Verb::Recycle, state: "active".into(), run_id: Some("r-old".into()) })]);
+        let failures = HashMap::from([("s-1".into(), Failure { verb: Verb::Recycle, state: "active".into(), run_id: Some("r-old".into()), op_id: None })]);
         let shown = apply(vec![session("s-1")], &HashMap::new(), &failures, |_| Some("r-9".into()));
         assert_eq!(shown[0].note, Some(Note { text: "recycle failed".into(), failed: true, run_id: Some("r-9".into()), ..Note::default() }));
         assert_eq!(shown[0].terminals.len(), 1, "a failed call gives the terminals back");
@@ -137,11 +150,19 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_may_have_applied_offers_a_retry_instead_of_the_run() {
+        let failures = HashMap::from([("s-1".into(), Failure { verb: Verb::Stop, state: "active".into(), run_id: Some("r-old".into()), op_id: Some("k-1".into()) })]);
+        let shown = apply(vec![session("s-1")], &HashMap::new(), &failures, |_| Some("r-9".into()));
+        let note = shown[0].note.as_ref().unwrap();
+        assert_eq!((note.text.as_str(), note.failed, note.retry, note.run_id.as_deref()), ("stop unanswered", true, Some("session.stop"), None));
+    }
+
+    #[test]
     fn the_daemons_state_settles_what_it_caught_up_with() {
         let mut pend = HashMap::from([("gone".to_owned(), pending(Verb::Delete)), ("kept".to_owned(), pending(Verb::Recycle)), ("off".to_owned(), pending(Verb::Stop)), ("on".to_owned(), pending(Verb::Stop))]);
         let mut fails = HashMap::from([
-            ("moved".to_owned(), Failure { verb: Verb::Stop, state: "active".into(), run_id: None }),
-            ("same".to_owned(), Failure { verb: Verb::Stop, state: "active".into(), run_id: None }),
+            ("moved".to_owned(), Failure { verb: Verb::Stop, state: "active".into(), run_id: None, op_id: None }),
+            ("same".to_owned(), Failure { verb: Verb::Stop, state: "active".into(), run_id: None, op_id: None }),
         ]);
         let state = |id: &str| match id {
             "gone" => None,

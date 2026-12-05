@@ -35,13 +35,24 @@ pub(crate) struct Conn {
 
 /// How long a call may take, and what a failure tells the caller.
 #[derive(Clone, Copy)]
-pub(crate) struct Deadline {
+pub(crate) struct Deadline<'a> {
     /// The whole call, from taking its turn on the stream to the reply.
     pub within: Duration,
     /// Writing the request line to the transport.
     pub write_line: Duration,
     /// The call changes something: a failure after the send cannot promise nothing changed.
     pub changes: bool,
+    /// The idempotency key of a call that changes something. The error of a call that may have applied names it, so the caller can retry with it.
+    pub op_id: Option<&'a str>,
+}
+
+/// The error of a call that was sent and not answered. A read says only that. A write cannot promise it changed nothing.
+fn unanswered(what: String, deadline: Deadline) -> RpcError {
+    match (deadline.changes, deadline.op_id) {
+        (false, _) => RpcError::new(ErrorKind::Unavailable, what),
+        (true, None) => RpcError::new(ErrorKind::Unavailable, format!("{what}; the change may have applied")),
+        (true, Some(op_id)) => RpcError::new(ErrorKind::Unavailable, format!("{what}; the change may have applied. Retrying with the same op_id is safe")).hint(format!("repeat the call with op_id {op_id}")).detail(json!({ "op_id": op_id, "may_have_applied": true })),
+    }
 }
 
 impl Conn {
@@ -98,13 +109,12 @@ impl Conn {
             tracing::debug!(machine = %self.machine, error = %e, "cannot send a call");
             return Err(self.unreachable());
         }
-        let maybe_applied = if deadline.changes { "; the change may have applied" } else { "" };
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
             Ok(Answer::Reply(result)) => result,
-            Ok(Answer::Dropped) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(RpcError::new(ErrorKind::Unavailable, format!("the link to {} dropped during the call{maybe_applied}", self.machine))),
+            Ok(Answer::Dropped) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(unanswered(format!("the link to {} dropped during the call", self.machine), deadline)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 lock(&self.pending).take();
-                Err(RpcError::new(ErrorKind::Unavailable, format!("{} did not answer in {} s{maybe_applied}", self.machine, deadline.within.as_secs_f32())))
+                Err(unanswered(format!("{} did not answer in {} s", self.machine, deadline.within.as_secs_f32()), deadline))
             }
         }
     }

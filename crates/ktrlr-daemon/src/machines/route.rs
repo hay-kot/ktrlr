@@ -26,7 +26,7 @@ use super::conn::Deadline;
 use super::qualify;
 use super::remote::{cached_repos, cached_runs, cached_sessions, save_rows, saved_topic};
 use super::tasks;
-use crate::{Inner, State};
+use crate::{Inner, State, op_ids};
 
 /// Ops whose target is a session reference under `session`.
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete"];
@@ -111,14 +111,26 @@ pub(super) fn not_linked(name: &str) -> RpcError {
 }
 
 /// Calls `method` on `machine` and qualifies the reply. The caller has already made every id in `params` the remote's own.
-pub(super) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, params: Value, extra_wait: Duration) -> Result<Value, RpcError> {
+/// A write carries an `op_id`: the caller's, or one made here, so the remote runs a retry only once.
+pub(super) fn forward(inner: &Arc<Inner>, machine: &str, method: &str, mut params: Value, extra_wait: Duration) -> Result<Value, RpcError> {
     let changes = !READS.contains(&method);
+    let op_id = if changes && op_ids::takes_key(method) { Some(keyed(&mut params)?) } else { None };
     let Some(conn) = inner.machines.conn(machine) else { return Err(unreachable(inner, machine, changes)) };
     let link = crate::lock(&inner.config).link.clone();
     let within = if changes { link.change() } else { link.read() } + extra_wait;
-    let mut reply = conn.call(method, params, Deadline { within, write_line: link.write(), changes })?;
+    let mut reply = conn.call(method, params, Deadline { within, write_line: link.write(), changes, op_id: op_id.as_deref() })?;
     qualify::reply(machine, method, &mut reply);
     Ok(reply)
+}
+
+/// Makes sure `params` holds an `op_id` and returns it.
+fn keyed(params: &mut Value) -> Result<String, RpcError> {
+    let key = match op_ids::take_key(params)? {
+        Some(key) => key,
+        None => op_ids::new_key(),
+    };
+    params[op_ids::KEY] = json!(key);
+    Ok(key)
 }
 
 fn unreachable(inner: &Inner, machine: &str, changes: bool) -> RpcError {
@@ -326,7 +338,7 @@ pub(super) fn merged(inner: &Arc<Inner>, caller: Option<&str>, wanted: Option<&s
 /// One machine's part of a merged list: its live rows, or its cached rows marked stale when it cannot answer within `deadline`.
 fn list_machine(inner: &Arc<Inner>, name: &str, how: &Merge, params: &Value, deadline: Duration) -> (Vec<Value>, MachineStatus) {
     let link = crate::lock(&inner.config).link.clone();
-    let live = inner.machines.conn(name).map(|conn| conn.call(how.method, params.clone(), Deadline { within: deadline, write_line: link.write(), changes: false }));
+    let live = inner.machines.conn(name).map(|conn| conn.call(how.method, params.clone(), Deadline { within: deadline, write_line: link.write(), changes: false, op_id: None }));
     let mut error = None;
     match live {
         Some(Ok(mut reply)) => {

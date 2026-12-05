@@ -693,6 +693,11 @@ impl AppWindow {
             .when_some(row.note.clone(), |d, note| {
                 let tone = if note.failed { ui::danger() } else { c("dim") };
                 let run = note.run_id.clone();
+                let retry = note.retry;
+                let row_session = match &row.id {
+                    NodeId::Session(id) => Some(id.clone()),
+                    _ => None,
+                };
                 let el = div()
                     .id(SharedString::from(format!("sessions-note-{}", row.id.key())))
                     .flex_none()
@@ -705,6 +710,14 @@ impl AppWindow {
                     .when(note.busy, |d| d.child(spinner(11.0, c("dim"))))
                     .child(div().min_w_0().truncate().child(note.text.clone()))
                     .when_some(note.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into()))
+                    // A call the machine did not answer: the note repeats it, with the same key.
+                    .when_some(retry.zip(row_session.clone()), |d, (command, id)| {
+                        let label = row.label.clone();
+                        d.cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.session_lifecycle(command, id.clone(), label.clone(), false, true, window, cx);
+                        }))
+                    })
                     // The note opens the run behind it: a failed create, a failed recycle.
                     .when_some(run, |d, run| {
                         d.cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, window, cx| {

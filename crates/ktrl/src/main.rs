@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use clap::{Arg, Command, error::ErrorKind as ClapKind};
-use ktrlr_ops::{Catalog, cli};
+use ktrlr_ops::{Catalog, Effect, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
@@ -57,7 +57,10 @@ fn root() -> Command {
                 ),
         );
     // `--follow` is the client's loop over `run.logs`, not part of the op's input.
-    cli::command(&Catalog::all(), root)
+    let catalog = Catalog::all();
+    let writes = catalog.iter().filter(|op| op.spec.effect == Effect::Write).map(|op| cli::cli_path(op.spec.name));
+    writes
+        .fold(cli::command(&catalog, root), |root, path| with_op_id(root, &path))
         .mut_subcommand("session", |session| session.mut_subcommand("create", input::add_input_flag))
         .mut_subcommand("run", |run| {
         run.mut_subcommand("logs", |logs| {
@@ -69,6 +72,28 @@ fn root() -> Command {
             )
         })
     })
+}
+
+/// Adds `--op-id` to the write at `path`: the idempotency key a retry repeats (`op_id` on the wire, not part of the op's input).
+fn with_op_id(command: Command, path: &[&'static str]) -> Command {
+    match path.split_first() {
+        None => command.arg(
+            Arg::new("op-id")
+                .long("op-id")
+                .value_name("UUID")
+                .help("Idempotency key: a repeat with the same key and arguments returns the first reply and changes nothing again"),
+        ),
+        Some((name, rest)) => command.mut_subcommand(*name, |sub| with_op_id(sub, rest)),
+    }
+}
+
+/// The `--op-id` of the command line's innermost subcommand.
+fn op_id_flag(matches: &clap::ArgMatches) -> Option<String> {
+    let mut leaf = matches;
+    while let Some((_, sub)) = leaf.subcommand() {
+        leaf = sub;
+    }
+    leaf.try_get_one::<String>("op-id").ok().flatten().cloned()
 }
 
 fn main() -> ExitCode {
@@ -151,12 +176,19 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         && let Some(("create", create)) = session.subcommand()
         && let Some(source) = create.get_one::<String>("input")
     {
-        let input = input::session_create(create, source)?;
+        let input = with_key(input::session_create(create, source)?, matches);
         return connect(&paths, caller)?.call("session.create", input).map(Some);
     }
     let (op, input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
-    connect(&paths, caller)?.call(op.spec.name, input).map(Some)
+    connect(&paths, caller)?.call(op.spec.name, with_key(input, matches)).map(Some)
+}
+
+fn with_key(mut input: Value, matches: &clap::ArgMatches) -> Value {
+    if let Some(key) = op_id_flag(matches) {
+        input["op_id"] = json!(key);
+    }
+    input
 }
 
 /// Prints the subscribe reply, then each event, `missed` and heartbeat as the

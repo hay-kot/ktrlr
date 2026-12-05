@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+mod hostile;
+pub use hostile::Hostile;
+
 pub const KTRL: &str = env!("CARGO_BIN_EXE_ktrl");
 
 /// A scratch home with its own daemon. Dropping it stops that daemon, also

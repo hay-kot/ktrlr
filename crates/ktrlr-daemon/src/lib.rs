@@ -9,6 +9,7 @@ pub mod config;
 mod events;
 mod logging;
 mod machines;
+mod op_ids;
 mod pins;
 mod platform;
 mod router;
@@ -120,6 +121,7 @@ struct Inner {
     config: Arc<Mutex<Config>>,
     terminals: Arc<dyn Terminals>,
     machines: machines::Hub,
+    op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
     runs: run_service::Runs,
     /// Where the daemon clones session checkouts.
@@ -194,6 +196,7 @@ impl Daemon {
             config: live_config,
             terminals,
             machines: hub,
+            op_ids: op_ids::OpIds::open(&options.paths.data_home.join("op_ids.db"))?,
             workspaces: agent_workspaces::Workspaces::new(),
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
@@ -229,7 +232,13 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
 pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
     match machines::route(inner, caller, method, params) {
         machines::Routed::Done(result) => result,
-        machines::Routed::Here(params) => call_here(inner, caller, method, params),
+        machines::Routed::Here(mut params) => {
+            let key = op_ids::take_key(&mut params)?;
+            match key {
+                Some(key) if op_ids::takes_key(method) => inner.op_ids.run(&key, method, &params.clone(), || call_here(inner, caller, method, params)),
+                _ => call_here(inner, caller, method, params),
+            }
+        }
     }
 }
 

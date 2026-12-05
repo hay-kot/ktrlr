@@ -32,11 +32,13 @@ pub enum NewSessionEvent {
 pub struct Failure {
     pub message: String,
     pub hint: String,
+    /// Set when the machine did not answer and the create may have applied: the key a retry repeats.
+    pub op_id: Option<String>,
 }
 
 impl From<ktrlr_proto::RpcError> for Failure {
     fn from(e: ktrlr_proto::RpcError) -> Self {
-        Failure { message: e.message, hint: e.data.hint }
+        Failure { op_id: e.retry_op_id().map(str::to_owned), message: e.message, hint: e.data.hint }
     }
 }
 
@@ -176,7 +178,7 @@ impl Backend for DaemonBackend {
         let repos: Vec<Repo> = reply["repos"].as_array().map(|repos| repos.iter().filter_map(Repo::from_json).filter(|r| r.machine == machine).collect()).unwrap_or_default();
         let error = reply["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine).and_then(|m| m["error"].as_str()).filter(|e| !e.is_empty());
         match error {
-            Some(error) if repos.is_empty() => Err(Failure { message: error.to_owned(), hint: String::new() }),
+            Some(error) if repos.is_empty() => Err(Failure { message: error.to_owned(), hint: String::new(), op_id: None }),
             _ => Ok(repos),
         }
     }
@@ -219,7 +221,7 @@ impl Backend for DaemonBackend {
         let rows: Vec<WorkspaceChoice> = reply["workspaces"].as_array().map(|rows| rows.iter().filter_map(WorkspaceChoice::from_json).filter(|w| w.machine == machine).collect()).unwrap_or_default();
         let error = reply["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine).and_then(|m| m["error"].as_str()).filter(|e| !e.is_empty());
         match error {
-            Some(error) if rows.is_empty() => Err(Failure { message: error.to_owned(), hint: String::new() }),
+            Some(error) if rows.is_empty() => Err(Failure { message: error.to_owned(), hint: String::new(), op_id: None }),
             _ => Ok(rows),
         }
     }
@@ -231,6 +233,11 @@ impl Backend for DaemonBackend {
     fn update(&self, input: Value) -> Result<Value, Failure> {
         Ok(crate::daemon::call("session.update", input)?)
     }
+}
+
+fn with_op_id(mut input: Value, key: &str) -> Value {
+    input["op_id"] = json!(key);
+    input
 }
 
 /// The daemon's slug rule (crates/sessions name.rs), to compare names before asking it.
@@ -377,7 +384,7 @@ fn make_chat(backend: &dyn Backend, made: Option<String>, create: Value, in_code
         Some(id) => id,
         None => {
             let session = backend.create(create).map_err(|f| (None, f))?;
-            session["id"].as_str().map(str::to_owned).ok_or_else(|| (None, Failure { message: "The daemon made the chat but sent no id.".into(), hint: String::new() }))?
+            session["id"].as_str().map(str::to_owned).ok_or_else(|| (None, Failure { message: "The daemon made the chat but sent no id.".into(), hint: String::new(), op_id: None }))?
         }
     };
     if in_code {
@@ -456,6 +463,8 @@ pub struct NewSession {
     prompt: Entity<TextareaState>,
     creating: bool,
     failure: Option<Failure>,
+    /// The create that may have applied, and its key. The same create sent again repeats the key.
+    unanswered: Option<(Value, String)>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -543,6 +552,7 @@ impl NewSession {
             prompt,
             creating: false,
             failure: None,
+            unanswered: None,
             focus,
             _subscriptions: subscriptions,
         };
@@ -850,14 +860,21 @@ impl NewSession {
         let Some(repo) = self.chosen.clone() else { return };
         let agent = self.agent.read(cx).selected().map(|a| a.value.to_string());
         let input = create_input(&repo, &self.machine, &self.effective_name(cx), agent.as_deref(), &self.prompt.read(cx).value());
+        let sent = match &self.unanswered {
+            Some((same, key)) if *same == input => with_op_id(input.clone(), key),
+            _ => input.clone(),
+        };
         self.creating = true;
         self.failure = None;
         cx.notify();
-        self.load(window, cx, move |b| b.create(input), |this, result, _, cx| {
+        self.load(window, cx, move |b| b.create(sent), move |this, result, _, cx| {
             this.creating = false;
             match result {
                 Ok(session) => cx.emit(NewSessionEvent::Created(session["id"].as_str().map(str::to_owned))),
-                Err(failure) => this.failure = Some(failure),
+                Err(failure) => {
+                    this.unanswered = failure.op_id.clone().map(|key| (input, key));
+                    this.failure = Some(failure);
+                }
             }
             cx.notify();
         });
@@ -1023,6 +1040,8 @@ impl Render for NewSession {
         let chat = self.mode == Mode::Chat;
         let label = if self.creating {
             "Creating…"
+        } else if self.failure.as_ref().is_some_and(|f| f.op_id.is_some()) {
+            "Retry"
         } else if self.failure.is_some() {
             "Try again"
         } else if chat {
@@ -1209,7 +1228,7 @@ mod tests {
         }
         fn update(&self, input: Value) -> Result<Value, Failure> {
             self.updated.lock().unwrap().push(input);
-            if self.fail_update { Err(Failure { message: "box went away".into(), hint: String::new() }) } else { Ok(json!({})) }
+            if self.fail_update { Err(Failure { message: "box went away".into(), hint: String::new(), op_id: None }) } else { Ok(json!({})) }
         }
     }
 
@@ -1335,12 +1354,31 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_create_stays_in_the_dialog_plainly(cx: &mut TestAppContext) {
-        let backend = Fake { fail: Some(Failure { message: "box is offline; nothing changed".into(), hint: "Reconnect box.".into() }), ..Fake::with_box() };
+        let backend = Fake { fail: Some(Failure { message: "box is offline; nothing changed".into(), hint: "Reconnect box.".into(), op_id: None }), ..Fake::with_box() };
         let (dialog, cx) = open(cx, backend, Some("box"));
         dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
         cx.run_until_parked();
         assert_eq!(cx.read(|cx| dialog.read(cx).failure.clone()).map(|f| f.message).as_deref(), Some("box is offline; nothing changed"));
         assert!(!cx.read(|cx| dialog.read(cx).creating));
+    }
+
+    #[gpui::test]
+    fn a_create_the_machine_did_not_answer_retries_with_the_same_key_and_a_changed_one_does_not(cx: &mut TestAppContext) {
+        let unanswered = Failure { message: "box did not answer in 15 s; the change may have applied. Retrying with the same op_id is safe".into(), hint: String::new(), op_id: Some("k-1".into()) };
+        let backend = Fake { fail: Some(unanswered), ..Fake::with_box() };
+        let created = backend.created.clone();
+        let (dialog, cx) = open(cx, backend, Some("box"));
+        dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| dialog.read(cx).failure.clone()).and_then(|f| f.op_id).as_deref(), Some("k-1"));
+        dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+        cx.run_until_parked();
+        dialog.update_in(cx, |d, window, cx| d.name.update(cx, |name, cx| name.set_value("other", window, cx)));
+        dialog.update_in(cx, |d, window, cx| d.submit(window, cx));
+        cx.run_until_parked();
+        let sent = created.lock().unwrap().clone();
+        let keys: Vec<Option<&str>> = sent.iter().map(|input| input["op_id"].as_str()).collect();
+        assert_eq!(keys, [None, Some("k-1"), None], "{sent:?}");
     }
 
     #[gpui::test]

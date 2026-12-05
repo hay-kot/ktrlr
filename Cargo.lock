@@ -4369,6 +4369,7 @@ name = "ktrlr-daemon"
 version = "0.1.28"
 dependencies = [
  "anyhow",
+ "getrandom 0.3.4",
  "ktrlr-core-client",
  "ktrlr-ops",
  "ktrlr-proto",
@@ -4379,6 +4380,7 @@ dependencies = [
  "ktrlr-workspaces",
  "libc",
  "notify",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
