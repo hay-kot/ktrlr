@@ -37,6 +37,15 @@ pub struct Config {
     pub rules: Vec<Rule>,
     /// The agents a session can run: named profiles and the default.
     pub agents: AgentsConfig,
+    /// This machine's Drive.
+    pub drive: DriveConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DriveConfig {
+    /// The folder that holds `shared`, `workspaces/<name>` and `<owner>/<repo>`. Default: `drive` in the data home. `~` expands.
+    pub root: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -144,7 +153,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default() }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default() }
     }
 }
 
@@ -323,6 +332,11 @@ fn read(home: &Path) -> Result<Config, String> {
         return Err(format!("{}: link times must be above zero, and backoff_ms needs at least one", path.display()));
     }
     validate_agent_workspaces(&config.agent_workspaces).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    if let Some(root) = &config.drive.root
+        && !crate::agent_workspaces::expand_home(root).is_absolute()
+    {
+        return Err(format!("{}: drive.root {root:?} must be an absolute path or start with ~", path.display()));
+    }
     crate::rules::validate(&config.rules, &config.agents).map_err(|reason| format!("{}: {reason}", path.display()))?;
     Ok(config)
 }

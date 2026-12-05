@@ -2139,6 +2139,18 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   call in the same minute fails with `conflict`. Set a schedule through
   `workspace update` (`schedules`). `schedule.changed` is sent on the
   `workspaces` topic when a schedule is paused, resumed or fires.
+- `ktrl drive projects [--machine box]` lists the Drive projects of every
+  machine: `shared`, `workspaces/<name>` and `<owner>/<repo>` folders under the
+  machine's Drive root, each with its `id` (`<machine>/drive/<project>`, for
+  example `local/drive/hay-kot/ktrlr`), `kind`, `name` and `documents` (the
+  Markdown and HTML files in it). `ktrl drive list <id>` prints every folder and
+  file of a project with its `path`, `kind`, `title`, `modified` and `size`.
+  `ktrl drive read <id> <path>` prints one document: `title`, `front_matter`
+  (the YAML block at the top, as JSON), `body` and `modified`. A bare project
+  name without its machine is invalid, a path cannot leave the project or go
+  through a symlink, and dot folders and `node_modules` are skipped. A file over
+  2 MiB or one that is not UTF-8 is refused. This slice serves the local machine
+  only; an id of another machine is `not_found` for now.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;
@@ -2159,6 +2171,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `root` defaults to `workspaces` in this folder and `~` expands, `schedules`
   is whether this machine runs schedules, and `external` holds this machine's
   overrides of an external workspace, keyed by its folder path or folder name),
+  `drive` (`{ "root": "~/drive" }`: the folder that holds this machine's Drive,
+  default `drive` in the data home, `~` expands, a change applies to the next call),
   `agents` (`{ "default": "claude", "profiles": { "claude": { "command": "claude", "flags": ["--dangerously-skip-permissions"], "env": {} } } }`:
   named agent launches; `agent` of `session.create` or of a rule names a
   profile, and a name that is no profile is a command line) and `rules`

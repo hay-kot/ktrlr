@@ -146,6 +146,361 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Answer with every folder and file under the project, at any depth, with paths relative to the project. Folders that start with a dot, node_modules and symlinks are left out. kind is dir, markdown, html or other; title is set for Markdown and HTML. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`. A bare project name is invalid.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "DriveListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.list",
+      "output_schema": {
+        "$defs": {
+          "DriveEntry": {
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/EntryKind"
+              },
+              "modified": {
+                "description": "RFC 3339, UTC.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative to the project, with `/` separators.",
+                "type": "string"
+              },
+              "size": {
+                "description": "Bytes; 0 for a folder.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "description": "The front matter title, else the first `# ` heading, else the file name without its extension. Markdown and HTML only.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "path",
+              "kind",
+              "modified",
+              "size"
+            ],
+            "type": "object"
+          },
+          "EntryKind": {
+            "enum": [
+              "dir",
+              "markdown",
+              "html",
+              "other"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "entries": {
+            "description": "Every folder and file of the project, at any depth: folders first, then by path.",
+            "items": {
+              "$ref": "#/$defs/DriveEntry"
+            },
+            "type": "array"
+          },
+          "project": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "entries"
+        ],
+        "title": "DriveListOut",
+        "type": "object"
+      },
+      "summary": "List the folders and documents of a Drive project",
+      "toolset": "drive"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, workspaces/<name> and <owner>/<repo>. Folders that start with a dot and node_modules are not listed. Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. documents counts the Markdown and HTML files in it. machines says which machines answered.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's projects: local, or a machine's name from machine.list. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "DriveProjectsIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.projects",
+      "output_schema": {
+        "$defs": {
+          "DriveProject": {
+            "properties": {
+              "documents": {
+                "description": "Markdown and HTML files in the project, at any depth.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "`<machine>/drive/<project>`, for example `local/drive/hay-kot/ktrlr`. Pass it as `project` to drive.list and drive.read.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/ProjectKind"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "name": {
+                "description": "`owner/repo` for a repo, the folder name for a workspace, `shared` for shared.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "kind",
+              "name",
+              "documents"
+            ],
+            "type": "object"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "ProjectKind": {
+            "oneOf": [
+              {
+                "const": "repo",
+                "description": "An `<owner>/<repo>` folder.",
+                "type": "string"
+              },
+              {
+                "const": "shared",
+                "description": "The `shared` folder.",
+                "type": "string"
+              },
+              {
+                "const": "workspace",
+                "description": "A `workspaces/<name>` folder.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked, so a machine that is missing never looks like no rows.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "projects": {
+            "description": "This daemon's own projects first, then each linked machine's. Within a machine: repos by name, then shared, then workspaces.",
+            "items": {
+              "$ref": "#/$defs/DriveProject"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "title": "DriveProjectsOut",
+        "type": "object"
+      },
+      "summary": "List the projects in Drive",
+      "toolset": "drive"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the document's text. A Markdown file's front matter comes apart from its body; a block that does not parse stays in the body and front_matter is absent. A file over 2 MiB is too large, and a file that is not UTF-8 text is invalid. The path is relative to the project, and a path that leaves it or goes through a symlink is invalid. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path relative to the project, from drive.list. No `..`, no leading `/`, no symlinks.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "DriveReadIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.read",
+      "output_schema": {
+        "$defs": {
+          "EntryKind": {
+            "enum": [
+              "dir",
+              "markdown",
+              "html",
+              "other"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "body": {
+            "description": "The text after the front matter, or the whole text when there is none.",
+            "type": "string"
+          },
+          "front_matter": {
+            "description": "The YAML block between a leading `---` line and the next `---` line, as JSON. None when the file has no valid block."
+          },
+          "kind": {
+            "$ref": "#/$defs/EntryKind"
+          },
+          "modified": {
+            "description": "RFC 3339, UTC.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "kind",
+          "body",
+          "modified"
+        ],
+        "title": "DriveReadOut",
+        "type": "object"
+      },
+      "summary": "Read one document of a Drive project",
+      "toolset": "drive"
+    },
+    {
       "effect": "write",
       "guidance": "Runs `hc machine add` so core knows the machine, copies this daemon's ktrl beside hc on the machine, then opens the link and waits for hello. The work is a run of kind machine.add; follow it with run.show or run.logs. A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. With wait the call holds until the run ends and answers the machine or the error. The install is skipped for a machine whose daemon.json entry sets machines.<name>.argv.",
       "input_schema": {

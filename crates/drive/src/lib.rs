@@ -1,0 +1,365 @@
+//! One machine's Drive root: a folder laid out as Hive's vault.
+//!
+//! The root holds `shared`, `workspaces/<name>` and `<owner>/<repo>` folders. Everything here is
+//! plain filesystem work with no index, so a document an agent just wrote is visible at once.
+//! A path from a caller can never leave the root: it is relative, has no `..`, and no folder or
+//! file on the way is a symlink.
+
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+/// Largest document `read` returns, in bytes.
+pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
+
+/// How much of a file a listing reads to find its title.
+const TITLE_PEEK_BYTES: u64 = 64 * 1024;
+
+const SHARED: &str = "shared";
+const WORKSPACES: &str = "workspaces";
+
+#[derive(Debug, thiserror::Error)]
+pub enum DriveError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{path} is {size} bytes; the limit is {limit}")]
+    TooLarge { path: String, size: u64, limit: u64 },
+    #[error("{path}: {source}")]
+    Io { path: String, source: std::io::Error },
+}
+
+fn io_error(path: &Path, source: std::io::Error) -> DriveError {
+    if source.kind() == std::io::ErrorKind::NotFound {
+        return DriveError::NotFound(format!("{} does not exist", path.display()));
+    }
+    DriveError::Io { path: path.display().to_string(), source }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    Repo,
+    Shared,
+    Workspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Dir,
+    Markdown,
+    Html,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Project {
+    /// The folder relative to the root: `shared`, `workspaces/<name>` or `<owner>/<repo>`.
+    pub path: String,
+    pub kind: ProjectKind,
+    /// `owner/repo` for a repo, the folder name for a workspace.
+    pub name: String,
+    /// Markdown and HTML files, at any depth.
+    pub documents: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Relative to the project, with `/` separators.
+    pub path: String,
+    pub kind: EntryKind,
+    pub title: Option<String>,
+    /// RFC 3339, UTC.
+    pub modified: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document {
+    pub kind: EntryKind,
+    pub title: Option<String>,
+    /// The front matter of a Markdown file, when it has a valid one.
+    pub front_matter: Option<serde_json::Value>,
+    /// The text after the front matter, or all of it when there is none.
+    pub body: String,
+    pub modified: String,
+}
+
+pub struct Root {
+    path: PathBuf,
+}
+
+impl Root {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Root { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Every project folder. A root that does not exist yet has none.
+    pub fn projects(&self) -> Result<Vec<Project>, DriveError> {
+        let mut projects = Vec::new();
+        for owner in visible_dirs(&self.path)? {
+            match owner.as_str() {
+                SHARED => projects.push(self.project(SHARED.into(), ProjectKind::Shared, SHARED.into())?),
+                WORKSPACES => {
+                    for name in visible_dirs(&self.path.join(WORKSPACES))? {
+                        projects.push(self.project(format!("{WORKSPACES}/{name}"), ProjectKind::Workspace, name)?);
+                    }
+                }
+                _ => {
+                    for repo in visible_dirs(&self.path.join(&owner))? {
+                        let path = format!("{owner}/{repo}");
+                        projects.push(self.project(path.clone(), ProjectKind::Repo, path)?);
+                    }
+                }
+            }
+        }
+        projects.sort_by(|a, b| (a.kind as u8, &a.path).cmp(&(b.kind as u8, &b.path)));
+        Ok(projects)
+    }
+
+    fn project(&self, path: String, kind: ProjectKind, name: String) -> Result<Project, DriveError> {
+        let mut documents = 0u32;
+        walk(&self.path.join(&path), "", &mut |entry| {
+            if matches!(entry.kind, EntryKind::Markdown | EntryKind::Html) {
+                documents = documents.saturating_add(1);
+            }
+        })?;
+        Ok(Project { path, kind, name, documents })
+    }
+
+    /// Every folder and file of a project, folders first, then by path.
+    pub fn list(&self, project: &str) -> Result<Vec<Entry>, DriveError> {
+        let dir = self.resolve(project, "")?;
+        let mut entries = Vec::new();
+        walk(&dir, "", &mut |walked| {
+            let title = match walked.kind {
+                EntryKind::Markdown | EntryKind::Html => peek_title(&walked.full, walked.kind),
+                _ => None,
+            };
+            entries.push(Entry { path: walked.rel.clone(), kind: walked.kind, title, modified: walked.modified.clone(), size: walked.size });
+        })?;
+        entries.sort_by(|a, b| ((a.kind != EntryKind::Dir), &a.path).cmp(&((b.kind != EntryKind::Dir), &b.path)));
+        Ok(entries)
+    }
+
+    pub fn read(&self, project: &str, path: &str) -> Result<Document, DriveError> {
+        if path.is_empty() {
+            return Err(DriveError::Invalid("path is empty".into()));
+        }
+        let full = self.resolve(project, path)?;
+        let meta = fs::symlink_metadata(&full).map_err(|e| io_error(&full, e))?;
+        if meta.is_dir() {
+            return Err(DriveError::Invalid(format!("{path} is a folder")));
+        }
+        if meta.len() > MAX_READ_BYTES {
+            return Err(DriveError::TooLarge { path: path.into(), size: meta.len(), limit: MAX_READ_BYTES });
+        }
+        let bytes = fs::read(&full).map_err(|e| io_error(&full, e))?;
+        let text = String::from_utf8(bytes).map_err(|_| DriveError::Invalid(format!("{path} is not UTF-8 text")))?;
+        let kind = kind_of(&full);
+        let (front_matter, body) = if kind == EntryKind::Markdown { split_front_matter(&text) } else { (None, text.as_str()) };
+        let title = match kind {
+            EntryKind::Markdown => title_of(front_matter.as_ref(), body, &full),
+            EntryKind::Html => Some(html_title(&text).unwrap_or_else(|| file_stem(&full))),
+            _ => None,
+        };
+        Ok(Document { kind, title, front_matter, body: body.to_owned(), modified: modified_of(&meta) })
+    }
+
+    /// The folder or file at `project/path` under the root, once every segment is checked.
+    fn resolve(&self, project: &str, path: &str) -> Result<PathBuf, DriveError> {
+        let project_segments = segments(project)?;
+        if !is_project(&project_segments) {
+            return Err(DriveError::Invalid(format!("{project:?} is not a project: use shared, workspaces/<name> or <owner>/<repo>")));
+        }
+        let mut full = self.path.clone();
+        let all = project_segments.into_iter().chain(if path.is_empty() { Vec::new() } else { segments(path)? });
+        for segment in all {
+            full.push(segment);
+            let meta = fs::symlink_metadata(&full).map_err(|e| io_error(&full, e))?;
+            if meta.file_type().is_symlink() {
+                return Err(DriveError::Invalid(format!("{} is a symlink", full.strip_prefix(&self.path).unwrap_or(&full).display())));
+            }
+        }
+        Ok(full)
+    }
+}
+
+fn is_project(segments: &[&str]) -> bool {
+    match segments {
+        [SHARED] => true,
+        [WORKSPACES, _] => true,
+        [owner, _] => *owner != SHARED && *owner != WORKSPACES,
+        _ => false,
+    }
+}
+
+/// Splits a caller's relative path into segments. The checks run on the text, before any
+/// filesystem call, so `..` never reaches the disk.
+fn segments(path: &str) -> Result<Vec<&str>, DriveError> {
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.contains('\0') {
+        return Err(DriveError::Invalid(format!("{path:?} must be a relative path")));
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || is_skipped(p)) {
+        return Err(DriveError::Invalid(format!("{path:?} has an empty, dot or hidden segment")));
+    }
+    Ok(parts)
+}
+
+/// The vault holds virtual environments and dependency folders that can be gigabytes.
+fn is_skipped(name: &str) -> bool {
+    name.starts_with('.') || name == "node_modules"
+}
+
+fn visible_dirs(dir: &Path) -> Result<Vec<String>, DriveError> {
+    let read = match fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_error(dir, e)),
+    };
+    let mut names = Vec::new();
+    for entry in read {
+        let entry = entry.map_err(|e| io_error(dir, e))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && !is_skipped(&name) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+struct Walked {
+    full: PathBuf,
+    rel: String,
+    kind: EntryKind,
+    modified: String,
+    size: u64,
+}
+
+/// Visits every folder and file under `dir`. Symlinks are skipped, so a link can neither
+/// escape the root nor loop.
+fn walk(dir: &Path, rel: &str, visit: &mut impl FnMut(&Walked)) -> Result<(), DriveError> {
+    let mut children: Vec<_> = fs::read_dir(dir).map_err(|e| io_error(dir, e))?.collect::<Result<_, _>>().map_err(|e| io_error(dir, e))?;
+    children.sort_by_key(|c| c.file_name());
+    for child in children {
+        let name = child.file_name().to_string_lossy().into_owned();
+        if is_skipped(&name) {
+            continue;
+        }
+        let Ok(meta) = child.metadata() else { continue };
+        let file_type = meta.file_type();
+        if file_type.is_symlink() {
+            continue;
+        }
+        let full = child.path();
+        let child_rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        let kind = if file_type.is_dir() { EntryKind::Dir } else { kind_of(&full) };
+        visit(&Walked { full: full.clone(), rel: child_rel.clone(), kind, modified: modified_of(&meta), size: if file_type.is_dir() { 0 } else { meta.len() } });
+        if file_type.is_dir() {
+            walk(&full, &child_rel, visit)?;
+        }
+    }
+    Ok(())
+}
+
+fn kind_of(path: &Path) -> EntryKind {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("md") => EntryKind::Markdown,
+        Some("html") => EntryKind::Html,
+        _ => EntryKind::Other,
+    }
+}
+
+fn modified_of(meta: &fs::Metadata) -> String {
+    let time = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    OffsetDateTime::from(time).format(&Rfc3339).unwrap_or_default()
+}
+
+fn file_stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn peek_title(path: &Path, kind: EntryKind) -> Option<String> {
+    let mut head = Vec::new();
+    fs::File::open(path).ok()?.take(TITLE_PEEK_BYTES).read_to_end(&mut head).ok()?;
+    let text = String::from_utf8_lossy(&head);
+    match kind {
+        EntryKind::Markdown => {
+            let (front_matter, body) = split_front_matter(&text);
+            title_of(front_matter.as_ref(), body, path)
+        }
+        _ => Some(html_title(&text).unwrap_or_else(|| file_stem(path))),
+    }
+}
+
+fn title_of(front_matter: Option<&serde_json::Value>, body: &str, path: &Path) -> Option<String> {
+    let from_front_matter = front_matter.and_then(|v| v.get("title")).and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty());
+    let title = from_front_matter.map(str::to_owned).or_else(|| first_heading(body)).unwrap_or_else(|| file_stem(path));
+    Some(title)
+}
+
+/// The first `# ` heading outside a fenced code block.
+fn first_heading(body: &str) -> Option<String> {
+    let mut fenced = false;
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced && let Some(heading) = line.strip_prefix("# ") {
+            let heading = heading.trim();
+            if !heading.is_empty() {
+                return Some(heading.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn html_title(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let open = lower.find("<title")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find("</title>")?;
+    let title = text[start..end].trim();
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
+/// The YAML block between a leading `---` line and the next `---` line, and the text after it.
+/// A block that is not a YAML mapping, or never closes, is not front matter: the body is the whole text.
+fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
+    let Some(first_end) = text.find('\n') else { return (None, text) };
+    if text[..first_end].trim_end() != "---" {
+        return (None, text);
+    }
+    let mut offset = first_end + 1;
+    for line in text[offset..].split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            let yaml = &text[first_end + 1..offset];
+            let body = &text[offset + line.len()..];
+            return match serde_yaml::from_str::<serde_json::Value>(yaml) {
+                Ok(value @ serde_json::Value::Object(_)) => (Some(value), body),
+                Ok(serde_json::Value::Null) => (Some(serde_json::Value::Object(Default::default())), body),
+                _ => (None, text),
+            };
+        }
+        offset += line.len();
+    }
+    (None, text)
+}
+
+#[cfg(test)]
+mod tests;

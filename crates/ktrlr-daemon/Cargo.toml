@@ -13,6 +13,7 @@ jiff = "1.0"
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-core-client = { path = "../core-client" }
+ktrlr-drive = { path = "../drive" }
 ktrlr-runs = { path = "../runs" }
 ktrlr-sessions = { path = "../sessions" }
 ktrlr-spawn = { path = "../spawn" }

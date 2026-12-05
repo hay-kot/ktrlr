@@ -1,0 +1,158 @@
+use super::*;
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn vault() -> (tempfile::TempDir, Root) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "shared/notes.md", "# Shared notes\n");
+    write(root, "workspaces/home/todo.md", "no heading\n");
+    write(root, "hay-kot/ktrlr/plans/x.md", "---\ntitle: The plan\ntags: [a, b]\n---\n# Heading\nbody\n");
+    write(root, "hay-kot/ktrlr/plans/page.html", "<html><head><TITLE> A page </TITLE></head></html>");
+    write(root, "hay-kot/ktrlr/image.png", "not text");
+    write(root, "hay-kot/recipinned/.venv/lib/big.md", "# skipped\n");
+    write(root, "hay-kot/recipinned/node_modules/m/readme.md", "# skipped\n");
+    write(root, "hay-kot/recipinned/.hidden.md", "# skipped\n");
+    write(root, ".git/config", "x");
+    let root = Root::new(root);
+    (dir, root)
+}
+
+#[test]
+fn projects_follow_the_vault_layout_and_skip_dot_folders() {
+    let (_dir, root) = vault();
+    let found: Vec<_> = root.projects().unwrap().into_iter().map(|p| (p.path, p.kind, p.name, p.documents)).collect();
+    assert_eq!(
+        found,
+        [
+            ("hay-kot/ktrlr".to_owned(), ProjectKind::Repo, "hay-kot/ktrlr".to_owned(), 2),
+            ("hay-kot/recipinned".to_owned(), ProjectKind::Repo, "hay-kot/recipinned".to_owned(), 0),
+            ("shared".to_owned(), ProjectKind::Shared, "shared".to_owned(), 1),
+            ("workspaces/home".to_owned(), ProjectKind::Workspace, "home".to_owned(), 1),
+        ]
+    );
+}
+
+#[test]
+fn a_missing_root_has_no_projects() {
+    assert!(Root::new("/nonexistent/ktrlr-drive-test").projects().unwrap().is_empty());
+}
+
+#[test]
+fn list_is_recursive_with_titles_and_folders_first() {
+    let (_dir, root) = vault();
+    let entries = root.list("hay-kot/ktrlr").unwrap();
+    let summary: Vec<_> = entries.iter().map(|e| (e.path.as_str(), e.kind, e.title.as_deref())).collect();
+    assert_eq!(
+        summary,
+        [
+            ("plans", EntryKind::Dir, None),
+            ("image.png", EntryKind::Other, None),
+            ("plans/page.html", EntryKind::Html, Some("A page")),
+            ("plans/x.md", EntryKind::Markdown, Some("The plan")),
+        ]
+    );
+    assert!(entries.iter().all(|e| e.modified.ends_with('Z') && e.modified.contains('T')), "{entries:?}");
+    assert_eq!(entries[3].size, "---\ntitle: The plan\ntags: [a, b]\n---\n# Heading\nbody\n".len() as u64);
+}
+
+#[test]
+fn read_splits_front_matter() {
+    let (_dir, root) = vault();
+    let doc = root.read("hay-kot/ktrlr", "plans/x.md").unwrap();
+    assert_eq!(doc.kind, EntryKind::Markdown);
+    assert_eq!(doc.title.as_deref(), Some("The plan"));
+    assert_eq!(doc.front_matter.unwrap(), serde_json::json!({"title": "The plan", "tags": ["a", "b"]}));
+    assert_eq!(doc.body, "# Heading\nbody\n");
+}
+
+#[test]
+fn titles_fall_back_to_the_heading_then_the_file_name() {
+    let (_dir, root) = vault();
+    assert_eq!(root.read("shared", "notes.md").unwrap().title.as_deref(), Some("Shared notes"));
+    assert_eq!(root.read("workspaces/home", "todo.md").unwrap().title.as_deref(), Some("todo"));
+    write(root.path(), "shared/fenced.md", "```\n# not a heading\n```\n# Real\n");
+    assert_eq!(root.read("shared", "fenced.md").unwrap().title.as_deref(), Some("Real"));
+    write(root.path(), "shared/bare.html", "<p>no title</p>");
+    assert_eq!(root.read("shared", "bare.html").unwrap().title.as_deref(), Some("bare"));
+}
+
+#[test]
+fn a_bad_front_matter_block_keeps_the_whole_text() {
+    let (_dir, root) = vault();
+    let bad = "---\ntitle: [unclosed\n---\n# Body\n";
+    write(root.path(), "shared/bad.md", bad);
+    let doc = root.read("shared", "bad.md").unwrap();
+    assert_eq!((doc.front_matter, doc.body.as_str()), (None, bad));
+
+    let unclosed = "---\ntitle: x\n# Body\n";
+    write(root.path(), "shared/unclosed.md", unclosed);
+    let doc = root.read("shared", "unclosed.md").unwrap();
+    assert_eq!((doc.front_matter, doc.body.as_str()), (None, unclosed));
+
+    write(root.path(), "shared/crlf.md", "---\r\ntitle: Win\r\n---\r\nbody\r\n");
+    let doc = root.read("shared", "crlf.md").unwrap();
+    assert_eq!((doc.title.as_deref(), doc.body.as_str()), (Some("Win"), "body\r\n"));
+}
+
+#[test]
+fn unsafe_paths_are_invalid() {
+    let (_dir, root) = vault();
+    for (project, path) in [
+        ("hay-kot/ktrlr", "../ktrlr/plans/x.md"),
+        ("hay-kot/ktrlr", "/etc/passwd"),
+        ("hay-kot/ktrlr", "plans//x.md"),
+        ("hay-kot/ktrlr", "plans/./x.md"),
+        ("hay-kot/ktrlr", ".hidden"),
+        ("hay-kot/recipinned", ".venv/lib/big.md"),
+        ("../shared", "notes.md"),
+        ("/shared", "notes.md"),
+        ("hay-kot", "x.md"),
+        ("hay-kot/ktrlr/plans", "x.md"),
+        ("workspaces", "x.md"),
+        ("shared/extra", "notes.md"),
+        ("shared", ""),
+    ] {
+        assert!(matches!(root.read(project, path), Err(DriveError::Invalid(_))), "{project} {path}");
+    }
+    assert!(matches!(root.read("hay-kot/ktrlr", "plans"), Err(DriveError::Invalid(_))), "a folder is not a document");
+}
+
+#[test]
+fn a_missing_document_is_not_found() {
+    let (_dir, root) = vault();
+    assert!(matches!(root.read("hay-kot/ktrlr", "nope.md"), Err(DriveError::NotFound(_))));
+    assert!(matches!(root.list("nobody/nothing"), Err(DriveError::NotFound(_))));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_are_refused_and_skipped() {
+    let (dir, root) = vault();
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "secret.md", "# secret\n");
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("hay-kot/ktrlr/escape")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("secret.md"), dir.path().join("hay-kot/ktrlr/link.md")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("hay-kot/linked")).unwrap();
+
+    assert!(matches!(root.read("hay-kot/ktrlr", "escape/secret.md"), Err(DriveError::Invalid(_))));
+    assert!(matches!(root.read("hay-kot/ktrlr", "link.md"), Err(DriveError::Invalid(_))));
+    assert!(matches!(root.list("hay-kot/linked"), Err(DriveError::Invalid(_))));
+    let listed: Vec<_> = root.list("hay-kot/ktrlr").unwrap().into_iter().map(|e| e.path).collect();
+    assert!(!listed.iter().any(|p| p.contains("escape") || p.contains("link.md")), "{listed:?}");
+}
+
+#[test]
+fn reads_over_the_cap_and_non_text_fail() {
+    let (_dir, root) = vault();
+    write(root.path(), "shared/ok.md", &"a".repeat(MAX_READ_BYTES as usize));
+    assert_eq!(root.read("shared", "ok.md").unwrap().body.len() as u64, MAX_READ_BYTES);
+    write(root.path(), "shared/big.md", &"a".repeat(MAX_READ_BYTES as usize + 1));
+    assert!(matches!(root.read("shared", "big.md"), Err(DriveError::TooLarge { .. })));
+    fs::write(root.path().join("shared/binary.md"), [0xff, 0xfe, 0x00]).unwrap();
+    assert!(matches!(root.read("shared", "binary.md"), Err(DriveError::Invalid(_))));
+}

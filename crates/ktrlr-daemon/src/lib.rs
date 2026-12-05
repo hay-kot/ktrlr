@@ -6,6 +6,7 @@ mod agent_sessions;
 mod agent_workspaces;
 mod chats;
 pub mod config;
+mod drive;
 mod events;
 pub mod hive_import;
 mod logging;
@@ -44,6 +45,7 @@ pub use logging::{LogHandle, init_logging};
 pub use router::{Caller, Ctx, Router};
 pub use agent_sessions::session_handlers;
 pub use agent_workspaces::workspace_handlers;
+pub use drive::drive_handlers;
 pub use pins::pin_handlers;
 pub use rules_handlers::rules_handlers;
 pub use machines::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller, machine_handlers};
@@ -63,6 +65,7 @@ pub fn all_handlers(router: &mut Router) {
     workspace_handlers(router);
     rules_handlers(router);
     schedule_handlers(router);
+    drive_handlers(router);
 }
 
 /// Moves a folder to the Trash of this machine.

@@ -8,7 +8,7 @@ nice := if os_family() == "unix" { "nice -n 10" } else { "" }
 cargo := nice + " cargo"
 
 # The daemon, CLI and their crates: headless, tested on every OS.
-ktrl_pkgs := "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl"
+ktrl_pkgs := "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl"
 # Domain library crates the daemon links later: headless, tested on every OS.
 lib_pkgs := "-p ktrlr-core-client -p ktrlr-workspaces"
 

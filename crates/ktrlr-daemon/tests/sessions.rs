@@ -2656,3 +2656,75 @@ fn a_workspace_with_a_broken_manifest_has_no_schedules_to_fire() {
     }
     assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0);
 }
+
+fn drive_project_ids(conn: &mut Conn) -> Vec<String> {
+    let listed = conn.call("drive.projects", json!({})).unwrap();
+    listed["projects"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect()
+}
+
+fn drive_doc(root: &Path, rel: &str, text: &str) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
+    assert!(drive_project_ids(&mut conn).is_empty(), "the default root under the data home does not exist yet");
+
+    let first = h.dir.path().join("first");
+    let second = h.dir.path().join("second");
+    drive_doc(&first, "shared/a.md", "# A\n");
+    drive_doc(&second, "hay-kot/ktrlr/b.md", "# B\n");
+    let file = h.paths.config_home.join("daemon.json");
+
+    std::fs::write(&file, json!({"drive": {"root": first.to_str().unwrap()}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(drive_project_ids(&mut conn), ["local/drive/shared"], "a new root applies without a restart");
+
+    std::fs::write(&file, json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
+    sub.event_until(|kind, _| kind == "config.changed");
+    assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr"]);
+
+    std::fs::write(&file, r#"{"drive": {"root": "relative/path"}}"#).unwrap();
+    let invalid = sub.event_until(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("drive.root"), "{invalid}");
+    assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr"], "the last good root stays");
+}
+
+#[test]
+fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let root = h.dir.path().join("vault");
+    drive_doc(&root, "hay-kot/ktrlr/plans/x.md", "---\ntitle: The plan\n---\n# Heading\nbody\n");
+    drive_doc(&root, "shared/.venv/skipped.md", "# no\n");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while drive_project_ids(&mut conn).is_empty() {
+        assert!(Instant::now() < deadline, "the daemon never read the new root");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let listed = conn.call("drive.projects", json!({"machine": "local"})).unwrap();
+    assert_eq!(listed["projects"][0], json!({"id": "local/drive/hay-kot/ktrlr", "machine": "local", "kind": "repo", "name": "hay-kot/ktrlr", "documents": 1}));
+
+    let entries = conn.call("drive.list", json!({"project": "local/drive/hay-kot/ktrlr"})).unwrap();
+    assert_eq!(entries["project"], "local/drive/hay-kot/ktrlr");
+    let paths: Vec<_> = entries["entries"].as_array().unwrap().iter().map(|e| (e["path"].as_str().unwrap(), e["kind"].as_str().unwrap(), e["title"].as_str())).collect();
+    assert_eq!(paths, [("plans", "dir", None), ("plans/x.md", "markdown", Some("The plan"))]);
+
+    let doc = conn.call("drive.read", json!({"project": "local/drive/hay-kot/ktrlr", "path": "plans/x.md"})).unwrap();
+    assert_eq!((doc["title"].as_str(), doc["body"].as_str(), doc["front_matter"].clone()), (Some("The plan"), Some("# Heading\nbody\n"), json!({"title": "The plan"})));
+
+    let read = |conn: &mut Conn, project: &str, path: &str| kind(&conn.call("drive.read", json!({"project": project, "path": path})).unwrap_err()).to_owned();
+    assert_eq!(read(&mut conn, "hay-kot/ktrlr", "plans/x.md"), "invalid", "a bare project has no machine");
+    assert_eq!(read(&mut conn, "local/drive/hay-kot/ktrlr", "../x.md"), "invalid");
+    assert_eq!(read(&mut conn, "local/drive/hay-kot/ktrlr", "plans/none.md"), "not_found");
+    assert_eq!(read(&mut conn, "box/drive/hay-kot/ktrlr", "plans/x.md"), "not_found", "box is no linked machine");
+    assert_eq!(kind(&conn.call("drive.projects", json!({"machine": "box"})).unwrap_err()), "not_found");
+}
