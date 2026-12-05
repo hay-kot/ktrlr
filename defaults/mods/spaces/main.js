@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "ktrlr";
+import { spaces, machines, panes, run, openOverlay, daemonCall, hc, theme, shared, setShared, watchFolder, window, layout } from "ktrlr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -43,18 +43,10 @@ const repoName = (common) => {
 // Changes made outside Ktrlr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
-// Places looked at together (two git runs each). All at once, a few hundred spaces
-// run out of the app's open files (256 when started from the Dock on macOS) or
-// past a machine core's 16 running execs, and those spaces wait for FALLBACK.
+// Places looked at together (each runs several git calls in a daemon). All at once,
+// a few hundred spaces run a daemon out of processes or open files, and those
+// spaces wait for FALLBACK.
 const AT_ONCE = 6;
-
-// Both runs, finished: a place isn't done while one of its runs still holds a slot.
-async function both(a, b) {
-  const done = await Promise.allSettled([a, b]);
-  const failed = done.find((d) => d.status === "rejected");
-  if (failed) throw failed.reason;
-  return done.map((d) => d.value);
-}
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -246,30 +238,21 @@ export default class Spaces extends View {
     this.checked[key] = Date.now();
     this.unsure.delete(key);
     try {
-      // Ref-only reads avoid scanning the worktree or waking its index watch.
-      // Two reads: a folder name may itself contain a newline.
-      const [r, common] = await both(
-        exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
-      );
-      if (r.code !== 0 || common.code !== 0) {
-        // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
-          this.unsure.add(key);
-          this.git[key] ??= null;
-        } else this.git[key] = null;
+      const answer = await daemonCall("repo.info", { path: cwd, machine: on ?? "local" });
+      const info = answer.ok ? answer.result : null;
+      if (info?.status === "folder") {
+        this.git[key] = null;
+        return;
+      }
+      // Only the daemon's own "no repo" is remembered; anything else is asked again.
+      if (info?.status !== "repo" || !info.common_dir || !info.top) {
+        this.unsure.add(key);
+        this.git[key] ??= null;
         return;
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
-      const [branch, counts] = await both(
-        exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
-      );
-      const name = repoName(repo);
-      const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
-      this.git[key] = info;
+      const repo = info.common_dir;
+      this.git[key] = { name: repoName(repo), branch: info.branch ?? "(detached)", ahead: info.ahead ?? 0, behind: info.behind ?? 0, repo: JSON.stringify([on, repo]), linked: repo !== `${info.top}/.git` };
       if (!on) this.watch(repo, cx);
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.

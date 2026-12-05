@@ -1,13 +1,10 @@
 import { test, expect, spyOn } from "bun:test";
 import { readFile } from "node:fs/promises";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 const source = (await readFile(new URL("../defaults/mods/spaces/main.js", import.meta.url), "utf8"))
   .replace(/^import .*;\n/gm, "").replace("export default class Spaces", "class Spaces").replace(/^export /gm, "");
 
 type Space = { id: string; name: string; folder: string; machine?: string | null; active?: boolean };
-function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], execGit?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
+function harness(replies: unknown[] = [], storage = new Map<string, string>(), snapshot: Space[] = [], daemonCall?: (...args: any[]) => Promise<unknown>, watch?: (repo: string) => Promise<string[]>) {
   const calls: string[][] = [];
   const tasks: Promise<unknown>[] = [];
   const availability = [{ name: null as string | null, layout: "ready" }];
@@ -26,7 +23,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
     return element;
   } });
-  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "exec", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
+  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "daemonCall", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
     class {},
     async (args: string[]) => {
       calls.push(args);
@@ -40,7 +37,7 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
       expect(name).toBe("space.move");
       moves.push(args);
     },
-    ...Array(4).fill(() => element), () => null, () => availability, execGit, () => ({ active: true }), watch,
+    ...Array(4).fill(() => element), () => null, () => availability, daemonCall, () => ({ active: true }), watch,
     ScrollHandle, theme, () => env.layout, () => {},
   );
   const view = new Spaces();
@@ -51,71 +48,62 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
   return { view, calls, tasks, cx, storage, moves, handlers, snapshot, availability, env, tracked, labels };
 }
 
-test("git grouping reads refs for normal, detached, unborn and bare worktrees", async () => {
-  // Git answers with real paths, and the temp folder is behind a link on macOS (/var -> /private/var).
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "ktrlr-spaces-")));
-  const git = (cwd: string, ...args: string[]) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com" } });
-    if (result.exitCode) throw new Error(result.stderr.toString());
-    return result.stdout.toString().trim();
-  };
-  const execGit = async (_command: string, args: string[], { cwd }: { cwd: string }) => {
-    const result = Bun.spawnSync(["git", ...args], { cwd });
-    return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
-  };
-  const h = harness([], new Map(), [], execGit);
+const repoReply = (over: Record<string, unknown> = {}) => ({ ok: true, result: { status: "repo", top: "/work/repo", branch: "main", common_dir: "/work/repo/.git", ahead: 0, behind: 0, ...over } });
+
+async function checked(reply: unknown, on: string | null = null, cwd = "/work/repo") {
+  const requests: unknown[][] = [];
+  const h = harness([], new Map(), [], async (...args: unknown[]) => { requests.push(args); return reply; });
   Object.assign(h.view, { git: {}, checked: {}, unsure: new Set() });
   h.view.watch = () => {};
-  const check = async (folder: string) => {
-    const key = JSON.stringify([null, folder]);
-    await h.view.check(key, h.cx);
-    return h.view.git[key];
-  };
-  try {
-    const repo = join(root, "repo");
-    mkdirSync(repo);
-    git(repo, "init", "-b", "main");
-    expect(await check(repo)).toMatchObject({ branch: "main", ahead: 0, behind: 0, linked: false });
-    git(repo, "commit", "--allow-empty", "-m", "base");
-    git(repo, "branch", "upstream");
-    git(repo, "branch", "--set-upstream-to=upstream");
-    git(repo, "commit", "--allow-empty", "-m", "ahead");
-    git(repo, "checkout", "upstream");
-    git(repo, "commit", "--allow-empty", "-m", "behind");
-    git(repo, "checkout", "main");
-    git(repo, "tag", "main");
-    expect(await check(repo)).toMatchObject({ name: "repo", branch: "main", ahead: 1, behind: 1, linked: false });
-    const tree = join(root, "tree");
-    git(repo, "worktree", "add", "-b", "topic", tree);
-    expect(await check(tree)).toMatchObject({ branch: "topic", ahead: 0, behind: 0, linked: true, repo: JSON.stringify([null, join(repo, ".git")]) });
-    git(tree, "checkout", "--detach");
-    expect(await check(tree)).toMatchObject({ branch: "(detached)", ahead: 0, behind: 0 });
-    expect(await check(root)).toBeNull();
-    expect(h.view.unsure.has(JSON.stringify([null, root]))).toBe(false);
-    const bare = join(root, "bare.git"), bareTree = join(root, "bare-tree");
-    git(root, "clone", "--bare", repo, bare);
-    expect(await check(bare)).toBeNull();
-    git(bare, "worktree", "add", "-b", "bare-topic", bareTree);
-    expect(await check(bareTree)).toMatchObject({ name: "bare", branch: "bare-topic", linked: true, repo: JSON.stringify([null, bare]) });
-    // A bare repo hidden beside its worktrees (<project>/.bare) is named after its project.
-    const project = join(root, "project"), hidden = join(project, ".bare"), projectTree = join(project, "topic");
-    git(root, "clone", "--bare", repo, hidden);
-    git(hidden, "worktree", "add", "-b", "project-topic", projectTree);
-    expect(await check(projectTree)).toMatchObject({ name: "project", branch: "project-topic", linked: true, repo: JSON.stringify([null, hidden]) });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const key = JSON.stringify([on, cwd]);
+  await h.view.check(key, h.cx);
+  return { h, key, requests };
+}
+
+test("git grouping maps repo.info for normal, linked, detached and counted places", async () => {
+  const normal = await checked(repoReply({ ahead: 1, behind: 2 }));
+  expect(normal.requests).toEqual([["repo.info", { path: "/work/repo", machine: "local" }]]);
+  expect(normal.h.view.git[normal.key]).toEqual({ name: "repo", branch: "main", ahead: 1, behind: 2, repo: JSON.stringify([null, "/work/repo/.git"]), linked: false });
+
+  const linked = await checked(repoReply({ top: "/work/tree", branch: "topic" }), "box", "/work/tree");
+  expect(linked.requests[0]).toEqual(["repo.info", { path: "/work/tree", machine: "box" }]);
+  expect(linked.h.view.git[linked.key]).toMatchObject({ name: "repo", branch: "topic", linked: true, repo: JSON.stringify(["box", "/work/repo/.git"]) });
+
+  const detached = await checked(repoReply({ branch: null, ahead: null, behind: null }));
+  expect(detached.h.view.git[detached.key]).toMatchObject({ branch: "(detached)", ahead: 0, behind: 0 });
+
+  const bare = await checked(repoReply({ top: "/work/tree", branch: "bare-topic", common_dir: "/work/bare.git" }), null, "/work/tree");
+  expect(bare.h.view.git[bare.key]).toMatchObject({ name: "bare", linked: true });
+  const hidden = await checked(repoReply({ top: "/work/project/topic", common_dir: "/work/project/.bare" }), null, "/work/project/topic");
+  expect(hidden.h.view.git[hidden.key]).toMatchObject({ name: "project", linked: true });
 });
 
-test.each(["--show-toplevel", "--git-common-dir"])("a failed %s keeps worktrees nested until git can answer again", async (failedRead) => {
-  let failure: string | null = null;
+test("a folder is remembered as no repo", async () => {
+  const { h, key } = await checked({ ok: true, result: { status: "folder" } });
+  expect(h.view.git[key]).toBeNull();
+  expect(h.view.unsure.has(key)).toBe(false);
+});
+
+test.each([
+  ["unknown", { ok: true, result: { status: "unknown" } }],
+  ["a repo without a common dir", repoReply({ common_dir: null })],
+  ["a refusal", { ok: false, error: { kind: "unavailable", message: "away", hint: "", reason: null } }],
+])("%s keeps the last answer and asks again", async (_name, reply) => {
+  const { h, key } = await checked(reply);
+  expect(h.view.git[key]).toBeNull();
+  expect(h.view.unsure.has(key)).toBe(true);
+  const shown = { name: "repo", branch: "main", ahead: 0, behind: 0, repo: "r", linked: false };
+  h.view.git[key] = shown;
+  await h.view.check(key, h.cx);
+  expect(h.view.git[key]).toBe(shown);
+});
+
+test.each(["unknown", "refused"])("a %s answer keeps worktrees nested until the daemon can answer again", async (failure) => {
+  let failing = false;
   const snapshot = [{ id: "main", name: "main", folder: "/repo" }, { id: "tree", name: "tree", folder: "/tree" }];
-  const h = harness([], new Map(), snapshot, async (_command: string, args: string[], { cwd }: { cwd: string }) => {
-    if (cwd === "/repo" && args.includes(failedRead) && failure) return { code: 128, stdout: "", stderr: failure };
-    const stdout = args.includes("--show-toplevel") ? cwd + "\n"
-      : args.includes("--git-common-dir") ? "/repo/.git\n"
-      : args[0] === "symbolic-ref" ? "refs/heads/main\n" : "0 0\n";
-    return { code: 0, stdout, stderr: "" };
+  const h = harness([], new Map(), snapshot, async (_method: string, { path }: { path: string }) => {
+    if (path === "/repo" && failing) return failure === "unknown" ? { ok: true, result: { status: "unknown" } } : { ok: false, error: { kind: "unavailable", message: "", hint: "", reason: null } };
+    return repoReply({ top: path, common_dir: "/repo/.git" });
   });
   h.view.init({}, h.cx);
   h.view.watch = () => {};
@@ -127,23 +115,17 @@ test.each(["--show-toplevel", "--git-common-dir"])("a failed %s keeps worktrees 
   expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
   const cached = h.view.git[main];
 
-  failure = "fatal: unable to create thread: Too many open files";
+  failing = true;
   await h.view.check(main, h.cx);
   expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
   expect(h.view.git[main]).toBe(cached);
   expect(h.view.unsure.has(main)).toBe(true);
   expect(h.view.due(Date.now() + 60001, snapshot, []).has(main)).toBe(true);
 
-  failure = null;
+  failing = false;
   await h.view.check(main, h.cx);
   expect(h.view.unsure.has(main)).toBe(false);
   expect(nesting()).toEqual([["main", null], ["tree", "└─"]]);
-
-  failure = "fatal: not a git repository (or any of the parent directories): .git";
-  await h.view.check(main, h.cx);
-  expect(h.view.git[main]).toBeNull();
-  expect(h.view.unsure.has(main)).toBe(false);
-  expect(nesting()).toEqual([["main", null], ["tree", null]]);
 });
 
 test("closing spaces forgets old git state but keeps a shown worktree", () => {
@@ -455,21 +437,21 @@ test("no reconciliation without a rendered sidebar", () => {
 
 test("git checks run a few spaces at a time, not every space at once", async () => {
   let running = 0, most = 0;
-  const execGit = async () => {
+  const daemonCall = async () => {
     running++;
     most = Math.max(most, running);
     await new Promise((resolve) => setTimeout(resolve, 1));
     running--;
-    return { code: 0, stdout: "/repo\n", stderr: "" };
+    return repoReply({ top: "/repo", common_dir: "/repo/.git" });
   };
-  const h = harness([], new Map(), [], execGit);
+  const h = harness([], new Map(), [], daemonCall);
   Object.assign(h.view, { git: {}, checked: {}, unsure: new Set(), pending: new Set(), watching: new Map() });
   h.view.watch = () => {};
   const keys = Array.from({ length: 40 }, (_, i) => JSON.stringify([null, `/repo/${i}`]));
   h.view.refreshGit(keys, h.cx);
   await Promise.all(h.tasks);
   expect(Object.values(h.view.git).filter(Boolean)).toHaveLength(40);
-  expect(most).toBeLessThanOrEqual(12);
+  expect(most).toBeLessThanOrEqual(6);
 });
 
 // The list scrolls by its direct children, so the active space's place counts machine headers too.

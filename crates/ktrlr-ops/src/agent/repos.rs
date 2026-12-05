@@ -102,6 +102,12 @@ pub struct RepoInfoOut {
     /// The URL of the `origin` remote. None when there is none.
     #[serde(default)]
     pub origin: Option<String>,
+    /// Commits the branch has that its upstream lacks. None when the branch has no upstream.
+    #[serde(default)]
+    pub ahead: Option<u32>,
+    /// Commits the upstream has that the branch lacks. None when the branch has no upstream.
+    #[serde(default)]
+    pub behind: Option<u32>,
 }
 
 pub struct RepoInfo;
@@ -115,7 +121,9 @@ impl Op for RepoInfo {
         summary: "Say which git repository and branch a folder is in",
         guidance: "The facts are read with git on that machine, about a folder on that machine. \
                    status is repo, folder (git says it is no repository) or unknown (git could not say). When status is unknown, ask again later. \
-                   A linked worktree gives its own top and branch, and the main checkout's common_dir.",
+                   A repository without commits is still a repo, with its branch. \
+                   A linked worktree gives its own top and branch, and the main checkout's common_dir. \
+                   ahead and behind count the branch against its upstream, and are null when it has none.",
     };
     type In = RepoInfoIn;
     type Out = RepoInfoOut;

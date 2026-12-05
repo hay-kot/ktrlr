@@ -24,22 +24,37 @@ fn git(path: &str, args: &[&str]) -> Option<(bool, String, String)> {
     Some((output.code == 0, String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned()))
 }
 
+/// git prints one path and a trailing newline. A folder name may hold a
+/// newline, so the output is never split into lines.
+fn one_line(out: &str) -> String {
+    out.strip_suffix('\n').unwrap_or(out).to_owned()
+}
+
 fn inspect(path: &str) -> RepoInfoOut {
-    let answer = |status, top, branch, common_dir, origin| RepoInfoOut { machine: LOCAL.to_owned(), path: path.to_owned(), status, top, branch, common_dir, origin };
-    let ran = git(path, &["rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD", "--path-format=absolute", "--git-common-dir"]);
-    let Some((true, out, _)) = ran else {
-        // Only git's own "no" means no repository. A failed run, a repository
-        // without commits or one git will not read is "unknown": ask again.
-        let no = ran.is_some_and(|(_, _, err)| err.to_lowercase().contains("not a git repository"));
-        return answer(if no { FolderStatus::Folder } else { FolderStatus::Unknown }, None, None, None, None);
-    };
-    let lines: Vec<&str> = out.lines().collect();
-    let [top, head, rest @ ..] = lines.as_slice() else { return answer(FolderStatus::Unknown, None, None, None, None) };
-    let branch = (*head != "HEAD").then(|| (*head).to_owned());
+    let answer = |status, top, branch, common_dir, origin, ahead, behind| RepoInfoOut { machine: LOCAL.to_owned(), path: path.to_owned(), status, top, branch, common_dir, origin, ahead, behind };
+    let unanswered = |status| answer(status, None, None, None, None, None, None);
+    let mut paths = Vec::new();
+    for flag in ["--show-toplevel", "--git-common-dir"] {
+        let ran = git(path, &["rev-parse", "--path-format=absolute", flag]);
+        let Some((true, out, _)) = ran else {
+            // Only git's own "no" means no repository. A failed run or a
+            // repository git will not read is "unknown": ask again.
+            let no = ran.is_some_and(|(_, _, err)| err.to_lowercase().contains("not a git repository"));
+            return unanswered(if no { FolderStatus::Folder } else { FolderStatus::Unknown });
+        };
+        paths.push(one_line(&out));
+    }
+    let [top, common] = <[String; 2]>::try_from(paths).expect("one path per flag");
+    // symbolic-ref reads HEAD without resolving it, so it also works before the first commit.
+    let branch = git(path, &["symbolic-ref", "-q", "HEAD"]).filter(|(ok, _, _)| *ok).map(|(_, out, _)| out.trim().trim_start_matches("refs/heads/").to_owned());
+    let counts = git(path, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]).filter(|(ok, _, _)| *ok).and_then(|(_, out, _)| {
+        let mut numbers = out.split_whitespace().map(|n| n.parse::<u32>().ok());
+        Some((numbers.next()??, numbers.next()??))
+    });
     // git before 2.31 echoes --path-format back and gives a relative common dir.
-    let common_dir = rest.last().filter(|common| common.starts_with('/') || common.get(1..2) == Some(":")).map(|c| (*c).to_owned());
+    let common_dir = (common.starts_with('/') || common.get(1..2) == Some(":")).then_some(common);
     let origin = git(path, &["remote", "get-url", "origin"]).filter(|(ok, _, _)| *ok).map(|(_, out, _)| out.trim().to_owned()).filter(|url| !url.is_empty());
-    answer(FolderStatus::Repo, Some((*top).to_owned()), branch, common_dir, origin)
+    answer(FolderStatus::Repo, Some(top), branch, common_dir, origin, counts.map(|c| c.0), counts.map(|c| c.1))
 }
 
 #[cfg(test)]
@@ -79,18 +94,74 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_folder_is_a_folder_and_a_repo_without_commits_is_unknown() {
+    fn a_plain_folder_is_a_folder_and_a_repo_without_commits_is_a_repo() {
         let temp = tempfile::tempdir().unwrap();
         let plain = temp.path().canonicalize().unwrap().join("plain");
         std::fs::create_dir(&plain).unwrap();
         let info = inspect(plain.to_str().unwrap());
         assert_eq!((info.status, info.top), (FolderStatus::Folder, None));
 
-        let fresh = temp.path().join("fresh");
-        std::fs::create_dir(&fresh).unwrap();
-        run(&fresh, &["init"]);
-        assert_eq!(inspect(fresh.to_str().unwrap()).status, FolderStatus::Unknown);
-
         assert_eq!(inspect(temp.path().join("missing").to_str().unwrap()).status, FolderStatus::Unknown, "git cannot enter a folder that is not there");
+    }
+
+    #[test]
+    fn a_repo_without_commits_gives_its_branch_and_no_counts() {
+        let temp = tempfile::tempdir().unwrap();
+        let fresh = temp.path().canonicalize().unwrap().join("fresh");
+        std::fs::create_dir(&fresh).unwrap();
+        run(&fresh, &["init", "-b", "main"]);
+        let info = inspect(fresh.to_str().unwrap());
+        assert_eq!((info.status, info.branch.as_deref(), info.ahead, info.behind), (FolderStatus::Repo, Some("main"), None, None));
+    }
+
+    #[test]
+    fn ahead_and_behind_count_against_the_upstream_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-b", "main"]);
+        let info = inspect(repo.to_str().unwrap());
+        assert_eq!((info.ahead, info.behind), (None, None));
+        run(&repo, &["commit", "--allow-empty", "-m", "base"]);
+        run(&repo, &["branch", "upstream"]);
+        run(&repo, &["branch", "--set-upstream-to=upstream"]);
+        let info = inspect(repo.to_str().unwrap());
+        assert_eq!((info.ahead, info.behind), (Some(0), Some(0)));
+        run(&repo, &["commit", "--allow-empty", "-m", "ahead"]);
+        run(&repo, &["checkout", "upstream"]);
+        run(&repo, &["commit", "--allow-empty", "-m", "behind"]);
+        run(&repo, &["checkout", "main"]);
+        let info = inspect(repo.to_str().unwrap());
+        assert_eq!((info.branch.as_deref(), info.ahead, info.behind), (Some("main"), Some(1), Some(1)));
+    }
+
+    #[test]
+    fn a_detached_head_is_a_repo_without_a_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-b", "main"]);
+        run(&repo, &["commit", "--allow-empty", "-m", "base"]);
+        run(&repo, &["checkout", "--detach"]);
+        let info = inspect(repo.to_str().unwrap());
+        assert_eq!((info.status, info.branch, info.ahead, info.behind), (FolderStatus::Repo, None, None, None));
+    }
+
+    #[test]
+    fn a_worktree_of_a_bare_clone_names_the_bare_repo_as_common_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let source = root.join("source");
+        std::fs::create_dir(&source).unwrap();
+        run(&source, &["init", "-b", "main"]);
+        run(&source, &["commit", "--allow-empty", "-m", "base"]);
+        let bare = root.join("bare.git");
+        run(&root, &["clone", "--bare", source.to_str().unwrap(), bare.to_str().unwrap()]);
+        let tree = root.join("bare-tree");
+        run(&bare, &["worktree", "add", "-b", "bare-topic", tree.to_str().unwrap()]);
+        let info = inspect(tree.to_str().unwrap());
+        assert_eq!((info.status, info.branch.as_deref(), info.common_dir.as_deref()), (FolderStatus::Repo, Some("bare-topic"), bare.to_str()));
+
+        assert_eq!(inspect(bare.to_str().unwrap()).status, FolderStatus::Unknown, "a bare repo has no working tree to take the top of");
     }
 }

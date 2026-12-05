@@ -1595,7 +1595,7 @@
     },
     {
       "effect": "read",
-      "guidance": "The facts are read with git on that machine, about a folder on that machine. status is repo, folder (git says it is no repository) or unknown (git could not say). When status is unknown, ask again later. A linked worktree gives its own top and branch, and the main checkout's common_dir.",
+      "guidance": "The facts are read with git on that machine, about a folder on that machine. status is repo, folder (git says it is no repository) or unknown (git could not say). When status is unknown, ask again later. A repository without commits is still a repo, with its branch. A linked worktree gives its own top and branch, and the main checkout's common_dir. ahead and behind count the branch against its upstream, and are null when it has none.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -1641,6 +1641,26 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "ahead": {
+            "default": null,
+            "description": "Commits the branch has that its upstream lacks. None when the branch has no upstream.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "behind": {
+            "default": null,
+            "description": "Commits the upstream has that the branch lacks. None when the branch has no upstream.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "branch": {
             "default": null,
             "description": "The checked-out branch. None on a detached HEAD.",

@@ -222,8 +222,6 @@ fn the_app_links_no_domain_store() {
 const GIT_CALLS: &[(&str, usize, &str)] = &[
     ("defaults/mods/changes/main.js", 6, "hc-b988hobu: git status and diff become daemon ops"),
     ("defaults/mods/files/main.js", 2, "hc-b988hobu"),
-    ("defaults/mods/sheet-side/spaces.js", 4, "hc-b988hobu"),
-    ("defaults/mods/spaces/main.js", 4, "hc-b988hobu"),
     ("src/files.rs", 2, "home-only: watchFolder watches a folder on this computer"),
     ("src/folder_git.rs", 3, "home-only on Windows: the ktrl daemon does not run there yet; hc-0cr43ytj"),
 ];
