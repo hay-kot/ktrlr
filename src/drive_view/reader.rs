@@ -27,7 +27,7 @@ pub fn state(markdown: &str, cx: &mut App) -> Entity<TextViewState> {
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
 pub fn view(state: &Entity<TextViewState>) -> TextView {
-    TextView::new(state).scrollable(true).selectable(true)
+    TextView::new(state).scrollable(true).selectable(true).markdown_extensions(super::fences::extensions())
 }
 
 /// The document's text column: its size, line spacing and width from `drive.reader`.

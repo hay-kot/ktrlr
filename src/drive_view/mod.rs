@@ -5,6 +5,7 @@
 //! the open project and document again.
 
 pub mod data;
+pub mod fences;
 pub mod reader;
 
 use std::collections::HashSet;
