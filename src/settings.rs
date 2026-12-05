@@ -83,43 +83,43 @@ const PAPER: Palette = Palette {
     ],
 };
 
-/// Hive Desktop's default "Hive Signal" palette (hive repo:
-/// web/packages/ui/src/styles/theme.css, terminal-theme.css). Hive's sidebar
-/// sits lighter than its panes, the opposite of the derived chrome, so the
-/// panel colors are set outright. `.hive/research/hive-theme-map.md` maps
-/// each slot to its Hive token.
+/// Hive's dark palette, made quieter: near-black neutral surfaces, a blue
+/// accent for selection and focus, and Hive's amber kept for what needs you
+/// (blocked, the cursor). The sidebar and bars sit a step lighter than the
+/// panes, as in Hive, so the panel colors are set outright.
+/// `.hive/research/hive-theme-map.md` maps each slot to its Hive token.
 const HIVE: Palette = Palette {
-    background: 0x101318,
-    foreground: 0xc4c8cf,
-    // Hive's terminal selection is the accent at 35% over the background.
-    selection: 0x604b26,
-    cursor: Some(0xf5b23f),
+    background: 0x0f1114,
+    foreground: 0xc9ccd1,
+    // The accent at about 35% over the background.
+    selection: 0x243554,
+    cursor: Some(0xe5a33a),
     status: None,
     ansi: [
-        0x1b2029, 0xef7183, 0x8fd67f, 0xe6b45a, 0x6ba8f0, 0xb98ef0, 0x5fc8de, 0xb8c1cf, 0x55606f, 0xff8b9b, 0xa6e695, 0xf5c973, 0x86bcff,
-        0xcba6ff, 0x7adcf0, 0xe9edf4,
+        0x1f2329, 0xef6b6b, 0x4ec27a, 0xe5a33a, 0x5b8def, 0xb48ef0, 0x5fc0d6, 0xc9ccd1, 0x4a4e55, 0xff8585, 0x6fd896, 0xf2bb5c, 0x7aa5f5,
+        0xc9a6ff, 0x7fd4e6, 0xf2f3f5,
     ],
     colors: &[
-        ("surface", "#101318"),
-        ("canvas", "#101318"),
-        ("chrome", "#151922"),
-        ("popover", "#1b2029"),
-        ("raised", "#232a36"),
-        ("hover", "#303948"),
-        ("selected", "#f5b23f21"),
-        ("border", "#232936"),
-        ("input", "#232a36"),
-        ("foreground", "#e9edf4"),
-        ("muted", "#a6b0c0"),
-        ("dim", "#7a8698"),
-        ("accent", "#f5b23f"),
-        ("accent_foreground", "#101318"),
-        ("ring", "#414d5e"),
-        ("working", "#4ade80"),
-        ("blocked", "#fbbf24"),
-        ("done", "#a6b0c0"),
-        ("idle", "#55606f"),
-        ("unknown", "#55606f"),
+        ("surface", "#0f1114"),
+        ("canvas", "#0f1114"),
+        ("chrome", "#14161a"),
+        ("popover", "#181b20"),
+        ("raised", "#1f2329"),
+        ("hover", "#ffffff0d"),
+        ("selected", "#1d2a40"),
+        ("border", "#24272c"),
+        ("input", "#1f2329"),
+        ("foreground", "#e6e7ea"),
+        ("muted", "#8b9098"),
+        ("dim", "#6b7078"),
+        ("accent", "#5b8def"),
+        ("accent_foreground", "#ffffff"),
+        ("ring", "#3a3e45"),
+        ("working", "#4ec27a"),
+        ("blocked", "#e5a33a"),
+        ("done", "#8b9098"),
+        ("idle", "#4a4e55"),
+        ("unknown", "#4a4e55"),
     ],
 };
 
@@ -796,10 +796,10 @@ fn hive_presets_are_the_default_pair() {
     assert!(!theme_is_light(DEFAULT_DARK));
     assert!(theme_is_light(DEFAULT_LIGHT));
     let dark = default_theme();
-    assert_eq!(dark["background"], "#101318");
-    assert_eq!(dark["chrome"], "#151922");
-    assert_eq!(dark["accent"], "#f5b23f");
-    assert_eq!(dark["cursor"], "#f5b23f");
+    assert_eq!(dark["background"], "#0f1114");
+    assert_eq!(dark["chrome"], "#14161a");
+    assert_eq!(dark["accent"], "#5b8def");
+    assert_eq!(dark["cursor"], "#e5a33a");
     let (p, o) = palette(DEFAULT_LIGHT).unwrap();
     let light = resolve(&p, &o);
     assert_eq!(light["background"], "#ffffff");
