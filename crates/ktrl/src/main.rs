@@ -40,7 +40,7 @@ fn root() -> Command {
                     Arg::new("topic")
                         .long("topic")
                         .action(clap::ArgAction::Append)
-                        .value_parser(["tasks", "sessions", "config"])
+                        .value_parser(["tasks", "sessions", "config", "runs"])
                         .help("Only this topic; repeat for more (default: every topic)"),
                 ),
         )
@@ -55,7 +55,17 @@ fn root() -> Command {
                         .help("Serve only these toolsets or layers (default: every op)"),
                 ),
         );
-    cli::command(&Catalog::all(), root)
+    // `--follow` is the client's loop over `run.logs`, not part of the op's input.
+    cli::command(&Catalog::all(), root).mut_subcommand("run", |run| {
+        run.mut_subcommand("logs", |logs| {
+            logs.arg(
+                Arg::new("follow")
+                    .long("follow")
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Keep reading until the run ends: print each line as a JSON line"),
+            )
+        })
+    })
 }
 
 fn main() -> ExitCode {
@@ -126,6 +136,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
             .map(|()| None)
             .map_err(internal);
     }
+    if let Some(("run", run)) = matches.subcommand()
+        && let Some(("logs", logs)) = run.subcommand()
+        && logs.get_flag("follow")
+    {
+        let (_, input) = cli::matched(&catalog, matches).expect("run logs is an op")?;
+        return follow_logs(connect(&paths, caller)?, input).map(|()| None);
+    }
     let (op, input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
     connect(&paths, caller)?.call(op.spec.name, input).map(Some)
@@ -147,6 +164,28 @@ fn follow(client: ktrlr_client::Client, topics: Vec<ktrlr_proto::Topic>) -> Resu
             ktrlr_client::Notice::Heartbeat => continue,
         };
         print(line)?;
+    }
+}
+
+/// Prints each log line of the run as a JSON line until the run has ended.
+/// It polls `run.logs` with the `next` cursor: the daemon batches lines about
+/// every 250 ms, so a subscription would not be faster.
+fn follow_logs(mut client: ktrlr_client::Client, mut input: Value) -> Result<(), RpcError> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    loop {
+        let page = client.call("run.logs", input.clone())?;
+        for line in page["lines"].as_array().into_iter().flatten() {
+            writeln!(out, "{line}").map_err(|e| RpcError::new(ErrorKind::Unavailable, e.to_string()))?;
+        }
+        out.flush().map_err(|e| RpcError::new(ErrorKind::Unavailable, e.to_string()))?;
+        if page["finished"].as_bool().unwrap_or(true) {
+            return Ok(());
+        }
+        input["after"] = page["next"].clone();
+        if page["lines"].as_array().is_none_or(|lines| lines.is_empty()) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
 }
 

@@ -8,6 +8,7 @@ mod events;
 mod logging;
 mod platform;
 mod router;
+mod run_service;
 #[cfg(unix)]
 mod server;
 mod tasks;
@@ -20,6 +21,7 @@ use std::time::Duration;
 
 use ktrlr_proto::{Paths, Topic};
 use ktrlr_tasks::{TaskStore, Timestamp};
+use runs::RunStore;
 use sessions::SessionStore;
 
 pub use config::Config;
@@ -27,6 +29,7 @@ pub use events::{EventHub, Subscription, snapshot};
 pub use logging::{LogHandle, init_logging};
 pub use router::{Ctx, Router};
 pub use agent_sessions::session_handlers;
+pub use run_service::run_handlers;
 pub use tasks::task_handlers;
 pub use terminals::{ChangeStream, CoreLink, Terminals, terminal_handlers};
 
@@ -35,6 +38,7 @@ pub fn all_handlers(router: &mut Router) {
     task_handlers(router);
     terminal_handlers(router);
     session_handlers(router);
+    run_handlers(router);
 }
 
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
@@ -64,14 +68,15 @@ pub struct State {
     pub tasks: TaskStore,
     pub hub: EventHub,
     pub sessions: SessionStore,
+    pub runs: RunStore,
     pub(crate) live: agent_sessions::LiveSessions,
     /// Why the newest edit of `daemon.json` was refused; None when it applied.
     pub(crate) config_error: Option<String>,
 }
 
 impl State {
-    pub fn new(tasks: TaskStore, sessions: SessionStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, live: Default::default(), config_error: None }
+    pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
+        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), config_error: None }
     }
 }
 
@@ -87,6 +92,7 @@ struct Inner {
     /// The last good `daemon.json`, replaced by the watcher.
     config: Arc<Mutex<Config>>,
     terminals: Arc<dyn Terminals>,
+    runs: run_service::Runs,
     /// Where the daemon clones session checkouts.
     repos_dir: PathBuf,
     /// The session watcher runs.
@@ -117,6 +123,8 @@ impl Daemon {
         std::fs::create_dir_all(&options.paths.data_home)?;
         let tasks = TaskStore::open(&options.paths.database())?;
         let sessions = SessionStore::open(&options.paths.data_home.join("sessions.db"))?;
+        let mut runs = RunStore::open(&options.paths.data_home.join("runs.db"))?;
+        run_service::fail_leftovers(&mut runs);
         let (initial, initial_error) = config::load_with_error(&options.paths.config_home, &Config::default());
         let on_config = options.on_config.clone();
         if let Some(on_config) = &on_config {
@@ -142,7 +150,7 @@ impl Daemon {
         let mut router = Router::default();
         all_handlers(&mut router);
         let terminals = options.terminals.clone().unwrap_or_else(|| Arc::new(CoreLink::pinned()));
-        let mut state = State::new(tasks, sessions);
+        let mut state = State::new(tasks, sessions, runs);
         state.config_error = initial_error;
         let resume = agent_sessions::has_active(&state);
         let inner = Inner {
@@ -150,6 +158,7 @@ impl Daemon {
             router,
             config: live_config,
             terminals,
+            runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
             options,

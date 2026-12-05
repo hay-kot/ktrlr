@@ -100,7 +100,7 @@ mod tests {
         fn new() -> Self {
             let mut router = Router::default();
             task_handlers(&mut router);
-            Fixture { router, state: State::new(TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap()) }
+            Fixture { router, state: State::new(TaskStore::open_in_memory().unwrap(), sessions::SessionStore::open_in_memory().unwrap(), runs::RunStore::open_in_memory().unwrap()) }
         }
 
         fn call_as(&mut self, caller: Option<&str>, method: &str, params: Value) -> Result<Value, RpcError> {

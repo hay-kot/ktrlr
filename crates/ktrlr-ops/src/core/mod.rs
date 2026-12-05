@@ -4,5 +4,6 @@
 //! Core code never depends on the agent layer. A client that has nothing to do with coding agents
 //! must be able to use every core op, so core help text says "caller session", not "agent".
 
+pub mod runs;
 pub mod tasks;
 pub mod terminals;

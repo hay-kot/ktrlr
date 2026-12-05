@@ -207,7 +207,7 @@ fn select_accepts_layer_names() {
             .unwrap()
             .iter()
             .count(),
-        10
+        16
     );
     assert_eq!(
         catalog
@@ -217,7 +217,7 @@ fn select_accepts_layer_names() {
             .count(),
         8
     );
-    assert_eq!(catalog.layer(Layer::Core).iter().count(), 10);
+    assert_eq!(catalog.layer(Layer::Core).iter().count(), 16);
     assert_eq!(catalog.layer(Layer::Agent).iter().count(), 8);
 }
 
@@ -307,4 +307,29 @@ fn session_and_terminal_inputs_are_checked() {
     assert_eq!(kind(&["session", "send", "s-1", "--key", "enter", "--wait"]), ktrlr_proto::ErrorKind::Invalid);
     assert_eq!(kind(&["terminal", "send", "t1", "hi", "--if", "blocked"]), ktrlr_proto::ErrorKind::Invalid);
     assert_eq!(kind(&["terminal", "list", "--label", "nokey"]), ktrlr_proto::ErrorKind::Invalid);
+}
+
+#[test]
+fn run_exec_takes_the_command_line_as_argv() {
+    assert_eq!(
+        input(&["run", "exec", "--title", "build", "--cwd", "/w", "git", "fetch", "--all"]).unwrap(),
+        json!({"title": "build", "cwd": "/w", "argv": ["git", "fetch", "--all"]})
+    );
+}
+
+#[test]
+fn run_inputs_are_checked() {
+    use crate::Validate;
+    use crate::core::runs::{RunExecIn, RunListIn, RunLogsIn};
+    let exec = |argv: &[&str]| RunExecIn { title: None, cwd: None, machine: None, argv: argv.iter().map(|a| a.to_string()).collect() };
+    assert!(exec(&["ls"]).validate().is_ok());
+    assert!(exec(&[]).validate().is_err());
+    assert!(exec(&[" "]).validate().is_err());
+    let list = |limit| RunListIn { session: None, kind: None, status: None, machine: None, limit };
+    assert!(list(Some(500)).validate().is_ok());
+    assert!(list(Some(0)).validate().is_err());
+    assert!(list(Some(501)).validate().is_err());
+    let logs = |after| RunLogsIn { run: "r-1".into(), after, limit: None };
+    assert!(logs(Some(0)).validate().is_ok());
+    assert!(logs(Some(-1)).validate().is_err());
 }

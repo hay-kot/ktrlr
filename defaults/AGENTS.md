@@ -1714,8 +1714,18 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (`local` today), `remote` (empty when it has no origin), `path`,
   `source` (`workspace`, `config` or `session`) and `last_used`. Pass
   `remote`, or `path` when the remote is empty, to `ktrl session create`.
+- A run is one piece of background work the daemon does, with steps and a
+  line log of stdout, stderr and `system` lines (an outcome, a failure).
+  `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command
+  and answers at once with its run; `ktrl run list [--status failed]
+  [--session <id>] [--kind command]`, `ktrl run show <run>` (with steps),
+  `ktrl run logs <run> [--after <id>] [--follow]` (`--follow` prints each line
+  as a JSON line until the run ends), `ktrl run cancel <run>` (stops the
+  command's process group), `ktrl run retry <run>` (a new run linked by
+  `retry_of`). The daemon keeps the newest 200 finished runs, and marks runs it
+  left unfinished as failed when it restarts.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
-  (topics `tasks`, `sessions`, `config`).
+  (topics `tasks`, `sessions`, `config`, `runs`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.
   `ktrl ops` prints every op with its schemas.
 - `ktrl daemon status`, `ktrl daemon stop`. The daemon's settings are

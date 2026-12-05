@@ -9,6 +9,7 @@ edition.workspace = true
 [dependencies]
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
 ktrlr-proto = { path = "../ktrlr-proto" }
+ktrlr-runs = { path = "../runs" }
 ktrlr-sessions = { path = "../sessions" }
 ktrlr-tasks = { path = "../tasks" }
 schemars = "1"

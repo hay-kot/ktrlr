@@ -1,0 +1,580 @@
+//! Runs (core layer): background work with steps and a line log. The records
+//! live in `runs::RunStore` inside the daemon state; this module is the
+//! producer API (`start`, `RunHandle`, `StepHandle`), the process handling
+//! behind `StepHandle::exec`, and the `run.*` ops.
+//!
+//! Log lines are batched: a run's lines wait in one buffer and are written
+//! and published together about every 250 ms, and at the end of each step and
+//! of the run. The store is written and the event published under one hold of
+//! the state lock, so a reader never sees an event for a line the store lacks.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, DEFAULT_LOG_LIMIT, RunCancel, RunExec, RunExecIn, RunList, RunListOut, RunLogs, RunLogsOut, RunOut, RunRetry, RunShow};
+use ktrlr_proto::{ErrorKind, RpcError, Topic};
+use ktrlr_tasks::Timestamp;
+use runs::{Links, NewLine, Run, RunDetail, RunError, RunFilter, RunStore, Status, Step, StepStatus, Stream};
+use serde_json::Value;
+
+use crate::{Inner, Router, State, lock};
+
+const COMMAND_KIND: &str = "command";
+const BATCH_INTERVAL: Duration = Duration::from_millis(250);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// How long a cancelled process gets to end on SIGTERM before its group is killed.
+const TERM_GRACE: Duration = Duration::from_secs(2);
+/// After the process ends, how long to wait for its pipes to close. A
+/// grandchild that left the process group can hold them open for good.
+const PIPE_GRACE: Duration = Duration::from_millis(500);
+/// A line this long is split: one unbroken stream of output must not become one huge row.
+const LINE_BYTES: u64 = 64 << 10;
+
+/// Starts a run of one kind again. Returns the new run, linked to the old one by `retry_of`.
+pub(crate) type Retry = Arc<dyn Fn(&Arc<Inner>, &Run) -> Result<Run, RpcError> + Send + Sync>;
+
+/// The runs the daemon is working on, and how to start each kind again.
+pub(crate) struct Runs {
+    active: Mutex<HashMap<String, Arc<Control>>>,
+    retry: Mutex<BTreeMap<String, Retry>>,
+}
+
+impl Runs {
+    pub(crate) fn new() -> Self {
+        let runs = Runs { active: Mutex::default(), retry: Mutex::default() };
+        runs.register_retry(COMMAND_KIND, Arc::new(retry_command));
+        runs
+    }
+
+    /// Sets how `run.retry` starts runs of `kind`. A kind with no entry cannot be retried.
+    pub(crate) fn register_retry(&self, kind: &str, retry: Retry) {
+        lock(&self.retry).insert(kind.to_owned(), retry);
+    }
+}
+
+/// What the producer's thread and `run.cancel` share.
+struct Control {
+    cancelled: AtomicBool,
+}
+
+pub(crate) struct RunSpec {
+    pub kind: String,
+    pub title: String,
+    pub links: Links,
+}
+
+fn run_error(error: RunError) -> RpcError {
+    match error {
+        RunError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
+        RunError::TooNew => RpcError::new(ErrorKind::Unavailable, error.to_string()),
+        RunError::Db(cause) => {
+            tracing::error!(error = %cause, "run store failed");
+            RpcError::new(ErrorKind::Internal, "internal error")
+        }
+    }
+}
+
+fn detail(state: &State, run: Run) -> Result<RunDetail, RunError> {
+    let steps = state.runs.steps(&run.id)?;
+    Ok(RunDetail { run, steps })
+}
+
+fn publish_detail(state: &mut State, kind: &str, run_id: &str) {
+    let built = state.runs.get_run(run_id).and_then(|run| detail(state, run));
+    match built {
+        Ok(detail) => state.hub.publish(Topic::Runs, kind, serde_json::to_value(detail).expect("a run is JSON")),
+        Err(e) => tracing::error!(run = run_id, error = %e, "cannot publish a run"),
+    }
+}
+
+/// The runs that have not ended, as the `runs` snapshot has them.
+pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
+    let active = state.runs.active().map_err(run_error)?;
+    active.into_iter().map(|run| detail(state, run).map_err(run_error).and_then(|d| serde_json::to_value(d).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string())))).collect()
+}
+
+/// How long stop waits for cancelled runs to end: their processes get SIGTERM's grace first.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
+/// Cancels every run on stop and waits a little for them to end, so their
+/// processes do not outlive the daemon and their records end `cancelled`.
+pub(crate) fn cancel_all(inner: &Inner) {
+    for control in lock(&inner.runs.active).values() {
+        control.cancelled.store(true, Ordering::SeqCst);
+    }
+    let deadline = Instant::now() + STOP_WAIT;
+    while !lock(&inner.runs.active).is_empty() && Instant::now() < deadline {
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Marks runs a previous daemon left unfinished as failed. Their processes are not ours to adopt, and a run is never replayed.
+pub(crate) fn fail_leftovers(store: &mut RunStore) {
+    match store.fail_unfinished("the daemon restarted", Timestamp::now()) {
+        Ok(failed) if !failed.is_empty() => tracing::warn!(runs = failed.len(), "marked runs left by a previous daemon as failed"),
+        Ok(_) => {}
+        Err(e) => tracing::error!(error = %e, "cannot mark leftover runs as failed"),
+    }
+}
+
+/// Lines shared by a run's steps, written out in batches.
+struct Sink {
+    inner: Arc<Inner>,
+    run_id: String,
+    pending: Mutex<Vec<NewLine>>,
+    last_flush: Mutex<Instant>,
+}
+
+impl Sink {
+    fn push(&self, step: u32, stream: Stream, text: String) {
+        lock(&self.pending).push(NewLine { step, stream, text, at: Timestamp::now() });
+        self.flush_if_due();
+    }
+
+    fn flush_if_due(&self) {
+        if lock(&self.last_flush).elapsed() >= BATCH_INTERVAL {
+            self.flush();
+        }
+    }
+
+    fn flush(&self) {
+        *lock(&self.last_flush) = Instant::now();
+        let lines = std::mem::take(&mut *lock(&self.pending));
+        if lines.is_empty() {
+            return;
+        }
+        let mut state = self.inner.state();
+        match state.runs.append_lines(&self.run_id, &lines) {
+            Ok(written) => state.hub.publish(Topic::Runs, "run.log", serde_json::json!({ "run_id": self.run_id, "lines": written })),
+            Err(e) => tracing::error!(run = %self.run_id, error = %e, "cannot write run log lines"),
+        }
+    }
+}
+
+/// Creates the run, already running, and answers `run.created`. The producer then adds steps and ends the run with `finish`.
+pub(crate) fn start(inner: &Arc<Inner>, spec: RunSpec) -> Result<RunHandle, RpcError> {
+    let now = Timestamp::now();
+    let run = Run { id: runs::new_id(), machine: sessions::LOCAL_MACHINE.to_owned(), kind: spec.kind, title: spec.title, status: Status::Running, links: spec.links, error: None, created_at: now, started_at: Some(now), ended_at: None };
+    {
+        let mut state = inner.state();
+        state.runs.insert_run(&run).map_err(run_error)?;
+        publish_detail(&mut state, "run.created", &run.id);
+    }
+    let control = Arc::new(Control { cancelled: AtomicBool::new(false) });
+    lock(&inner.runs.active).insert(run.id.clone(), Arc::clone(&control));
+    let sink = Arc::new(Sink { inner: Arc::clone(inner), run_id: run.id.clone(), pending: Mutex::default(), last_flush: Mutex::new(Instant::now()) });
+    Ok(RunHandle { sink, control, run, next_step: AtomicU32::new(0), last_step: Mutex::new(None), ended: AtomicBool::new(false) })
+}
+
+/// The producer's side of one run. Ending it is `finish`; a handle dropped
+/// without it fails the run, so a panic in a producer never leaves one running.
+pub(crate) struct RunHandle {
+    sink: Arc<Sink>,
+    control: Arc<Control>,
+    run: Run,
+    next_step: AtomicU32,
+    last_step: Mutex<Option<u32>>,
+    ended: AtomicBool,
+}
+
+impl RunHandle {
+    pub(crate) fn run(&self) -> &Run {
+        &self.run
+    }
+
+    /// `run.cancel` was called. A producer that does more than `exec` checks it between steps.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.control.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Starts the next step.
+    pub(crate) fn step(&self, title: &str) -> StepHandle {
+        let idx = self.next_step.fetch_add(1, Ordering::SeqCst);
+        *lock(&self.last_step) = Some(idx);
+        let step = Step { run_id: self.run.id.clone(), idx, title: title.to_owned(), command: None, cwd: None, env: BTreeMap::new(), status: StepStatus::Running, exit_code: None, started_at: Some(Timestamp::now()), ended_at: None };
+        save_step(&self.sink.inner, &step);
+        StepHandle { sink: Arc::clone(&self.sink), control: Arc::clone(&self.control), step: Mutex::new(step), ended: AtomicBool::new(false) }
+    }
+
+    /// Ends the run. A cancelled run ends `cancelled` whatever `outcome` says.
+    pub(crate) fn finish(self, outcome: Result<(), String>) {
+        self.end(outcome);
+    }
+
+    fn end(&self, outcome: Result<(), String>) {
+        if self.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (status, error) = match (self.is_cancelled(), outcome) {
+            (true, _) => (Status::Cancelled, None),
+            (false, Ok(())) => (Status::Succeeded, None),
+            (false, Err(message)) => (Status::Failed, Some(message)),
+        };
+        // The outcome line goes in before the status, so a reader that sees the status sees the whole log.
+        if let Some(step) = *lock(&self.last_step) {
+            match (&status, &error) {
+                (Status::Cancelled, _) => self.sink.push(step, Stream::System, "the run was cancelled".to_owned()),
+                (_, Some(message)) => self.sink.push(step, Stream::System, format!("the run failed: {message}")),
+                _ => {}
+            }
+        }
+        self.sink.flush();
+        let ended_at = Timestamp::now();
+        {
+            let mut state = self.sink.inner.state();
+            let run_id = &self.run.id;
+            let ended = state.runs.get_run(run_id).and_then(|mut run| {
+                for mut step in state.runs.steps(run_id)?.into_iter().filter(|s| !s.status.is_final()) {
+                    step.status = match status {
+                        Status::Cancelled => StepStatus::Cancelled,
+                        Status::Succeeded => StepStatus::Succeeded,
+                        _ => StepStatus::Failed,
+                    };
+                    step.ended_at = Some(ended_at);
+                    state.runs.save_step(&step)?;
+                }
+                run.status = status;
+                run.error = error;
+                run.ended_at = Some(ended_at);
+                state.runs.update_run(&run)
+            });
+            match ended {
+                Ok(()) => publish_detail(&mut state, "run.updated", run_id),
+                Err(e) => tracing::error!(run = %run_id, error = %e, "cannot end a run"),
+            }
+            if let Err(e) = state.runs.prune(runs::RETAINED_RUNS) {
+                tracing::error!(error = %e, "cannot prune finished runs");
+            }
+        }
+        lock(&self.sink.inner.runs.active).remove(&self.run.id);
+    }
+}
+
+impl Drop for RunHandle {
+    fn drop(&mut self) {
+        self.end(Err("the producer ended without finishing the run".to_owned()));
+    }
+}
+
+fn save_step(inner: &Arc<Inner>, step: &Step) {
+    let mut state = inner.state();
+    match state.runs.save_step(step) {
+        Ok(()) => publish_detail(&mut state, "run.updated", &step.run_id),
+        Err(e) => tracing::error!(run = %step.run_id, step = step.idx, error = %e, "cannot save a run step"),
+    }
+}
+
+/// Why `StepHandle::exec` did not return an exit code.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExecError {
+    /// `run.cancel` stopped the process.
+    Cancelled,
+    /// The process did not start, or its output could not be read.
+    Failed(String),
+}
+
+pub(crate) struct StepHandle {
+    sink: Arc<Sink>,
+    control: Arc<Control>,
+    step: Mutex<Step>,
+    ended: AtomicBool,
+}
+
+impl StepHandle {
+    /// Writes a `system` line to the step's log. Producers that run no process use it for what they do.
+    #[allow(dead_code)] // The producers of session create and recycle (the next slice) call it.
+    pub(crate) fn log(&self, text: &str) {
+        self.sink.push(lock(&self.step).idx, Stream::System, text.to_owned());
+    }
+
+    /// Runs `argv` in its own process group and copies its stdout and stderr
+    /// into the log line by line. `env` is added to the daemon's environment
+    /// and recorded on the step; the daemon's own variables are not recorded.
+    /// Returns the exit code, or -1 when a signal ended the process.
+    pub(crate) fn exec(&self, argv: &[String], cwd: Option<&Path>, env: &[(String, String)]) -> Result<i32, ExecError> {
+        let Some((program, args)) = argv.split_first() else { return Err(ExecError::Failed("no command to run".into())) };
+        let idx = {
+            let mut step = lock(&self.step);
+            step.command = Some(argv.to_vec());
+            step.cwd = cwd.map(|c| c.to_string_lossy().into_owned());
+            step.env = env.iter().cloned().collect();
+            step.idx
+        };
+        save_step(&self.sink.inner, &lock(&self.step));
+
+        let mut command = Command::new(program);
+        command.args(args).envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        own_process_group(&mut command);
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let message = format!("cannot start {program}: {e}");
+                self.sink.push(idx, Stream::System, message.clone());
+                return Err(ExecError::Failed(message));
+            }
+        };
+        let (tx, rx) = channel();
+        if let Some(out) = child.stdout.take() {
+            let tx = tx.clone();
+            std::thread::spawn(move || copy_lines(out, Stream::Stdout, tx));
+        }
+        if let Some(err) = child.stderr.take() {
+            let tx = tx.clone();
+            std::thread::spawn(move || copy_lines(err, Stream::Stderr, tx));
+        }
+        drop(tx);
+        let status = self.watch(&mut child, &rx, idx).map_err(|e| ExecError::Failed(e.to_string()))?;
+
+        let cancelled = self.control.cancelled.load(Ordering::SeqCst);
+        let code = status.code();
+        lock(&self.step).exit_code = code;
+        let outcome = match (cancelled, code) {
+            (true, _) => "stopped because the run was cancelled".to_owned(),
+            (false, Some(code)) => format!("exited with code {code}"),
+            (false, None) => format!("ended by {}", signal_name(&status)),
+        };
+        self.sink.push(idx, Stream::System, outcome);
+        if cancelled { Err(ExecError::Cancelled) } else { Ok(code.unwrap_or(-1)) }
+    }
+
+    /// Feeds the log until the process and both of its pipes have ended, and
+    /// stops the process group when the run is cancelled.
+    fn watch(&self, child: &mut Child, lines: &Receiver<(Stream, String)>, idx: u32) -> std::io::Result<ExitStatus> {
+        let mut exited: Option<(ExitStatus, Instant)> = None;
+        let mut pipes_open = true;
+        let mut stop_sent: Option<Instant> = None;
+        let mut killed = false;
+        loop {
+            if pipes_open {
+                match lines.recv_timeout(POLL_INTERVAL) {
+                    Ok((stream, text)) => self.sink.push(idx, stream, text),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => pipes_open = false,
+                }
+            } else {
+                std::thread::sleep(POLL_INTERVAL);
+            }
+            self.sink.flush_if_due();
+
+            let cancelled = self.control.cancelled.load(Ordering::SeqCst);
+            if exited.is_none() {
+                if cancelled {
+                    match stop_sent {
+                        None => {
+                            stop_group(child, false);
+                            stop_sent = Some(Instant::now());
+                        }
+                        Some(at) if !killed && at.elapsed() >= TERM_GRACE => {
+                            stop_group(child, true);
+                            killed = true;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(status) = child.try_wait()? {
+                    exited = Some((status, Instant::now()));
+                    if cancelled {
+                        // Members of the group that ignored SIGTERM would keep the pipes open.
+                        stop_group(child, true);
+                    }
+                }
+            }
+            let Some((status, at)) = exited else { continue };
+            if !pipes_open {
+                return Ok(status);
+            }
+            if at.elapsed() >= PIPE_GRACE {
+                for (stream, text) in lines.try_iter() {
+                    self.sink.push(idx, stream, text);
+                }
+                return Ok(status);
+            }
+        }
+    }
+
+    /// Ends the step with `status`. The step's log is written first.
+    pub(crate) fn finish(&self, status: StepStatus) {
+        if self.ended.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.sink.flush();
+        let step = {
+            let mut step = lock(&self.step);
+            step.status = status;
+            step.ended_at = Some(Timestamp::now());
+            step.clone()
+        };
+        save_step(&self.sink.inner, &step);
+    }
+}
+
+impl Drop for StepHandle {
+    fn drop(&mut self) {
+        self.finish(StepStatus::Failed);
+    }
+}
+
+fn copy_lines(source: impl Read, stream: Stream, tx: Sender<(Stream, String)>) {
+    let mut reader = BufReader::new(source);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match (&mut reader).take(LINE_BYTES).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        while matches!(buf.last(), Some(b'\n' | b'\r')) {
+            buf.pop();
+        }
+        if tx.send((stream, String::from_utf8_lossy(&buf).into_owned())).is_err() {
+            return;
+        }
+    }
+}
+
+// A process group lets cancel end the command's children too, not only the
+// command itself (`sh -c 'make'` runs the real work in a child).
+#[cfg(unix)]
+fn own_process_group(command: &mut Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
+}
+
+// Windows has no process group to signal here: cancel ends the command itself
+// and any process it started keeps running.
+#[cfg(not(unix))]
+fn own_process_group(_command: &mut Command) {}
+
+#[cfg(unix)]
+fn stop_group(child: &mut Child, force: bool) {
+    let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
+    // SAFETY: a negative pid signals the process group; the child leads its own group, so its pid is the group id.
+    // A group that no longer exists answers ESRCH, which is fine.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), signal) };
+}
+
+#[cfg(not(unix))]
+fn stop_group(child: &mut Child, _force: bool) {
+    let _ = child.kill();
+}
+
+#[cfg(unix)]
+fn signal_name(status: &ExitStatus) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match status.signal() {
+        Some(signal) => format!("signal {signal}"),
+        None => "an unknown cause".to_owned(),
+    }
+}
+
+#[cfg(not(unix))]
+fn signal_name(_status: &ExitStatus) -> String {
+    "an unknown cause".to_owned()
+}
+
+/// Starts `argv` as a `command` run on a thread and returns the run as created.
+fn spawn_command(inner: &Arc<Inner>, title: String, argv: Vec<String>, cwd: Option<String>, retry_of: Option<String>) -> Result<Run, RpcError> {
+    let links = Links { retry_of, ..Links::default() };
+    let handle = start(inner, RunSpec { kind: COMMAND_KIND.to_owned(), title, links })?;
+    let run = handle.run().clone();
+    let spawned = std::thread::Builder::new().name("ktrl-run".into()).spawn(move || {
+        let step = handle.step(&argv.join(" "));
+        let outcome = match step.exec(&argv, cwd.as_deref().map(Path::new), &[]) {
+            Ok(0) => {
+                step.finish(StepStatus::Succeeded);
+                Ok(())
+            }
+            Ok(code) => {
+                step.finish(StepStatus::Failed);
+                Err(format!("the command exited with code {code}"))
+            }
+            Err(ExecError::Cancelled) => {
+                step.finish(StepStatus::Cancelled);
+                Ok(())
+            }
+            Err(ExecError::Failed(message)) => {
+                step.finish(StepStatus::Failed);
+                Err(message)
+            }
+        };
+        handle.finish(outcome);
+    });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start a run thread");
+        return Err(RpcError::new(ErrorKind::Internal, "internal error"));
+    }
+    Ok(run)
+}
+
+fn retry_command(inner: &Arc<Inner>, old: &Run) -> Result<Run, RpcError> {
+    let step = inner.state().runs.steps(&old.id).map_err(run_error)?.into_iter().find(|s| s.command.is_some());
+    let Some((argv, cwd)) = step.and_then(|s| s.command.map(|argv| (argv, s.cwd))) else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("run {} has no command to repeat", old.id)));
+    };
+    spawn_command(inner, old.title.clone(), argv, cwd, Some(old.id.clone()))
+}
+
+fn exec(inner: &Arc<Inner>, input: RunExecIn) -> Result<RunOut, RpcError> {
+    if let Some(machine) = input.machine.as_deref().filter(|m| *m != sessions::LOCAL_MACHINE) {
+        return Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("only local runs can start until remote daemons land"));
+    }
+    let title = input.title.map(|t| t.trim().to_owned()).unwrap_or_else(|| input.argv.join(" "));
+    spawn_command(inner, title, input.argv, input.cwd, None).map(|run| RunOut { run })
+}
+
+fn cancel(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
+    let run = inner.state().runs.get_run(id).map_err(run_error)?;
+    if run.status.is_final() {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("run {id} already ended ({})", run.status.as_str())));
+    }
+    let control = lock(&inner.runs.active).get(id).cloned();
+    match control {
+        Some(control) => control.cancelled.store(true, Ordering::SeqCst),
+        None => return Err(RpcError::new(ErrorKind::Conflict, format!("run {id} is not running in this daemon"))),
+    }
+    Ok(RunOut { run })
+}
+
+fn retry(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
+    let run = inner.state().runs.get_run(id).map_err(run_error)?;
+    if !run.status.is_final() {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("run {id} has not ended")));
+    }
+    let producer = lock(&inner.runs.retry).get(&run.kind).cloned();
+    let Some(producer) = producer else {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("runs of kind {:?} cannot be started again: nothing is registered to start them", run.kind)));
+    };
+    producer(inner, &run).map(|run| RunOut { run })
+}
+
+pub fn run_handlers(router: &mut Router) {
+    router.bind::<RunList>(|ctx, input| {
+        let filter = RunFilter { session: input.session, kind: input.kind, status: input.status.map(|s| s.status()), machine: input.machine, limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)) };
+        Ok(RunListOut { runs: ctx.state.runs.list(&filter).map_err(run_error)? })
+    });
+
+    router.bind::<RunShow>(|ctx, input| {
+        let run = ctx.state.runs.get_run(&input.run).map_err(run_error)?;
+        detail(ctx.state, run).map_err(run_error)
+    });
+
+    router.bind::<RunLogs>(|ctx, input| {
+        let run = ctx.state.runs.get_run(&input.run).map_err(run_error)?;
+        let after = input.after.unwrap_or(0);
+        let page = ctx.state.runs.lines(&input.run, after, input.limit.unwrap_or(DEFAULT_LOG_LIMIT)).map_err(run_error)?;
+        let next = page.lines.last().map_or(after, |line| line.id);
+        Ok(RunLogsOut { lines: page.lines, next, finished: run.status.is_final() && !page.more })
+    });
+
+    router.bind_free::<RunCancel>(|inner, _, input| cancel(inner, &input.run));
+    router.bind_free::<RunRetry>(|inner, _, input| retry(inner, &input.run));
+    router.bind_free::<RunExec>(|inner, _, input| exec(inner, input));
+}

@@ -11,6 +11,7 @@ anyhow = "1"
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-core-client = { path = "../core-client" }
+ktrlr-runs = { path = "../runs" }
 ktrlr-sessions = { path = "../sessions" }
 ktrlr-tasks = { path = "../tasks" }
 serde = { version = "1", features = ["derive"] }

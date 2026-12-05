@@ -94,6 +94,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Config) {
         snapshot.config = Some(serde_json::json!({ "file": crate::config::FILE, "error": state.config_error }));
     }
+    if topics.is_empty() || topics.contains(&Topic::Runs) {
+        snapshot.runs = Some(crate::run_service::snapshot(state)?);
+    }
     Ok(snapshot)
 }
 

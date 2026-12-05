@@ -4368,6 +4368,7 @@ dependencies = [
  "ktrlr-core-client",
  "ktrlr-ops",
  "ktrlr-proto",
+ "ktrlr-runs",
  "ktrlr-sessions",
  "ktrlr-tasks",
  "libc",
@@ -4385,6 +4386,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "ktrlr-proto",
+ "ktrlr-runs",
  "ktrlr-sessions",
  "ktrlr-tasks",
  "schemars",
@@ -4398,6 +4400,20 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "ktrlr-runs"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "ktrlr-tasks",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.20",
 ]
 

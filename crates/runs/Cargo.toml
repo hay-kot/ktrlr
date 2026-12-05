@@ -1,0 +1,22 @@
+[package]
+name = "ktrlr-runs"
+version = "0.1.0"
+description = "Runs for the ktrl daemon: one record for background work, with steps and a line log."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[lib]
+name = "runs"
+
+[dependencies]
+getrandom = "0.3"
+ktrlr-tasks = { path = "../tasks" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

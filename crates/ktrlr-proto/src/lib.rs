@@ -190,10 +190,12 @@ pub enum Topic {
     Sessions,
     /// The daemon's own config file: an edit applied, or refused with the reason.
     Config,
+    /// Background work: runs, their steps and their log lines as they are written.
+    Runs,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -222,6 +224,9 @@ pub struct Snapshot {
     /// `{ "file": "daemon.json", "error": <the reason the last edit was refused, or null> }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<Value>,
+    /// Runs that have not ended, each as `run.show` has it: `{ "run": ..., "steps": [...] }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -72,7 +72,7 @@ The first call on every connection. Any other call before it fails with `invalid
 // params, all optional
 { "generation": 1, "client": "acme-board 0.3", "caller": "sess-42" }
 // result
-{ "generation": 1, "version": "0.1.0", "features": ["events", "sessions", "tasks", "terminals"],
+{ "generation": 1, "version": "0.1.0", "features": ["events", "runs", "sessions", "tasks", "terminals"],
   "methods": ["daemon.status", "daemon.stop", "events.subscribe", "hello", "task.comment", "task.create", "..."] }
 ```
 
@@ -168,17 +168,44 @@ Sessions take an id (`s-` and eight characters) or an active session's name or s
 - **Terminals.** Each gets `KTRLR_SESSION=<id>` in its environment, so `ktrl` inside it acts for the session, and the labels `ktrlr.session`, `ktrlr.terminal` (its name), `ktrlr.role` (`agent` or `shell`), `ktrlr.space=<id>` and `ktrlr.tab=<id>:<name>`. The last two make the ktrlr app show the session as a space with one tab per terminal. The agent runs in the login shell, which stays open when it exits.
 - **Props** work as on tasks; they are set at create.
 
+### Runs
+
+Core ops. A run is one piece of background work the daemon does: a command, or later a session checkout. It has steps, and every log line belongs to a step. The daemon keeps runs in `runs.db` beside the task database. Ids are `r-` and eight characters.
+
+| Method | What it does |
+| --- | --- |
+| `run.list` | Runs, newest first. `session`, `kind`, `status` and `machine` narrow it; `limit` (default 50, at most 500) |
+| `run.show` | `{ run, steps }` for `run` |
+| `run.logs` | `{ lines, next, finished }`: the lines after `after` (default from the start), at most `limit` (default 1000, at most 10000). Pass `next` as `after` to read on. `finished` is true once the run has ended and no line follows these. `ktrl run logs <run> --follow` repeats the call and prints each line as a JSON line until `finished` |
+| `run.cancel` | Stop a run that has not ended. It answers at once with the run; the status becomes `cancelled` within seconds. A run that has ended is a `conflict` |
+| `run.retry` | Start a run that has ended again as a new run whose `links.retry_of` names the old one. The kind decides what repeats: a `command` runs the same argv in the same folder. A kind that nothing can start again is `invalid`; a run that has not ended is a `conflict` |
+| `run.exec` | Start `argv` as a `command` run and answer at once with `{ run }`. `cwd`, `title` (default the command line) and `machine` (default `local`) are optional. The program runs directly, not through a shell |
+
+```json
+{ "id": "r-k3j9x0ab", "machine": "local", "kind": "command", "title": "git fetch", "status": "failed",
+  "links": { "session_id": "s-k3j9x0ab", "retry_of": "r-0a1b2c3d" }, "error": "the command exited with code 3",
+  "created_at": "...", "started_at": "...", "ended_at": "..." }
+```
+
+- **Status.** `queued`, `running`, `succeeded`, `failed` or `cancelled`. A step has the same set plus `skipped`. A step has `command` (argv; null for a step that runs no process), `cwd`, `env` (only the variables the producer named), `exit_code` (null for a signal or no process), `started_at` and `ended_at`.
+- **Log lines.** `{ id, run_id, step, stream, text, at }`. `step` is the step's `idx`. `stream` is `stdout`, `stderr` or `system`, which the daemon writes: a step's outcome, a cut, a failure. Order between `stdout` and `stderr` follows when the daemon read each line, so lines written at the same instant can swap. A line over 64 KiB is split. `id` rises across all runs: use it as the `after` cursor.
+- **Order.** The outcome line of a step and of a run is written before its final status, so a reader that sees a final status sees the whole log.
+- **Cancel.** The daemon sends SIGTERM to the step's process group, and SIGKILL after 2 s. Windows has no process groups here: only the command itself stops.
+- **Limits.** A run keeps 8 MiB of log; after that one `system` line says it was cut. The daemon keeps the newest 200 finished runs and deletes the rest with their steps and lines.
+- **Restart.** A run still `queued` or `running` when the daemon starts is marked `failed` with the error `the daemon restarted`. Nothing is started again.
+
 ## Events
 
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic: tasks, sessions, config
+// params: empty or missing topics means every topic: tasks, sessions, config, runs
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "tasks": [ /* every item, all statuses, oldest first */ ] } }
 // with "sessions": "snapshot": { "sessions": [ /* every active session, as session.show has it */ ] }
 // with "config": "snapshot": { "config": { "file": "daemon.json", "error": null /* or why the last edit was refused */ } }
+// with "runs": "snapshot": { "runs": [ /* every run that has not ended, as run.show has it */ ] }
 ```
 
 After the reply, the connection carries only notifications. Lines you send are read and ignored. Close the connection to unsubscribe.
@@ -191,11 +218,15 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"event","params":{"seq":46,"type":"session.updated","data":{ /* session */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":47,"type":"config.changed","data":{"file":"daemon.json","error":null}}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":48,"type":"config.invalid","data":{"file":"daemon.json","error":"<why>"}}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":49,"type":"run.created","data":{ "run": { /* run */ }, "steps": [] }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":50,"type":"run.updated","data":{ "run": { /* run */ }, "steps": [ /* step */ ] }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":51,"type":"run.log","data":{ "run_id": "r-k3j9x0ab", "lines": [ /* log lines, each with its id */ ] }}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":44}}
 {"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"tasks":[ /* ... */ ]}}}
 ```
 
 - **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or it is recycled (then its `state` is no longer `active`). One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
+- **Runs.** `run.created` and `run.updated` carry the whole run with its steps, as `run.show` has them: replace the one with that id. `run.updated` follows a status change and every step that starts or ends. `run.log` carries a batch of log lines, in order and with their ids; the daemon sends one about every 250 ms while a run writes, and again when a step or the run ends. Append the lines to that run's log, and drop any whose `id` you already have. To catch up on a run you did not watch, read `run.logs` with `after`.
 - **Config.** `config.changed` follows an edit of `daemon.json` that the daemon applied. `config.invalid` follows one it refused; it keeps running on the last good config. Read the new values through the ops that use them (`repo.list` for `workspaces` and `repos`).
 - **seq.** It rises by one for each event across all topics. It starts again when the daemon restarts, so take a fresh snapshot after you reconnect.
 - **heartbeat.** It comes every 15 s while nothing else is sent.
@@ -215,7 +246,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 
 ## MCP
 
-`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator polls `session_list` and uses `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts.
+`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator polls `session_list` and uses `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts (topics `tasks`, `sessions`, `config`, `runs`).
 
 - **Tools.** Each tool is an op with `.` replaced by `_` (`task_create`). It has the op's input schema, and `annotations.readOnlyHint` for read ops. For protocol `2025-06-18` it also has `title`, `outputSchema` and `structuredContent`. Older versions (`2025-03-26`, `2024-11-05`) get the text result only.
 - **Errors.** A daemon error comes back as a tool result with `isError: true` and the text `<kind>: <message>`, so the model can read it and correct its call.
