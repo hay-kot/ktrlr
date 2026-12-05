@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::agent::sessions::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
 
 const TOOLSET: &str = "tasks";
@@ -40,10 +41,14 @@ pub struct TaskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub desc: Option<String>,
-    /// The parent item's id. A task needs one; an epic has none.
+    /// The parent item's id. A task needs one; an epic has none. The id of an item on another machine starts with its name (`box/t-1a2b`) and puts the task on that machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub parent_id: Option<String>,
+    /// The machine to create it on. Default: the parent's machine, else local, the daemon's own machine. A parent on another machine must be that machine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
     /// The repository the task belongs to, as owner/repo, if it belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -90,7 +95,9 @@ impl Op for TaskCreate {
                    `task next` walks the tree and hands out only leaf tasks, \
                    and a parent task resolves when its children are done. \
                    Set assign to take the task yourself. \
-                   repo is optional: set it when the task belongs to a repository (owner/repo).",
+                   repo is optional: set it when the task belongs to a repository (owner/repo). \
+                   An item lives on one machine. machine, or the machine part of parent_id, picks it; the id of an item on another machine starts with its name (box/t-1a2b). \
+                   The parent and the new item share a machine, and assign is for the local machine only.",
     };
     type In = TaskCreateIn;
     type Out = Item;
@@ -98,7 +105,11 @@ impl Op for TaskCreate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TaskListIn {
-    /// Only the items of this epic.
+    /// Only this machine's items: local, or a machine's name from machine.list. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Only the items of this epic. An epic of another machine is named with its machine (`box/t-1a2b`) and narrows the list to that machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 1)]
     pub epic_id: Option<String>,
@@ -106,7 +117,7 @@ pub struct TaskListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub status: Option<StatusFilter>,
-    /// Only items assigned to this session.
+    /// Only items assigned to this session. A session of another machine is named with its machine (`box/s-1a2b`) and narrows the list to that machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session_id: Option<String>,
@@ -124,7 +135,11 @@ impl Validate for TaskListIn {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TaskListOut {
+    /// Local items first, then each linked machine's. Each carries its machine; ids of another machine are qualified (`box/t-1a2b`).
     pub tasks: Vec<Item>,
+    /// Every machine the list asked, so a machine that is missing never looks like no rows.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
 }
 
 pub struct TaskList;
@@ -138,7 +153,9 @@ impl Op for TaskList {
         summary: "List tasks and epics",
         guidance: "List items, open ones by default. \
                    repo, session_id, epic_id, status and tag narrow the list together. \
-                   An empty list means nothing matched.",
+                   An empty list means nothing matched. \
+                   The list merges every linked machine: each item names its machine, and the id of an item on another machine starts with its name (box/t-1a2b); give that id to the other task ops. \
+                   machines says how each machine answered. A machine that is offline answers from the hub's last copy of its tasks with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
     };
     type In = TaskListIn;
     type Out = TaskListOut;
@@ -146,7 +163,7 @@ impl Op for TaskList {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TaskShowIn {
-    /// The item's id.
+    /// The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).
     #[arg(index = 1)]
     pub id: String,
 }
@@ -169,7 +186,8 @@ impl Op for TaskShow {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Read a task or an epic with its comments",
-        guidance: "Answer with the item and its comments, oldest first.",
+        guidance: "Answer with the item and its comments, oldest first. \
+                   The id of an item on another machine starts with its name (box/t-1a2b); the hub reads it there.",
     };
     type In = TaskShowIn;
     type Out = TaskShowOut;
@@ -177,7 +195,7 @@ impl Op for TaskShow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TaskUpdateIn {
-    /// The item's id.
+    /// The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).
     #[arg(index = 1)]
     pub id: String,
     /// The new status.
@@ -196,7 +214,7 @@ pub struct TaskUpdateIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub assign: bool,
-    /// Assign the item to this session id, for a caller that hands out work.
+    /// Assign the item to this session id, for a caller that hands out work. On an item of another machine the session must be that machine's (`box/s-1a2b`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub assign_session: Option<String>,
@@ -204,7 +222,7 @@ pub struct TaskUpdateIn {
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub unassign: bool,
-    /// The id of an item that must finish before this one.
+    /// The id of an item that must finish before this one. Links stay on one machine: for an item of another machine the blocker must be that machine's (`box/t-1a2b`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub add_blocker: Option<String>,
@@ -276,7 +294,9 @@ impl Op for TaskUpdate {
                    Setting an epic to done or cancelled sets every unfinished item under it the same way. \
                    Tag changes apply in order: clear_tags, then add_tag, then remove_tag. \
                    A blocker that would make a cycle is a conflict, and then none of the call's changes apply. \
-                   The caller is the KTRLR_SESSION of the process that runs ktrl.",
+                   The caller is the KTRLR_SESSION of the process that runs ktrl. \
+                   The id of an item on another machine starts with its name (box/t-1a2b), and the hub changes it there. \
+                   Links stay on one machine: a blocker, an assigned session or a parent of another machine is invalid, and assign is for items of the local machine only.",
     };
     type In = TaskUpdateIn;
     type Out = Item;
@@ -284,7 +304,7 @@ impl Op for TaskUpdate {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TaskDeleteIn {
-    /// The item's id.
+    /// The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).
     #[arg(index = 1)]
     pub id: String,
 }
@@ -308,7 +328,8 @@ impl Op for TaskDelete {
         summary: "Delete a task, its comments and its blocker links. An epic or parent with tasks under it is refused.",
         guidance: "Delete the item and answer with its id. \
                    An item that has tasks under it is invalid: delete or move those tasks first. \
-                   Items it blocked, or that blocked it, lose the link and may stop being blocked.",
+                   Items it blocked, or that blocked it, lose the link and may stop being blocked. \
+                   The id of an item on another machine starts with its name (box/t-1a2b), and the hub deletes it there.",
     };
     type In = TaskDeleteIn;
     type Out = TaskDeleteOut;
@@ -316,7 +337,7 @@ impl Op for TaskDelete {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TaskCommentIn {
-    /// The item's id.
+    /// The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).
     #[arg(index = 1)]
     pub id: String,
     /// The comment, as one argument: quote it.
@@ -339,7 +360,8 @@ impl Op for TaskComment {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Comment on a task",
-        guidance: "Attach a progress note, a decision or a handoff to an item, and answer with the comment.",
+        guidance: "Attach a progress note, a decision or a handoff to an item, and answer with the comment. \
+                   The id of an item on another machine starts with its name (box/t-1a2b), and the comment lands there.",
     };
     type In = TaskCommentIn;
     type Out = Comment;
@@ -347,7 +369,11 @@ impl Op for TaskComment {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct TaskNextIn {
-    /// The epic to take work from.
+    /// The machine to take work from. Default: the epic's machine, else local, the daemon's own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// The epic to take work from. An epic of another machine has its machine's name first (`box/t-1a2b`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 1)]
     pub epic_id: Option<String>,
@@ -376,7 +402,9 @@ impl Op for TaskNext {
                    Without assign it changes nothing. \
                    With assign it claims the task for the caller, and the caller is the KTRLR_SESSION of the process that runs ktrl. \
                    No actionable task is not_found. \
-                   An epic_id already scopes the read, so only an explicit repo narrows it.",
+                   An epic_id already scopes the read, so only an explicit repo narrows it. \
+                   It answers from one machine: machine, or the machine part of epic_id, picks it, and local is the default. \
+                   An item of another machine has its id qualified (box/t-1a2b), and assign is for the local machine only.",
     };
     type In = TaskNextIn;
     type Out = Item;

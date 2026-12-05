@@ -66,6 +66,10 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("session.start", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.stop", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("session.update", "the id carries the machine (`box/s-1a2b`); the hub routes it"),
+    ("task.comment", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
+    ("task.delete", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
+    ("task.show", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
+    ("task.update", "the id carries the machine (`box/t-1a2b`); the hub routes it"),
     ("terminal.keys", "the terminal address carries the machine; core routes it"),
     ("terminal.list", "lists every machine's terminals with their address"),
     ("terminal.read", "the terminal address carries the machine; core routes it"),
@@ -80,13 +84,6 @@ const OPS_WITHOUT_MACHINE: &[(&str, &str)] = &[
     ("run.logs", "hc-aceg60lv: run ids are bare"),
     ("run.retry", "hc-aceg60lv: run ids are bare"),
     ("run.show", "hc-aceg60lv: run ids are bare"),
-    ("task.comment", "hc-aceg60lv: task ids are bare"),
-    ("task.create", "hc-aceg60lv: no machine input"),
-    ("task.delete", "hc-aceg60lv: task ids are bare"),
-    ("task.list", "hc-aceg60lv: no machine filter or merge"),
-    ("task.next", "hc-aceg60lv: no machine input"),
-    ("task.show", "hc-aceg60lv: task ids are bare"),
-    ("task.update", "hc-aceg60lv: task ids are bare"),
 ];
 
 #[test]

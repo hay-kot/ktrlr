@@ -37,7 +37,7 @@ pub(crate) fn contains(tags: &[String], tag: &str) -> bool {
     tags.iter().any(|t| t.trim().to_lowercase() == tag)
 }
 
-pub(crate) fn contains_all(tags: &[String], required: &[String]) -> bool {
+pub fn contains_all(tags: &[String], required: &[String]) -> bool {
     required.iter().all(|tag| contains(tags, tag))
 }
 

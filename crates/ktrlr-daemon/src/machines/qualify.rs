@@ -15,6 +15,13 @@ fn qualify_field(machine: &str, object: &mut Value, key: &str) {
     }
 }
 
+/// Like `qualify_field`, but a field that holds no id (an epic's `epic_id`, an unassigned `session_id`) stays empty.
+fn qualify_id_field(machine: &str, object: &mut Value, key: &str) {
+    if let Some(Value::String(id)) = object.get_mut(key).filter(|id| id.as_str().is_some_and(|id| !id.is_empty())) {
+        *id = qualify(machine, id);
+    }
+}
+
 /// A core address (`t7`) as the hub's own core routes it (`box/t7`). One that already names a machine stays.
 fn qualify_address(machine: &str, address: &mut String) {
     if !address.contains('/') {
@@ -39,6 +46,29 @@ pub(crate) fn session_view(machine: &str, view: &mut Value) {
             }
         }
     }
+}
+
+/// A task or an epic as `task.show` has it.
+pub(crate) fn task_item(machine: &str, item: &mut Value) {
+    for key in ["id", "epic_id", "parent_id", "session_id"] {
+        qualify_id_field(machine, item, key);
+    }
+    if let Some(Value::Array(blockers)) = item.get_mut("blocker_ids") {
+        for blocker in blockers {
+            if let Some(id) = blocker.as_str().filter(|id| !id.is_empty()).map(|id| qualify(machine, id)) {
+                *blocker = Value::String(id);
+            }
+        }
+    }
+    if let Some(slot) = item.get_mut("machine") {
+        *slot = Value::String(machine.to_owned());
+    }
+}
+
+/// A task comment.
+pub(crate) fn task_comment(machine: &str, comment: &mut Value) {
+    qualify_id_field(machine, comment, "id");
+    qualify_id_field(machine, comment, "item_id");
 }
 
 /// A run as `run.show` has it: `{run, steps}`.
@@ -67,7 +97,41 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
         "session.deleted" => qualify_field(machine, data, "id"),
         k if k.starts_with("session.") => session_view(machine, data),
         "run.log" => qualify_field(machine, data, "run_id"),
+        "task.deleted" => qualify_id_field(machine, data, "id"),
+        "task.comment.created" => task_comment(machine, data),
+        k if k.starts_with("task.") => task_item(machine, data),
         k if k.starts_with("run.") => run_detail(machine, data),
+        _ => {}
+    }
+}
+
+/// What an op of a machine answered, with ids and addresses qualified.
+pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
+    if method.starts_with("task.") {
+        task_reply(machine, method, reply);
+    } else {
+        session_reply(machine, method, reply);
+    }
+}
+
+fn task_reply(machine: &str, method: &str, reply: &mut Value) {
+    match method {
+        "task.create" | "task.update" | "task.next" => task_item(machine, reply),
+        "task.delete" => qualify_id_field(machine, reply, "id"),
+        "task.comment" => task_comment(machine, reply),
+        "task.show" => {
+            if let Some(task) = reply.get_mut("task") {
+                task_item(machine, task);
+            }
+            if let Some(Value::Array(comments)) = reply.get_mut("comments") {
+                comments.iter_mut().for_each(|comment| task_comment(machine, comment));
+            }
+        }
+        "task.list" => {
+            if let Some(Value::Array(rows)) = reply.get_mut("tasks") {
+                rows.iter_mut().for_each(|row| task_item(machine, row));
+            }
+        }
         _ => {}
     }
 }
@@ -132,6 +196,49 @@ mod tests {
         let mut view = json!({"id": "s-1", "machine": "local", "run_id": "r-1", "terminals": [{"address": "t7", "machine": "local"}, {"address": "x/t9", "machine": "x"}]});
         session_view("box", &mut view);
         assert_eq!(view, json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}, {"address": "x/t9", "machine": "box"}]}));
+    }
+
+    #[test]
+    fn a_task_names_its_machine_in_every_id_and_leaves_empty_ones_empty() {
+        let mut item = json!({"id": "t-1", "machine": "local", "epic_id": "", "parent_id": "t-0", "session_id": "", "blocker_ids": ["t-2", "t-3"], "title": "x"});
+        task_item("box", &mut item);
+        assert_eq!(item, json!({"id": "box/t-1", "machine": "box", "epic_id": "", "parent_id": "box/t-0", "session_id": "", "blocker_ids": ["box/t-2", "box/t-3"], "title": "x"}));
+
+        let mut assigned = json!({"id": "t-1", "machine": "local", "epic_id": "t-0", "parent_id": "t-0", "session_id": "s-1", "blocker_ids": []});
+        task_item("box", &mut assigned);
+        assert_eq!((assigned["epic_id"].as_str(), assigned["session_id"].as_str()), (Some("box/t-0"), Some("box/s-1")));
+    }
+
+    #[test]
+    fn a_task_comment_names_its_machine_in_its_item() {
+        let mut comment = json!({"id": "tc-1", "item_id": "t-1", "message": "hi"});
+        task_comment("box", &mut comment);
+        assert_eq!(comment, json!({"id": "box/tc-1", "item_id": "box/t-1", "message": "hi"}));
+    }
+
+    #[test]
+    fn task_replies_and_events_are_qualified_by_their_shape() {
+        let mut shown = json!({"task": {"id": "t-1", "machine": "local", "epic_id": "", "blocker_ids": []}, "comments": [{"id": "tc-1", "item_id": "t-1"}]});
+        reply("box", "task.show", &mut shown);
+        assert_eq!((shown["task"]["id"].as_str(), shown["task"]["machine"].as_str(), shown["comments"][0]["item_id"].as_str()), (Some("box/t-1"), Some("box"), Some("box/t-1")));
+
+        let mut deleted = json!({"id": "t-1"});
+        reply("box", "task.delete", &mut deleted);
+        assert_eq!(deleted, json!({"id": "box/t-1"}));
+
+        let mut listed = json!({"tasks": [{"id": "t-1", "machine": "local", "blocker_ids": []}]});
+        reply("box", "task.list", &mut listed);
+        assert_eq!(listed["tasks"][0]["id"], "box/t-1");
+
+        let mut event = json!({"id": "t-1"});
+        event_data("box", "task.deleted", &mut event);
+        assert_eq!(event["id"], "box/t-1");
+        let mut event = json!({"id": "tc-1", "item_id": "t-1"});
+        event_data("box", "task.comment.created", &mut event);
+        assert_eq!(event, json!({"id": "box/tc-1", "item_id": "box/t-1"}));
+        let mut event = json!({"id": "t-1", "machine": "local", "parent_id": "t-0", "blocker_ids": []});
+        event_data("box", "task.updated", &mut event);
+        assert_eq!((event["id"].as_str(), event["parent_id"].as_str(), event["machine"].as_str()), (Some("box/t-1"), Some("box/t-0"), Some("box")));
     }
 
     #[test]

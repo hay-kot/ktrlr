@@ -17,6 +17,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::{Machines, REMOTE, Scratch};
+use ktrlr_tasks::Status;
 use serde_json::{Value, json};
 use sessions::State;
 
@@ -41,13 +42,6 @@ const PENDING: &[(&str, &str)] = &[
     ("session.read", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
     ("session.send", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
     ("session.open", "needs a terminal in a second core; the record and run path is covered by the other session ops (hc-jtfeobb8)"),
-    ("task.comment", "hc-jtfeobb8"),
-    ("task.create", "hc-jtfeobb8"),
-    ("task.delete", "hc-jtfeobb8"),
-    ("task.list", "hc-jtfeobb8"),
-    ("task.next", "hc-jtfeobb8"),
-    ("task.show", "hc-jtfeobb8"),
-    ("task.update", "hc-jtfeobb8"),
     ("terminal.keys", "core routes terminal addresses; needs a second core (hc-jtfeobb8)"),
     ("terminal.list", "core routes terminal addresses; needs a second core (hc-jtfeobb8)"),
     ("terminal.read", "core routes terminal addresses; needs a second core (hc-jtfeobb8)"),
@@ -368,9 +362,13 @@ fn an_unknown_machine_part_is_part_of_a_session_name() {
 // ---- events -------------------------------------------------------------------
 
 fn subscribe(scratch: &Scratch) -> (Relay, Value) {
+    subscribe_to(scratch, &["sessions"])
+}
+
+fn subscribe_to(scratch: &Scratch, topics: &[&str]) -> (Relay, Value) {
     let mut relay = Relay::spawn(&scratch.stdio_argv());
     relay.call("hello", json!({"generation": 1}));
-    let reply = relay.call("events.subscribe", json!({"topics": ["sessions"]}));
+    let reply = relay.call("events.subscribe", json!({"topics": topics}));
     assert!(reply["error"].is_null(), "{reply}");
     (relay, reply)
 }
@@ -538,4 +536,283 @@ fn a_hub_sees_the_machines_it_links_and_not_the_machines_they_link() {
     c.json(&["session", "update", "s-onlyc001", "--name", "Moved"]);
     let leaked = events.next_line(Duration::from_secs(2), |line| line["method"] == "event" && line["params"]["data"]["name"] == "Moved");
     assert!(leaked.is_none(), "an event of c must not reach a: {leaked:?}");
+}
+
+// ---- task ops through the hub -------------------------------------------------
+//
+// Both machines hold an epic and a task under it with the same ids and title, so
+// a lookup on one machine and a read on the other fails loudly.
+
+const SAME_EPIC: &str = "t-epic0001";
+const SAME_TASK: &str = "t-same0001";
+const TASK_TITLE: &str = "Same task";
+
+struct Tasks {
+    machines: Machines,
+}
+
+impl Tasks {
+    /// The task is in `here` on the local machine and in `there` on the remote's, and the hub is linked.
+    fn new(here: Status, there: Status) -> Tasks {
+        let machines = Machines::new();
+        machines.local.seed_tasks(TASK_TITLE, here);
+        machines.remote.seed_tasks(TASK_TITLE, there);
+        machines.link(json!({}));
+        Tasks { machines }
+    }
+
+    fn qualified(id: &str) -> String {
+        format!("{REMOTE}/{id}")
+    }
+
+    /// The seeded task as the local daemon itself has it.
+    fn here(&self) -> Value {
+        self.machines.local.json(&["task", "show", &format!("local/{SAME_TASK}")])
+    }
+
+    /// The seeded task as the remote's own `ktrl` has it.
+    fn there(&self) -> Value {
+        self.machines.remote.json(&["task", "show", SAME_TASK])
+    }
+}
+
+fn titles(listed: &Value) -> Vec<&str> {
+    listed["tasks"].as_array().unwrap().iter().map(|row| row["title"].as_str().unwrap()).collect()
+}
+
+fn stderr(output: &std::process::Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn two_machines_task_show() {
+    let f = Tasks::new(Status::Open, Status::InProgress);
+    let shown = f.machines.local.json(&["task", "show", &Tasks::qualified(SAME_TASK)]);
+    let task = &shown["task"];
+    assert_eq!((task["id"].as_str(), task["machine"].as_str(), task["status"].as_str(), task["epic_id"].as_str(), task["parent_id"].as_str()), (Some("box/t-same0001"), Some(REMOTE), Some("in_progress"), Some("box/t-epic0001"), Some("box/t-epic0001")), "{shown}");
+    assert_eq!(f.there()["task"]["status"], "in_progress");
+    let here = f.here();
+    assert_eq!((here["task"]["id"].as_str(), here["task"]["machine"].as_str(), here["task"]["status"].as_str()), (Some(SAME_TASK), Some("local"), Some("open")), "the local task is not the remote's");
+}
+
+#[test]
+fn two_machines_task_update() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let updated = f.machines.local.json(&["task", "update", &Tasks::qualified(SAME_TASK), "--title", "Renamed", "--add-tag", "moved", "--status", "in_progress"]);
+    assert_eq!((updated["id"].as_str(), updated["title"].as_str(), updated["machine"].as_str()), (Some("box/t-same0001"), Some("Renamed"), Some(REMOTE)), "{updated}");
+    let there = f.there()["task"].clone();
+    assert_eq!((there["title"].as_str(), there["status"].as_str(), there["tags"].clone()), (Some("Renamed"), Some("in_progress"), json!(["moved"])));
+    let here = f.here()["task"].clone();
+    assert_eq!((here["title"].as_str(), here["status"].as_str(), here["tags"].clone()), (Some(TASK_TITLE), Some("open"), json!([])), "the local task must not change");
+}
+
+#[test]
+fn two_machines_task_delete() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let deleted = f.machines.local.json(&["task", "delete", &Tasks::qualified(SAME_TASK)]);
+    assert_eq!(deleted["id"], "box/t-same0001", "{deleted}");
+    let gone = f.machines.remote.run(&["task", "show", SAME_TASK]);
+    assert_eq!(gone.status.code(), Some(3), "the remote must have forgotten it");
+    assert_eq!(f.here()["task"]["title"], TASK_TITLE, "the local task must stay");
+}
+
+#[test]
+fn two_machines_task_comment() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let comment = f.machines.local.json(&["task", "comment", &Tasks::qualified(SAME_TASK), "from the hub"]);
+    assert_eq!((comment["item_id"].as_str(), comment["message"].as_str()), (Some("box/t-same0001"), Some("from the hub")), "{comment}");
+    assert!(comment["id"].as_str().is_some_and(|id| id.starts_with("box/tc-")), "{comment}");
+    let there = f.there();
+    assert_eq!((there["comments"].as_array().unwrap().len(), there["comments"][0]["item_id"].as_str()), (1, Some(SAME_TASK)), "{there}");
+    assert!(f.here()["comments"].as_array().unwrap().is_empty(), "the local task must not change");
+
+    let shown = f.machines.local.json(&["task", "show", &Tasks::qualified(SAME_TASK)]);
+    assert_eq!(shown["comments"][0]["item_id"], "box/t-same0001", "{shown}");
+}
+
+#[test]
+fn two_machines_task_create() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let local = &f.machines.local;
+
+    let by_parent = local.json(&["task", "create", "Made on box", "--parent-id", &Tasks::qualified(SAME_EPIC)]);
+    assert_eq!((by_parent["machine"].as_str(), by_parent["parent_id"].as_str(), by_parent["epic_id"].as_str()), (Some(REMOTE), Some("box/t-epic0001"), Some("box/t-epic0001")), "{by_parent}");
+    assert!(by_parent["id"].as_str().is_some_and(|id| id.starts_with("box/t-")), "{by_parent}");
+    let own_id = by_parent["id"].as_str().unwrap().strip_prefix("box/").unwrap();
+    assert_eq!(f.machines.remote.json(&["task", "show", own_id])["task"]["parent_id"], SAME_EPIC);
+
+    let by_machine = local.json(&["task", "create", "Epic on box", "--type", "epic", "--machine", REMOTE]);
+    assert_eq!((by_machine["machine"].as_str(), by_machine["type"].as_str()), (Some(REMOTE), Some("epic")), "{by_machine}");
+
+    let here = local.json(&["task", "create", "Made on box", "--parent-id", SAME_EPIC]);
+    assert_eq!((here["machine"].as_str(), here["parent_id"].as_str()), (Some("local"), Some(SAME_EPIC)), "{here}");
+
+    let on_remote = f.machines.remote.json(&["task", "list", "--status", "all"]);
+    assert_eq!(titles(&on_remote).iter().filter(|title| **title == "Made on box").count(), 1, "{on_remote}");
+    assert!(titles(&on_remote).contains(&"Epic on box"), "{on_remote}");
+    let on_local = local.json(&["task", "list", "--machine", "local", "--status", "all"]);
+    assert_eq!(titles(&on_local).iter().filter(|title| **title == "Made on box").count(), 1, "{on_local}");
+    assert!(!titles(&on_local).contains(&"Epic on box"), "{on_local}");
+}
+
+#[test]
+fn a_create_whose_machine_and_parent_disagree_is_invalid_and_creates_nothing() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let local = &f.machines.local;
+    for args in [["task", "create", "Nope", "--machine", REMOTE, "--parent-id", SAME_EPIC], ["task", "create", "Nope", "--machine", "local", "--parent-id", "box/t-epic0001"]] {
+        let output = local.run(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", stderr(&output));
+    }
+    let output = local.run_as("s-caller", &["task", "create", "Nope", "--assign", "--parent-id", "box/t-epic0001"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(!titles(&f.machines.remote.json(&["task", "list", "--status", "all"])).contains(&"Nope"));
+    assert!(!titles(&local.json(&["task", "list", "--status", "all"])).contains(&"Nope"));
+}
+
+#[test]
+fn two_machines_task_list() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let local = &f.machines.local;
+    let listed = local.json(&["task", "list", "--status", "all"]);
+    let rows: Vec<(&str, &str)> = listed["tasks"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap())).collect();
+    for expected in [(SAME_TASK, "local"), (SAME_EPIC, "local"), ("box/t-same0001", REMOTE), ("box/t-epic0001", REMOTE)] {
+        assert!(rows.contains(&expected), "{expected:?} in {listed}");
+    }
+    assert_eq!(rows.len(), 4, "{listed}");
+    let local_rows = rows.iter().take_while(|(_, machine)| *machine == "local").count();
+    assert_eq!(local_rows, 2, "the local rows come first: {listed}");
+    let machines: Vec<(&str, &str, bool)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap(), m["stale"].as_bool().unwrap_or(false))).collect();
+    assert_eq!(machines, [("local", "connected", false), (REMOTE, "connected", false)], "{listed}");
+    let remote_task = listed["tasks"].as_array().unwrap().iter().find(|r| r["id"] == "box/t-same0001").unwrap();
+    assert_eq!((remote_task["epic_id"].as_str(), remote_task["parent_id"].as_str()), (Some("box/t-epic0001"), Some("box/t-epic0001")), "{remote_task}");
+
+    let only_box = local.json(&["task", "list", "--machine", REMOTE, "--status", "all"]);
+    assert_eq!((only_box["tasks"].as_array().unwrap().len(), only_box["machines"].as_array().unwrap().len()), (2, 1), "{only_box}");
+    let none = local.run(&["task", "list", "--machine", "nowhere"]);
+    assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
+
+    let under_remote_epic = local.json(&["task", "list", "box/t-epic0001"]);
+    assert_eq!(under_remote_epic["tasks"].as_array().unwrap().len(), 1, "{under_remote_epic}");
+    assert_eq!(under_remote_epic["tasks"][0]["id"], "box/t-same0001");
+    assert_eq!(under_remote_epic["machines"].as_array().unwrap().len(), 1, "an epic of one machine narrows the list to it");
+    let under_local_epic = local.json(&["task", "list", SAME_EPIC]);
+    assert_eq!(under_local_epic["tasks"][0]["id"], SAME_TASK, "{under_local_epic}");
+    assert_eq!(under_local_epic["tasks"].as_array().unwrap().len(), 1, "a bare epic id is the local one: {under_local_epic}");
+    let disagree = local.run(&["task", "list", "box/t-epic0001", "--machine", "local"]);
+    assert_eq!(disagree.status.code(), Some(2), "{}", stderr(&disagree));
+}
+
+#[test]
+fn two_machines_task_next() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let local = &f.machines.local;
+    let next = local.json(&["task", "next", "box/t-epic0001"]);
+    assert_eq!((next["id"].as_str(), next["machine"].as_str(), next["status"].as_str()), (Some("box/t-same0001"), Some(REMOTE), Some("open")), "{next}");
+    let by_machine = local.json(&["task", "next", "--machine", REMOTE]);
+    assert_eq!(by_machine["id"], "box/t-same0001", "{by_machine}");
+    let own = local.json(&["task", "next"]);
+    assert_eq!((own["id"].as_str(), own["machine"].as_str()), (Some(SAME_TASK), Some("local")), "{own}");
+
+    let claim = local.run_as("s-caller", &["task", "next", "box/t-epic0001", "--assign"]);
+    assert_eq!(claim.status.code(), Some(2), "a caller of this machine cannot claim on another: {}", stderr(&claim));
+    let disagree = local.run(&["task", "next", SAME_EPIC, "--machine", REMOTE]);
+    assert_eq!(disagree.status.code(), Some(2), "{}", stderr(&disagree));
+    let there = f.there()["task"].clone();
+    assert_eq!((there["status"].as_str(), there["session_id"].as_str()), (Some("open"), Some("")), "the remote holds no change");
+    assert_eq!(f.here()["task"]["status"], "open");
+}
+
+#[test]
+fn a_link_across_machines_is_invalid_and_changes_nothing_while_a_link_on_one_machine_works() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let local = &f.machines.local;
+    let other = f.machines.remote.json(&["task", "create", "Other", "--parent-id", SAME_EPIC])["id"].as_str().unwrap().to_owned();
+
+    for args in [vec!["task", "update", "box/t-same0001", "--add-blocker", SAME_EPIC], vec!["task", "update", "box/t-same0001", "--assign-session", "s-local0001"], vec!["task", "update", SAME_TASK, "--add-blocker", "box/t-epic0001"]] {
+        let output = local.run(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", stderr(&output));
+        assert!(stderr(&output).contains("links stay on one machine"), "{args:?}: {}", stderr(&output));
+    }
+    let assign = local.run_as("s-caller", &["task", "update", "box/t-same0001", "--assign"]);
+    assert_eq!(assign.status.code(), Some(2), "{}", stderr(&assign));
+    let there = f.there()["task"].clone();
+    assert_eq!((there["blocker_ids"].clone(), there["session_id"].as_str()), (json!([]), Some("")), "the remote holds no change");
+    assert_eq!(f.here()["task"]["blocker_ids"], json!([]));
+
+    let blocked = local.json(&["task", "update", "box/t-same0001", "--add-blocker", &format!("box/{other}")]);
+    assert_eq!(blocked["blocker_ids"], json!([format!("box/{other}")]), "{blocked}");
+    assert_eq!(f.there()["task"]["blocker_ids"], json!([other]));
+
+    let assigned = local.json(&["task", "update", "box/t-same0001", "--assign-session", "box/s-remote01"]);
+    assert_eq!(assigned["session_id"], "box/s-remote01", "{assigned}");
+    assert_eq!(f.there()["task"]["session_id"], "s-remote01");
+}
+
+#[test]
+fn a_task_event_on_the_remote_reaches_a_local_subscriber_with_its_machine_and_qualified_ids() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let (mut events, _) = subscribe_to(&f.machines.local, &["tasks"]);
+
+    let snapshot = events.next_line(Duration::from_secs(10), |line| line["method"] == "snapshot").expect("a snapshot for box");
+    assert_eq!(snapshot["params"]["snapshot"]["machine"], REMOTE, "{snapshot}");
+    let ids: Vec<&str> = snapshot["params"]["snapshot"]["tasks"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"box/t-same0001") && ids.contains(&"box/t-epic0001"), "{snapshot}");
+    let remote_seq = snapshot["params"]["seq"].as_u64().unwrap();
+
+    f.machines.remote.json(&["task", "update", SAME_TASK, "--title", "Pinged"]);
+    let event = events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("an event from box");
+    let data = &event["params"]["data"];
+    assert_eq!(event["params"]["type"], "task.updated", "{event}");
+    assert_eq!((data["id"].as_str(), data["machine"].as_str(), data["title"].as_str(), data["epic_id"].as_str()), (Some("box/t-same0001"), Some(REMOTE), Some("Pinged"), Some("box/t-epic0001")), "{event}");
+    assert!(event["params"]["seq"].as_u64().unwrap() > remote_seq, "the seq is the remote's own counter: {event}");
+
+    f.machines.remote.json(&["task", "comment", SAME_TASK, "noted"]);
+    let comment = events.next_line(Duration::from_secs(10), |line| line["method"] == "event" && line["params"]["type"] == "task.comment.created").expect("a comment event from box");
+    assert_eq!((comment["params"]["machine"].as_str(), comment["params"]["data"]["item_id"].as_str()), (Some(REMOTE), Some("box/t-same0001")), "{comment}");
+
+    f.machines.remote.json(&["task", "delete", SAME_TASK]);
+    let deleted = events.next_line(Duration::from_secs(10), |line| line["method"] == "event" && line["params"]["type"] == "task.deleted").expect("a delete event from box");
+    assert_eq!((deleted["params"]["machine"].as_str(), deleted["params"]["data"]["id"].as_str()), (Some(REMOTE), Some("box/t-same0001")), "{deleted}");
+}
+
+#[test]
+fn an_offline_machine_lists_its_tasks_from_the_cache_marked_stale() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let (mut events, _) = subscribe_to(&f.machines.local, &["tasks"]);
+    f.machines.remote.json(&["task", "update", SAME_TASK, "--title", "Pinged"]);
+    events.next_line(Duration::from_secs(10), is_event_of(REMOTE)).expect("the event that moves the cache");
+
+    assert_eq!(f.machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    f.machines.local.wait_for_link(REMOTE, "offline");
+
+    let started = Instant::now();
+    let listed = f.machines.local.json(&["task", "list"]);
+    assert!(started.elapsed() < Duration::from_secs(3), "an offline machine must not hold the list: {:?}", started.elapsed());
+    let there: Vec<&Value> = listed["tasks"].as_array().unwrap().iter().filter(|r| r["machine"] == REMOTE).collect();
+    let task = there.iter().find(|r| r["id"] == "box/t-same0001").unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!((there.len(), task["title"].as_str(), task["epic_id"].as_str()), (2, Some("Pinged"), Some("box/t-epic0001")), "{listed}");
+    let status = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).unwrap();
+    assert_eq!((status["state"].as_str(), status["stale"].as_bool()), (Some("offline"), Some(true)), "{status}");
+    assert!(status["as_of"].is_string() && status["error"].is_string(), "{status}");
+    assert_eq!(listed["tasks"][0]["machine"], "local", "the local rows are live");
+
+    let done = f.machines.local.json(&["task", "list", "--status", "done"]);
+    assert!(done["tasks"].as_array().unwrap().is_empty(), "the filters apply to cached rows: {done}");
+    let under_epic = f.machines.local.json(&["task", "list", "box/t-epic0001"]);
+    assert_eq!(under_epic["tasks"].as_array().unwrap().len(), 1, "{under_epic}");
+}
+
+#[test]
+fn a_task_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    assert_eq!(f.machines.remote.json(&["daemon", "stop"])["stopped"], true);
+    f.machines.local.wait_for_link(REMOTE, "offline");
+
+    for args in [vec!["task", "update", "box/t-same0001", "--title", "Nope"], vec!["task", "create", "Nope", "--parent-id", "box/t-epic0001"]] {
+        let started = Instant::now();
+        let output = f.machines.local.run(&args);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        assert_eq!(output.status.code(), Some(5), "unavailable: {}", stderr(&output));
+        assert!(stderr(&output).contains("box is offline; nothing changed"), "{}", stderr(&output));
+    }
 }

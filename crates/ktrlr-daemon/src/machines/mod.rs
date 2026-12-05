@@ -17,6 +17,7 @@ mod qualify;
 mod relay;
 mod remote;
 mod route;
+mod tasks;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

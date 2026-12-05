@@ -1926,7 +1926,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   listed from the daemon's last copy of its sessions, marked `stale` with
   `as_of`; a change to it fails at once with "nothing changed". A path or
   remote in a create is checked on that machine. A batch create names one
-  machine. Tasks and runs still act on this machine only.
+  machine. Tasks work the same way: `ktrl task list` merges every machine, a
+  task on another machine has an id like `box/t-1a2b` (give it to `task show`,
+  `update`, `delete`, `comment`, or as `--parent-id`, `next`'s epic or `list`'s
+  epic), and `--machine box` goes to `task create`, `task next` or `task list`.
+  A task's links (blockers, parent, `--assign-session`) stay on one machine,
+  and `--assign` is for tasks on this machine. A stale task list is filtered
+  like a live one. Runs still act on this machine only.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.

@@ -5135,12 +5135,12 @@
     },
     {
       "effect": "write",
-      "guidance": "Attach a progress note, a decision or a handoff to an item, and answer with the comment.",
+      "guidance": "Attach a progress note, a decision or a handoff to an item, and answer with the comment. The id of an item on another machine starts with its name (box/t-1a2b), and the comment lands there.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
-            "description": "The item's id.",
+            "description": "The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).",
             "type": "string"
           },
           "message": {
@@ -5207,7 +5207,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Create one item and answer with it. An epic is a root item. Every other task needs a parent_id, the id of an epic or of another task. `task next` walks the tree and hands out only leaf tasks, and a parent task resolves when its children are done. Set assign to take the task yourself. repo is optional: set it when the task belongs to a repository (owner/repo).",
+      "guidance": "Create one item and answer with it. An epic is a root item. Every other task needs a parent_id, the id of an epic or of another task. `task next` walks the tree and hands out only leaf tasks, and a parent task resolves when its children are done. Set assign to take the task yourself. repo is optional: set it when the task belongs to a repository (owner/repo). An item lives on one machine. machine, or the machine part of parent_id, picks it; the id of an item on another machine starts with its name (box/t-1a2b). The parent and the new item share a machine, and assign is for the local machine only.",
       "input_schema": {
         "$defs": {
           "ItemType": {
@@ -5231,8 +5231,15 @@
               "null"
             ]
           },
+          "machine": {
+            "description": "The machine to create it on. Default: the parent's machine, else local, the daemon's own machine. A parent on another machine must be that machine's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "parent_id": {
-            "description": "The parent item's id. A task needs one; an epic has none.",
+            "description": "The parent item's id. A task needs one; an epic has none. The id of an item on another machine starts with its name (`box/t-1a2b`) and puts the task on that machine.",
             "type": [
               "string",
               "null"
@@ -5399,12 +5406,12 @@
     },
     {
       "effect": "write",
-      "guidance": "Delete the item and answer with its id. An item that has tasks under it is invalid: delete or move those tasks first. Items it blocked, or that blocked it, lose the link and may stop being blocked.",
+      "guidance": "Delete the item and answer with its id. An item that has tasks under it is invalid: delete or move those tasks first. Items it blocked, or that blocked it, lose the link and may stop being blocked. The id of an item on another machine starts with its name (box/t-1a2b), and the hub deletes it there.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
-            "description": "The item's id.",
+            "description": "The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).",
             "type": "string"
           }
         },
@@ -5435,7 +5442,7 @@
     },
     {
       "effect": "read",
-      "guidance": "List items, open ones by default. repo, session_id, epic_id, status and tag narrow the list together. An empty list means nothing matched.",
+      "guidance": "List items, open ones by default. repo, session_id, epic_id, status and tag narrow the list together. An empty list means nothing matched. The list merges every linked machine: each item names its machine, and the id of an item on another machine starts with its name (box/t-1a2b); give that id to the other task ops. machines says how each machine answered. A machine that is offline answers from the hub's last copy of its tasks with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
       "input_schema": {
         "$defs": {
           "StatusFilter": {
@@ -5452,7 +5459,14 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "epic_id": {
-            "description": "Only the items of this epic.",
+            "description": "Only the items of this epic. An epic of another machine is named with its machine (`box/t-1a2b`) and narrows the list to that machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "Only this machine's items: local, or a machine's name from machine.list. Default: every machine.",
             "type": [
               "string",
               "null"
@@ -5466,7 +5480,7 @@
             ]
           },
           "session_id": {
-            "description": "Only items assigned to this session.",
+            "description": "Only items assigned to this session. A session of another machine is named with its machine (`box/s-1a2b`) and narrows the list to that machine.",
             "type": [
               "string",
               "null"
@@ -5591,6 +5605,90 @@
             ],
             "type": "string"
           },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
           "Status": {
             "enum": [
               "open",
@@ -5607,7 +5705,16 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "machines": {
+            "default": [],
+            "description": "Every machine the list asked, so a machine that is missing never looks like no rows.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
           "tasks": {
+            "description": "Local items first, then each linked machine's. Each carries its machine; ids of another machine are qualified (`box/t-1a2b`).",
             "items": {
               "$ref": "#/$defs/Item"
             },
@@ -5625,7 +5732,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Answer with the next leaf task that is open or in progress and has no unfinished children or blockers. Without assign it changes nothing. With assign it claims the task for the caller, and the caller is the KTRLR_SESSION of the process that runs ktrl. No actionable task is not_found. An epic_id already scopes the read, so only an explicit repo narrows it.",
+      "guidance": "Answer with the next leaf task that is open or in progress and has no unfinished children or blockers. Without assign it changes nothing. With assign it claims the task for the caller, and the caller is the KTRLR_SESSION of the process that runs ktrl. No actionable task is not_found. An epic_id already scopes the read, so only an explicit repo narrows it. It answers from one machine: machine, or the machine part of epic_id, picks it, and local is the default. An item of another machine has its id qualified (box/t-1a2b), and assign is for the local machine only.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -5634,7 +5741,14 @@
             "type": "boolean"
           },
           "epic_id": {
-            "description": "The epic to take work from.",
+            "description": "The epic to take work from. An epic of another machine has its machine's name first (`box/t-1a2b`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine to take work from. Default: the epic's machine, else local, the daemon's own machine.",
             "type": [
               "string",
               "null"
@@ -5768,12 +5882,12 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the item and its comments, oldest first.",
+      "guidance": "Answer with the item and its comments, oldest first. The id of an item on another machine starts with its name (box/t-1a2b); the hub reads it there.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
-            "description": "The item's id.",
+            "description": "The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).",
             "type": "string"
           }
         },
@@ -5948,7 +6062,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Apply the changes given and answer with the item as it is now. Setting an epic to done or cancelled sets every unfinished item under it the same way. Tag changes apply in order: clear_tags, then add_tag, then remove_tag. A blocker that would make a cycle is a conflict, and then none of the call's changes apply. The caller is the KTRLR_SESSION of the process that runs ktrl.",
+      "guidance": "Apply the changes given and answer with the item as it is now. Setting an epic to done or cancelled sets every unfinished item under it the same way. Tag changes apply in order: clear_tags, then add_tag, then remove_tag. A blocker that would make a cycle is a conflict, and then none of the call's changes apply. The caller is the KTRLR_SESSION of the process that runs ktrl. The id of an item on another machine starts with its name (box/t-1a2b), and the hub changes it there. Links stay on one machine: a blocker, an assigned session or a parent of another machine is invalid, and assign is for items of the local machine only.",
       "input_schema": {
         "$defs": {
           "Status": {
@@ -5964,7 +6078,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "add_blocker": {
-            "description": "The id of an item that must finish before this one.",
+            "description": "The id of an item that must finish before this one. Links stay on one machine: for an item of another machine the blocker must be that machine's (`box/t-1a2b`).",
             "type": [
               "string",
               "null"
@@ -5982,7 +6096,7 @@
             "type": "boolean"
           },
           "assign_session": {
-            "description": "Assign the item to this session id, for a caller that hands out work.",
+            "description": "Assign the item to this session id, for a caller that hands out work. On an item of another machine the session must be that machine's (`box/s-1a2b`).",
             "type": [
               "string",
               "null"
@@ -6000,7 +6114,7 @@
             ]
           },
           "id": {
-            "description": "The item's id.",
+            "description": "The item's id. An item of another machine has its machine's name first (`box/t-1a2b`).",
             "type": "string"
           },
           "props": {

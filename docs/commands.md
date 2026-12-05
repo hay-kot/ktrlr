@@ -574,6 +574,26 @@ Show an agent (sub-agents too).
 |---|---|
 | `terminal` | yes |
 
+## `sessions.sort`
+
+Order the Sessions section: by priority, repo (default), machine or tag. Without by, open its sort menu.
+
+| Argument | Required |
+|---|---|
+| `by` | no |
+
+## `nav.back`
+
+Go back to what this page showed before: the task selected or the session shown (mouse back button too). Each page tab keeps its own history.
+
+No arguments.
+
+## `nav.forward`
+
+Go forward again after nav.back (mouse forward button too).
+
+No arguments.
+
 ## `agent.next`
 
 Show the next agent, in the order the agents list shows them.

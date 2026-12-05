@@ -22,4 +22,5 @@ serde_json = "1"
 [dev-dependencies]
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-sessions = { path = "../sessions" }
+ktrlr-tasks = { path = "../tasks" }
 tempfile = "3"

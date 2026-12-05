@@ -195,6 +195,19 @@ impl Scratch {
         store.save(&session).unwrap();
     }
 
+    /// Writes an epic `t-epic0001` and a task `t-same0001` under it before this daemon starts, so two machines hold the same ids.
+    /// The task has `status`, and `title` names both.
+    pub fn seed_tasks(&self, title: &str, status: ktrlr_tasks::Status) {
+        use ktrlr_tasks::{ItemType, ItemUpdate, NewItem};
+        std::fs::create_dir_all(self.path("data")).unwrap();
+        let mut ids = vec!["t-same0001".to_owned(), "t-epic0001".to_owned()];
+        let mut store = ktrlr_tasks::TaskStore::open(&self.path("data/ktrlr.db")).unwrap().with_ids(move |_| ids.pop().expect("a seeded id"));
+        let item = |kind, title: &str, parent_id: Option<String>| NewItem { kind, title: title.to_owned(), desc: String::new(), parent_id, repo: String::new(), tags: Vec::new(), session_id: String::new(), props: Default::default() };
+        store.create(item(ItemType::Epic, &format!("{title} epic"), None)).unwrap();
+        store.create(item(ItemType::Task, title, Some("t-epic0001".to_owned()))).unwrap();
+        store.update("t-same0001", ItemUpdate { status: Some(status), ..ItemUpdate::default() }).unwrap();
+    }
+
     /// Lists `name` in the fake core's machine list.
     pub fn list_machine_in_core(&self, name: &str) {
         let machine = serde_json::json!({"name": name, "target": format!("{name}.example"), "host": format!("{name}.example"), "state": "connected", "version": "0.1.23"});

@@ -66,7 +66,7 @@ pub fn task_handlers(router: &mut Router) {
             repo: input.repo,
             tags: input.tags,
         };
-        Ok(TaskListOut { tasks: ctx.state.tasks.list(&filter).map_err(task_error)? })
+        Ok(TaskListOut { tasks: ctx.state.tasks.list(&filter).map_err(task_error)?, machines: Vec::new() })
     });
 
     router.bind::<TaskShow>(|ctx, input| {

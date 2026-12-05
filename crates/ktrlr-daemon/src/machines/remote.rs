@@ -1,7 +1,7 @@
 //! What a linked machine's events stream brings in (remote-machines design,
 //! Decision 8): its snapshots and events, rewritten to name the machine and
-//! republished to this hub's subscribers, and the cache of its sessions that
-//! answers while the machine is offline.
+//! republished to this hub's subscribers, and the cache of its sessions and
+//! tasks that answers while the machine is offline.
 //!
 //! A remote daemon serves only its own data. Anything it sends that names
 //! another machine (it relays one of its own links) is dropped here, so the
@@ -17,28 +17,38 @@ use sessions::view::SessionView;
 use super::qualify;
 use crate::{Inner, State};
 
-/// The cache holds the sessions topic: the remote's session views, as the remote sent them (bare ids).
+/// The cache holds a topic's rows as the remote sent them (bare ids). The topic names are the ones of the events stream.
 const SESSIONS: &str = "sessions";
+const TASKS: &str = "tasks";
 
 /// The topics the hub asks every machine for.
-pub(super) const TOPICS: [&str; 2] = ["sessions", "runs"];
+pub(super) const TOPICS: [&str; 3] = ["sessions", "runs", "tasks"];
 
-/// The remote's cached session views and when they were true.
-pub(crate) fn cached_sessions(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
-    match state.sessions.snapshot(machine, SESSIONS) {
+fn cached_rows(state: &State, machine: &str, topic: &str) -> Option<(Timestamp, Vec<Value>)> {
+    match state.sessions.snapshot(machine, topic) {
         Ok(found) => found.and_then(|(as_of, payload)| serde_json::from_str(&payload).ok().map(|rows| (as_of, rows))),
         Err(e) => {
-            tracing::error!(machine, error = %e, "cannot read the cache of a machine's sessions");
+            tracing::error!(machine, topic, error = %e, "cannot read the cache of a machine");
             None
         }
     }
 }
 
-fn save_sessions(state: &mut State, machine: &str, rows: &[Value]) {
-    let stored = serde_json::to_string(rows).map_err(|e| e.to_string()).and_then(|payload| state.sessions.put_snapshot(machine, SESSIONS, Timestamp::now(), &payload).map_err(|e| e.to_string()));
+fn save_rows(state: &mut State, machine: &str, topic: &str, rows: &[Value]) {
+    let stored = serde_json::to_string(rows).map_err(|e| e.to_string()).and_then(|payload| state.sessions.put_snapshot(machine, topic, Timestamp::now(), &payload).map_err(|e| e.to_string()));
     if let Err(e) = stored {
-        tracing::error!(machine, error = %e, "cannot cache a machine's sessions");
+        tracing::error!(machine, topic, error = %e, "cannot cache a machine's rows");
     }
+}
+
+/// The remote's cached session views and when they were true.
+pub(crate) fn cached_sessions(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
+    cached_rows(state, machine, SESSIONS)
+}
+
+/// The remote's cached tasks and epics and when they were true.
+pub(crate) fn cached_tasks(state: &State, machine: &str) -> Option<(Timestamp, Vec<Value>)> {
+    cached_rows(state, machine, TASKS)
 }
 
 /// Applies one session event to the cache: the row is replaced, or removed when the session no longer holds its name.
@@ -50,7 +60,21 @@ fn apply_to_cache(state: &mut State, machine: &str, kind: &str, data: &Value) {
     if holds_name {
         rows.push(data.clone());
     }
-    save_sessions(state, machine, &rows);
+    save_rows(state, machine, SESSIONS, &rows);
+}
+
+/// Applies one task event to the cache. Comments are not cached: a stale list shows no comments.
+fn apply_task_to_cache(state: &mut State, machine: &str, kind: &str, data: &Value) {
+    if !matches!(kind, "task.created" | "task.updated" | "task.deleted") {
+        return;
+    }
+    let Some((_, mut rows)) = cached_tasks(state, machine) else { return };
+    let Some(id) = data["id"].as_str() else { return };
+    rows.retain(|row| row["id"].as_str() != Some(id));
+    if kind != "task.deleted" {
+        rows.push(data.clone());
+    }
+    save_rows(state, machine, TASKS, &rows);
 }
 
 /// The snapshot as this hub's subscribers see it: the machine's name, qualified ids, and only the topics the hub asked for.
@@ -61,7 +85,10 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.runs.iter_mut().flatten() {
         qualify::run_detail(machine, row);
     }
-    Snapshot { machine: machine.to_owned(), tasks: None, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None }
+    for row in snapshot.tasks.iter_mut().flatten() {
+        qualify::task_item(machine, row);
+    }
+    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None }
 }
 
 /// `method` is `snapshot` for the one a link sends when it comes up, `missed` for one the remote sent after it fell behind.
@@ -72,10 +99,13 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     let mut state = inner.state();
     state.links.seqs.insert(machine.to_owned(), seq);
     if let Some(rows) = &snapshot.sessions {
-        save_sessions(&mut state, machine, rows);
+        save_rows(&mut state, machine, SESSIONS, rows);
+    }
+    if let Some(rows) = &snapshot.tasks {
+        save_rows(&mut state, machine, TASKS, rows);
     }
     let line = notification(method, serde_json::to_value(Missed { seq, snapshot: qualified(machine, snapshot) }).expect("a snapshot is JSON"));
-    state.hub.relay(&[Topic::Sessions, Topic::Runs], line);
+    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks], line);
 }
 
 /// One line of a machine's events stream.
@@ -102,23 +132,28 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Sessions
     } else if event.kind.starts_with("run.") {
         Topic::Runs
+    } else if event.kind.starts_with("task.") {
+        Topic::Tasks
     } else {
         return;
     };
     let mut state = inner.state();
     state.links.seqs.insert(machine.to_owned(), event.seq);
-    if topic == Topic::Sessions {
-        apply_to_cache(&mut state, machine, &event.kind, &event.data);
+    match topic {
+        Topic::Sessions => apply_to_cache(&mut state, machine, &event.kind, &event.data),
+        Topic::Tasks => apply_task_to_cache(&mut state, machine, &event.kind, &event.data),
+        _ => {}
     }
     qualify::event_data(machine, &event.kind, &mut event.data);
     event.machine = machine.to_owned();
     state.hub.relay(&[topic], notification("event", serde_json::to_value(event).expect("an event is JSON")));
 }
 
-/// The cached sessions of every connected machine, as the snapshot each subscriber gets when it starts or falls behind.
-/// An offline machine has none: its rows are only in `session.list`, marked stale.
+/// The cached sessions and tasks of every connected machine, as the snapshot each subscriber gets when it starts or falls behind.
+/// An offline machine has none: its rows are only in `session.list` and `task.list`, marked stale.
 pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Snapshot)> {
-    if !(topics.is_empty() || topics.contains(&Topic::Sessions)) {
+    let wants = |topic: Topic| topics.is_empty() || topics.contains(&topic);
+    if !(wants(Topic::Sessions) || wants(Topic::Tasks)) {
         return Vec::new();
     }
     state
@@ -127,9 +162,13 @@ pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Sna
         .iter()
         .filter(|(_, entry)| entry.link == LinkState::Connected)
         .filter_map(|(name, _)| {
-            let (_, rows) = cached_sessions(state, name)?;
+            let sessions = wants(Topic::Sessions).then(|| cached_sessions(state, name)).flatten().map(|(_, rows)| rows);
+            let tasks = wants(Topic::Tasks).then(|| cached_tasks(state, name)).flatten().map(|(_, rows)| rows);
+            if sessions.is_none() && tasks.is_none() {
+                return None;
+            }
             let seq = state.links.seqs.get(name).copied().unwrap_or(0);
-            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions: Some(rows), ..Snapshot::default() })))
+            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, ..Snapshot::default() })))
         })
         .collect()
 }
@@ -142,10 +181,12 @@ mod tests {
 
     #[test]
     fn a_snapshot_keeps_only_the_hubs_topics_and_names_the_machine() {
-        let snapshot = Snapshot { machine: "local".into(), tasks: Some(vec![json!({"id": "t-1"})]), sessions: Some(vec![json!({"id": "s-1", "machine": "local", "terminals": []})]), runs: Some(vec![json!({"run": {"id": "r-1", "machine": "local"}, "steps": []})]), ..Snapshot::default() };
+        let snapshot = Snapshot { machine: "local".into(), tasks: Some(vec![json!({"id": "t-1", "machine": "local", "epic_id": "", "blocker_ids": []})]), config: Some(json!({"file": "daemon.json"})), sessions: Some(vec![json!({"id": "s-1", "machine": "local", "terminals": []})]), runs: Some(vec![json!({"run": {"id": "r-1", "machine": "local"}, "steps": []})]), ..Snapshot::default() };
         let out = qualified("box", snapshot);
         assert_eq!(out.machine, "box");
-        assert!(out.tasks.is_none() && out.config.is_none());
+        assert!(out.config.is_none());
+        let task = &out.tasks.as_ref().unwrap()[0];
+        assert_eq!((task["id"].as_str(), task["machine"].as_str(), task["epic_id"].as_str()), (Some("box/t-1"), Some("box"), Some("")));
         assert_eq!(out.sessions.unwrap()[0]["id"], "box/s-1");
         assert_eq!(out.runs.unwrap()[0]["run"]["id"], "box/r-1");
     }
