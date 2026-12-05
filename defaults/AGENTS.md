@@ -1245,7 +1245,10 @@ refused.
   `page.filter {"id"?: ..., "filter": "machine:box repo:hay-kot/hive tag:watched status:active kind:session"}`
   (`machine:local` is this computer, `-` negates, other words match a
   session's name, "" shows everything). The field at the top of the sessions
-  tree edits the shown tab's filter, a filtered tab shows a filter mark, and
+  tree edits the shown tab's filter the way the tasks search box does: its
+  Filter button (with a count) ticks machines, repositories, tags, statuses
+  and kinds into the text, keys and values complete as you type, and the X
+  clears it. A filtered tab shows a filter mark, and
   its right-click menu offers Filter… and Duplicate. Plain terminals answer
   only to `machine:` and `kind:`; `spaces()[].listed` says whether the
   Terminals section lists a space under the shown tab's filter.

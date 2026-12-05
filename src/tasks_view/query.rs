@@ -8,6 +8,8 @@
 
 use serde_json::Value;
 
+use crate::ui::query_field::{Grammar, shape};
+
 pub const STATUSES: [&str; 4] = ["open", "in_progress", "done", "cancelled"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,13 +45,6 @@ pub struct Query {
 enum Qualifier {
     Condition(Condition),
     Repo(Vec<String>),
-}
-
-/// `-key:value` split into its parts, or None for a plain word.
-fn shape(token: &str) -> Option<(bool, String, &str)> {
-    let (negated, rest) = token.strip_prefix('-').map_or((false, token), |r| (true, r));
-    let (key, value) = rest.split_once(':')?;
-    (!key.is_empty() && key.chars().all(|c| c.is_ascii_alphabetic()) && !value.is_empty()).then(|| (negated, key.to_ascii_lowercase(), value))
 }
 
 fn read(token: &str) -> Option<Qualifier> {
@@ -292,85 +287,17 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
     tokens.join(" ")
 }
 
-/// How the search field colors a piece of the query.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// `-status:` of a qualifier this build reads.
-    Key,
-    /// Its values.
-    Value,
-    /// A token shaped like a qualifier that this build does not read.
-    Unknown,
-}
+/// The tasks search box's keys, for `ui::QueryField`.
+pub static GRAMMAR: Grammar = Grammar { keys: &["status:", "type:", "repo:", "tag:", "is:"], lists: &["status", "repo", "tag"], toggle: toggle_key, count: |text| parse(text).active_filters() };
 
-fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    text.split(char::is_whitespace).scan(0, |at, word| {
-        let start = *at;
-        *at += word.len() + 1;
-        Some((start, word))
-    }).filter(|(_, w)| !w.is_empty())
-}
-
-/// The byte ranges of the query's qualifiers, split into key and value, and
-/// of tokens whose key it does not know. A known key with a value it cannot
-/// read yet (`status:in` while typing) still counts as key and value.
-pub fn parts(text: &str) -> Vec<(std::ops::Range<usize>, Part)> {
-    let mut out = Vec::new();
-    for (start, word) in words(text) {
-        let known = shape(word).is_some_and(|(_, key, _)| KEYS.iter().any(|k| k.strip_suffix(':') == Some(key.as_str())));
-        if read(word).is_some() || known {
-            let colon = start + word.find(':').unwrap_or(0) + 1;
-            out.push((start..colon, Part::Key));
-            out.push((colon..start + word.len(), Part::Value));
-        } else if shape(word).is_some() {
-            out.push((start..start + word.len(), Part::Unknown));
-        }
-    }
-    out
-}
-
-/// The keys the grammar reads, as they are typed.
-pub const KEYS: [&str; 5] = ["status:", "type:", "repo:", "tag:", "is:"];
-
-/// What completes the word at the cursor: the byte range it replaces and
-/// what goes there, best first.
-#[derive(Debug, PartialEq)]
-pub struct Completion {
-    pub range: std::ops::Range<usize>,
-    pub items: Vec<String>,
-}
-
-/// Completions for the word that ends at `cursor`: a key while there is no
-/// colon, else values of that key from `values` (a list field completes the
-/// part after its last comma). Nothing for a value typed out in full.
-pub fn complete(text: &str, cursor: usize, values: impl Fn(&str) -> Vec<String>) -> Option<Completion> {
-    let before = text.get(..cursor)?;
-    let start = before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-    let word = &before[start..];
-    let bare = word.strip_prefix('-').unwrap_or(word);
-    let lead = word.len() - bare.len();
-    let Some((key, typed)) = bare.split_once(':') else {
-        let items: Vec<String> = KEYS.iter().filter(|k| !bare.is_empty() && k.starts_with(&bare.to_ascii_lowercase())).map(|k| (*k).to_owned()).collect();
-        return (!items.is_empty()).then(|| Completion { range: start + lead..cursor, items });
-    };
-    let key = key.to_ascii_lowercase();
-    let list = matches!(key.as_str(), "status" | "repo" | "tag");
-    let from = if list { typed.rfind([',', '+']).map_or(0, |i| i + 1) } else { 0 };
-    let part = typed[from..].to_lowercase();
-    let all = values(&key);
-    if all.iter().any(|v| v.to_lowercase() == part) {
-        return None;
-    }
-    let (mut prefix, contains): (Vec<String>, Vec<String>) = all.into_iter().filter(|v| v.to_lowercase().contains(&part)).partition(|v| v.to_lowercase().starts_with(&part));
-    prefix.extend(contains);
-    prefix.truncate(8);
-    let at = start + lead + key.len() + 1 + from;
-    (!prefix.is_empty()).then(|| Completion { range: at..cursor, items: prefix })
+fn toggle_key(text: &str, key: &str, value: &str) -> String {
+    Field::from_key(key).map_or_else(|| text.to_owned(), |field| toggle(text, field, value))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::query_field::{Completion, Part};
     use serde_json::json;
 
     fn task(status: &str, tags: &[&str], session: &str) -> Value {
@@ -447,7 +374,7 @@ mod tests {
     #[test]
     fn query_tokens_split_into_keys_values_and_unknown_keys() {
         let text = "repo:a/b parser -is:blocked nope:x status:in";
-        let got: Vec<(&str, Part)> = parts(text).into_iter().map(|(r, p)| (&text[r], p)).collect();
+        let got: Vec<(&str, Part)> = GRAMMAR.parts(text).into_iter().map(|(r, p)| (&text[r], p)).collect();
         assert_eq!(got, [("repo:", Part::Key), ("a/b", Part::Value), ("-is:", Part::Key), ("blocked", Part::Value), ("nope:x", Part::Unknown), ("status:", Part::Key), ("in", Part::Value)]);
     }
 
@@ -458,7 +385,7 @@ mod tests {
             "repo" => vec!["hay-kot/ktrlr".into(), "org/repo-042".into()],
             _ => Vec::new(),
         };
-        let at = |t: &str| complete(t, t.len(), values);
+        let at = |t: &str| GRAMMAR.complete(t, t.len(), values);
         assert_eq!(at("parser st"), Some(Completion { range: 7..9, items: vec!["status:".into()] }));
         assert_eq!(at("-st").unwrap().range, 1..3, "the minus stays");
         assert_eq!(at("status:in"), Some(Completion { range: 7..9, items: vec!["in_progress".into()] }));
@@ -466,6 +393,6 @@ mod tests {
         assert_eq!(at("repo:042").unwrap().items, ["org/repo-042"], "a match inside the value counts");
         assert_eq!(at("status:open"), None, "a value typed out in full");
         assert_eq!(at("parser "), None);
-        assert_eq!(complete("status:o rest", 8, values).unwrap().range, 7..8, "completes at the cursor, not the end");
+        assert_eq!(GRAMMAR.complete("status:o rest", 8, values).unwrap().range, 7..8, "completes at the cursor, not the end");
     }
 }

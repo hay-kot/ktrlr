@@ -13,7 +13,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// Below this the sidebar is a rail: sessions as marks, no tree.
@@ -136,7 +136,20 @@ impl AppWindow {
         self.sessions(cx).into_iter().filter(|s| filter.matches(s)).collect()
     }
 
+    /// How many plain terminals there are, filtered or not: the Filter dropdown's `kind:terminal` count.
+    fn plain_terminal_count(&self) -> usize {
+        let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
+        self.model
+            .spaces
+            .iter()
+            .filter(|p| !crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()))
+            .map(|p| p.tabs.iter().map(|t| t.root.panes().len()).sum::<usize>())
+            .sum()
+    }
+
     fn render_session_tree(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        let fields = crate::sessions::filter::fields(&self.sessions(cx), self.plain_terminal_count(), &self.code_filter.read(cx).text(cx));
+        self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
         let sessions = self.tree_sessions(cx);
         let rows = self.session_tree.rows(&sessions);
         let cursor = (self.session_tree_keys && self.session_tree_by_keyboard).then(|| self.session_tree.cursor_at(&rows)).flatten();
@@ -162,7 +175,7 @@ impl AppWindow {
                 cx.notify();
             }))
             .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), cx)))
-            .when(!narrow, |d| d.child(div().flex_none().mx(z(12.0)).mb(z(4.0)).child(ui::search_field(&self.code_filter))))
+            .when(!narrow, |d| d.child(div().flex_none().mx(z(12.0)).mb(z(4.0)).child(self.code_filter.clone())))
             .when(sessions.is_empty() && !narrow, |d| {
                 d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal()
                     .child(if self.code_filter().is_empty() { "Sessions show up here: a checkout, its terminals and its agents." } else { "No session matches this tab's filter." }))

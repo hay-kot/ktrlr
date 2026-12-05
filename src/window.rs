@@ -667,7 +667,7 @@ pub struct AppWindow {
     session_tree: crate::sessions::tree::TreeState,
     session_tree_focus: FocusHandle,
     /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
-    code_filter: Entity<gpui_base::input::InputState>,
+    code_filter: Entity<crate::ui::QueryField>,
     code_filter_events: Option<Subscription>,
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
     session_tree_keys: bool,
@@ -814,7 +814,7 @@ impl AppWindow {
             _visibility: None,
             session_tree: Default::default(),
             session_tree_focus: cx.focus_handle(),
-            code_filter: cx.new(|cx| gpui_base::input::InputState::new(window, cx).placeholder("Filter: machine: repo: tag: status: kind:")),
+            code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
             code_filter_events: None,
             session_tree_keys: false,
             session_tree_by_keyboard: false,
@@ -1677,17 +1677,13 @@ impl AppWindow {
     /// saves the field's edits to that tab.
     fn sync_code_filter(&mut self, tabs: &crate::pages::Tabs, window: &mut Window, cx: &mut Context<Self>) {
         if self.code_filter_events.is_none() {
-            self.code_filter_events = Some(cx.subscribe_in(&self.code_filter, window, |this, input, event: &gpui_base::input::InputEvent, window, cx| {
-                if matches!(event, gpui_base::input::InputEvent::Change) {
-                    let text = input.read(cx).value().to_string();
-                    this.run("page.filter", json!({ "filter": text }), window, cx);
-                }
+            self.code_filter_events = Some(cx.subscribe_in(&self.code_filter, window, |this, _, event: &crate::ui::QueryEvent, window, cx| match event {
+                crate::ui::QueryEvent::Change(text) => this.run("page.filter", json!({ "filter": text }), window, cx),
+                crate::ui::QueryEvent::MenuClosed => window.focus(&this.session_tree_focus, cx),
             }));
         }
         let want = tabs.active_tab().and_then(|t| t.filter.clone()).unwrap_or_default();
-        if self.code_filter.read(cx).value() != want.as_str() {
-            self.code_filter.update(cx, |i, cx| i.set_value(want, window, cx));
-        }
+        self.code_filter.update(cx, |q, cx| q.set_text(want, false, window, cx));
         // spaces()[].listed follows the shown tab's filter.
         self.publish(cx);
     }
@@ -5044,7 +5040,7 @@ impl AppWindow {
                 let Some(filter) = Self::arg(a, "filter") else {
                     // A person asked from the tab's menu: the field takes the keyboard.
                     if person && tabs.active.as_deref() == Some(id.as_str()) {
-                        self.code_filter.update(cx, |i, cx| i.focus(window, cx));
+                        self.code_filter.update(cx, |q, cx| q.focus(window, cx));
                         return;
                     }
                     return self.fail("page.filter needs filter (empty: everything)");
@@ -8909,10 +8905,10 @@ mod tests {
             assert_eq!(tabs.open.len(), 2, "two Code tabs");
             assert_eq!(tabs.active.as_deref(), Some(copy.as_str()));
             assert_eq!(names(this, cx), ["web"], "the box tab lists the box session");
-            assert_eq!(this.code_filter.read(cx).value(), "machine:box kind:session", "the field shows the shown tab's filter");
+            assert_eq!(this.code_filter.read(cx).text(cx), "machine:box kind:session", "the field shows the shown tab's filter");
             this.run_as("page.select", json!({ "id": first }), false, window, cx);
             assert_eq!(names(this, cx), ["api"], "the local tab lists the local session");
-            assert_eq!(this.code_filter.read(cx).value(), "machine:local");
+            assert_eq!(this.code_filter.read(cx).text(cx), "machine:local");
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let listed = |cx: &mut gpui::VisualTestContext| view.update(cx, |_, _| {

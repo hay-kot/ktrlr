@@ -8,6 +8,7 @@ pub mod dialog;
 pub mod filter;
 pub mod form;
 pub mod icons;
+pub mod query_field;
 pub mod select;
 pub mod time;
 
@@ -22,6 +23,7 @@ pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon};
+pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use time::{ago, ago_long};
 

@@ -16,13 +16,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{InputEvent, InputState, TextDecoration, TextareaState};
+use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::settings::{self, color as c, z};
-use crate::ui::{self, FilterEvent, FilterMenu, Icon, MenuEntry};
-use query::{Completion, Field, Part, Query};
+use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField};
+use query::Field;
 use tree::Segment;
 
 pub const VIEW: &str = "tasks";
@@ -66,23 +66,14 @@ impl EventEmitter<TasksEvent> for TasksView {}
 pub struct TasksView {
     mode: Mode,
     segment: Segment,
-    search: Entity<InputState>,
+    query: Entity<QueryField>,
     collapsed: HashSet<String>,
     selected: Option<String>,
     /// The task the detail showed when it closed, for `tasks.detail` to reopen.
     last_shown: Option<String>,
     detail: Option<Detail>,
     focus: FocusHandle,
-    filter: Entity<FilterMenu>,
     menu: Option<OpenMenu>,
-    /// The values the search field completes, by query key, from the last render's filter fields.
-    completes: HashMap<String, Vec<String>>,
-    /// The completion row the keyboard is on.
-    completion_at: usize,
-    /// Esc closed the completions for this text; they come back once it changes.
-    completion_closed: Option<String>,
-    /// The query text whose tokens the field colors now.
-    decorated: Option<String>,
     detail_width: resize::DetailWidth,
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
@@ -94,8 +85,6 @@ pub struct TasksView {
     pending_create: bool,
     pending_comment: bool,
     _watch: Task<()>,
-    _filter_events: Subscription,
-    _keys: Subscription,
 }
 
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
@@ -159,13 +148,9 @@ pub(crate) fn hard_breaks(text: &str) -> String {
     out
 }
 
-/// The values each query key completes: the filter's own lists, so typing and
-/// the dropdown offer the same things.
-fn completes(fields: &[ui::FilterField]) -> HashMap<String, Vec<String>> {
-    let mut out: HashMap<String, Vec<String>> = fields.iter().map(|f| (f.key.to_string(), f.values.iter().map(|v| v.value.to_string()).collect())).collect();
-    out.insert("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect());
-    out.insert("is".into(), ["blocked", "assigned", "unassigned"].map(String::from).to_vec());
-    out
+/// Values the search field completes for keys the Filter menu does not list.
+fn extra_completes() -> HashMap<String, Vec<String>> {
+    HashMap::from([("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect()), ("is".into(), ["blocked", "assigned", "unassigned"].map(String::from).to_vec())])
 }
 
 /// Sessions a task can go to, by name: active ones of the task's repo first,
@@ -195,11 +180,10 @@ fn mono() -> SharedString {
 impl TasksView {
     /// `place` keeps the detail panel's width apart per kind of place: `page` or `pane`.
     pub fn new(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or filter: repo:owner/name status:open is:blocked"));
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                cx.notify();
-            }
+        let query = cx.new(|cx| QueryField::new("tasks", "Search or filter: repo:owner/name status:open is:blocked", &query::GRAMMAR, window, cx));
+        cx.subscribe_in(&query, window, |this, _, event: &QueryEvent, window, cx| match event {
+            QueryEvent::Change(_) => cx.notify(),
+            QueryEvent::MenuClosed => window.focus(&this.focus, cx),
         })
         .detach();
         let new_title = cx.new(|cx| InputState::new(window, cx).placeholder("New task"));
@@ -219,24 +203,6 @@ impl TasksView {
             }
         })
         .detach();
-        let filter = cx.new(|cx| FilterMenu::new("tasks-filter-menu", window, cx));
-        let filter_events = cx.subscribe_in(&filter, window, |this, filter, event: &FilterEvent, window, cx| match event {
-            FilterEvent::Toggle { field, value } => this.toggle_filter(field, value, window, cx),
-            FilterEvent::Close => {
-                if filter.read(cx).has_focus(window, cx) {
-                    window.focus(&this.focus, cx);
-                }
-            }
-        });
-        let weak = cx.entity().downgrade();
-        let keys = cx.intercept_keystrokes(move |event, window, cx| {
-            let handled = weak
-                .update(cx, |this, cx| this.filter.update(cx, |filter, cx| filter.handle_key(&event.keystroke, window, cx)) || this.completion_key(&event.keystroke, window, cx))
-                .unwrap_or(false);
-            if handled {
-                cx.stop_propagation();
-            }
-        });
         let changes = daemon::watch();
         let watch = cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
@@ -248,19 +214,14 @@ impl TasksView {
         TasksView {
             mode: Mode::List,
             segment: Segment::Open,
-            search,
+            query,
             collapsed: HashSet::new(),
             selected: None,
             last_shown: None,
             detail: None,
             focus: cx.focus_handle(),
-            filter,
             menu: None,
-            completes: HashMap::new(),
             detail_width: resize::DetailWidth::load(place),
-            completion_at: 0,
-            completion_closed: None,
-            decorated: None,
             anchors: ui::Anchors::default(),
             new_title,
             new_comment,
@@ -268,8 +229,6 @@ impl TasksView {
             pending_create: false,
             pending_comment: false,
             _watch: watch,
-            _filter_events: filter_events,
-            _keys: keys,
         }
     }
 
@@ -300,14 +259,7 @@ impl TasksView {
             _ => {}
         }
         if let Some(query) = query {
-            let end = query.len();
-            self.search.update(cx, |s, cx| {
-                s.set_value(query, window, cx);
-                s.set_selected_range(end..end, cx);
-            });
-            if focus {
-                window.focus(&self.search.read(cx).focus_handle(cx), cx);
-            }
+            self.query.update(cx, |q, cx| q.set_text(query, focus, window, cx));
         }
         cx.notify();
     }
@@ -463,140 +415,30 @@ impl TasksView {
 
     /// A text field, or the open filter's search box, has the keyboard.
     fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.filter.read(cx).is_open() || self.search.read(cx).focus_handle(cx).is_focused(window) || self.new_title.read(cx).focus_handle(cx).is_focused(window) || self.new_comment.read(cx).focus_handle(cx).is_focused(window)
+        self.query.read(cx).typing(window, cx) || self.new_title.read(cx).focus_handle(cx).is_focused(window) || self.new_comment.read(cx).focus_handle(cx).is_focused(window)
     }
 
     fn query_text(&self, cx: &App) -> String {
-        self.search.read(cx).value().to_string()
-    }
-
-    fn toggle_filter(&mut self, field: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = Field::from_key(field) else { return };
-        let next = query::toggle(&self.query_text(cx), field, value);
-        self.search.update(cx, |s, cx| s.set_value(next, window, cx));
-        cx.notify();
+        self.query.read(cx).text(cx)
     }
 
     /// `tasks.filter`: opens the filter under its button, at `field` when given
     /// (status, type, assignee, blocked, repo, tag), or closes it.
     pub fn open_filter(&mut self, open: bool, field: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if !open {
-            self.filter.update(cx, |filter, cx| filter.close(window, cx));
+            self.query.update(cx, |q, cx| q.open_filter(false, None, window, cx));
             return Ok(());
         }
         if let Some(field) = field.filter(|f| Field::from_key(f).is_none()) {
             return Err(format!("no filter field {field:?}: status, type, assignee, blocked, repo or tag"));
         }
-        let at = self.anchors.below("filter", point(px(0.0), px(0.0)));
-        self.filter.update(cx, |filter, cx| filter.open(at, field, window, cx));
+        self.query.update(cx, |q, cx| q.open_filter(true, field, window, cx));
         Ok(())
     }
 
-    /// The Filter button: opens the filter below it, or closes it.
-    fn toggle_filter_menu(&mut self, pointer: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.anchors.below("filter", pointer);
-        self.filter.update(cx, |filter, cx| if filter.is_open() { filter.close(window, cx) } else { filter.open(at, None, window, cx) });
-    }
-
-    /// What completes the word at the search field's caret, unless Esc closed it for this text.
-    fn completion(&self, cx: &App) -> Option<Completion> {
-        let search = self.search.read(cx);
-        let text = search.value().to_string();
-        if self.completion_closed.as_deref() == Some(text.as_str()) {
-            return None;
-        }
-        query::complete(&text, search.cursor(), |key| self.completes.get(key).cloned().unwrap_or_default())
-    }
-
-    /// Arrows, Tab, Enter and Esc for the completions while the search field types.
-    fn completion_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.search.read(cx).focus_handle(cx).is_focused(window) {
-            return false;
-        }
-        let Some(completion) = self.completion(cx) else { return false };
-        let m = keystroke.modifiers;
-        if m.platform || m.control || m.alt {
-            return false;
-        }
-        let last = completion.items.len() - 1;
-        match keystroke.key.as_str() {
-            "down" => self.completion_at = (self.completion_at + 1).min(last),
-            "up" => self.completion_at = self.completion_at.saturating_sub(1),
-            "tab" | "enter" => self.accept_completion(&completion, self.completion_at.min(last), window, cx),
-            "escape" => self.completion_closed = Some(self.query_text(cx)),
-            _ => return false,
-        }
-        cx.notify();
-        true
-    }
-
-    /// Puts the item in place of the typed word. A value at the end of the
-    /// query gets a space after it, so the next token can start.
-    fn accept_completion(&mut self, completion: &Completion, at: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = completion.items.get(at) else { return };
-        let text = self.query_text(cx);
-        let range = completion.range.clone();
-        let mut next = format!("{}{item}{}", &text[..range.start], &text[range.end..]);
-        let mut caret = range.start + item.len();
-        if !item.ends_with(':') && caret == next.len() {
-            next.push(' ');
-            caret += 1;
-        }
-        self.completion_at = 0;
-        self.search.update(cx, |s, cx| {
-            s.set_value(next, window, cx);
-            s.set_selected_range(caret..caret, cx);
-        });
-        window.focus(&self.search.read(cx).focus_handle(cx), cx);
-    }
-
-    /// Colors the query's tokens when its text changed: keys dim, unknown keys underlined.
-    fn decorate_query(&mut self, cx: &mut Context<Self>) {
-        let text = self.query_text(cx);
-        if self.decorated.as_deref() == Some(text.as_str()) {
-            return;
-        }
-        let decorations = query::parts(&text)
-            .into_iter()
-            .filter_map(|(range, part)| {
-                let style = match part {
-                    Part::Key => HighlightStyle { color: Some(c("dim")), ..Default::default() },
-                    Part::Value => return None,
-                    Part::Unknown => HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.0), color: Some(ui::danger()), wavy: true }), ..Default::default() },
-                };
-                Some(TextDecoration::new(range, style))
-            })
-            .collect();
-        self.search.update(cx, |s, cx| s.set_decorations(decorations, cx));
-        self.decorated = Some(text);
-    }
-
-    /// The completions under the search field, while it has the keyboard.
-    fn render_completion(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.search.read(cx).focus_handle(cx).is_focused(window) {
-            return None;
-        }
-        let completion = self.completion(cx)?;
-        let field = self.anchors.bounds("search")?;
-        let at = self.completion_at.min(completion.items.len() - 1);
-        let rows = completion.items.iter().enumerate().map(|(n, item)| {
-            let accepted = completion.range.clone();
-            let items = completion.items.clone();
-            ui::select::row(SharedString::from(format!("tasks-complete-{n}")), n == at, true)
-                .cursor_pointer()
-                .font_family(mono())
-                .text_size(z(12.5))
-                .child(item.clone())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.accept_completion(&Completion { range: accepted.clone(), items: items.clone() }, n, window, cx);
-                    }),
-                )
-        });
-        let list = ui::select::popover_chrome("tasks-completion").min_w(z(220.0)).max_w(field.size.width).p(z(4.0)).children(rows);
-        Some(deferred(ui::placed(ui::MenuAt::Below(field)).child(list)).with_priority(40).into_any_element())
+    /// F: opens the filter below its button, or closes it.
+    fn toggle_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |q, cx| q.toggle_filter(point(px(0.0), px(0.0)), window, cx));
     }
 
     fn render_menu(&self, items: &BTreeMap<String, Value>, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -658,26 +500,7 @@ impl TasksView {
         Some(element)
     }
 
-    /// The X in the search field: clears the whole query. Faded, not gone, when there is nothing to clear.
-    fn clear_button(&self, empty: &bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = *empty;
-        div()
-            .id("tasks-search-clear")
-            .flex_none()
-            .rounded(z(4.0))
-            .when(empty, |d| d.opacity(0.35))
-            .when(!empty, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
-            .child(ui::icon(Icon::Close, 12.0, c("dim")))
-            .when(!empty, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| {
-                    this.search.update(cx, |s, cx| s.set_value("", window, cx));
-                    window.focus(&this.search.read(cx).focus_handle(cx), cx);
-                    cx.notify();
-                }))
-            })
-    }
-
-    fn toolbar(&self, query: &Query, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
         let status = daemon::status();
         let (dot, word) = match status.state {
             "connected" if status.newer => (c("blocked"), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
@@ -685,9 +508,6 @@ impl TasksView {
             "starting" => (c("blocked"), "starting the daemon\u{2026}".to_owned()),
             _ => (c("idle"), status.error.unwrap_or_else(|| "the daemon is not running".into())),
         };
-        let filters = query.active_filters();
-        let query_empty = self.query_text(cx).is_empty();
-        let filter_open = self.filter.read(cx).is_open();
         div()
             .flex()
             .flex_none()
@@ -709,21 +529,8 @@ impl TasksView {
                     }))),
             )
             .child(
-                ui::search_field(&self.search)
-                    .relative()
-                    .flex_1()
-                    .max_w(z(640.0))
-                    .child(self.anchors.track("search"))
-                    .child(self.clear_button(&query_empty, cx)),
-            )
-            .child(
-                ui::control("tasks-filter", filter_open)
-                    .relative()
-                    .child(self.anchors.track("filter"))
-                    .child(ui::icon(Icon::Filter, 13.0, c("muted")))
-                    .child("Filter")
-                    .when(filters > 0, |d| d.child(div().px(z(5.0)).rounded(z(4.0)).bg(c("accent")).text_color(c("accent_foreground")).text_size(z(11.0)).font_family(mono()).child(filters.to_string())))
-                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| this.toggle_filter_menu(event.position(), window, cx))),
+                // The field grows to 640 px; the Filter button sits after it.
+                div().flex_1().min_w_0().max_w(z(740.0)).child(self.query.clone()),
             )
             .child(div().flex_1())
             .when(!word.is_empty() || dot != c("working"), |d| {
@@ -749,7 +556,7 @@ impl Render for TasksView {
         if std::mem::take(&mut self.pending_comment) {
             self.comment(window, cx);
         }
-        for input in [&self.search, &self.new_title] {
+        for input in [&self.new_title] {
             input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         }
         self.new_comment.update(cx, |s, _| s.set_editor_style(ui::input_style()));
@@ -767,7 +574,7 @@ impl Render for TasksView {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.escape(cx) {
                     cx.stop_propagation();
                 } else if opens_filter(&event.keystroke, this.typing(window, cx)) {
-                    this.toggle_filter_menu(point(px(0.0), px(0.0)), window, cx);
+                    this.toggle_filter_menu(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -799,18 +606,13 @@ impl Render for TasksView {
             Mode::Board => self.board(&items, &query, &progress, cx).into_any_element(),
         };
         let fields = filters::fields(&items, &query);
-        self.completes = completes(&fields);
-        self.decorate_query(cx);
-        self.filter.update(cx, |filter, cx| filter.set_fields(fields, cx));
+        self.query.update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
         let menu = self.render_menu(&items, cx);
-        let completion = self.render_completion(window, cx);
-        base.child(self.toolbar(&query, counts, cx))
+        base.child(self.toolbar(counts, cx))
             .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(12.5)).text_color(ui::danger()).child(e)))
             .child(div().relative().flex().flex_1().min_h_0().child(body).when_some(selected.filter(|_| self.mode == Mode::Board), |d, item| d.child(self.slide_over(&item, &items, &progress, cx))))
             .children(menu)
-            .children(completion)
             .child(self.resize_listener(cx))
-            .child(self.filter.clone())
             .into_any_element()
     }
 }
