@@ -157,6 +157,10 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
 /// sidebar, tab bar).
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
+    ("code", include_str!("../defaults/layouts/code.json")),
+    ("chats", include_str!("../defaults/layouts/chats.json")),
+    ("tasks", include_str!("../defaults/layouts/tasks.json")),
+    ("inbox", include_str!("../defaults/layouts/inbox.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
 ];
@@ -3993,7 +3997,7 @@ impl AppWindow {
                     self.layout_file_ok = true;
                     self.reset_divider_interaction();
                     self.report_skipped_layout_options(&n);
-                    self.file_chrome = n.clone();
+                        self.file_chrome = n.clone();
                     *self.chrome_mut() = n;
                     self.picked_theme = None;
                     self.write_state(&layout_sync::State::default());

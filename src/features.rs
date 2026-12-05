@@ -55,6 +55,20 @@ pub struct Adds {
     pub commands: Vec<String>,
     /// Settings sections.
     pub settings: Vec<String>,
+    /// Pages: the top tabs. Each is a whole layout with its own sidebar.
+    pub pages: Vec<Page>,
+}
+
+/// A top-level page. It is a whole layout (`layouts/<layout>.json`) with
+/// its own sidebar, so switching pages switches layouts; every page still
+/// shows the same spaces, tabs and panes underneath.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub layout: String,
+    pub title: String,
+    /// An icon name the tab bar knows (code, chats, tasks, inbox, board).
+    pub icon: String,
 }
 
 #[derive(Deserialize)]
@@ -196,7 +210,7 @@ pub fn command_enabled(name: &str) -> bool {
 }
 
 pub fn layout_enabled(name: &str) -> bool {
-    registry().iter().all(|f| enabled(&f.id) || !f.adds.layouts.iter().any(|l| l == name))
+    registry().iter().all(|f| enabled(&f.id) || !(f.adds.layouts.iter().any(|l| l == name) || f.adds.pages.iter().any(|p| p.layout == name)))
 }
 
 pub fn node_enabled(id: &str) -> bool {
@@ -205,6 +219,30 @@ pub fn node_enabled(id: &str) -> bool {
         let owns = |names: &[String]| names.iter().any(|n| n == id);
         (on || !owns(&f.adds.nodes)) && (!on || !owns(&f.hides.nodes))
     })
+}
+
+/// The pages to show as top tabs: each enabled feature's, in registry order,
+/// then layouts of the person's own whose root says `"page": {"title",
+/// "icon"}`, by name. `layouts` are the layout names offered now; `read`
+/// gives a layout file's text.
+pub fn pages(layouts: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<Value> {
+    let registered = |name: &str| registry().iter().any(|f| f.adds.pages.iter().any(|p| p.layout == name));
+    let mut list: Vec<Value> = registry()
+        .iter()
+        .filter(|f| enabled(&f.id))
+        .flat_map(|f| f.adds.pages.iter().map(move |p| (f, p)))
+        .filter(|(_, p)| layouts.contains(&p.layout))
+        .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": p.icon, "feature": f.id }))
+        .collect();
+    for name in layouts.iter().filter(|n| !registered(n)) {
+        let page = read(name).and_then(|text| serde_json::from_str::<Value>(&text).ok()).map(|root| root["page"].clone());
+        if let Some(Value::Object(page)) = page {
+            let title = page.get("title").and_then(Value::as_str).unwrap_or(name);
+            let icon = page.get("icon").and_then(Value::as_str).unwrap_or("page");
+            list.push(json!({ "layout": name, "title": title, "icon": icon }));
+        }
+    }
+    list
 }
 
 /// Why a mod or command can't run now, if a disabled feature owns it.
@@ -252,6 +290,10 @@ mod tests {
                     assert!(seen.insert(format!("{kind}:{n}")), "{kind} {n} belongs to two features");
                 }
             }
+            for p in &a.pages {
+                assert!(seen.insert(format!("page:{}", p.layout)), "page {} belongs to two features", p.layout);
+                assert!(crate::window::shipped_layouts().contains(&p.layout.as_str()), "page {} has no shipped layout", p.layout);
+            }
             for c in &a.commands {
                 assert!(crate::commands::COMMANDS.iter().any(|k| k.name == *c), "{} adds unknown command {c}", f.id);
             }
@@ -266,6 +308,25 @@ mod tests {
                 assert!(root.join("mods").join(m).is_dir() || root.join("frame").join(m).is_dir(), "{} adds missing mod {m}", f.id);
             }
         }
+    }
+
+    #[test]
+    fn pages_follow_their_features_and_layouts_can_be_pages() {
+        reset_for_test();
+        let titles = |p: Vec<Value>| p.iter().map(|p| p["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let names: Vec<String> = ["main", "code", "chats", "tasks", "inbox", "mine", "plain"].map(String::from).into();
+        let read = |name: &str| match name {
+            "mine" => Some(r#"{ "id": "root", "page": { "title": "Mine", "icon": "board" } }"#.to_owned()),
+            "chats" => Some(r#"{ "page": { "title": "Not twice" } }"#.to_owned()),
+            _ => Some(r#"{ "id": "root" }"#.to_owned()),
+        };
+        assert_eq!(titles(pages(&names, read)), ["Code", "Mine"], "only sessions is on by default");
+        assert!(!titles(pages(&names[2..], read)).contains(&"Code".to_owned()), "a page without its layout isn't offered");
+        install(parse(r#"{ "tasks": true, "chats": true }"#).unwrap());
+        assert_eq!(titles(pages(&names, read)), ["Code", "Chats", "Tasks", "Mine"]);
+        install(parse(r#"{ "sessions": false }"#).unwrap());
+        assert!(!layout_enabled("code") && layout_enabled("main"));
+        assert_eq!(titles(pages(&names, read)), ["Mine"]);
     }
 
     #[test]

@@ -157,6 +157,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("features".into(), crate::features::snapshot()),
         ("featureEnabled".into(), json!(true)),
         ("modEnabled".into(), json!(true)),
+        ("pages".into(), json!([{ "layout": "code", "title": "Code", "icon": "code", "feature": "sessions" }])),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
         ("settings".into(), serde_json::to_value(crate::settings::Settings::default()).unwrap()),
         ("themes".into(), json!([{"name":"graphite", "colors": &*crate::settings::theme()}])),  ("fonts".into(), json!(["Monospace", "Sans"])),

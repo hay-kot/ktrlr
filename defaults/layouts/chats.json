@@ -1,0 +1,80 @@
+{
+  "id": "root",
+  "type": "column",
+  "title": "Chats",
+  "titlebar": "none",
+  "traffic_lights": [
+    16,
+    13
+  ],
+  "background": "chrome",
+  "terminal_padding": [
+    12,
+    6
+  ],
+  "children": [
+    {
+      "id": "topbar",
+      "type": "block",
+      "size": {
+        "px": 40
+      },
+      "window_drag": true,
+      "content": {
+        "mod": "page-bar"
+      }
+    },
+    {
+      "id": "page",
+      "type": "row",
+      "resizable": false,
+      "divider": {
+        "width": 1,
+        "color": "border"
+      },
+      "children": [
+        {
+          "id": "sidebar",
+          "type": "column",
+          "size": {
+            "px": 268
+          },
+          "min": 44,
+          "max": 480,
+          "resizable": false,
+          "children": [
+            {
+              "id": "sidebar-body",
+              "type": "block",
+              "content": {
+                "mod": "placeholder",
+                "props": {
+                  "title": "Chats",
+                  "body": "Your chats with agents, newest first."
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": "work",
+          "type": "column",
+          "background": "background",
+          "children": [
+            {
+              "id": "content",
+              "type": "block",
+              "content": {
+                "mod": "placeholder",
+                "props": {
+                  "title": "Chats",
+                  "body": "Talk with an agent in a chat pane. The chat view comes with the chats feature's first release."
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -500,7 +500,7 @@ layout's look and a block can differ:
 - `terminal_cell_width`: column width multiplier (default 1, clamped to 0.8..2),
   like Ghostty's `adjust-cell-width` as a percentage (`-5%` is 0.95). Glyphs
   are placed in their cells as Ghostty places them.
-- `terminal_padding`: space around the terminal grid, in pixels at zoom 1.
+- `terminal_padding`: space around the terminal grid, `[x, y]` in pixels at zoom 1.
   In tab panes with a square frame, full-screen programs on the alternate
   screen fill the padding with the terminal's default background unless one
   single color covers at least 80% of the visible cells. That color stays
@@ -1084,10 +1084,29 @@ a feature that is off leaves nothing behind (no panels, menu entries,
 palette entries or commands). Disclosure is the window's only: `hc`, `ktrl`
 and agents can use every feature either way.
 
-The features: `sessions` (Coding sessions: the sessions tree in the sidebar,
-which takes the plain spaces list's place, the Files and Changes panels and
-the worktree dialogs; on by default), `chats`, `tasks`, `drive` and `inbox`
-(off by default; their views are still to come).
+The features: `sessions` (Coding sessions: the Code page, the sessions tree
+in the sidebar, which takes the plain spaces list's place, the Files and
+Changes panels and the worktree dialogs; on by default), `chats`, `tasks`
+and `inbox` (each adds its page; off by default; their views are still to
+come) and `drive` (off by default).
+
+### Pages
+
+A page is a top tab: a whole layout (`layouts/<name>.json`) with its own
+sidebar, under a tab bar (the `page-bar` mod) that lists the pages, Settings
+and + (Settings → Features), with back and forward through the pages shown.
+Switching pages is `layout.switch`: every page shows the same spaces, tabs
+and panes. A feature adds its pages in Ktrlr's registry (`pages`: layout,
+title, icon), so a page whose feature is off has no tab and its layout is
+refused. Mods read the shown list with `pages()`. The shipped pages are
+`code` (sessions: the sidebar of `main`, the space's tabs in `session-tabs`,
+and the tab's panes), and `chats`, `tasks` and `inbox` (placeholders for now,
+drawn by the `placeholder` mod with `props: {title, body}`). A layout of your
+own becomes a page when its root says `"page": { "title": "Board", "icon":
+"board" }` (icons: `code`, `chats`, `tasks`, `inbox`, `board`; others get a
+plain one). Start from a copy, `layout.clone {"name": "code", "as":
+"my-page"}`, then add `page` and change its sidebar and content. Pages of
+your own come after Ktrlr's, by name.
 
 ```json
 { "sessions": true, "tasks": false }
@@ -1197,7 +1216,7 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
-  `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
+  `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the

@@ -250,6 +250,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("features", json!([{ "id": "tasks", "title": "Tasks", "about": "A task list.", "enabled": false, "adds": { "mods": [], "layouts": [], "nodes": [], "commands": [], "settings": [] } }])),
         ("featureEnabled", json!(false)),
         ("modEnabled", json!(true)),
+        ("pages", json!([])),
         ("commands", json!([{ "name": "space.next", "args": [], "about": "Next space" }])),
         (
             "window",

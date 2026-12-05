@@ -333,7 +333,24 @@ export interface FeatureAdds {
   commands: string[];
   /** Settings sections. */
   settings: string[];
+  /** Pages (top tabs): each is a whole layout with its own sidebar. */
+  pages: Page[];
 }
+
+/** A top-level page: a whole layout, with its own sidebar, under the tab bar. */
+export interface Page {
+  /** The layout it shows: `run("layout.switch", { name: page.layout })`. */
+  layout: string;
+  title: string;
+  /** code, chats, tasks, inbox or board: the tab bar's icon. */
+  icon: string;
+  /** The feature that adds it; absent for a layout that makes itself a page. */
+  feature?: string;
+}
+
+/** The pages to offer as top tabs: each enabled feature's in registry
+ *  order, then the person's layouts whose root has `"page": { title, icon }`. */
+export function pages(): Page[];
 
 /** A feature the person can turn on or off (Settings > Features, features.json). */
 export interface Feature {
