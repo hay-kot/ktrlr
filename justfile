@@ -77,8 +77,8 @@ record secs out="ktrlr-record.mp4" fps="10":
 
 # Cut a release on GitHub from this Mac: bump, build, tag, upload (scripts/release).
 [macos]
-release version:
-    bash scripts/release {{version}}
+release version sha="":
+    bash scripts/release {{version}} {{sha}}
 
 # Vendored gpui-base unit tests (Linux only; CI runs this on Linux alongside ktrlr-shell).
 [linux]

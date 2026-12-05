@@ -1,7 +1,8 @@
 #!/bin/bash
 # Cuts a ktrlr release on GitHub from this Mac, without prompts:
 #
-#   scripts/release 0.1.1      (or: just release 0.1.1)
+#   scripts/release 0.1.1           (or: just release 0.1.1)
+#   scripts/release 0.1.1 <sha>     release that commit of main, not its head
 #
 # 1. Needs a clean main. Pulls origin/main with rebase.
 # 2. Sets the version in Cargo.toml and Cargo.lock, adds the version's entry
@@ -17,6 +18,11 @@
 #    manifest), changelog.md (the version's CHANGELOG.md entry) and install.sh.
 # 5. Creates the GitHub release with those files, or uploads them again with
 #    --clobber when the release exists but is incomplete.
+#
+# With <sha>, the release is that commit plus the version commit, so a gate
+# that tested <sha> can release it after main moved on. The version commit
+# is built and tagged on a side branch from <sha>, then cherry-picked onto
+# main after the upload (THIRD-PARTY-NOTICES regenerated if Cargo.toml moved).
 #
 # Run it again after a failure: a version already on main is not bumped twice,
 # and a tag that exists is reused when dist/release/v<version>/ holds its
@@ -38,7 +44,8 @@ say() { printf 'release: %s\n' "$*"; }
 fail() { printf 'release: %s\n' "$*" >&2; exit 1; }
 
 version=${1:-}
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "usage: scripts/release <major.minor.patch>"
+from=${2:-}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || fail "usage: scripts/release <major.minor.patch> [sha]"
 tag="v$version"
 out="dist/release/$tag"
 
@@ -52,10 +59,47 @@ gh auth status >/dev/null 2>&1 || fail "gh is not logged in: run gh auth login"
 
 git pull --rebase --quiet origin main
 git fetch --quiet --tags origin
+if [[ -n $from ]]; then
+  from=$(git rev-parse --verify --quiet "$from^{commit}") || fail "$2 is not a commit"
+  git merge-base --is-ancestor "$from" origin/main || fail "$2 is not on origin/main"
+  git checkout --quiet --detach "$from"
+fi
 
 cargo_version() { sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1; }
 newer() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1) == "$1" ]]; }
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
+
+# Pushes HEAD to main, rebasing when another session pushed first. A rebase
+# can change Cargo.toml under the version commit, so the notices follow it.
+push_to_main() {
+  for attempt in 1 2 3 4 5; do
+    [[ -z $(git rev-list "origin/main..HEAD") ]] && return 0
+    git push --quiet origin HEAD:main && return 0
+    [[ $attempt == 5 ]] && fail "cannot push the version commit to main"
+    say "main moved; rebasing and pushing again"
+    git pull --rebase --quiet origin main
+    bun scripts/notices.ts >/dev/null
+    if [[ -n $(git status --porcelain THIRD-PARTY-NOTICES) ]]; then
+      git add THIRD-PARTY-NOTICES
+      git commit --quiet --amend --no-edit
+    fi
+  done
+}
+
+# With <sha>: puts the tagged version commit on main after the release.
+land_on_main() {
+  git checkout --quiet main
+  git pull --rebase --quiet origin main
+  if [[ $(cargo_version) != "$version" ]]; then
+    git cherry-pick "$tag" >/dev/null 2>&1 || { git cherry-pick --abort; fail "$tag is released, but its version commit does not apply to main: apply $(git rev-parse --short "$tag") by hand"; }
+    bun scripts/notices.ts >/dev/null
+    if [[ -n $(git status --porcelain THIRD-PARTY-NOTICES) ]]; then
+      git add THIRD-PARTY-NOTICES
+      git commit --quiet --amend --no-edit
+    fi
+  fi
+  push_to_main
+}
 
 release_complete() {
   local have
@@ -64,7 +108,12 @@ release_complete() {
 }
 
 if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-  release_complete && fail "$tag is already released: $base/tag/$tag"
+  if release_complete; then
+    [[ -n $from ]] || fail "$tag is already released: $base/tag/$tag"
+    land_on_main
+    say "$tag was released; its version commit is on main"
+    exit 0
+  fi
   for asset in "${assets[@]}"; do
     [[ -s $out/$asset ]] || fail "$tag exists but $out/$asset is missing: delete the tag (git push origin :refs/tags/$tag; git tag -d $tag) and rerun"
   done
@@ -102,13 +151,7 @@ else
     git add Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES
     git commit --quiet -m "chore: release $tag"
   fi
-  for attempt in 1 2 3 4 5; do
-    [[ -z $(git rev-list "origin/main..HEAD") ]] && break
-    git push --quiet origin HEAD:main && break
-    [[ $attempt == 5 ]] && fail "cannot push the version commit to main"
-    say "main moved; rebasing and pushing again"
-    git pull --rebase --quiet origin main
-  done
+  [[ -n $from ]] || push_to_main
 
   rm -rf "$out"
   mkdir -p "$out"
@@ -134,5 +177,6 @@ if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
 else
   gh release create "$tag" -R "$repo" --verify-tag --title "ktrlr $version" --notes-file "$out/changelog.md" ${prerelease[@]+"${prerelease[@]}"} "${files[@]}"
 fi
-release_complete || fail "the upload did not finish; rerun scripts/release $version"
+release_complete || fail "the upload did not finish; rerun scripts/release $version${from:+ $from}"
+[[ -z $from ]] || land_on_main
 say "released $base/tag/$tag"

@@ -117,7 +117,7 @@ Quit and reopen Ktrlr to use the new build.
 
 ## Release
 
-`just release <version>` cuts a release from an Apple Silicon Mac with `gh` logged in. It needs a clean `main`, sets the version, pushes the version commit, builds the app with update checks on, tags `v<version>` and uploads the tarball, `latest.json`, `changelog.md` and `install.sh` to a GitHub release. It never prompts, so another session can run it. Rerun it with the same version after a failed upload.
+`just release <version>` cuts a release from an Apple Silicon Mac with `gh` logged in. It needs a clean `main`, sets the version, pushes the version commit, builds the app with update checks on, tags `v<version>` and uploads the tarball, `latest.json`, `changelog.md` and `install.sh` to a GitHub release. It never prompts, so another session can run it. Rerun it with the same version after a failed upload. `just release <version> <sha>` releases that commit of `main` instead of its head: the gate uses it to release the sha it tested after other commits landed.
 
 Installed apps read `releases/latest/download/latest.json` and download the tarball it names. Set `KTRLR_RELEASES_URL` to a folder with the same layout (`latest/download/latest.json`, `download/v<version>/<file>`) to test against another server.
 
