@@ -44,6 +44,9 @@ pub struct SessionView {
     /// The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.
     #[serde(default)]
     pub run_id: Option<String>,
+    /// Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.
+    #[serde(default)]
+    pub refuses: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -102,7 +105,7 @@ impl SessionView {
     pub fn new(session: Session, branch: Option<String>, mut terminals: Vec<SessionTerminal>) -> Self {
         terminals.sort_by(|a, b| (a.role != Role::Agent, &a.name, &a.address).cmp(&(b.role != Role::Agent, &b.name, &b.address)));
         let status = rollup(terminals.iter().map(|t| t.status.as_deref()));
-        SessionView { session, branch, status, terminals, run_id: None }
+        SessionView { refuses: session.kind.refuses(), session, branch, status, terminals, run_id: None }
     }
 
     /// The named terminal, else the first agent, else the first terminal.

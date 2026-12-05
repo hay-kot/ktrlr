@@ -840,7 +840,9 @@ The main ones:
   on its page: `runs.open {session?}` narrows it to a session),
   `session.stop {id?}`, `session.start {id?}`, `session.recycle {id?, force?}`,
   `session.delete {id?, force?}` (daemon sessions only; id defaults to the
-  shown one. Stop ends the terminals and keeps the checkout, name and row, dimmed in the
+  shown one. A session's kind decides what applies: `spaces()[i].refuses` lists
+  what it does not support, and the app refuses those. A chat has no Recycle, Tasks
+  or `session.open` agent, and closing its space stops it. Stop ends the terminals and keeps the checkout, name and row, dimmed in the
   tree with a Start button; `spaces()[i].sessionState` is "active", "stopped" or null for
   a plain space. Recycle and delete refuse a checkout with uncommitted or unpushed work:
   a person gets a dialog that lists it, a script gets the error, and `force: true` goes

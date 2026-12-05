@@ -1832,8 +1832,13 @@ fn deleting_a_chat_ends_its_terminal_and_leaves_the_folder() {
 
     let again = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home"}));
     assert!(again.is_ok(), "deleting frees the name");
-    let recycle = conn.call("session.recycle", json!({"session": again.unwrap()["id"]})).unwrap_err();
-    assert_eq!(kind(&recycle), "conflict", "a chat has no clone to recycle");
+    let chat = again.unwrap();
+    assert_eq!(chat["refuses"], json!(["session.recycle", "session.risk", "session.tasks", "session.open:agent"]), "the view names what a chat does not support");
+    for (op, params) in [("session.recycle", json!({"session": chat["id"]})), ("session.risk", json!({"session": chat["id"]})), ("session.open", json!({"session": chat["id"], "terminal": "agent"}))] {
+        let refused = conn.call(op, params).unwrap_err();
+        assert_eq!(kind(&refused), "invalid", "{op} does not apply to a chat: {refused:?}");
+    }
+    assert_eq!(conn.call("session.show", json!({"session": chat["id"]})).unwrap()["state"], "active", "a refused op leaves the chat as it was");
 }
 
 #[test]

@@ -114,6 +114,21 @@ impl State {
     }
 }
 
+/// Session commands that only one kind supports, by the name the app's
+/// commands use (`command:arg` where one argument decides). This is the one
+/// list: the daemon refuses the rest for a kind, and the session view carries
+/// them as `refuses` so every menu, button and palette entry leaves them out.
+/// A chat has a workspace folder, not a checkout: nothing to recycle, no
+/// risk to check, no repo for Tasks, and its agent is the
+/// workspace's command, which `session.start` starts.
+pub const KIND_ONLY: &[(&str, Kind)] = &[
+    ("session.recycle", Kind::Code),
+    ("session.risk", Kind::Code),
+    ("session.tasks", Kind::Code),
+    ("session.open:agent", Kind::Code),
+    ("session.in_code", Kind::Chat),
+];
+
 /// What a session is for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -131,6 +146,16 @@ impl Kind {
             Kind::Code => "code",
             Kind::Chat => "chat",
         }
+    }
+
+    /// Whether a session of this kind supports `command` (see `KIND_ONLY`).
+    pub fn allows(self, command: &str) -> bool {
+        KIND_ONLY.iter().all(|(only, kind)| *only != command || *kind == self)
+    }
+
+    /// The commands a session of this kind does not support, for its view.
+    pub fn refuses(self) -> Vec<String> {
+        KIND_ONLY.iter().filter(|(_, kind)| *kind != self).map(|(command, _)| (*command).to_owned()).collect()
     }
 
     pub(crate) fn parse(s: &str) -> Option<Self> {
@@ -218,4 +243,18 @@ pub enum SessionError {
     TooNew,
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn each_kind_refuses_the_other_kinds_commands_and_allows_the_rest() {
+        assert!(!Kind::Chat.allows("session.recycle") && Kind::Code.allows("session.recycle"));
+        assert!(Kind::Chat.allows("session.in_code") && !Kind::Code.allows("session.in_code"));
+        assert!(Kind::Chat.allows("session.stop") && Kind::Code.allows("session.delete"), "commands both kinds have are not listed");
+        assert_eq!(Kind::Code.refuses(), ["session.in_code"]);
+        assert!(Kind::Chat.refuses().iter().all(|c| !Kind::Chat.allows(c)));
+    }
 }

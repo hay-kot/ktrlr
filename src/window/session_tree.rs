@@ -544,7 +544,7 @@ impl AppWindow {
     pub(super) fn row_menu(&self, node: &NodeId) -> Option<Value> {
         match node {
             NodeId::Session(id) => {
-                let (state, run, offline, chat, in_code) = crate::daemon::with_sessions(|d| {
+                let (state, run, offline, chat, in_code, refuses) = crate::daemon::with_sessions(|d| {
                     let item = d.items.get(id);
                     (
                         item.and_then(|s| s["state"].as_str().map(str::to_owned)),
@@ -552,9 +552,10 @@ impl AppWindow {
                         item.and_then(Offline::of).map(|o| o.reason()),
                         item.is_some_and(|s| s["kind"] == "chat"),
                         item.is_some_and(|s| s["in_code"] == true),
+                        item.map_or_else(|| json!([]), |s| s["refuses"].clone()),
                     )
                 });
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "in_code": in_code } }))
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "in_code": in_code, "refuses": refuses } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => Some(items_menu(&[
@@ -674,6 +675,7 @@ impl AppWindow {
             NodeId::Session(id) => match crate::daemon::with_sessions(|d| d.items.get(id).map(|s| s["state"].as_str().unwrap_or_default().to_owned()))?.as_str() {
                 "creating" => None,
                 "failed" => Some(("session.delete", json!({ "id": id }))),
+                _ if Self::kind_refusal(id, "session.recycle").is_some() => Some(("session.stop", json!({ "id": id }))),
                 _ => Some(("session.recycle", json!({ "id": id }))),
             },
             _ => None,

@@ -479,6 +479,18 @@ fn risk_out(session: &Session, risk: Risk) -> SessionRiskOut {
 
 /// Refuses to touch a checkout the daemon made while it holds work that would be
 /// lost, unless `force`. The risk travels in the error's `detail` for clients.
+/// Refuses a command that the session's kind does not support (`sessions::KIND_ONLY`).
+pub(crate) fn refuse_for_kind(session: &Session, command: &str) -> Result<(), RpcError> {
+    if session.kind.allows(command) {
+        return Ok(());
+    }
+    let (what, hint) = match session.kind {
+        Kind::Chat => ("a chat, with no checkout", format!("end it with `ktrl session stop {0}` or `ktrl session delete {0}`", session.id)),
+        Kind::Code => ("a code session", format!("{command} applies to chats")),
+    };
+    Err(RpcError::new(ErrorKind::Invalid, format!("session {} is {what}: {command} does not apply to it", session.id)).hint(hint))
+}
+
 pub(crate) fn refuse_at_risk(session: &Session, force: bool) -> Result<(), RpcError> {
     if !session.owned || force {
         return Ok(());
@@ -578,7 +590,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
         (unique_name(&taken, terminal), role, input.argv.clone())
     } else {
         let (name, implied, argv) = match terminal {
-            "agent" if session.kind == Kind::Chat => return Err(RpcError::new(ErrorKind::Invalid, format!("chat {} runs its workspace's command; session.start starts it", session.id))),
+            "agent" if !session.kind.allows("session.open:agent") => return Err(RpcError::new(ErrorKind::Invalid, format!("chat {} runs its workspace's command; session.start starts it", session.id))),
             "agent" => {
                 let agent = session.launch.agent.as_deref().unwrap_or(DEFAULT_AGENT);
                 (agent_name(agent), Role::Agent, agent_argv(&login_shell(), agent, None))
@@ -628,6 +640,7 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
 
 fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError> {
     let session = resolve(&inner.state(), reference)?;
+    refuse_for_kind(&session, "session.risk")?;
     let risk = git::risk(Path::new(&session.path));
     Ok(risk_out(&session, risk))
 }
@@ -752,8 +765,8 @@ pub fn session_handlers(router: &mut Router) {
 
     router.bind_free::<SessionUpdate>(|inner, _, input| {
         let mut state = inner.state();
-        if input.in_code.is_some() && state.sessions.get(&input.id).map_err(session_error)?.kind != Kind::Chat {
-            return Err(RpcError::new(ErrorKind::Invalid, format!("session {} is a code session, which the Code tree always shows", input.id)).hint("in_code applies to chats"));
+        if input.in_code.is_some() {
+            refuse_for_kind(&state.sessions.get(&input.id).map_err(session_error)?, "session.in_code")?;
         }
         let mut updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
         if let Some(in_code) = input.in_code {

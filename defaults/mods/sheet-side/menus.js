@@ -59,13 +59,14 @@ export function icon(name, size) {
 }
 
 // What ends a space: a daemon session stops, recycles or is deleted; a plain space closes.
-export function lifecycleItems(state, command, chat) {
+// `refuses` is the session's list of commands its kind does not support (a chat has no Recycle).
+export function lifecycleItems(state, command, chat, refuses = []) {
   if (!state) return [{ ...command("Close", "x", "space.close"), separated: true }];
   return [
     state === "stopped" ? { ...command("Start", "play", "session.start"), separated: true } : { ...command(chat ? "End" : "Stop", "square", "session.stop"), separated: true },
     command("Recycle", "archive", "session.recycle"),
     { ...command("Delete", "x", "session.delete"), separated: true },
-  ];
+  ].filter(item => !refuses.includes(item.command));
 }
 
 export class SidebarMenu {
@@ -110,6 +111,11 @@ export class SidebarMenu {
     return this.options.state ?? spaces().find(s => s.id === this.options.space)?.sessionState ?? null;
   }
 
+  // The commands this session's kind does not support. The tree row passes them, since a stopped session has no space.
+  refuses() {
+    return this.options.refuses ?? spaces().find(s => s.id === this.options.space)?.refuses ?? [];
+  }
+
   // A session that has no checkout yet shows its run's actions instead of the session menu.
   runItems() {
     const { space: id, run: runId } = this.options;
@@ -130,7 +136,7 @@ export class SidebarMenu {
   spaceItems() {
     const { space: id } = this.options;
     if (["creating", "failed"].includes(this.sessionState())) return this.runItems();
-    const command = (label, icon, name) => ({ label, icon, hint: formatShortcut(keys().find(b => b.section === "global"
+    const command = (label, icon, name) => ({ label, icon, command: name, hint: formatShortcut(keys().find(b => b.section === "global"
       && (b.action === name || b.action === `${name}:${id}`))?.keys, window()?.platform === "macos"), action: () => {
       closeOverlay(props().overlay);
       run(name, { id });
@@ -148,7 +154,7 @@ export class SidebarMenu {
       ...(this.options.chat ? [this.options.in_code
         ? { label: "Hide from Code", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("session.in_code", { id, on: false }); } }
         : { label: "Show in Code", icon: "pin", action: () => { closeOverlay(props().overlay); run("session.in_code", { id, on: true }); } }] : []),
-      ...lifecycleItems(this.sessionState(), command, this.options.chat === true),
+      ...lifecycleItems(this.sessionState(), command, this.options.chat === true, this.refuses()),
     ];
   }
 

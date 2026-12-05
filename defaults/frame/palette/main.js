@@ -187,8 +187,11 @@ function entryId(name, args) {
 function entries(mods = []) {
   const known = new Map(commands().map((c) => [c.name, c]));
   const mac = win()?.platform === "macos";
+  const refused = spaces().find((w) => w.active)?.refuses ?? [];
   const list = NAMED.filter(([n]) => known.has(n))
     .filter(([n]) => !(mac && n.startsWith("window.")))
+    // The shown session's kind decides what applies: a chat has no Recycle, Tasks or agent to open.
+    .filter(([n, args]) => !refused.includes(args.terminal ? `${n}:${args.terminal}` : n))
     .map(([name, args, group, title, words]) => ({ name, args, group, title, words }));
   for (const p of pages())
     list.push({ name: "page.select", args: { id: p.id }, group: "Page", title: `Go to ${p.title}`, words: `page ${p.layout}` });

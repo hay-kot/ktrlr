@@ -2990,6 +2990,7 @@ impl AppWindow {
                 json["listed"] = json!(is_session || !p.is_page_space() && filter.shows_terminal_on(p.machine.as_deref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
+                json["refuses"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["refuses"].clone())).filter(Value::is_array).unwrap_or_else(|| json!([]));
                 json
             })
             .collect();
@@ -3888,6 +3889,18 @@ impl AppWindow {
     }
 
     /// A daemon session's name, None when `id` is no session.
+    /// Why the daemon session `id` does not support `command`, when its kind
+    /// refuses it (the view's `refuses`, from `sessions::KIND_ONLY`).
+    fn kind_refusal(id: &str, command: &str) -> Option<String> {
+        crate::daemon::with_sessions(|d| {
+            let item = d.items.get(id)?;
+            item["refuses"].as_array()?.iter().any(|c| c == command).then(|| {
+                let kind = if item["kind"] == "chat" { "a chat" } else { "a code session" };
+                format!("{} is {kind}: {command} does not apply to it", item["name"].as_str().unwrap_or(id))
+            })
+        })
+    }
+
     fn session_item(&self, id: &str) -> Option<String> {
         crate::daemon::with_sessions(|d| d.items.get(id).map(|s| s["name"].as_str().unwrap_or(id).to_owned()))
     }
@@ -4681,8 +4694,10 @@ impl AppWindow {
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to close") };
                 // A session's space is its lifecycle's to end: Recycle asks only about work at risk.
+                // A chat has nothing to recycle: closing its space ends it, and Start brings it back.
                 if crate::daemon::with_sessions(|d| d.items.contains_key(&id)) {
-                    return self.dispatch("session.recycle", &json!({ "id": id }), person, window, cx);
+                    let end = if Self::kind_refusal(&id, "session.recycle").is_some() { "session.stop" } else { "session.recycle" };
+                    return self.dispatch(end, &json!({ "id": id }), person, window, cx);
                 }
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no session {id:?}")) };
                 if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
@@ -4737,8 +4752,8 @@ impl AppWindow {
             "session.in_code" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no chat to show in Code") };
                 let Some(on) = a.get("on").and_then(Value::as_bool) else { return self.fail("session.in_code needs on (true or false)") };
-                if !crate::daemon::with_sessions(|d| d.items.get(&id).is_some_and(|s| s["kind"] == "chat")) {
-                    return self.fail(format!("{id:?} is not a chat: only a chat can be shown in Code or not, a code session is always there"));
+                if let Some(why) = Self::kind_refusal(&id, "session.in_code") {
+                    return self.fail(format!("{why}: a code session is always in Code"));
                 }
                 self.update_session(id, json!({ "in_code": on }), window, cx);
             }
@@ -4761,11 +4776,17 @@ impl AppWindow {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can open a terminal"));
                 }
                 let terminal = Self::owned(a, "terminal").unwrap_or_else(|| "agent".into());
+                if let Some(why) = Self::kind_refusal(&id, &format!("session.open:{terminal}")) {
+                    return self.fail(why);
+                }
                 self.session_open(id, terminal, window, cx);
             }
             "session.tasks" => {
                 let view = crate::tasks_view::VIEW;
                 let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail(format!("no session to show {view} for")) };
+                if let Some(why) = Self::kind_refusal(&id, name) {
+                    return self.fail(why);
+                }
                 let r = self.open_session_view(id, view);
                 self.answer(r);
                 self.sync_pane_views(window, cx);
@@ -4794,6 +4815,9 @@ impl AppWindow {
                 let Some(label) = crate::daemon::with_sessions(|d| d.items.get(&id).map(|s| s["name"].as_str().unwrap_or(&id).to_owned())) else {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon can {verb}"));
                 };
+                if let Some(why) = Self::kind_refusal(&id, name) {
+                    return self.fail(why);
+                }
                 let force = a.get("force").and_then(Value::as_bool).unwrap_or(false);
                 // Delete always asks. Recycle asks only when the daemon refuses it for work at
                 // risk: a check up front showed a loading dialog that closed itself whenever the
@@ -10120,6 +10144,54 @@ mod tests {
         crate::daemon::apply_snapshot_for_test(1, json!({"machine": "box", "sessions": [chat("box/s-9", "box", "box/workspace/gtm", false)], "workspaces": [workspace("box/workspace/gtm", "box", "gtm")], "runs": []}));
         let rows = chat_rows(&view, cx);
         assert!(rows.contains(&(NodeId::Machine(Some("box".into())), 0)) && rows.contains(&(NodeId::Workspace("box/workspace/gtm".into()), 1)) && rows.contains(&(NodeId::Session("box/s-9".into()), 2)), "{rows:?}");
+    }
+
+    #[test]
+    fn a_chat_offers_and_runs_only_what_its_kind_supports() {
+        in_own_process("chat_actions");
+    }
+
+    /// hc-ehr1pugp: the daemon's `refuses` decides. A chat's Recycle, Tasks and
+    /// agent open are refused before any call, its row menu carries the list
+    /// for the mod, and closing its space or its row stops it; a code session
+    /// still recycles.
+    #[gpui::test]
+    fn chat_actions(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("chat_actions") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let chat_refuses = json!(["session.recycle", "session.risk", "session.tasks", "session.open:agent"]);
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": [], "refuses": chat_refuses}),
+            json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [], "refuses": ["session.in_code"]}),
+        ]);
+        let fake = FakeCalls::new();
+        view.update_in(cx, |this, window, cx| {
+            this.session_calls = fake.clone();
+            for command in ["session.recycle", "session.tasks"] {
+                let reply = this.run_as(command, json!({ "id": "c-1" }), false, window, cx);
+                assert!(reply["error"].as_str().is_some_and(|e| e.contains("is a chat")), "{command}: {reply}");
+            }
+            let reply = this.run_as("session.open", json!({ "id": "c-1", "terminal": "agent" }), false, window, cx);
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("session.open:agent")), "{reply}");
+            let reply = this.run_as("session.in_code", json!({ "id": "s-1", "on": true }), false, window, cx);
+            assert!(reply["error"].as_str().is_some_and(|e| e.contains("code session")), "{reply}");
+
+            let menu = this.row_menu(&NodeId::Session("c-1".into())).unwrap();
+            assert_eq!(menu["props"]["refuses"], chat_refuses, "the mod's menu leaves out what the chat refuses");
+            assert_eq!(this.tree_close_command(&NodeId::Session("c-1".into())).map(|(c, _)| c), Some("session.stop"));
+            assert_eq!(this.tree_close_command(&NodeId::Session("s-1".into())).map(|(c, _)| c), Some("session.recycle"));
+
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("c-1", "dns", "/ws", crate::model::Tab::new("a", "a", "pa", "t1"));
+            let reply = this.run_as("space.close", json!({ "id": "c-1" }), false, window, cx);
+            assert_eq!(reply, json!({ "ok": true }));
+        });
+        cx.run_until_parked();
+        assert_eq!(fake.calls.lock().unwrap().as_slice(), [("session.stop".to_owned(), json!({ "session": "c-1" }))], "nothing reached the daemon but the chat's stop");
+        assert!(fake.risked.lock().unwrap().is_empty());
     }
 
     #[test]

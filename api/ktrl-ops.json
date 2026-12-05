@@ -4328,6 +4328,14 @@
                 "description": "Client-defined data. The store keeps it as given and never reads it.",
                 "type": "object"
               },
+              "refuses": {
+                "default": [],
+                "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "remote": {
                 "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
                 "type": "string"
@@ -4884,6 +4892,14 @@
                 "description": "Client-defined data. The store keeps it as given and never reads it.",
                 "type": "object"
               },
+              "refuses": {
+                "default": [],
+                "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "remote": {
                 "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
                 "type": "string"
@@ -5306,6 +5322,14 @@
                 "additionalProperties": true,
                 "description": "Client-defined data. The store keeps it as given and never reads it.",
                 "type": "object"
+              },
+              "refuses": {
+                "default": [],
+                "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "remote": {
                 "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
@@ -5760,6 +5784,14 @@
             "additionalProperties": true,
             "description": "Client-defined data. The store keeps it as given and never reads it.",
             "type": "object"
+          },
+          "refuses": {
+            "default": [],
+            "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "remote": {
             "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
@@ -6246,6 +6278,14 @@
             "description": "Client-defined data. The store keeps it as given and never reads it.",
             "type": "object"
           },
+          "refuses": {
+            "default": [],
+            "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "remote": {
             "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
             "type": "string"
@@ -6573,6 +6613,14 @@
             "description": "Client-defined data. The store keeps it as given and never reads it.",
             "type": "object"
           },
+          "refuses": {
+            "default": [],
+            "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "remote": {
             "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
             "type": "string"
@@ -6899,6 +6947,14 @@
             "additionalProperties": true,
             "description": "Client-defined data. The store keeps it as given and never reads it.",
             "type": "object"
+          },
+          "refuses": {
+            "default": [],
+            "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "remote": {
             "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
@@ -7262,6 +7318,14 @@
             "additionalProperties": true,
             "description": "Client-defined data. The store keeps it as given and never reads it.",
             "type": "object"
+          },
+          "refuses": {
+            "default": [],
+            "description": "Commands this session's kind does not support (`Kind::refuses`): the daemon refuses them, and clients do not offer them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "remote": {
             "description": "The git remote it was cloned from; empty for a folder that is not a clone.",

@@ -248,6 +248,10 @@ export interface SpaceInfo {
   notify: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
   sessionState: "active" | "stopped" | null;
+  /** Commands this session's kind does not support, such as "session.recycle" on a chat
+   *  ("command:arg" where an argument decides, as "session.open:agent"). The app and the
+   *  daemon refuse them; menus leave them out. Empty for a plain space. */
+  refuses: string[];
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */

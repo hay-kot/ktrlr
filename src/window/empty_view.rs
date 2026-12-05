@@ -69,9 +69,16 @@ impl AppWindow {
         let stopped = item["state"] == "stopped";
         let session = id.to_owned();
         let button = |key: &str, label: &str, kind: ButtonKind| Button::new(SharedString::from(format!("empty-session-{key}")), label.to_owned(), kind);
+        // A chat's agent is its workspace's command, which only session.start starts.
+        let offers = |command: &str| Self::kind_refusal(id, command).is_none();
+        let (primary, label, args) = if offers("session.open:agent") {
+            ("session.open", "Start agent", json!({ "id": session, "terminal": "agent" }))
+        } else {
+            ("session.start", "Start", json!({ "id": session }))
+        };
         let start = {
-            let session = session.clone();
-            button("agent", "Start agent", ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(move |this, _, window, cx| this.run("session.open", json!({ "id": session, "terminal": "agent" }), window, cx)))
+            let args = args.clone();
+            button("agent", label, ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(move |this, _, window, cx| this.run(primary, args.clone(), window, cx)))
         };
         let terminal = {
             let session = session.clone();
@@ -82,14 +89,14 @@ impl AppWindow {
             button("tasks", "Tasks", ButtonKind::Secondary).on_click(cx.listener(move |this, _, window, cx| this.run("session.tasks", json!({ "id": session }), window, cx)))
         };
         let recycle = button("recycle", "Recycle", ButtonKind::Secondary).on_click(cx.listener(move |this, _, window, cx| this.run("session.recycle", json!({ "id": session }), window, cx)));
-        let key_id = id.to_owned();
+        let (tasks, recycle) = (offers("session.tasks").then_some(tasks), offers("session.recycle").then_some(recycle));
         let body = div()
             .id("empty-session")
             .track_focus(&self.empty_focus)
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "enter" && !ev.keystroke.modifiers.modified() {
                     cx.stop_propagation();
-                    this.run("session.open", json!({ "id": key_id, "terminal": "agent" }), window, cx);
+                    this.run(primary, args.clone(), window, cx);
                 }
             }))
             .w_full()
@@ -105,7 +112,7 @@ impl AppWindow {
             .child(div().text_size(z(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(name))
             .child(div().w_full().text_size(z(13.0)).text_color(c("muted")).child(facts.join("  \u{b7}  ")))
             .child(div().w_full().text_size(z(13.0)).text_color(c("dim")).child(if stopped { "Stopped: no terminals are running." } else { "No tabs are open." }))
-            .child(div().mt(z(8.0)).debug_selector(|| "empty-session-buttons".into()).flex().items_center().gap(z(8.0)).child(start).child(terminal).child(tasks).child(div().w(z(8.0))).child(recycle));
+            .child(div().mt(z(8.0)).debug_selector(|| "empty-session-buttons".into()).flex().items_center().gap(z(8.0)).child(start).child(terminal).children(tasks).when(recycle.is_some(), |row| row.child(div().w(z(8.0)))).children(recycle));
         empty_surface(radius).child(body).into_any_element()
     }
 
