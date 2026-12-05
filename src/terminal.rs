@@ -5888,11 +5888,14 @@ mod tests {
         let many = vec![std::path::PathBuf::from("/a.png"), std::path::PathBuf::from("/b.png")];
         assert!(stage_temporary_screenshot(&many).is_none());
         // A file that is not an image is not staged either.
-        let notes = std::env::temp_dir().join("T/TemporaryItems/NSIRD_x/notes.txt");
+        // A root of its own: a shared $TMPDIR/T left by another run can be
+        // unreadable to this process (macOS answered EPERM there).
+        let root = std::env::temp_dir().join(format!("ktrlr-other-drops-test-{}", std::process::id()));
+        let notes = root.join("T/TemporaryItems/NSIRD_x/notes.txt");
         std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
         std::fs::write(&notes, b"hello").unwrap();
         assert!(stage_temporary_screenshot(std::slice::from_ref(&notes)).is_none());
-        std::fs::remove_dir_all(notes.parent().unwrap().parent().unwrap()).ok();
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
