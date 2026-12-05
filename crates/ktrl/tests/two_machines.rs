@@ -1142,6 +1142,97 @@ fn two_machines_workspace_library() {
     assert_eq!(local.run(&["workspace", "library", "--machine", "nowhere"]).status.code(), Some(3));
 }
 
+fn manifest_of(scratch: &Scratch, dir: &str) -> String {
+    std::fs::read_to_string(scratch.path(&format!("config/workspaces/{dir}/agent-workspace.yaml"))).unwrap()
+}
+
+#[test]
+fn two_machines_workspace_create() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = local.json(&["workspace", "create", "fresh", "--machine", REMOTE, "--name", "Fresh", "--command", "claude"]);
+    assert_eq!((there["id"].as_str(), there["machine"].as_str(), there["name"].as_str()), (Some("box/workspace/fresh"), Some(REMOTE), Some("Fresh")), "{there}");
+    assert!(remote.path("config/workspaces/fresh/agent-workspace.yaml").is_file() && remote.path("config/workspaces/fresh/AGENTS.md").is_file());
+    assert!(!local.path("config/workspaces/fresh").exists(), "the local machine got nothing");
+
+    let clash = local.run(&["workspace", "create", "same", "--machine", REMOTE, "--name", "Again", "--command", "claude"]);
+    assert_eq!(clash.status.code(), Some(2), "the same dir exists on box: {}", stderr(&clash));
+    assert!(manifest_of(remote, "same").contains("name: There"), "a refused create changes nothing");
+
+    let here = local.json(&["workspace", "create", "fresh", "--name", "Here too", "--command", "claude"]);
+    assert_eq!((here["id"].as_str(), here["machine"].as_str()), (Some("local/workspace/fresh"), Some("local")), "{here}");
+    assert!(manifest_of(remote, "fresh").contains("name: Fresh"), "the same dir name on both machines stays apart");
+    let nowhere = local.run(&["workspace", "create", "x", "--machine", "nowhere", "--name", "X", "--command", "claude"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
+}
+
+#[test]
+fn two_machines_workspace_update() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = local.json(&["workspace", "update", "box/workspace/same", "--name", "Renamed"]);
+    assert_eq!((there["id"].as_str(), there["name"].as_str()), (Some("box/workspace/same"), Some("Renamed")), "{there}");
+    assert!(manifest_of(remote, "same").contains("name: Renamed"));
+    assert!(manifest_of(local, "same").contains("name: Here"), "the local workspace of the same name is untouched");
+
+    let bare = local.run(&["workspace", "update", "same", "--name", "x"]);
+    assert_eq!(bare.status.code(), Some(2), "{}", stderr(&bare));
+    let bad = local.run(&["workspace", "update", "box/workspace/same", "--command", "claude {{ nope"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
+    assert!(manifest_of(remote, "same").contains("command: codex"), "a refused update changes nothing");
+}
+
+#[test]
+fn two_machines_workspace_delete() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    // The daemons here use the real Trash, so a confirmed delete is tried on an external workspace, which moves nothing.
+    let refused = local.run(&["workspace", "delete", "box/workspace/same"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("box/workspace/same"), "the error names the machine: {}", stderr(&refused));
+    assert!(remote.path("config/workspaces/same").is_dir() && local.path("config/workspaces/same").is_dir());
+
+    for scratch in [local, remote] {
+        let dir = scratch.path("outside/ext");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("agent-workspace.yaml"), "version: 6\nname: Ext\ncommand: claude\n").unwrap();
+    }
+    let on_box = local.json(&["workspace", "add", remote.path("outside/ext").to_str().unwrap(), "--machine", REMOTE]);
+    let on_local = local.json(&["workspace", "add", local.path("outside/ext").to_str().unwrap()]);
+    let (box_id, local_id) = (on_box["id"].as_str().unwrap(), on_local["id"].as_str().unwrap());
+    assert!(box_id.starts_with("box/workspace/") && local_id.starts_with("local/workspace/"), "{on_box} {on_local}");
+
+    let out = local.json(&["workspace", "delete", box_id, "--confirmed"]);
+    assert_eq!((out["id"].as_str(), out["trashed"].as_bool()), (Some(box_id), Some(false)), "{out}");
+    assert!(remote.path("outside/ext/agent-workspace.yaml").is_file(), "the folder stays");
+    let ids: Vec<String> = local.json(&["workspace", "list"])["workspaces"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect();
+    assert!(!ids.iter().any(|id| id == box_id) && ids.iter().any(|id| id == local_id), "only the box registration went: {ids:?}");
+}
+
+#[test]
+fn two_machines_workspace_add() {
+    let f = Workspaces::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let folder = remote.path("outside/gtm");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("agent-workspace.yaml"), "version: 6\nname: GTM\ncommand: claude\n").unwrap();
+
+    let there = local.json(&["workspace", "add", folder.to_str().unwrap(), "--machine", REMOTE]);
+    assert_eq!((there["machine"].as_str(), there["external"].as_bool(), there["name"].as_str()), (Some(REMOTE), Some(true), Some("GTM")), "{there}");
+    assert!(there["id"].as_str().unwrap().starts_with("box/workspace/"), "{there}");
+    assert!(std::fs::read_to_string(remote.path("config/workspaces/external-workspaces.yml")).unwrap().contains("gtm"));
+    assert!(!local.path("config/workspaces/external-workspaces.yml").exists(), "the local root registered nothing");
+
+    // Both scratch homes share this disk, so the same path is also good on the local machine: it registers there and the box file stays as it was.
+    let box_file = std::fs::read_to_string(remote.path("config/workspaces/external-workspaces.yml")).unwrap();
+    let here = local.json(&["workspace", "add", folder.to_str().unwrap()]);
+    assert_eq!(here["machine"], "local", "{here}");
+    assert!(local.path("config/workspaces/external-workspaces.yml").is_file());
+    assert_eq!(std::fs::read_to_string(remote.path("config/workspaces/external-workspaces.yml")).unwrap(), box_file);
+    let nowhere = local.run(&["workspace", "add", folder.to_str().unwrap(), "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", stderr(&nowhere));
+}
+
 #[test]
 fn two_machines_session_create_with_a_workspace_starts_the_chat_on_that_machine_only() {
     let f = Workspaces::new();

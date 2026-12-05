@@ -14,13 +14,14 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use ::workspaces::external::{self, EXTERNAL_FILE};
-use ::workspaces::manifest::OnMissed;
+use ::workspaces::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace, load_workspace};
 use ::workspaces::seed;
 use ::workspaces::skills::RenderedSkill;
-use ::workspaces::store::{Store, WorkspaceStatus, is_watched_file};
+use ::workspaces::store::{MANIFEST_FILE, Store, WorkspaceStatus, is_watched_file};
 use ::workspaces::template;
+use ::workspaces::write::{create_workspace, write_workspace};
 use ktrlr_ops::Catalog;
-use ktrlr_ops::agent::workspaces::{LibraryMcp, LibraryPackage, LibraryPreset, ScheduleRow, WorkspaceDetail, WorkspaceId, WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow};
+use ktrlr_ops::agent::workspaces::{LibraryMcp, ScheduleIn, WorkspaceAdd, WorkspaceAddIn, WorkspaceCreate, WorkspaceCreateIn, WorkspaceDelete, WorkspaceDeleteIn, WorkspaceDeleteOut, WorkspaceUpdate, WorkspaceUpdateIn, LibraryPackage, LibraryPreset, ScheduleRow, WorkspaceDetail, WorkspaceId, WorkspaceLibrary, WorkspaceLibraryOut, WorkspaceList, WorkspaceListOut, WorkspaceRef, WorkspaceRow, WorkspaceShow};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -74,6 +75,8 @@ struct Service {
 }
 
 pub(crate) struct Workspaces {
+    /// Makes a write (read the manifest, change it, write it back) run alone, so two edits never lose each other's change. Taken before `reload_guard`.
+    write_guard: Mutex<()>,
     reload_guard: Mutex<()>,
     service: Mutex<Service>,
     /// Rendered from the op catalog. `Store::open` installs them into a workspace whose packages select them.
@@ -85,6 +88,7 @@ pub(crate) struct Workspaces {
 impl Workspaces {
     pub(crate) fn new() -> Workspaces {
         Workspaces {
+            write_guard: Mutex::new(()),
             reload_guard: Mutex::new(()),
             service: Mutex::new(Service { settings: None, store: None, rows: Vec::new(), watched: Vec::new(), watcher: None }),
             shipped: crate::skills::shipped_skills(&Catalog::all()),
@@ -357,7 +361,179 @@ fn library(inner: &Arc<Inner>, machine: &str) -> Result<WorkspaceLibraryOut, Rpc
     Ok(WorkspaceLibraryOut { machine: LOCAL.to_owned(), mcps, packages, presets })
 }
 
+fn write_error(error: ::workspaces::Error) -> RpcError {
+    use ::workspaces::Error;
+    match error {
+        Error::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
+        Error::NotFound(_) => RpcError::new(ErrorKind::NotFound, error.to_string()),
+        other => RpcError::new(ErrorKind::Unavailable, other.to_string()),
+    }
+}
+
+fn schedule_from(input: &ScheduleIn) -> Schedule {
+    Schedule { id: input.id.clone(), name: input.name.clone(), cron: input.cron.clone(), prompt: input.prompt.clone(), disabled: input.disabled, on_missed: if input.on_missed.as_deref() == Some("skip") { OnMissed::Skip } else { OnMissed::Run } }
+}
+
+/// The root of this machine's workspaces, when it can take a write.
+fn writable_root(inner: &Arc<Inner>) -> Result<PathBuf, RpcError> {
+    let root = lock(&inner.workspaces.service).settings.as_ref().map(|s| s.root.clone());
+    let root = root.ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "the agent workspaces are not loaded yet"))?;
+    // A missing root is an unmounted volume or a wrong path, so a write must not create it from scratch.
+    if !root.is_dir() {
+        return Err(RpcError::new(ErrorKind::Unavailable, format!("the agent workspace root is not a folder: {}", root.display())).hint("agent_workspaces.root in daemon.json sets it"));
+    }
+    Ok(root)
+}
+
+fn this_machine(machine: &str) -> Result<(), RpcError> {
+    if machine == LOCAL {
+        return Ok(());
+    }
+    Err(RpcError::new(ErrorKind::Invalid, format!("this daemon serves machine {LOCAL}, not {machine:?}")).hint("the hub forwards a workspace write to its machine"))
+}
+
+/// The row of `key` as the list shows it, after a write.
+fn row_of(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
+    let chats = chat_counts(&inner.state()).get(key).copied().unwrap_or(0);
+    let mut row = lock(&inner.workspaces.service).rows.iter().find(|r| r.key == key).cloned().ok_or_else(|| not_found(&WorkspaceId::new(LOCAL, key)))?;
+    row.chats = chats;
+    Ok(row)
+}
+
+/// Reloads the root so subscribers and the caller's next read see the write, then regenerates the workspace's agent files.
+/// A manifest that cannot generate stays a row with a problem: the write itself worked.
+fn written(inner: &Arc<Inner>, key: &str) -> Result<WorkspaceRow, RpcError> {
+    reload(inner);
+    let generated = {
+        let service = lock(&inner.workspaces.service);
+        service.store.as_ref().map(|store| store.open(key, &inner.workspaces.shipped))
+    };
+    let mut row = row_of(inner, key)?;
+    match generated {
+        Some(Ok(outcome)) => row.problems.extend(outcome.problems),
+        Some(Err(e)) => row.problems.push(format!("cannot generate the agent files: {e}")),
+        None => {}
+    }
+    Ok(row)
+}
+
+fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow, RpcError> {
+    this_machine(&input.machine)?;
+    let _write = lock(&inner.workspaces.write_guard);
+    let root = writable_root(inner)?;
+    let workspace = Workspace {
+        version: WORKSPACE_VERSION,
+        name: input.name.clone(),
+        command: input.command.clone(),
+        mcps: input.mcps.clone(),
+        skills: input.skills.clone(),
+        context: input.context.clone().unwrap_or_default(),
+        schedules: input.schedules.iter().map(schedule_from).collect(),
+        ..Workspace::default()
+    };
+    create_workspace(&root, &input.dir, &workspace).map_err(write_error)?;
+    written(inner, &input.dir)
+}
+
+fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow, RpcError> {
+    let id = local_id(&input.workspace)?;
+    let _write = lock(&inner.workspaces.write_guard);
+    let (external, path, current) = {
+        let service = lock(&inner.workspaces.service);
+        let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
+        (status.external, status.path.clone(), status.workspace.clone().ok_or_else(|| status.error.clone()))
+    };
+    if external {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is external, so ktrlr reads it and never writes it")).hint("edit its agent-workspace.yaml in place"));
+    }
+    let Ok(mut workspace) = current else {
+        let why = current.err().flatten().unwrap_or_else(|| "its manifest cannot be read".to_owned());
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} has a broken manifest: {why}")).hint("fix agent-workspace.yaml first"));
+    };
+    if let Some(name) = &input.name {
+        workspace.name.clone_from(name);
+    }
+    if let Some(command) = &input.command {
+        workspace.command.clone_from(command);
+    }
+    if let Some(mcps) = &input.mcps {
+        workspace.mcps.clone_from(mcps);
+    }
+    if let Some(skills) = &input.skills {
+        workspace.skills.clone_from(skills);
+    }
+    if let Some(context) = &input.context {
+        workspace.context.clone_from(context);
+    }
+    if let Some(schedules) = &input.schedules {
+        workspace.schedules = schedules.iter().map(schedule_from).collect();
+    }
+    workspace.validate().map_err(write_error)?;
+    write_workspace(&path.join(MANIFEST_FILE), &workspace).map_err(write_error)?;
+    written(inner, &id.key)
+}
+
+fn workspace_chats(inner: &Arc<Inner>, key: &str) -> Vec<sessions::Session> {
+    let all = inner.state().sessions.list().unwrap_or_default();
+    all.into_iter().filter(|s| s.kind == sessions::Kind::Chat && s.workspace.as_deref() == Some(key)).collect()
+}
+
+fn delete(inner: &Arc<Inner>, input: &WorkspaceDeleteIn) -> Result<WorkspaceDeleteOut, RpcError> {
+    let id = local_id(&input.workspace)?;
+    let _write = lock(&inner.workspaces.write_guard);
+    let (external, path) = {
+        let service = lock(&inner.workspaces.service);
+        let status = service.store.as_ref().and_then(|store| store.status(&id.key)).ok_or_else(|| not_found(&id))?;
+        (status.external, status.path.clone())
+    };
+    let root = writable_root(inner)?;
+    let chats = workspace_chats(inner, &id.key);
+    if !input.confirmed {
+        let folder = if external { "its folder stays and it is removed from external-workspaces.yml" } else { "its folder goes to the Trash on the machine that holds it" };
+        return Err(RpcError::new(ErrorKind::Invalid, format!("workspace {id} is not deleted yet: {folder}, and {} chat(s) are deleted", chats.len())).hint("repeat the call with confirmed true"));
+    }
+    for chat in &chats {
+        crate::chats::delete(inner, chat)?;
+    }
+    let trashed = if external {
+        external::remove_external(&root, Path::new(&id.key)).map_err(write_error)?;
+        false
+    } else if path.exists() {
+        (inner.options.trash)(&path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot move {} to the Trash: {e}", path.display())).hint("its chats are already deleted"))?;
+        true
+    } else {
+        false
+    };
+    reload(inner);
+    Ok(WorkspaceDeleteOut { id: id.to_string(), machine: LOCAL.to_owned(), chats_deleted: u32::try_from(chats.len()).unwrap_or(u32::MAX), trashed })
+}
+
+fn add(inner: &Arc<Inner>, input: &WorkspaceAddIn) -> Result<WorkspaceRow, RpcError> {
+    this_machine(&input.machine)?;
+    let _write = lock(&inner.workspaces.write_guard);
+    let root = writable_root(inner)?;
+    let path = expand_home(input.path.trim());
+    if !path.is_absolute() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not an absolute path", path.display())));
+    }
+    if !path.is_dir() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("{} is not a folder on this machine", path.display())));
+    }
+    // A broken manifest would list as a broken workspace nobody can fix from here, so it is refused up front.
+    if path.join(MANIFEST_FILE).is_file() {
+        load_workspace(&path.join(MANIFEST_FILE)).map_err(write_error)?;
+    }
+    let stored = external::add_external(&root, &path).map_err(write_error)?;
+    // An external folder is read-only to ktrlr: it is listed here, and its agent files are written when a chat opens it.
+    reload(inner);
+    row_of(inner, &stored.to_string_lossy())
+}
+
 pub fn workspace_handlers(router: &mut Router) {
+    router.bind_free::<WorkspaceCreate>(|inner, _, input| create(inner, &input));
+    router.bind_free::<WorkspaceUpdate>(|inner, _, input| update(inner, &input));
+    router.bind_free::<WorkspaceDelete>(|inner, _, input| delete(inner, &input));
+    router.bind_free::<WorkspaceAdd>(|inner, _, input| add(inner, &input));
     router.bind_free::<WorkspaceList>(|inner, _, _| {
         let mut workspaces = lock(&inner.workspaces.service).rows.clone();
         let counts = chat_counts(&inner.state());

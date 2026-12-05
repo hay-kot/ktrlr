@@ -18,8 +18,8 @@ use crate::Inner;
 pub(super) fn route(inner: &Arc<Inner>, caller: Option<&str>, method: &str, params: Value) -> Routed {
     match method {
         "workspace.list" => list(inner, caller, params),
-        "workspace.show" => by_id(inner, method, params),
-        "workspace.library" => by_machine(inner, method, params),
+        "workspace.show" | "workspace.update" | "workspace.delete" => by_id(inner, method, params),
+        "workspace.library" | "workspace.create" | "workspace.add" => by_machine(inner, method, params),
         _ => Routed::Here(params),
     }
 }
@@ -37,7 +37,12 @@ fn reach(inner: &Arc<Inner>, machine: &str, method: &str, params: Value) -> Rout
     if !linked(inner, machine) {
         return Routed::Done(Err(not_linked(machine)));
     }
-    Routed::Done(forward(inner, machine, method, params, Duration::ZERO))
+    // The remote names a workspace as its own `local`; the caller knows it by the machine's name.
+    let prefix = format!("{LOCAL}/workspace/");
+    Routed::Done(forward(inner, machine, method, params, Duration::ZERO).map_err(|mut e| {
+        e.message = e.message.replace(&prefix, &format!("{machine}/workspace/"));
+        e
+    }))
 }
 
 fn by_id(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {

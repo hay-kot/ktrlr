@@ -20,7 +20,7 @@ mod server;
 mod tasks;
 pub mod terminals;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -53,6 +53,9 @@ pub fn all_handlers(router: &mut Router) {
     workspace_handlers(router);
 }
 
+/// Moves a folder to the Trash of this machine.
+pub type TrashFn = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
 
 pub struct DaemonOptions {
@@ -74,11 +77,13 @@ pub struct DaemonOptions {
     pub installer: Option<Arc<dyn Installer>>,
     /// Where claude keeps its conversations, for the check that decides whether a restarted chat can resume. Unset: `$CLAUDE_CONFIG_DIR`, else `~/.claude`.
     pub claude_config_dir: Option<PathBuf>,
+    /// How `workspace.delete` removes a folder. Production: the OS Trash. Tests record the path or move it into a temp folder, so a test never fills the real Trash.
+    pub trash: TrashFn,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)) }
     }
 }
 

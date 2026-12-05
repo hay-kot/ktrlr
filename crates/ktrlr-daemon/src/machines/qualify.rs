@@ -127,10 +127,10 @@ pub(crate) fn repo_row(machine: &str, repo: &mut Value) {
     }
 }
 
-/// What a workspace op answered: a row, a list of rows, or a library, which names no id.
+/// What a workspace op answered: a row (or a delete result, which has the same `id` and `machine`), a list of rows, or a library, which names no id.
 fn workspace_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "workspace.show" => workspace_row(machine, reply),
+        "workspace.show" | "workspace.create" | "workspace.update" | "workspace.add" | "workspace.delete" => workspace_row(machine, reply),
         "workspace.list" => {
             if let Some(Value::Array(rows)) = reply.get_mut("workspaces") {
                 rows.iter_mut().for_each(|row| workspace_row(machine, row));

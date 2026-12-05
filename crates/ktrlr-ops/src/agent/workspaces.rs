@@ -236,6 +236,236 @@ impl Op for WorkspaceLibrary {
     type Out = WorkspaceLibraryOut;
 }
 
+/// One schedule of a workspace, as the manifest writes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleIn {
+    /// Lowercase letters, digits and hyphens. Unique in the workspace.
+    pub id: String,
+    /// Shown instead of the id. Default: the id.
+    #[serde(default)]
+    pub name: String,
+    /// Five-field cron, for example `0 8 * * *`.
+    pub cron: String,
+    /// What the agent starts with when the schedule fires.
+    pub prompt: String,
+    #[serde(default)]
+    pub disabled: bool,
+    /// What a fire that came due while nothing ran does: `run` (default) or `skip`.
+    #[serde(default)]
+    pub on_missed: Option<String>,
+}
+
+fn check_schedules(schedules: &[ScheduleIn]) -> Result<(), RpcError> {
+    for schedule in schedules {
+        if !matches!(schedule.on_missed.as_deref(), None | Some("run" | "skip")) {
+            return Err(invalid(format!("schedule {:?}: on_missed is run or skip", schedule.id)));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkspaceCreateIn {
+    /// The machine that gets the workspace. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The folder name under the machine's workspace root. One plain name: no slash, no leading dot.
+    #[arg(index = 1)]
+    pub dir: String,
+    /// The name to show.
+    #[arg(long)]
+    pub name: String,
+    /// The agent command template, for example the claude preset from workspace.library.
+    #[arg(long)]
+    pub command: String,
+    /// MCP server ids from workspace.library. Repeat the flag for several.
+    #[serde(default)]
+    #[arg(long = "mcp", value_name = "ID")]
+    pub mcps: Vec<String>,
+    /// Skill package names from workspace.library. Repeat the flag for several.
+    #[serde(default)]
+    #[arg(long = "skill", value_name = "PACKAGE")]
+    pub skills: Vec<String>,
+    /// The standing prose for the agent, which becomes part of its AGENTS.gen.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub context: Option<String>,
+    /// Schedules, as JSON input only.
+    #[serde(default)]
+    #[arg(skip)]
+    pub schedules: Vec<ScheduleIn>,
+}
+
+impl Validate for WorkspaceCreateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(invalid("give the machine's name"));
+        }
+        if self.dir.trim().is_empty() {
+            return Err(invalid("give the folder name"));
+        }
+        check_schedules(&self.schedules)
+    }
+}
+
+pub struct WorkspaceCreate;
+
+impl Op for WorkspaceCreate {
+    const SPEC: Spec = Spec {
+        name: "workspace.create",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Create an agent workspace on a machine",
+        guidance: "Make the folder dir under that machine's workspace root, write its agent-workspace.yaml (version 6) and an AGENTS.md that holds the name, then generate its agent files. \
+                   Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, or when the manifest is invalid (the command template, a schedule). The message names the problem. \
+                   Answer with the workspace as workspace.list shows it.",
+    };
+    type In = WorkspaceCreateIn;
+    type Out = WorkspaceRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkspaceUpdateIn {
+    /// The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.
+    #[arg(index = 1)]
+    pub workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub command: Option<String>,
+    /// Replaces the MCP server ids. An empty list clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long = "mcp", value_name = "ID")]
+    pub mcps: Option<Vec<String>>,
+    /// Replaces the skill packages. An empty list clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long = "skill", value_name = "PACKAGE")]
+    pub skills: Option<Vec<String>>,
+    /// Replaces the context. An empty text clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub context: Option<String>,
+    /// Replaces the schedules, as JSON input only. An empty list clears them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub schedules: Option<Vec<ScheduleIn>>,
+}
+
+impl Validate for WorkspaceUpdateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        WorkspaceId::parse(&self.workspace)?;
+        if self.name.is_none() && self.command.is_none() && self.mcps.is_none() && self.skills.is_none() && self.context.is_none() && self.schedules.is_none() {
+            return Err(invalid("give a field to change: name, command, mcp, skill, context or schedules"));
+        }
+        check_schedules(self.schedules.as_deref().unwrap_or_default())
+    }
+}
+
+pub struct WorkspaceUpdate;
+
+impl Op for WorkspaceUpdate {
+    const SPEC: Spec = Spec {
+        name: "workspace.update",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Change an agent workspace's manifest",
+        guidance: "Replace the fields given in the workspace's agent-workspace.yaml and keep every key this build does not know. A list field given replaces the whole list. \
+                   An external workspace is read-only here: the call fails with kind invalid. So does a manifest the change would make invalid, and a workspace whose manifest is broken now (fix the file first). \
+                   The folder cannot move: dir is not a field. Answer with the workspace as workspace.list shows it.",
+    };
+    type In = WorkspaceUpdateIn;
+    type Out = WorkspaceRow;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkspaceDeleteIn {
+    /// The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.
+    #[arg(index = 1)]
+    pub workspace: String,
+    /// Required. Without it the call fails and says what would be deleted.
+    #[serde(default)]
+    #[arg(long)]
+    pub confirmed: bool,
+}
+
+impl Validate for WorkspaceDeleteIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        WorkspaceId::parse(&self.workspace).map(drop)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkspaceDeleteOut {
+    pub id: String,
+    pub machine: String,
+    /// Chats of the workspace that were stopped and deleted.
+    pub chats_deleted: u32,
+    /// The folder went to the machine's Trash. False for an external workspace: its folder stays.
+    pub trashed: bool,
+}
+
+pub struct WorkspaceDelete;
+
+impl Op for WorkspaceDelete {
+    const SPEC: Spec = Spec {
+        name: "workspace.delete",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Delete an agent workspace and its chats",
+        guidance: "Needs confirmed true. Without it the call fails with kind invalid and says what it would do: the folder goes to the Trash of the machine, and N chats are deleted. \
+                   With it, stop and delete the workspace's chats, then move the folder to the Trash of the machine. \
+                   An external workspace is only removed from external-workspaces.yml: its folder is never touched.",
+    };
+    type In = WorkspaceDeleteIn;
+    type Out = WorkspaceDeleteOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct WorkspaceAddIn {
+    /// The machine whose root registers the folder. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+    /// The absolute path of the folder, on that machine.
+    #[arg(index = 1)]
+    pub path: String,
+}
+
+impl Validate for WorkspaceAddIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(invalid("give the machine's name"));
+        }
+        if self.path.trim().is_empty() {
+            return Err(invalid("give the folder's path"));
+        }
+        Ok(())
+    }
+}
+
+pub struct WorkspaceAdd;
+
+impl Op for WorkspaceAdd {
+    const SPEC: Spec = Spec {
+        name: "workspace.add",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Register an existing folder as an external agent workspace",
+        guidance: "Check on that machine that path is an absolute folder with an agent-workspace.yaml that is valid, outside the workspace root, and not registered yet. Then add it to external-workspaces.yml of the root. \
+                   The folder is read-only here: workspace.update refuses it. The key of the workspace is its path. \
+                   Fails with kind invalid when the folder is missing, has no manifest or is inside the root.",
+    };
+    type In = WorkspaceAddIn;
+    type Out = WorkspaceRow;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

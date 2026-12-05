@@ -18,7 +18,7 @@ use crate::skills::{
 };
 
 pub(crate) const LIBRARY_FILE: &str = "mcps.yaml";
-pub(crate) const MANIFEST_FILE: &str = "agent-workspace.yaml";
+pub const MANIFEST_FILE: &str = "agent-workspace.yaml";
 
 /// Whether a change to `path` needs a reload. `AGENTS.md` is left out
 /// because nothing reads it between opens.

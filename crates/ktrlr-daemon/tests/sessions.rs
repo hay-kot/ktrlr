@@ -160,6 +160,11 @@ impl Harness {
         let mut options = DaemonOptions::new(paths.clone());
         options.terminals = Some(fake.clone());
         options.claude_config_dir = Some(paths.data_home.join("claude"));
+        let trash = paths.data_home.join("fake-trash");
+        options.trash = Arc::new(move |path| {
+            std::fs::create_dir_all(&trash)?;
+            std::fs::rename(path, trash.join(path.file_name().expect("a folder name")))
+        });
         let daemon = Daemon::open(options).unwrap();
         let listener = UnixListener::bind(&paths.socket).unwrap();
         let serving = daemon.clone();
@@ -1729,4 +1734,182 @@ fn a_batch_may_hold_chats() {
     let bad = conn.call("session.create", json!({"sessions": [{"name": "x", "workspace": "local/workspace/nope"}, {"name": "y", "path": folder, "no_agent": true}]})).unwrap_err();
     assert_eq!(kind(&bad), "invalid");
     assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len(), 2, "a bad entry creates none");
+}
+
+const PROMPT_COMMAND: &str = "claude {{ if .Prompt }}-- {{ .Prompt | shq }}{{ end }}";
+
+fn root_of(h: &Harness) -> PathBuf {
+    h.paths.config_home.join("workspaces")
+}
+
+fn fake_trash(h: &Harness) -> PathBuf {
+    h.paths.data_home.join("fake-trash")
+}
+
+fn message(error: &Value) -> String {
+    error["message"].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn workspace_create_writes_the_folder_lists_it_and_refuses_what_is_invalid() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["workspaces"]})).unwrap();
+
+    let schedule = json!({"id": "daily", "cron": "0 9 * * *", "prompt": "check in", "on_missed": "skip"});
+    let row = conn.call("workspace.create", json!({"machine": "local", "dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "mcps": ["playwright"], "context": "Be brief.", "schedules": [schedule]})).unwrap();
+    assert_eq!((row["id"].as_str(), row["name"].as_str(), row["external"].as_bool(), row["chats"].as_u64()), (Some("local/workspace/plan"), Some("Plan"), Some(false), Some(0)), "{row}");
+    assert_eq!((row["mcps"].clone(), row["schedules"][0]["on_missed"].clone()), (json!(["playwright"]), json!("skip")), "{row}");
+    assert_eq!(row["problems"], json!([]), "{row}");
+
+    let folder = root_of(&h).join("plan");
+    assert_eq!(std::fs::read_to_string(folder.join("AGENTS.md")).unwrap().lines().next(), Some("# Plan"), "an AGENTS.md stub, which generate then points at AGENTS.gen.md");
+    assert!(folder.join("AGENTS.gen.md").is_file() && folder.join(".mcp.json").is_file(), "create generates the agent files");
+    assert!(std::fs::read_to_string(folder.join("agent-workspace.yaml")).unwrap().contains("version: 6"));
+    assert_eq!(workspace_ids(&mut conn), ["local/workspace/plan"], "the next read sees the write");
+    let shown = conn.call("workspace.show", json!({"workspace": "local/workspace/plan"})).unwrap();
+    assert_eq!(shown["context"], "Be brief.");
+    let event = sub.event_until(|kind, data| kind == "workspace.changed" && data["ids"] == json!(["local/workspace/plan"]));
+    assert_eq!(event["workspaces"][0]["id"], "local/workspace/plan");
+
+    let again = conn.call("workspace.create", json!({"dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap_err();
+    assert_eq!(kind(&again), "invalid");
+    assert!(message(&again).contains("already exists"), "{again}");
+    for bad in ["../escape", "a/b", ".shared", ""] {
+        let error = conn.call("workspace.create", json!({"dir": bad, "name": "X", "command": PROMPT_COMMAND})).unwrap_err();
+        assert_eq!(kind(&error), "invalid", "{bad:?}: {error}");
+    }
+    let template = conn.call("workspace.create", json!({"dir": "badcmd", "name": "X", "command": "claude {{ nope"})).unwrap_err();
+    assert_eq!(kind(&template), "invalid");
+    assert!(message(&template).contains("command"), "{template}");
+    let cron = conn.call("workspace.create", json!({"dir": "badcron", "name": "X", "command": PROMPT_COMMAND, "schedules": [{"id": "s", "cron": "nope", "prompt": "p"}]})).unwrap_err();
+    assert_eq!(kind(&cron), "invalid");
+    assert!(message(&cron).contains("schedule"), "{cron}");
+    let folders: Vec<String> = std::fs::read_dir(root_of(&h)).unwrap().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(folders, ["plan"], "a refused create leaves no folder");
+    assert_eq!(kind(&conn.call("workspace.create", json!({"machine": "box", "dir": "x", "name": "X", "command": PROMPT_COMMAND})).unwrap_err()), "not_found", "box is no linked machine");
+}
+
+#[test]
+fn workspace_update_changes_the_manifest_and_refuses_external_broken_and_invalid() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    conn.call("workspace.create", json!({"dir": "plan", "name": "Plan", "command": PROMPT_COMMAND, "skills": ["infra"]})).unwrap();
+    let manifest = root_of(&h).join("plan/agent-workspace.yaml");
+
+    let row = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "name": "Planner", "mcps": ["playwright"], "context": "Ask first.", "schedules": [{"id": "daily", "cron": "0 9 * * *", "prompt": "hi"}]})).unwrap();
+    assert_eq!((row["name"].as_str(), row["mcps"].clone(), row["skills"].clone(), row["schedules"][0]["id"].clone()), (Some("Planner"), json!(["playwright"]), json!(["infra"]), json!("daily")), "{row}");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("name: Planner") && text.contains("Ask first.") && text.contains("infra"), "{text}");
+    assert!(std::fs::read_to_string(root_of(&h).join("plan/AGENTS.gen.md")).unwrap().contains("Ask first."), "update regenerates");
+
+    let cleared = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "mcps": [], "schedules": []})).unwrap();
+    assert_eq!((cleared["mcps"].clone(), cleared["schedules"].clone()), (json!([]), json!([])));
+
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let invalid = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "command": "claude {{ nope"})).unwrap_err();
+    assert_eq!(kind(&invalid), "invalid");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before, "a refused update writes nothing");
+    assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/plan"})).unwrap_err()), "invalid", "a field is needed");
+    assert_eq!(kind(&conn.call("workspace.update", json!({"workspace": "local/workspace/nope", "name": "x"})).unwrap_err()), "not_found");
+
+    std::fs::write(&manifest, "version: 6\nname: Plan\ncommand: claude\nfuture_key: 1\n").unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while conn.call("workspace.show", json!({"workspace": "local/workspace/plan"})).unwrap()["problems"] == json!([]) {
+        assert!(Instant::now() < deadline, "the watcher never saw the edit");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let broken = conn.call("workspace.update", json!({"workspace": "local/workspace/plan", "name": "x"})).unwrap_err();
+    assert_eq!(kind(&broken), "invalid");
+    assert!(std::fs::read_to_string(&manifest).unwrap().contains("future_key"), "a broken manifest is left alone");
+
+    let outside = tempfile::tempdir().unwrap();
+    workspace_folder(outside.path(), "gtm", "GTM");
+    let external = conn.call("workspace.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
+    let refused = conn.call("workspace.update", json!({"workspace": external["id"], "name": "x"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+    assert!(message(&refused).contains("external"), "{refused}");
+    assert!(std::fs::read_to_string(outside.path().join("gtm/agent-workspace.yaml")).unwrap().contains("name: GTM"));
+}
+
+#[test]
+fn workspace_delete_needs_confirmed_then_deletes_its_chats_and_trashes_the_folder() {
+    let h = chat_harness();
+    let mut conn = h.conn();
+    let deadline = Instant::now() + TIMEOUT;
+    while workspace_ids(&mut conn).is_empty() {
+        assert!(Instant::now() < deadline, "the watcher never saw the folder");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    conn.call("session.create", json!({"name": "one", "workspace": "local/workspace/home"})).unwrap();
+    conn.call("session.create", json!({"name": "two", "workspace": "local/workspace/home"})).unwrap();
+
+    let refused = conn.call("workspace.delete", json!({"workspace": "local/workspace/home"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid");
+    let text = message(&refused);
+    assert!(text.contains("Trash") && text.contains("2 chat"), "{text}");
+    assert!(root_of(&h).join("home").is_dir() && conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len() == 2, "an unconfirmed delete changes nothing");
+
+    let out = conn.call("workspace.delete", json!({"workspace": "local/workspace/home", "confirmed": true})).unwrap();
+    assert_eq!((out["id"].as_str(), out["chats_deleted"].as_u64(), out["trashed"].as_bool()), (Some("local/workspace/home"), Some(2), Some(true)), "{out}");
+    assert!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().is_empty());
+    assert!(chat_terminals(&h).is_empty(), "the chats' terminals ended");
+    assert!(!root_of(&h).join("home").exists(), "nothing remains in the root");
+    assert!(fake_trash(&h).join("home/agent-workspace.yaml").is_file(), "the folder is in the Trash");
+    assert_eq!(workspace_ids(&mut conn), Vec::<String>::new());
+    assert_eq!(kind(&conn.call("workspace.delete", json!({"workspace": "local/workspace/home", "confirmed": true})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn deleting_an_external_workspace_only_unregisters_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let outside = tempfile::tempdir().unwrap();
+    workspace_folder(outside.path(), "gtm", "GTM");
+    let external = conn.call("workspace.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
+    let id = external["id"].as_str().unwrap().to_owned();
+    assert_eq!((external["external"].as_bool(), workspace_ids(&mut conn).contains(&id)), (Some(true), true), "{external}");
+
+    let refused = conn.call("workspace.delete", json!({"workspace": &id})).unwrap_err();
+    assert!(message(&refused).contains("folder stays"), "{refused}");
+    let out = conn.call("workspace.delete", json!({"workspace": &id, "confirmed": true})).unwrap();
+    assert_eq!(out["trashed"], false);
+    assert!(outside.path().join("gtm/agent-workspace.yaml").is_file(), "the folder stays");
+    assert!(!fake_trash(&h).exists(), "nothing went to the Trash");
+    assert!(!workspace_ids(&mut conn).contains(&id));
+    assert!(!std::fs::read_to_string(root_of(&h).join("external-workspaces.yml")).unwrap().contains("gtm"));
+}
+
+#[test]
+fn workspace_add_registers_a_good_folder_and_refuses_the_rest() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let outside = tempfile::tempdir().unwrap();
+    workspace_folder(outside.path(), "gtm", "GTM");
+    std::fs::create_dir_all(outside.path().join("bare")).unwrap();
+    std::fs::create_dir_all(outside.path().join("bad")).unwrap();
+    std::fs::write(outside.path().join("bad/agent-workspace.yaml"), "version: 6\nfoo: bar\n").unwrap();
+    let inside = root_of(&h).join("inside");
+    workspace_folder(&root_of(&h), "inside", "Inside");
+
+    let good = outside.path().join("gtm");
+    let row = conn.call("workspace.add", json!({"machine": "local", "path": good.to_str().unwrap()})).unwrap();
+    assert_eq!((row["name"].as_str(), row["external"].as_bool(), row["machine"].as_str()), (Some("GTM"), Some(true), Some("local")), "{row}");
+    assert!(workspace_ids(&mut conn).contains(&row["id"].as_str().unwrap().to_owned()), "the next read sees the add");
+    assert!(!good.join("AGENTS.gen.md").exists(), "an add writes nothing into the folder");
+
+    for (path, why) in [
+        (outside.path().join("missing"), "not a folder"),
+        (outside.path().join("bare"), "no agent-workspace.yaml"),
+        (outside.path().join("bad"), "agent-workspace.yaml"),
+        (inside, "inside the workspace root"),
+        (good, "already registered"),
+    ] {
+        let error = conn.call("workspace.add", json!({"path": path.to_str().unwrap()})).unwrap_err();
+        assert_eq!(kind(&error), "invalid", "{path:?}: {error}");
+        assert!(message(&error).contains(why), "{path:?}: {error}");
+    }
+    assert_eq!(kind(&conn.call("workspace.add", json!({"path": "relative/dir"})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("workspace.add", json!({"machine": "box", "path": "/x"})).unwrap_err()), "not_found", "box is no linked machine");
 }

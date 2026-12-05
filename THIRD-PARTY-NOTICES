@@ -2,7 +2,7 @@ Ktrlr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: e98b4d2498ff99fa3b7a34359b69f4a870d13b16a6ba3e5fdaa423ee291baab9 Cargo.lock
+Input-SHA256: 7cb2950c1548758cfc20533ac42d0bdbfd360e5532c8194bd6640f120b3c7837 Cargo.lock
 Input-SHA256: 80bfb3111011532824271839fb8d18b7162afa7ef150006ecb5272aab9eebc58 Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
@@ -12,7 +12,7 @@ Input-SHA256: e5e56b793839774266243b8dd89c618f2962f098a2076757a5f2839c27eaaabd a
 Input-SHA256: 9ccb6b1a96db08162bbeea238747fcf1e6d08537260f92529ae2eebe74d0f1b3 crates/ghostty-sys/Cargo.toml
 Input-SHA256: fbc6bf4ca768aadc8a6fed045721777034e8d4e2679af7cac7facac54dbce432 crates/ghostty-sys/build.rs
 Input-SHA256: 73a0fce8f7783685e51644092b42b233fb24d961afbc13d0980c3a4325666fba crates/ktrl/Cargo.toml
-Input-SHA256: 3052b9e0725ecd79ed6ed28f499258632576d545d9fa91f0d6d647f6246f91c6 crates/ktrlr-daemon/Cargo.toml
+Input-SHA256: f2902c008070d3c9ecca66707c79d0e46c972741edd61d3076992b5ab8dd3d3b crates/ktrlr-daemon/Cargo.toml
 Input-SHA256: eec4f8f5c3fd8214320222a1703b37e08750e4390731311655305f12725c4d0a crates/ktrlr-ops/Cargo.toml
 Input-SHA256: 342ba942757707176fafaf65b90f2c6275444415700386a780b67a5a463ef54d crates/ktrlr-proto/Cargo.toml
 Input-SHA256: c71670b1aeeb8002aff405055474bf988b0686e3cedd0b91353afc0f5ceaaf60 crates/ktrlr-shell/Cargo.toml

@@ -13,6 +13,7 @@ use serde_yaml::{Mapping, Value};
 use crate::error::Error;
 use crate::fsx;
 use crate::manifest::{OnMissed, Schedule, WORKSPACE_VERSION, Workspace};
+use crate::store::MANIFEST_FILE;
 
 const NEW_FILE_MODE: u32 = 0o600;
 
@@ -42,6 +43,49 @@ pub fn write_workspace(path: &Path, workspace: &Workspace) -> Result<(), Error> 
         .map_err(|e| Error::invalid(format!("agent-workspace.yaml: encode: {e}")))?;
     fsx::write_atomic(path, encoded.as_bytes(), mode.unwrap_or(NEW_FILE_MODE))
         .map_err(|e| Error::io(format!("write {}", path.display()), e))
+}
+
+/// Checks that `dir` can be a folder under the root: one plain component that
+/// does not start with a dot, which the root keeps for its own folders
+/// (`.shared`).
+pub fn validate_dir_name(dir: &str) -> Result<(), Error> {
+    if !fsx::valid_dir_name(dir) || dir.starts_with('.') || dir.contains(['\r', '\n']) {
+        return Err(Error::invalid(format!(
+            "{dir:?} is not a valid workspace folder name: use one plain name, with no slash and no leading dot"
+        )));
+    }
+    Ok(())
+}
+
+/// Creates the folder `dir` under `root` with its manifest and, when it has
+/// none, an `AGENTS.md` that holds the workspace's name. Fails without
+/// writing anything when the name or the manifest is invalid, and fails when
+/// the folder exists. Returns the folder.
+///
+/// The root must exist: a missing root is an unmounted volume or a wrong
+/// path, which this does not paper over by creating it.
+pub fn create_workspace(root: &Path, dir: &str, workspace: &Workspace) -> Result<std::path::PathBuf, Error> {
+    validate_dir_name(dir)?;
+    workspace.validate()?;
+    let path = root.join(dir);
+    if let Err(e) = fs::create_dir(&path) {
+        return Err(match e.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::invalid(format!("{} already exists", path.display())),
+            _ => Error::io(format!("create {}", path.display()), e),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
+    }
+    write_workspace(&path.join(MANIFEST_FILE), workspace)?;
+    let agents = path.join("AGENTS.md");
+    if !fsx::exists_lstat(&agents).map_err(|e| Error::io(format!("stat {}", agents.display()), e))? {
+        fsx::write_atomic(&agents, format!("# {}\n", workspace.name).as_bytes(), NEW_FILE_MODE)
+            .map_err(|e| Error::io(format!("write {}", agents.display()), e))?;
+    }
+    Ok(path)
 }
 
 fn parse_mapping(path: &Path, raw: &[u8]) -> Result<Mapping, Error> {
@@ -307,5 +351,22 @@ mod tests {
         fs::write(&path, "- a\n- b\n").unwrap();
         assert!(write_workspace(&path, &workspace()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "- a\n- b\n");
+    }
+
+    #[test]
+    fn create_writes_the_folder_once_and_refuses_bad_names_and_manifests() {
+        let root = tempfile::tempdir().unwrap();
+        let path = create_workspace(root.path(), "home", &workspace()).unwrap();
+        assert_eq!(load_workspace(&path.join("agent-workspace.yaml")).unwrap().name, "Demo");
+        assert_eq!(fs::read_to_string(path.join("AGENTS.md")).unwrap(), "# Demo\n");
+
+        let again = create_workspace(root.path(), "home", &workspace()).unwrap_err().to_string();
+        assert!(again.contains("already exists"), "{again}");
+        for bad in ["", ".", "..", ".shared", "a/b", "a\nb"] {
+            assert!(create_workspace(root.path(), bad, &workspace()).is_err(), "{bad:?}");
+        }
+        let broken = Workspace { command: "claude {{ nope".into(), ..workspace() };
+        assert!(create_workspace(root.path(), "broken", &broken).is_err());
+        assert!(!root.path().join("broken").exists());
     }
 }

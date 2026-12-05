@@ -18,6 +18,7 @@ ktrlr-tasks = { path = "../tasks" }
 ktrlr-workspaces = { path = "../workspaces" }
 serde = { version = "1", features = ["derive"] }
 notify = "7"
+trash = "5.4"
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "registry"] }

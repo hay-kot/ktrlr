@@ -158,6 +158,10 @@ impl Catalog {
                 info::<agent::workspaces::WorkspaceList>(),
                 info::<agent::workspaces::WorkspaceShow>(),
                 info::<agent::workspaces::WorkspaceLibrary>(),
+                info::<agent::workspaces::WorkspaceCreate>(),
+                info::<agent::workspaces::WorkspaceUpdate>(),
+                info::<agent::workspaces::WorkspaceDelete>(),
+                info::<agent::workspaces::WorkspaceAdd>(),
             ],
         }
     }

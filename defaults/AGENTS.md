@@ -1991,7 +1991,20 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl workspace show <id>` adds `context`, `missing_mcps` and `missing_packages`
   (names the machine cannot resolve; nothing is written). A bare key is refused: the
   id names its machine. `ktrl workspace library [--machine box]` lists the MCP servers,
-  skill packages and command presets that machine offers. The root, and this
+  skill packages and command presets that machine offers.
+  `ktrl workspace create <dir> --name N --command C [--machine box] [--mcp ID] [--skill PKG] [--context TEXT]`
+  makes the folder under that machine's root, writes its manifest and an `AGENTS.md`
+  stub and generates the agent files (a bad folder name, command template or
+  schedule is refused, as is a folder that exists). Schedules go in the JSON
+  input of the op. `ktrl workspace update <id> [--name N] [--command C] [--mcp ID]
+  [--skill PKG] [--context TEXT]` replaces the fields given and keeps the manifest's
+  other keys; an external workspace is read-only and refused. `ktrl workspace delete <id>`
+  fails and says what it would do until you add `--confirmed`: then it deletes the
+  workspace's chats and moves its folder to the Trash of the machine that holds
+  it (an external workspace is only unregistered, its folder stays).
+  `ktrl workspace add <path> [--machine box]` registers an existing folder with a
+  valid manifest, outside the root, as an external workspace; the path is on that
+  machine. The root, and this
   machine's overrides for external workspaces, are `agent_workspaces` in
   `daemon.json` (see below). Every machine's daemon reads its own root and ships
   one `ktrl-<toolset>` skill per toolset, rendered from the op catalog.

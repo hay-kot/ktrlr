@@ -7137,6 +7137,417 @@
       "toolset": "terminals"
     },
     {
+      "effect": "write",
+      "guidance": "Check on that machine that path is an absolute folder with an agent-workspace.yaml that is valid, outside the workspace root, and not registered yet. Then add it to external-workspaces.yml of the root. The folder is read-only here: workspace.update refuses it. The key of the workspace is its path. Fails with kind invalid when the folder is missing, has no manifest or is inside the root.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine whose root registers the folder. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The absolute path of the folder, on that machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "WorkspaceAddIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "workspace.add",
+      "output_schema": {
+        "$defs": {
+          "ScheduleRow": {
+            "properties": {
+              "cron": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "on_missed": {
+                "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "cron",
+              "disabled",
+              "on_missed"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "chats": {
+            "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
+            "type": "string"
+          },
+          "external": {
+            "description": "Registered from outside the root: its manifest is read-only here.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`<machine>/workspace/<key>`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mcps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The workspace folder, on its machine.",
+            "type": "string"
+          },
+          "problems": {
+            "description": "Why the workspace is broken or only partly usable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/$defs/ScheduleRow"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "description": "The skill packages the workspace enables.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "key",
+          "name",
+          "external",
+          "path",
+          "command",
+          "mcps",
+          "skills",
+          "schedules",
+          "problems",
+          "chats"
+        ],
+        "title": "WorkspaceRow",
+        "type": "object"
+      },
+      "summary": "Register an existing folder as an external agent workspace",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "write",
+      "guidance": "Make the folder dir under that machine's workspace root, write its agent-workspace.yaml (version 6) and an AGENTS.md that holds the name, then generate its agent files. Fails with kind invalid, and writes nothing, when the folder exists, when dir is not one plain name, or when the manifest is invalid (the command template, a schedule). The message names the problem. Answer with the workspace as workspace.list shows it.",
+      "input_schema": {
+        "$defs": {
+          "ScheduleIn": {
+            "description": "One schedule of a workspace, as the manifest writes it.",
+            "properties": {
+              "cron": {
+                "description": "Five-field cron, for example `0 8 * * *`.",
+                "type": "string"
+              },
+              "disabled": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "Lowercase letters, digits and hyphens. Unique in the workspace.",
+                "type": "string"
+              },
+              "name": {
+                "default": "",
+                "description": "Shown instead of the id. Default: the id.",
+                "type": "string"
+              },
+              "on_missed": {
+                "default": null,
+                "description": "What a fire that came due while nothing ran does: `run` (default) or `skip`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prompt": {
+                "description": "What the agent starts with when the schedule fires.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "cron",
+              "prompt"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "command": {
+            "description": "The agent command template, for example the claude preset from workspace.library.",
+            "type": "string"
+          },
+          "context": {
+            "description": "The standing prose for the agent, which becomes part of its AGENTS.gen.md.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dir": {
+            "description": "The folder name under the machine's workspace root. One plain name: no slash, no leading dot.",
+            "type": "string"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine that gets the workspace. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "mcps": {
+            "default": [],
+            "description": "MCP server ids from workspace.library. Repeat the flag for several.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "description": "The name to show.",
+            "type": "string"
+          },
+          "schedules": {
+            "default": [],
+            "description": "Schedules, as JSON input only.",
+            "items": {
+              "$ref": "#/$defs/ScheduleIn"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "default": [],
+            "description": "Skill package names from workspace.library. Repeat the flag for several.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dir",
+          "name",
+          "command"
+        ],
+        "title": "WorkspaceCreateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "workspace.create",
+      "output_schema": {
+        "$defs": {
+          "ScheduleRow": {
+            "properties": {
+              "cron": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "on_missed": {
+                "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "cron",
+              "disabled",
+              "on_missed"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "chats": {
+            "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
+            "type": "string"
+          },
+          "external": {
+            "description": "Registered from outside the root: its manifest is read-only here.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`<machine>/workspace/<key>`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mcps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The workspace folder, on its machine.",
+            "type": "string"
+          },
+          "problems": {
+            "description": "Why the workspace is broken or only partly usable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/$defs/ScheduleRow"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "description": "The skill packages the workspace enables.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "key",
+          "name",
+          "external",
+          "path",
+          "command",
+          "mcps",
+          "skills",
+          "schedules",
+          "problems",
+          "chats"
+        ],
+        "title": "WorkspaceRow",
+        "type": "object"
+      },
+      "summary": "Create an agent workspace on a machine",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "write",
+      "guidance": "Needs confirmed true. Without it the call fails with kind invalid and says what it would do: the folder goes to the Trash of the machine, and N chats are deleted. With it, stop and delete the workspace's chats, then move the folder to the Trash of the machine. An external workspace is only removed from external-workspaces.yml: its folder is never touched.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "confirmed": {
+            "default": false,
+            "description": "Required. Without it the call fails and says what would be deleted.",
+            "type": "boolean"
+          },
+          "workspace": {
+            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "title": "WorkspaceDeleteIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "workspace.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "chats_deleted": {
+            "description": "Chats of the workspace that were stopped and deleted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "trashed": {
+            "description": "The folder went to the machine's Trash. False for an external workspace: its folder stays.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "chats_deleted",
+          "trashed"
+        ],
+        "title": "WorkspaceDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete an agent workspace and its chats",
+      "toolset": "workspaces"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the options of that machine's workspace root: the MCP servers from the shipped catalogue and its mcps.yaml, the skill packages of its skills.yml with the skills each selects, and the command presets. A workspace's mcps and skills name entries of this list.",
       "input_schema": {
@@ -7644,6 +8055,228 @@
         "type": "object"
       },
       "summary": "Read one agent workspace with its context and what it names but the machine lacks",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "write",
+      "guidance": "Replace the fields given in the workspace's agent-workspace.yaml and keep every key this build does not know. A list field given replaces the whole list. An external workspace is read-only here: the call fails with kind invalid. So does a manifest the change would make invalid, and a workspace whose manifest is broken now (fix the file first). The folder cannot move: dir is not a field. Answer with the workspace as workspace.list shows it.",
+      "input_schema": {
+        "$defs": {
+          "ScheduleIn": {
+            "description": "One schedule of a workspace, as the manifest writes it.",
+            "properties": {
+              "cron": {
+                "description": "Five-field cron, for example `0 8 * * *`.",
+                "type": "string"
+              },
+              "disabled": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "Lowercase letters, digits and hyphens. Unique in the workspace.",
+                "type": "string"
+              },
+              "name": {
+                "default": "",
+                "description": "Shown instead of the id. Default: the id.",
+                "type": "string"
+              },
+              "on_missed": {
+                "default": null,
+                "description": "What a fire that came due while nothing ran does: `run` (default) or `skip`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prompt": {
+                "description": "What the agent starts with when the schedule fires.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "cron",
+              "prompt"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "context": {
+            "description": "Replaces the context. An empty text clears it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mcps": {
+            "description": "Replaces the MCP server ids. An empty list clears them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedules": {
+            "description": "Replaces the schedules, as JSON input only. An empty list clears them.",
+            "items": {
+              "$ref": "#/$defs/ScheduleIn"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "skills": {
+            "description": "Replaces the skill packages. An empty list clears them.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "workspace": {
+            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "title": "WorkspaceUpdateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "workspace.update",
+      "output_schema": {
+        "$defs": {
+          "ScheduleRow": {
+            "properties": {
+              "cron": {
+                "type": "string"
+              },
+              "disabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "on_missed": {
+                "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "cron",
+              "disabled",
+              "on_missed"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "chats": {
+            "description": "Chats in this workspace. Counted from the sessions table once chats exist.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "The agent command template. An external workspace shows this machine's override when daemon.json sets one.",
+            "type": "string"
+          },
+          "external": {
+            "description": "Registered from outside the root: its manifest is read-only here.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "`<machine>/workspace/<key>`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "The folder name under the root, or the absolute path of an external workspace.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "mcps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The workspace folder, on its machine.",
+            "type": "string"
+          },
+          "problems": {
+            "description": "Why the workspace is broken or only partly usable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "schedules": {
+            "items": {
+              "$ref": "#/$defs/ScheduleRow"
+            },
+            "type": "array"
+          },
+          "skills": {
+            "description": "The skill packages the workspace enables.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "key",
+          "name",
+          "external",
+          "path",
+          "command",
+          "mcps",
+          "skills",
+          "schedules",
+          "problems",
+          "chats"
+        ],
+        "title": "WorkspaceRow",
+        "type": "object"
+      },
+      "summary": "Change an agent workspace's manifest",
       "toolset": "workspaces"
     }
   ]
