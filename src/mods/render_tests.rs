@@ -637,6 +637,17 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// Hayden keeps herdr's Agents panel on the Code page: each agent with what it is doing.
+#[gpui::test]
+fn the_agents_list_shows_each_agent_and_its_status(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let tree = describe_with_values(cx, &staged, "mods/sheet-side", fixture(true, json!({"part":"agents"}), updates("current", "current")), None).unwrap();
+    for expected in ["Build", "Remote task"] {
+        assert!(tree.contains(expected), "{expected} missing: {tree}");
+    }
+}
+
 /// A mod's localStorage write lands on the executor; one that lands after the
 /// staged folder's drop recreates it, and the folder outlives the test.
 #[gpui::test]

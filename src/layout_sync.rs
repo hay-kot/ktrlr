@@ -492,6 +492,16 @@ mod tests {
     }
 
     #[test]
+    fn the_code_page_keeps_its_agents_section() {
+        let text = std::fs::read_to_string(format!("{}/defaults/layouts/code.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let root = node(serde_json::from_str(&text).unwrap());
+        let lists = root.find("sidebar-lists").expect("the Code page's sidebar sections");
+        let agents = lists.children().iter().find(|n| n.id == "agents").expect("an Agents section");
+        assert!(!agents.hidden);
+        assert!(matches!(agents.content(), Some(Content::Mod { name, props }) if name == "sheet-side" && props["part"] == "agents"));
+    }
+
+    #[test]
     fn shipped_page_bars_cannot_be_resized() {
         for name in ["code", "chats", "inbox", "tasks", "terminals"] {
             let text = std::fs::read_to_string(format!("{}/defaults/layouts/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
