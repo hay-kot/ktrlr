@@ -1,19 +1,6 @@
-//! The tag editor for a session: one text field of comma-separated tags on
-//! the shared dialog widgets. Cancel is on the left, Save on the right, Enter
-//! saves and Esc cancels. The window turns the answer into a `session.update`.
-
-use gpui::*;
-use gpui_base::input::InputState;
-
-use crate::settings::z;
-use crate::ui::form::text_field;
-use crate::ui::{Button, ButtonKind, Dialog, Icon};
-
-#[derive(Debug, PartialEq)]
-pub enum SessionTagsEvent {
-    Cancel,
-    Save(TagChange),
-}
+//! A session's tags as the app handles them: text and lists to tags, the
+//! change one save makes, and the row's tag glyph. The Edit dialog
+//! (`session_edit.rs`) and `session.tags` use them.
 
 /// What saving changes: the tags to add, then the tags to remove.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,73 +12,6 @@ pub struct TagChange {
 impl TagChange {
     pub fn is_empty(&self) -> bool {
         self.add.is_empty() && self.remove.is_empty()
-    }
-}
-
-pub struct SessionTags {
-    session: String,
-    current: Vec<String>,
-    input: Entity<InputState>,
-    focus: FocusHandle,
-    _keys: Subscription,
-}
-
-impl EventEmitter<SessionTagsEvent> for SessionTags {}
-
-impl SessionTags {
-    pub fn new(session: impl Into<String>, current: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text = current.join(", ");
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("bug, ui, release");
-            state.set_value(text, window, cx);
-            state
-        });
-        let weak = cx.entity().downgrade();
-        // The window's other key handlers must not see Esc or Enter while this is open.
-        let keys = cx.intercept_keystrokes(move |event, _, cx| {
-            let k = &event.keystroke;
-            let answer = match (k.key.as_str(), k.modifiers.modified()) {
-                ("escape", false) => Some(true),
-                ("enter", false) => Some(false),
-                _ => None,
-            };
-            if let Some(cancel) = answer {
-                weak.update(cx, |this, cx| if cancel { cx.emit(SessionTagsEvent::Cancel) } else { this.save(cx) }).ok();
-                cx.stop_propagation();
-            }
-        });
-        SessionTags { session: session.into(), current, input, focus: cx.focus_handle(), _keys: keys }
-    }
-
-    pub fn session(&self) -> &str {
-        &self.session
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let typed = parse_tags(self.input.read(cx).value().as_ref());
-        cx.emit(SessionTagsEvent::Save(diff(&self.current, &typed)));
-    }
-}
-
-impl Render for SessionTags {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let input_focus = self.input.read(cx).focus_handle(cx);
-        if !self.focus.contains_focused(window, cx) {
-            self.input.update(cx, |s, cx| s.focus(window, cx));
-        }
-        self.input.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
-        let weak = cx.entity().downgrade();
-        div().id("session-tags").absolute().inset_0().track_focus(&self.focus).child(
-            Dialog::new("session-tags-panel", "Tags", Icon::Tag)
-                .child(div().px(z(20.0)).pb(z(4.0)).child(text_field("Comma-separated tags", false, &self.input, input_focus.is_focused(window))))
-                .actions(
-                    Button::new("session-tags-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionTagsEvent::Cancel))),
-                    Button::new("session-tags-save", "Save", ButtonKind::Primary).kbd("\u{21b5}").grow().on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                )
-                .on_dismiss(move |_, cx| {
-                    weak.update(cx, |_, cx| cx.emit(SessionTagsEvent::Cancel)).ok();
-                }),
-        )
     }
 }
 

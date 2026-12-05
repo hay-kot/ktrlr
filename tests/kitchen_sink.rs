@@ -397,7 +397,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
     }
 
     // The app's shared components are Rust elements; a plain box stands in for each.
-    for name in ["Badge", "Chip", "SectionLabel"] {
+    for name in ["Badge", "Chip", "SectionLabel", "TagInput"] {
         module = module.component(name, |_, _, _| gpui::IntoElement::into_any_element(gpui::div()));
     }
     module

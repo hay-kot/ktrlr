@@ -142,14 +142,14 @@ export class SidebarMenu {
       run(name, { id });
     } });
     // Right-click and ⋮ configure the session; the row's + starts things in it (new-menu).
+    // A daemon session or chat edits its name and tags in one dialog; a plain space only has a name.
     return [
-      command("Rename", "square-pen", "space.rename"),
+      this.sessionState() ? command("Edit...", "square-pen", "session.edit") : command("Rename", "square-pen", "space.rename"),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       { label: "Notify me", icon: "bell", checked: spaces().find(s => s.id === id)?.notify === true, action: () => {
         closeOverlay(props().overlay);
         run("session.notify", { id, on: !spaces().find(s => s.id === id)?.notify });
       } },
-      ...(this.sessionState() ? [command("Tags...", "tag", "session.tags")] : []),
       // The row menu says whether it is a chat and whether Code lists it, since the spaces list does not know.
       ...(this.options.chat ? [this.options.in_code
         ? { label: "Hide from Code", icon: "pin-off", action: () => { closeOverlay(props().overlay); run("session.in_code", { id, on: false }); } }

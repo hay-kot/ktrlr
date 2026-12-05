@@ -827,8 +827,10 @@ The main ones:
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
   `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
   a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),
+  `session.edit {id?}` (Edit session or Edit chat: the name and the tags in one dialog,
+  saved as one update; the row menu's Edit... and Shift-F2's rename open it too),
   `session.tags {id?, tags}` (a list or a comma-separated string: the daemon session ends up
-  with exactly those tags; with no `tags` the tag editor opens: comma-separated, Enter saves),
+  with exactly those tags; with no `tags` it opens Edit),
   `session.notify {id?, on}` and `agent.notify {terminal, on}` (OS notifications, off
   by default: turn them on for a session, so all its top-level agents notify, or for
   one agent; a daemon session keeps the flag in its props as `ktrlr.notify`;
@@ -1657,6 +1659,9 @@ Rules:
   badge, quiet chip and sentence-case heading; wrap one in a div for clicks.
   A chip takes `tone: "success" | "accent" | "danger" | "outline"` when it
   means something, e.g. a green `success` "Recommended".
+  `TagInput.new(id, { tags, placeholder?, shared })` is the app's tag field
+  (chips, Enter/comma/Tab to add, Backspace to remove, suggestions from the
+  tags in use); it writes the current list to `shared(<shared>)` on every change.
 - **Animate natively, never with a timer.** Every redraw of a mod redraws
   the whole window, so `cx.timer.every(90, () => cx.notify())` for a
   spinner costs real battery. Use `.frames(["⠋", "⠙", …], 90)` (shows

@@ -649,6 +649,23 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     }
 }
 
+/// hc-nkvw2nl6: a daemon session's or chat's menu has one Edit... for its name and
+/// tags, in place of Rename and Tags...; a plain space only has a name to rename.
+#[gpui::test]
+fn a_daemon_sessions_menu_edits_name_and_tags_in_one_item(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (state, wanted, gone) in [(json!("active"), "Edit...", ["Rename", "Tags..."]), (serde_json::Value::Null, "Rename", ["Edit...", "Tags..."])] {
+        let mut values = fixture(true, json!({"menu":"space","space":"s1","state":state}), updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        assert!(tree.contains(wanted), "{state}: {tree}");
+        for item in gone {
+            assert!(!tree.contains(&format!("\"{item}\"")), "{state}: {item} left: {tree}");
+        }
+    }
+}
+
 /// Hayden keeps herdr's Agents panel on the Code page: each agent with what it is doing.
 #[gpui::test]
 fn the_agents_list_shows_each_agent_and_its_status(cx: &mut TestAppContext) {

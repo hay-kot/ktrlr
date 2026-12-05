@@ -1,0 +1,228 @@
+//! Edit session (or Edit chat): its name and its tags in one dialog, as tight
+//! as the Rename prompt (`defaults/mods/prompt`), which Hayden likes. Cancel is
+//! on the left and Save on the right; Enter saves and Esc cancels, unless the
+//! tag field has a use for them (a tag to commit, a suggestion to close). The
+//! window turns the answer into one `session.update`.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::*;
+use gpui_base::input::{Input, InputEvent, InputState};
+
+use crate::session_tags::{TagChange, diff};
+use crate::settings::{color as c, z};
+use crate::ui::{TagInput, TagInputEvent, tag_input};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionEditEvent {
+    Cancel,
+    /// `name` only when it changed.
+    Save { name: Option<String>, tags: TagChange },
+}
+
+pub struct SessionEdit {
+    session: String,
+    chat: bool,
+    name_was: String,
+    tags_were: Vec<String>,
+    name: Entity<InputState>,
+    tags: Entity<TagInput>,
+    error: Option<String>,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<SessionEditEvent> for SessionEdit {}
+
+impl SessionEdit {
+    pub fn new(session: impl Into<String>, chat: bool, name: String, tags: Vec<String>, known: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(if chat { "Chat name" } else { "Session name" });
+            state.set_value(name.clone(), window, cx);
+            state
+        });
+        let tag_field = cx.new(|cx| TagInput::new(tags.clone(), known, "Add a tag", window, cx));
+        let mut subscriptions = vec![
+            cx.subscribe_in(&name_input, window, |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.save(cx),
+                InputEvent::Change => {
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
+            }),
+            cx.subscribe(&tag_field, |this, _, event: &TagInputEvent, cx| match event {
+                TagInputEvent::Submit => this.save(cx),
+                TagInputEvent::Cancel => cx.emit(SessionEditEvent::Cancel),
+                TagInputEvent::Change(_) => cx.notify(),
+            }),
+        ];
+        let weak = cx.entity().downgrade();
+        // Esc anywhere outside the tag field closes; the tag field answers its own keys.
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            if k.key != "escape" || k.modifiers.modified() {
+                return;
+            }
+            let Some(this) = weak.upgrade() else { return };
+            if this.read(cx).tags.read(cx).focus_handle(cx).is_focused(window) {
+                return;
+            }
+            this.update(cx, |_, cx| cx.emit(SessionEditEvent::Cancel));
+            cx.stop_propagation();
+        }));
+        SessionEdit { session: session.into(), chat, name_was: name, tags_were: tags, name: name_input, tags: tag_field, error: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
+    }
+
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    #[cfg(test)]
+    pub fn name_selection(&self, cx: &App) -> std::ops::Range<usize> {
+        self.name.read(cx).selected_range()
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let name = self.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.error = Some(format!("A {} needs a name", if self.chat { "chat" } else { "session" }));
+            return cx.notify();
+        }
+        // A tag still being typed counts, as if Enter had committed it.
+        let pending = self.tags.read(cx).pending().to_owned();
+        let mut tags = tag_input::Tags::new(self.tags.read(cx).tags().to_vec());
+        if let Err(e) = tags.commit(&pending) {
+            self.error = Some(e);
+            return cx.notify();
+        }
+        let name = (name != self.name_was).then_some(name);
+        cx.emit(SessionEditEvent::Save { name, tags: diff(&self.tags_were, &tags.list) });
+    }
+}
+
+fn label(text: &'static str) -> Div {
+    div().pt(z(16.0)).pb(z(7.0)).text_size(z(11.5)).text_color(c("dim")).child(text)
+}
+
+fn button(id: &'static str, text: &'static str, primary: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(z(32.0))
+        .px(z(14.0))
+        .rounded(z(8.0))
+        .border_1()
+        .border_color(if primary { c("solid") } else { c("input") })
+        .bg(if primary { c("solid") } else { c("raised") })
+        .text_color(if primary { c("solid_foreground") } else { c("foreground") })
+        .text_size(z(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .child(text)
+}
+
+impl Render for SessionEdit {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
+        if !self.focus.contains_focused(window, cx) {
+            // Selected after the focus, which puts the caret back at the end.
+            self.name.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        }
+        let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
+        let title = if self.chat { "Edit chat" } else { "Edit session" };
+        let panel = div()
+            .id("session-edit-panel")
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .w(z(380.0))
+            .p(z(18.0))
+            .rounded(z(8.0))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("popover"))
+            .text_color(c("foreground"))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(div().text_size(z(11.0)).text_color(c("dim")).child("Esc")),
+            )
+            .child(label("Name"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(z(36.0))
+                    .px(z(10.0))
+                    .rounded(z(9.0))
+                    .border_1()
+                    .border_color(if name_focused { c("accent") } else { c("input") })
+                    .bg(c("background"))
+                    .text_size(z(12.8))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.name))),
+            )
+            .child(label("Tags"))
+            .child(self.tags.clone())
+            .when_some(self.error.clone(), |d, e| d.child(div().pt(z(6.0)).text_size(z(11.5)).text_color(crate::ui::danger()).child(e)))
+            .child(
+                div()
+                    .flex()
+                    .pt(z(20.0))
+                    .gap(z(8.0))
+                    .justify_end()
+                    .child(button("session-edit-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionEditEvent::Cancel))))
+                    .child(button("session-edit-save", "Save", true).on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
+            );
+        div()
+            .id("session-edit")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0.0, 0.0, 0.0, 0.35))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(SessionEditEvent::Cancel)))
+            .child(panel)
+    }
+}
+
+/// The one `session.update` a save makes, or none when nothing changed.
+pub fn patch(name: Option<&str>, tags: &TagChange) -> Option<serde_json::Value> {
+    let mut patch = serde_json::json!({});
+    if let Some(name) = name {
+        patch["name"] = serde_json::json!(name);
+    }
+    if !tags.is_empty() {
+        patch["add_tags"] = serde_json::json!(tags.add);
+        patch["remove_tags"] = serde_json::json!(tags.remove);
+    }
+    (patch.as_object().is_some_and(|o| !o.is_empty())).then_some(patch)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::patch;
+    use crate::session_tags::TagChange;
+
+    #[test]
+    fn a_save_is_one_update_with_only_what_changed() {
+        let tags = TagChange { add: vec!["ui".into()], remove: vec!["bug".into()] };
+        assert_eq!(patch(Some("api"), &tags), Some(json!({"name": "api", "add_tags": ["ui"], "remove_tags": ["bug"]})));
+        assert_eq!(patch(Some("api"), &TagChange::default()), Some(json!({"name": "api"})));
+        assert_eq!(patch(None, &tags), Some(json!({"add_tags": ["ui"], "remove_tags": ["bug"]})));
+        assert_eq!(patch(None, &TagChange::default()), None);
+    }
+}

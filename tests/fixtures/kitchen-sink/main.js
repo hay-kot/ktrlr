@@ -157,6 +157,7 @@ import {
   Badge,
   Chip,
   SectionLabel,
+  TagInput,
 } from "ktrlr";
 
 class ChildCard extends View {
@@ -862,7 +863,8 @@ export default class KitchenSink extends View {
       .child(h_flex().gap(4)
         .child(Badge.new("ks-badge", { count: 3 }))
         .child(Chip.new("ks-chip", { label: "lane" }))
-        .child(SectionLabel.new("ks-label", { text: "Pick one" })))
+        .child(SectionLabel.new("ks-label", { text: "Pick one" }))
+        .child(TagInput.new("ks-tags", { tags: ["bug"], placeholder: "Add a tag", shared: "kitchen-sink.tags" })))
       .on_size_change((_size, cx) => {
         if (!this.events.includes("size-change")) {
           this.events.push("size-change");

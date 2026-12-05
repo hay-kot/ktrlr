@@ -10,6 +10,7 @@ pub mod form;
 pub mod icons;
 pub mod query_field;
 pub mod select;
+pub mod tag_input;
 pub mod time;
 
 use std::rc::Rc;
@@ -25,6 +26,7 @@ pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
+pub use tag_input::{TagInput, TagInputEvent};
 pub use time::{ago, ago_long};
 
 /// A tooltip: one short line over a small control.

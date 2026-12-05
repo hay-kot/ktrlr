@@ -1904,6 +1904,15 @@ fn shared_components(module: HostModule) -> HostModule {
         })
         .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, chip_tone(&text(&args, "tone"))).into_any_element())
         .component("SectionLabel", move |args, _, _| crate::ui::section_label(text(&args, "text")).into_any_element())
+        .component("TagInput", move |args, _, _| {
+            let tags = match args.props().get("tags") {
+                Some(HostValue::Array(items)) => items.iter().filter_map(HostValue::as_str).map(str::to_owned).collect(),
+                _ => Vec::new(),
+            };
+            let placeholder = Some(text(&args, "placeholder")).filter(|p| !p.is_empty()).unwrap_or_else(|| "Add a tag".to_owned());
+            let shared = Some(text(&args, "shared")).filter(|k| !k.is_empty());
+            crate::ui::tag_input::ModTagInput { id: args.id().to_owned().into(), tags, placeholder, shared }.into_any_element()
+        })
 }
 
 /// A mod's chip tone by name; anything else is the quiet neutral chip.

@@ -78,9 +78,17 @@ Turn OS (desktop) notifications on or off for a session (default: the shown one)
 | `id` | no |
 | `on` | yes |
 
+## `session.edit`
+
+Open Edit for a daemon session or chat (default: the shown one): its name and its tags in one dialog, saved as one session.update. space.rename with no name opens it for a daemon session too.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
 ## `session.tags`
 
-Set a daemon session's tags (default: the shown one): tags is a list or a comma-separated string, and the session ends up with exactly those (the daemon's session.update add_tags and remove_tags are the diff). With no tags, open the tag editor: a text field of comma-separated tags, Enter saves and Esc cancels.
+Set a daemon session's tags (default: the shown one): tags is a list or a comma-separated string, and the session ends up with exactly those (the daemon's session.update add_tags and remove_tags are the diff). With no tags, open Edit (session.edit).
 
 | Argument | Required |
 |---|---|
@@ -114,7 +122,7 @@ Start one terminal in a daemon session (default: the shown one), in its checkout
 
 ## `session.tasks`
 
-Open the tasks view for a daemon session (default: the shown one), filtered to its repository.
+Show a daemon session's (default: the shown one) tasks inside it: the session's tab with a Tasks pane, else a new one, filtered to its repository.
 
 | Argument | Required |
 |---|---|

@@ -586,10 +586,16 @@ export function theme(): Record<string, string>;
  *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
  *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,
  *      the theme's working), accent (warm), danger (red) or outline; neutral by default
- *    SectionLabel.new("pick", { text: "Pick one" })   a sentence-case section heading (label) */
+ *    SectionLabel.new("pick", { text: "Pick one" })   a sentence-case section heading (label)
+ *    TagInput.new("tags", { tags: ["bug"], shared: "my-mod.tags" })   tags as chips with a field:
+ *      Enter, a comma or Tab adds what is typed, Backspace on an empty field picks and then removes
+ *      the last chip, a paste of "a, b c" adds three, and suggestions come from the tags on
+ *      sessions, chats and tasks. `tags` is read once, when the field first shows; every change
+ *      after that is the list in shared(`shared`). */
 export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
 export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
 export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
+export const TagInput: { new: (id: string, props: { tags?: string[]; placeholder?: string; shared?: string }) => import("gpui-kit").NativeElement };
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
  *  whether it's light. */

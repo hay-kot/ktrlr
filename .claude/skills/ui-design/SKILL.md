@@ -134,6 +134,7 @@ A count, a chip, a section heading, a row's buttons and a code block look the sa
 
 - Count: a filled `badge` pill with dark ink (`ui::count_badge`, mods `Badge`), beside a neutral icon, never a bare colored number.
 - Chip: `chip`/`chip_foreground`, sentence case, never bright caps (`ui::chip` with `Tone::Neutral`, mods `Chip`). A chip that carries meaning takes a tone: "Recommended" is green `Tone::Success` (mods `tone: "success"`), as in Hive's Approvals applet (hc-bdnuf12r).
+- Tags: one field of chips, never comma-separated text (`ui::TagInput`, mods `TagInput`). The Edit dialog (`src/session_edit.rs`) edits a session's or chat's name and tags together, as tight as the Rename prompt (hc-nkvw2nl6).
 - Section heading: sentence case in `label`, never uppercase letter-spaced (`ui::section_label`, mods `SectionLabel`).
 - A row's buttons: one filled `primary`, the rest `secondary`. A dialog's full-width call to action stays the warm `ui::Button` primary.
 - Code blocks: `code` behind `code_foreground` text, set once for every TextView (`apply_theme`, `src/mods.rs`).
