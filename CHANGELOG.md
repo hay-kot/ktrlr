@@ -1,5 +1,17 @@
 # ktrlr changelog
 
+## [0.1.38] - 2026-12-05
+
+### Features
+- Scope a Code tab to one machine from the machine picker at the bottom of the Code sidebar. The sidebar shows only that machine, new sessions, terminals, chats and launchers start there, and each tab remembers its scope.
+- [Backend only] The daemon announces when documents under your Drive folder change, on this machine and on linked ones, ready for the Drive view. A linked machine on an older ktrl shows as Incompatible until it updates. Try it: `ktrl events --topic drive`, then edit a document under your Drive folder.
+
+### Improvements
+- A terminal labeled `ktrlr.keep=0` closes when its program ends instead of turning into a shell, so tools that watch it see the program end.
+
+### Fixes
+- A Drive folder that cannot be watched, such as a missing folder on Linux, no longer keeps one CPU core busy and no longer blocks a later change to the Drive folder setting.
+
 ## [0.1.37] - 2026-12-05
 
 ### Features
