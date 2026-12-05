@@ -19,6 +19,7 @@ const RAIL: f32 = 160.0;
 const INDENT: f32 = 16.0;
 /// The column a terminal's connector line is drawn in.
 const STEM: f32 = 18.0;
+const BAND: &str = "sessions-band";
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
 const CHECK: &[u8] = include_bytes!("../../assets/sessions/check.svg");
@@ -115,7 +116,7 @@ impl AppWindow {
                     .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.run("space.new", json!({}), window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.run("session.new", json!({}), window, cx)))
                     .child("+"),
             )
     }
@@ -134,7 +135,7 @@ impl AppWindow {
                 cx.notify();
             }));
         let el = match &row.id {
-            NodeId::Machine(_) | NodeId::Repo { .. } => self.group_row(el, row),
+            NodeId::Machine(_) | NodeId::Repo { .. } => self.group_row(el, row, cx),
             NodeId::Session(id) => {
                 let id = id.clone();
                 self.session_row(el, row).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
@@ -148,10 +149,15 @@ impl AppWindow {
     }
 
     /// A repo (or machine) band across the whole sidebar: name, session count, chevron.
-    fn group_row(&self, el: Stateful<Div>, row: &Row) -> Stateful<Div> {
+    fn group_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let machine = matches!(row.id, NodeId::Machine(_));
         let open = row.expanded == Some(true);
-        el.h(z(if machine { 30.0 } else { 36.0 }))
+        let repo = match &row.id {
+            NodeId::Repo { repo: Some(repo), .. } => Some(repo.clone()),
+            _ => None,
+        };
+        el.group(BAND)
+            .h(z(if machine { 30.0 } else { 36.0 }))
             .flex_none()
             .pl(z(12.0 + INDENT * row.depth as f32))
             .pr(z(10.0))
@@ -164,10 +170,35 @@ impl AppWindow {
             .font_weight(FontWeight::MEDIUM)
             .hover(|s| s.bg(c("hover")))
             .child(div().flex_1().min_w_0().truncate().child(row.label.clone()))
+            .when_some(repo, |d, repo| d.child(self.band_new(repo, cx)))
             // Shut, a group still says what needs the person inside it.
             .when(!open, |d| d.children(status_icon(row.status)))
             .child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child(row.count.to_string()))
             .child(glyph(if open { OPEN } else { SHUT }, 14.0, c("dim")))
+    }
+
+    /// A repo band's "+": a new session on that repo. It shows on hover, like Hive's.
+    fn band_new(&self, repo: String, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id(SharedString::from(format!("sessions-band-new-{repo}")))
+            .flex_none()
+            .size(z(20.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(z(5.0))
+            .text_size(z(14.0))
+            .text_color(c("dim"))
+            .opacity(0.0)
+            .group_hover(BAND, |s| s.opacity(1.0))
+            .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.run("session.new", json!({ "repo": repo }), window, cx);
+            }))
+            .child("+")
     }
 
     fn session_row(&self, el: Stateful<Div>, row: &Row) -> Stateful<Div> {

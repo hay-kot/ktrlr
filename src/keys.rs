@@ -42,6 +42,7 @@ const SHIPPED_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.12-keys.json"),
     include_str!("keys/shipped/v0.1.1-ktrlr-keys.json"),
     include_str!("keys/shipped/v0.1.2-ktrlr-keys.json"),
+    include_str!("keys/shipped/v0.1.3-keys.json"),
 ];
 #[cfg(any(target_os = "macos", test))]
 const SHIPPED_MACOS_KEYS: &[&str] = &[
@@ -50,6 +51,7 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.15-keys.macos.json"),
     include_str!("keys/shipped/v0.1.1-ktrlr-keys.macos.json"),
     include_str!("keys/shipped/v0.1.2-ktrlr-keys.macos.json"),
+    include_str!("keys/shipped/v0.1.3-keys.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]

@@ -904,7 +904,10 @@ The main ones:
 - New session: `session.new {repo?}` opens the new-session dialog (again: closes it).
   It makes a coding session through the ktrl daemon: pick a repository (`repo`: a
   name from `ktrl repo list`, or a remote, preselects it), a name, an installed
-  agent and an optional prompt. See "The ktrl daemon".
+  agent and an optional prompt. See "The ktrl daemon". Keys: `cmd-n` on macOS,
+  `ctrl-shift-n` elsewhere; `space.new` moved to `cmd-shift-n` and `ctrl-alt-n`.
+  The sidebar's "+" opens it, and so does the "+" that shows on a repo band when
+  the pointer is over it (with that repo chosen).
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.flip {id}` (to the other end of
   its row or column), `layout.select {stack, child}`, `layout.set {layout}`
