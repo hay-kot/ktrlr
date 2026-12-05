@@ -2236,10 +2236,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (the YAML block at the top, as JSON), `body` and `modified`. A bare project
   name without its machine is invalid, a path cannot leave the project or go
   through a symlink, and dot folders and `node_modules` are skipped. A file over
-  2 MiB or one that is not UTF-8 is refused. This slice serves the local machine
-  only; an id of another machine is `not_found` for now.
+  2 MiB or one that is not UTF-8 is refused. Projects list every machine; list
+  and read go to the machine the id names, and a machine that is not linked is
+  `not_found`. The `drive` events topic sends `drive.changed` with `machine`,
+  `project` and the changed `paths` when documents change on disk; `project` is
+  null when the project list can have changed, and `paths` is `["*"]` when the
+  whole project should be read again.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
-  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`;
+  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;
   `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.

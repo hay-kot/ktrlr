@@ -220,10 +220,13 @@ pub enum Topic {
     Pins,
     /// Agent workspaces: `workspace.changed {machine, ids, workspaces}` after the root or an external folder changes on disk.
     Workspaces,
+    /// Drive: `drive.changed {machine, project, paths}` after documents change on disk. `project` is null when the project
+    /// list itself can have changed, and `paths` is `["*"]` when the whole project (or root) should be read again.
+    Drive,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

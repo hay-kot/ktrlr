@@ -156,3 +156,20 @@ fn reads_over_the_cap_and_non_text_fail() {
     fs::write(root.path().join("shared/binary.md"), [0xff, 0xfe, 0x00]).unwrap();
     assert!(matches!(root.read("shared", "binary.md"), Err(DriveError::Invalid(_))));
 }
+
+#[test]
+fn a_changed_path_lands_in_its_project_or_the_project_list() {
+    use std::path::Path;
+    let project = |project: &str, path: Option<&str>| Located::Project { project: project.into(), path: path.map(Into::into) };
+    assert_eq!(locate(Path::new("hay-kot/ktrlr/plans/x.md")), project("hay-kot/ktrlr", Some("plans/x.md")));
+    assert_eq!(locate(Path::new("hay-kot/ktrlr")), project("hay-kot/ktrlr", None));
+    assert_eq!(locate(Path::new("shared/notes.md")), project("shared", Some("notes.md")));
+    assert_eq!(locate(Path::new("shared")), project("shared", None));
+    assert_eq!(locate(Path::new("workspaces/home/a.md")), project("workspaces/home", Some("a.md")));
+    for above in ["", "hay-kot", "workspaces"] {
+        assert_eq!(locate(Path::new(above)), Located::Projects, "{above:?}");
+    }
+    for hidden in [".git/x", "hay-kot/recipinned/.venv/lib/a.py", "shared/node_modules/a.js", "hay-kot/ktrlr/.DS_Store", "../x"] {
+        assert_eq!(locate(Path::new(hidden)), Located::Ignored, "{hidden}");
+    }
+}

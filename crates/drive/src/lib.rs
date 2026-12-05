@@ -196,6 +196,43 @@ impl Root {
     }
 }
 
+/// Where a changed path, relative to the root, belongs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    /// Inside a project folder: the project and the path in it, None for the project folder itself.
+    Project { project: String, path: Option<String> },
+    /// The root, an owner folder or `workspaces`: the project list can change.
+    Projects,
+    /// Under a hidden or skipped folder, which Drive never shows.
+    Ignored,
+}
+
+/// Places a path relative to the root as `projects`, `list` and `read` lay the root out.
+pub fn locate(relative: &Path) -> Located {
+    let mut parts = Vec::new();
+    for part in relative.components() {
+        match part {
+            std::path::Component::Normal(name) => match name.to_str() {
+                Some(name) if !is_skipped(name) => parts.push(name),
+                _ => return Located::Ignored,
+            },
+            std::path::Component::CurDir => {}
+            _ => return Located::Ignored,
+        }
+    }
+    let depth = if parts.first() == Some(&SHARED) { 1 } else { 2 };
+    if parts.len() < depth {
+        return Located::Projects;
+    }
+    let (project, rest) = parts.split_at(depth);
+    Located::Project { project: project.join("/"), path: (!rest.is_empty()).then(|| rest.join("/")) }
+}
+
+/// A folder or file name Drive skips: dot names and `node_modules`.
+pub fn is_hidden(name: &str) -> bool {
+    is_skipped(name)
+}
+
 fn is_project(segments: &[&str]) -> bool {
     match segments {
         [SHARED] => true,

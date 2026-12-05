@@ -2948,6 +2948,34 @@ fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 }
 
 #[test]
+fn a_document_written_under_the_drive_root_sends_drive_changed() {
+    let h = Harness::start();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive", "config"]})).unwrap();
+    let root = h.dir.path().join("vault");
+    drive_doc(&root, "hay-kot/ktrlr/plans/old.md", "# Old\n");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    let moved = sub.event_until(|kind, _| kind == "drive.changed");
+    assert_eq!(moved, json!({"machine": "local", "project": null, "paths": ["*"]}), "a new root reads everything again");
+
+    // The watch starts on its own thread; a write before it is live would be missed, so write until one is seen.
+    let deadline = Instant::now() + TIMEOUT;
+    let changed = loop {
+        drive_doc(&root, "hay-kot/ktrlr/plans/new.md", "# New\n");
+        drive_doc(&root, "hay-kot/ktrlr/.venv/skipped.py", "");
+        let event = sub.event_until(|kind, _| kind == "drive.changed");
+        if event["project"] == "local/drive/hay-kot/ktrlr" {
+            break event;
+        }
+        assert!(Instant::now() < deadline, "no drive.changed for the project");
+    };
+    assert_eq!(changed["machine"], "local");
+    let paths = changed["paths"].as_array().unwrap();
+    assert!(paths.contains(&json!("plans/new.md")) || paths == &[json!("*")], "{changed}");
+    assert!(!changed["paths"].to_string().contains(".venv"), "a hidden folder is never reported: {changed}");
+}
+
+#[test]
 fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     let h = Harness::start();
     let mut conn = h.conn();

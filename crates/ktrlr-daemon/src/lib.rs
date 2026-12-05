@@ -142,6 +142,7 @@ struct Inner {
     machines: machines::Hub,
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
+    drive_watch: drive::DriveWatch,
     scheduler: scheduler::Scheduler,
     runs: run_service::Runs,
     /// Where the daemon clones session checkouts.
@@ -198,6 +199,7 @@ impl Daemon {
             machines: hub,
             op_ids: op_ids::OpIds::open(&options.paths.data_home.join("op_ids.db"))?,
             workspaces: agent_workspaces::Workspaces::new(&options.paths.config_home),
+            drive_watch: drive::DriveWatch::default(),
             scheduler: scheduler::Scheduler::new(&options.paths.data_home),
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
@@ -226,10 +228,12 @@ impl Daemon {
             }
             machines::config_changed(&inner);
             agent_workspaces::reload(&inner);
+            drive::rewatch(&inner);
         })?;
         *lock(&inner.config_watcher) = Some(watcher);
         machines::start_manager(&inner);
         agent_workspaces::start(&inner);
+        drive::rewatch(&inner);
         scheduler::start(&inner);
         // Sessions from before a restart keep their status current without waiting for a call.
         if resume {

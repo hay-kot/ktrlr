@@ -25,7 +25,7 @@ const RUNS: &str = "runs";
 const REPOS: &str = "repos";
 
 /// The topics the hub asks every machine for.
-pub(super) const TOPICS: [&str; 4] = ["sessions", "runs", "tasks", "workspaces"];
+pub(super) const TOPICS: [&str; 5] = ["sessions", "runs", "tasks", "workspaces", "drive"];
 
 fn cached_rows(state: &State, machine: &str, topic: &str) -> Option<(Timestamp, Vec<Value>)> {
     match state.sessions.snapshot(machine, topic) {
@@ -194,6 +194,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Tasks
     } else if event.kind.starts_with("workspace.") || event.kind.starts_with("schedule.") {
         Topic::Workspaces
+    } else if event.kind.starts_with("drive.") {
+        Topic::Drive
     } else {
         return;
     };

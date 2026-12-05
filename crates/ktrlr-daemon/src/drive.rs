@@ -1,16 +1,177 @@
-//! The `drive.*` handlers: this machine's Drive root, read from disk on every call.
+//! The `drive.*` handlers: this machine's Drive root, read from disk on every call, and the
+//! watcher that sends `drive.changed` when documents change under it.
 //!
 //! Nothing is cached, so an edit of `drive.root` in daemon.json applies to the next call.
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::time::Duration;
 
-use ktrlr_drive::{DriveError, Root};
+use ktrlr_drive::{DriveError, Located, Root};
+use ktrlr_proto::Topic;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use serde_json::json;
 use ktrlr_ops::core::drive::{DriveEntry, DriveList, DriveListOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
 use crate::agent_workspaces::expand_home;
 use crate::{Inner, Router, lock};
+
+/// Editors write a document in several steps; one event covers them.
+const DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// FSEvents watches a tree natively. inotify (Linux) would add a watch for every folder, the
+/// vault's virtual environments included, so there each shown folder gets its own watch.
+const WATCH_RECURSIVELY: bool = cfg!(target_os = "macos");
+
+#[derive(Default)]
+pub(crate) struct DriveWatch {
+    current: Mutex<Option<Watching>>,
+    /// Makes watch setups run one after the other.
+    setup: Mutex<()>,
+}
+
+struct Watching {
+    root: PathBuf,
+    /// Dropping it ends the watch and its debounce thread. None: the root could not be watched.
+    watcher: Option<Arc<Mutex<RecommendedWatcher>>>,
+}
+
+/// Watches the root `drive.root` names now, when it is not watched yet. Called at start and on
+/// every config change. A changed root sends `drive.changed` with no project, as the whole Drive
+/// can differ. The setup runs on its own thread: on macOS a new watch can take seconds.
+pub(crate) fn rewatch(inner: &Arc<Inner>) {
+    if is_current(inner, &root_path(inner)) {
+        return;
+    }
+    let inner = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("drive-watch-setup".into()).spawn(move || {
+        if let Some(inner) = inner.upgrade() {
+            settle(&inner);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot start the drive watcher");
+    }
+}
+
+fn is_current(inner: &Inner, root: &Path) -> bool {
+    lock(&inner.drive_watch.current).as_ref().is_some_and(|w| w.root == root && w.watcher.is_some())
+}
+
+/// The config can change while a slow watch starts, so it is read again after each one.
+fn settle(inner: &Arc<Inner>) {
+    let _one_at_a_time = lock(&inner.drive_watch.setup);
+    loop {
+        let root = root_path(inner);
+        if is_current(inner, &root) {
+            return;
+        }
+        let watcher = start(&root, Arc::downgrade(inner));
+        let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watcher });
+        if before.is_some_and(|w| w.root != root) {
+            publish(inner, None, vec!["*".to_owned()]);
+        }
+    }
+}
+
+fn start(root: &Path, inner: Weak<Inner>) -> Option<Arc<Mutex<RecommendedWatcher>>> {
+    // A root that is missing cannot be watched. The default one is made when its parent exists,
+    // so a first document written there is seen.
+    if !root.exists() && root.parent().is_some_and(Path::exists) {
+        let _ = std::fs::create_dir(root);
+    }
+    let (tx, rx) = mpsc::channel::<PathBuf>();
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let Ok(event) = event else { return };
+        if matches!(event.kind, EventKind::Access(_)) {
+            return;
+        }
+        for path in event.paths {
+            let _ = tx.send(path);
+        }
+    });
+    let mut watcher = match watcher {
+        Ok(watcher) => watcher,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot watch the drive root");
+            return None;
+        }
+    };
+    if let Err(e) = watch_tree(&mut watcher, root) {
+        tracing::debug!(root = %root.display(), error = %e, "cannot watch the drive root");
+        return None;
+    }
+    let watcher = Arc::new(Mutex::new(watcher));
+    let held = Arc::downgrade(&watcher);
+    // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
+    let roots: Vec<PathBuf> = [Some(root.to_owned()), root.canonicalize().ok()].into_iter().flatten().collect();
+    let spawned = std::thread::Builder::new().name("drive-watch".into()).spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let mut paths = vec![first];
+            while let Ok(path) = rx.recv_timeout(DEBOUNCE) {
+                paths.push(path);
+            }
+            if !WATCH_RECURSIVELY && let Some(watcher) = held.upgrade() {
+                for dir in paths.iter().filter(|p| p.is_dir() && !p.is_symlink()) {
+                    let _ = watch_tree(&mut lock(&watcher), dir);
+                }
+            }
+            let Some(inner) = inner.upgrade() else { return };
+            for (project, paths) in changes(&roots, &paths) {
+                publish(&inner, project, paths);
+            }
+        }
+    });
+    match spawned {
+        Ok(_) => Some(watcher),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot start the drive watcher");
+            None
+        }
+    }
+}
+
+fn watch_tree(watcher: &mut RecommendedWatcher, dir: &Path) -> notify::Result<()> {
+    if WATCH_RECURSIVELY {
+        return watcher.watch(dir, RecursiveMode::Recursive);
+    }
+    watcher.watch(dir, RecursiveMode::NonRecursive)?;
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let shown = entry.file_name().to_str().is_some_and(|name| !ktrlr_drive::is_hidden(name));
+        if shown && entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let _ = watch_tree(watcher, &entry.path());
+        }
+    }
+    Ok(())
+}
+
+/// Changed paths grouped by project id. A project with `*` in it is read again whole.
+fn changes(roots: &[PathBuf], paths: &[PathBuf]) -> BTreeMap<Option<String>, Vec<String>> {
+    let mut grouped: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
+    for path in paths {
+        let Some(relative) = roots.iter().find_map(|root| path.strip_prefix(root).ok()) else { continue };
+        let (project, path) = match ktrlr_drive::locate(relative) {
+            Located::Project { project, path } => (Some(project_id(&project)), path.unwrap_or_else(|| "*".to_owned())),
+            Located::Projects => (None, "*".to_owned()),
+            Located::Ignored => continue,
+        };
+        grouped.entry(project).or_default().insert(path);
+    }
+    grouped
+        .into_iter()
+        .map(|(project, paths)| {
+            let paths = if paths.contains("*") { vec!["*".to_owned()] } else { paths.into_iter().collect() };
+            (project, paths)
+        })
+        .collect()
+}
+
+fn publish(inner: &Inner, project: Option<String>, paths: Vec<String>) {
+    inner.state().hub.publish(Topic::Drive, "drive.changed", json!({ "machine": LOCAL, "project": project, "paths": paths }));
+}
 
 /// The folder `drive.root` names, or `drive` in the data home.
 pub(crate) fn root_path(inner: &Inner) -> PathBuf {
@@ -108,6 +269,24 @@ pub fn drive_handlers(router: &mut Router) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_group_by_project_and_a_folder_change_reads_it_again() {
+        let root = PathBuf::from("/vault");
+        let paths: Vec<PathBuf> = ["/vault/hay-kot/ktrlr/b.md", "/vault/hay-kot/ktrlr/a.md", "/vault/hay-kot/ktrlr/a.md", "/vault/shared", "/vault/shared/x.md", "/vault/hay-kot", "/vault/x/.venv/y", "/elsewhere/a.md"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        let got = changes(&[root], &paths);
+        let want: BTreeMap<Option<String>, Vec<String>> = [
+            (None, vec!["*".to_owned()]),
+            (Some("local/drive/hay-kot/ktrlr".to_owned()), vec!["a.md".to_owned(), "b.md".to_owned()]),
+            (Some("local/drive/shared".to_owned()), vec!["*".to_owned()]),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(got, want);
+    }
 
     #[test]
     fn project_ids_need_a_machine() {

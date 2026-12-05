@@ -220,6 +220,12 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
         "schedule.changed" => {
             schedule_row(machine, data);
         }
+        "drive.changed" => {
+            drive_project_id(machine, data, "project");
+            if let Some(slot) = data.get_mut("machine") {
+                *slot = Value::String(machine.to_owned());
+            }
+        }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -364,6 +370,16 @@ mod tests {
         let mut event = json!({"machine": "local", "ids": ["local/workspace/a"], "workspaces": [{"id": "local/workspace/a", "machine": "local"}]});
         event_data("box", "workspace.changed", &mut event);
         assert_eq!(event, json!({"machine": "box", "ids": ["box/workspace/a"], "workspaces": [{"id": "box/workspace/a", "machine": "box"}]}));
+    }
+
+    #[test]
+    fn a_drive_change_names_its_machine_in_the_project_and_keeps_a_null_one() {
+        let mut event = json!({"machine": "local", "project": "local/drive/hay-kot/ktrlr", "paths": ["plans/x.md"]});
+        event_data("box", "drive.changed", &mut event);
+        assert_eq!(event, json!({"machine": "box", "project": "box/drive/hay-kot/ktrlr", "paths": ["plans/x.md"]}));
+        let mut root = json!({"machine": "local", "project": null, "paths": ["*"]});
+        event_data("box", "drive.changed", &mut root);
+        assert_eq!(root, json!({"machine": "box", "project": null, "paths": ["*"]}));
     }
 
     #[test]
