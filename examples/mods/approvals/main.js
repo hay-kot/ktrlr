@@ -103,9 +103,11 @@ export default class Approvals extends View {
     const tip = this.error
       ? `Approvals: ${this.error}`
       : this.pending == null && n === 0 ? "Loading approvals" : n ? `${n} approval${n > 1 ? "s" : ""} waiting` : "No approvals waiting";
-    // Always the same width, never removed: with nothing waiting it fades.
+    // Always the same width, never removed: with nothing waiting it fades. The
+    // page bar's buttons' size and radius, inset in its slot (mod.json slot_size)
+    // so the hover fill never meets the bar's edge.
     return h_flex().id("approvals-slot").size_full().items_center().justify_center()
-      .child(h_flex().id("approvals-pill").h(26).w(46).gap(5).items_center().justify_center().rounded(7)
+      .child(h_flex().id("approvals-pill").h(28).w(48).gap(5).items_center().justify_center().rounded(8)
         .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(tip)
         .opacity(tone === "idle" ? 0.5 : 1)
         .on_click(() => run("mod.open", { name: NAME }))
