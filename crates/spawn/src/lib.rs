@@ -53,6 +53,11 @@ pub struct Drain {
 
 impl Drain {
     pub fn start<R: Read + Send + 'static>(pipe: Option<R>) -> Drain {
+        Drain::start_capped(pipe, usize::MAX)
+    }
+
+    /// Like `start`, but keeps only the first `max` bytes. It still reads to the end, so the writer never blocks on a full pipe.
+    pub fn start_capped<R: Read + Send + 'static>(pipe: Option<R>, max: usize) -> Drain {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let (done, closed) = mpsc::channel();
         let held = Arc::clone(&bytes);
@@ -63,7 +68,9 @@ impl Drain {
                     if n == 0 {
                         break;
                     }
-                    held.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+                    let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
+                    let room = max.saturating_sub(held.len()).min(n);
+                    held.extend_from_slice(&chunk[..room]);
                 }
             }
             let _ = done.send(());
@@ -98,6 +105,17 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&output.stderr), "err\n");
         assert!(output.status.success());
         assert!(started.elapsed() < Duration::from_secs(3), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_capped_drain_keeps_the_first_bytes_and_still_reads_to_the_end() {
+        let mut child = Command::new("sh").args(["-c", "head -c 300000 /dev/zero | tr '\\0' x; echo done >&2"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let out = Drain::start_capped(child.stdout.take(), 1000);
+        let err = Drain::start(child.stderr.take());
+        assert!(child.wait().unwrap().success(), "the writer never blocked on a full pipe");
+        let (bytes, closed) = out.finish();
+        assert_eq!((bytes.len(), closed), (1000, true));
+        assert_eq!(err.finish().0, b"done\n");
     }
 
     #[test]

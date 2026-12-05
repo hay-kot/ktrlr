@@ -253,7 +253,8 @@ fn by_machine(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
         return Routed::Done(Err(not_linked(&machine)));
     }
     params["machine"] = json!(LOCAL);
-    Routed::Done(forward(inner, &machine, method, params, Duration::ZERO))
+    let wait = if method == "repo.commit" { crate::repo_changes::COMMIT_TIMEOUT } else { Duration::ZERO };
+    Routed::Done(forward(inner, &machine, method, params, wait))
 }
 
 /// The one machine a list is narrowed to by its `machine` filter and the machine parts of the ids it filters by, if any.

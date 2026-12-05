@@ -9,9 +9,8 @@ use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::RpcError;
 use sessions::git::GIT_ENV;
 
-use crate::machines::capture_command;
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(crate) fn read(input: RepoInfoIn) -> Result<RepoInfoOut, RpcError> {
     Ok(inspect(&input.path))
@@ -23,9 +22,14 @@ pub(crate) fn git(path: &str, args: &[&str]) -> Option<(bool, String, String)> {
 }
 
 pub(crate) fn git_within(path: &str, args: &[&str], timeout: Duration) -> Option<(bool, String, String)> {
+    git_capped(path, args, timeout, usize::MAX)
+}
+
+/// Like `git_within`, keeping only the first `max_stdout` bytes of what git prints.
+pub(crate) fn git_capped(path: &str, args: &[&str], timeout: Duration, max_stdout: usize) -> Option<(bool, String, String)> {
     let mut command = Command::new("git");
     command.arg("-C").arg(Path::new(path)).args(args).envs(GIT_ENV);
-    let output = capture_command(command, None, timeout).ok()?;
+    let output = crate::machines::capture_command_capped(command, None, timeout, max_stdout).ok()?;
     Some((output.code == 0, String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned()))
 }
 

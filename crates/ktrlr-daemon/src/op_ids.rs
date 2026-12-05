@@ -32,10 +32,10 @@ const MAX_LEN: usize = 128;
 /// How long a repeat waits for the first call with the same key to finish.
 const IN_FLIGHT_WAIT: Duration = Duration::from_secs(120);
 
-/// The ops that carry keys: the writes that session, run, task and kv routing forwards.
+/// The ops that carry keys: the writes that session, run, task, kv and repo routing forwards.
 pub fn takes_key(method: &str) -> bool {
     static WRITES: std::sync::OnceLock<HashSet<&'static str>> = std::sync::OnceLock::new();
-    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "run.", "task.", "kv."].iter().any(|prefix| name.starts_with(prefix))).collect());
+    let writes = WRITES.get_or_init(|| Catalog::all().iter().filter(|op| op.spec.effect == Effect::Write).map(|op| op.spec.name).filter(|name| ["session.", "run.", "task.", "kv.", "repo."].iter().any(|prefix| name.starts_with(prefix))).collect());
     writes.contains(method)
 }
 
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn writes_of_sessions_runs_and_tasks_take_keys_and_reads_do_not() {
-        assert!(takes_key("task.create") && takes_key("session.update") && takes_key("run.cancel") && takes_key("run.exec"));
+        assert!(takes_key("task.create") && takes_key("session.update") && takes_key("run.cancel") && takes_key("run.exec") && takes_key("repo.commit"));
         assert!(!takes_key("task.list") && !takes_key("session.show") && !takes_key("machine.add") && !takes_key("terminal.send"));
         assert_eq!(new_key().len(), 36);
         assert_ne!(new_key(), new_key());

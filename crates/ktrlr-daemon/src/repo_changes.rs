@@ -9,26 +9,32 @@ use ktrlr_ops::agent::repos::{DiffKind, FolderStatus, RepoCommitIn, RepoCommitOu
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
-use crate::repo_info::{git, git_within, one_line};
+use crate::repo_info::{GIT_TIMEOUT, git, git_capped, git_within, one_line};
 
 /// The changes panel and the files tree show at most this many entries.
 const MAX_ENTRIES: usize = 5000;
 const MAX_DIFF_LINES: usize = 1500;
+/// What a diff read keeps of git's output: room for `MAX_DIFF_LINES` long lines, without holding a huge diff whole.
+const MAX_DIFF_BYTES: usize = 4 * 1024 * 1024;
 /// A whole-file diff shows this much of the text, in characters.
 const MAX_WHOLE_CHARS: usize = 400_000;
 /// A file bigger than this is not read at all.
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
-/// A commit may run hooks.
-const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
+/// A commit may run hooks. The hub forwards `repo.commit` with this much more time, so a slow hook does not look like a lost reply.
+pub(crate) const COMMIT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Reads write nothing under .git (no index refresh, no lock, no fsmonitor cookie): the
 /// folder watch of the app would see it, and every refresh would start the next one.
 const READ_FLAGS: [&str; 5] = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 
 fn read_git(root: &str, args: &[&str]) -> Result<String, RpcError> {
+    read_git_capped(root, args, usize::MAX)
+}
+
+fn read_git_capped(root: &str, args: &[&str], max: usize) -> Result<String, RpcError> {
     let mut full: Vec<&str> = READ_FLAGS.to_vec();
     full.extend_from_slice(args);
-    match git(root, &full) {
+    match git_capped(root, &full, GIT_TIMEOUT, max) {
         Some((true, out, _)) => Ok(out),
         Some((false, _, err)) => Err(RpcError::new(ErrorKind::Internal, err.trim())),
         None => Err(RpcError::new(ErrorKind::Unavailable, "git did not run or did not finish in time")),
@@ -108,7 +114,7 @@ pub(crate) fn diff(input: RepoDiffIn) -> Result<RepoDiffOut, RpcError> {
         args.push("HEAD");
     }
     args.extend(["--no-ext-diff", "--no-textconv", "--no-color", "--", input.file.as_str()]);
-    let printed = read_git(&input.path, &args)?;
+    let printed = read_git_capped(&input.path, &args, MAX_DIFF_BYTES)?;
     let all: Vec<&str> = printed.strip_suffix('\n').unwrap_or(&printed).split('\n').collect();
     let Some(first) = all.iter().position(|line| line.starts_with("@@")) else { return Ok(answer(DiffKind::None, Vec::new(), None)) };
     Ok(answer(DiffKind::Text, all[first..].iter().take(MAX_DIFF_LINES).map(|line| (*line).to_owned()).collect(), None))
@@ -120,8 +126,14 @@ fn whole_file(root: &str, file: &str) -> Result<(DiffKind, Vec<String>, Option<u
     if !inside || file.is_empty() {
         return Err(RpcError::new(ErrorKind::Invalid, "the file must be a path inside the repository").hint("give it relative to the repository's top folder, without .."));
     }
+    // A symlink in the checkout may point anywhere; only a file that resolves inside the repository is read.
+    let resolved = Path::new(root).canonicalize().and_then(|top| Path::new(root).join(file).canonicalize().map(|full| (top, full)));
+    let Ok((top, full)) = resolved else { return Ok((DiffKind::Unreadable, Vec::new(), None)) };
+    if !full.starts_with(&top) {
+        return Err(RpcError::new(ErrorKind::Invalid, "the file must be a path inside the repository").hint("it is a link to a file outside the repository"));
+    }
     let mut bytes = Vec::new();
-    let read = std::fs::File::open(Path::new(root).join(file)).and_then(|f| f.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes));
+    let read = std::fs::File::open(&full).and_then(|f| f.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes));
     if read.is_err() || bytes.len() as u64 > MAX_READ_BYTES {
         return Ok((DiffKind::Unreadable, Vec::new(), None));
     }
@@ -283,6 +295,19 @@ mod tests {
             let error = ask_diff(&root, file, true, false).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Invalid, "{file}: {error:?}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_whole_diff_refuses_a_link_that_points_outside_the_repository() {
+        let (_temp, root) = repo();
+        std::fs::write(root.parent().unwrap().join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink("../secret", root.join("out")).unwrap();
+        let error = ask_diff(&root, "out", true, false).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Invalid, "{error:?}");
+        std::fs::write(root.join("real"), "y\n").unwrap();
+        std::os::unix::fs::symlink("real", root.join("in")).unwrap();
+        assert_eq!(ask_diff(&root, "in", true, false).unwrap().lines, ["@@ -0,0 +1,1 @@", "+y"], "a link inside the repository is still read");
     }
 
     #[test]

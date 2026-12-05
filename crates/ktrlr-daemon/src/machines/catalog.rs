@@ -52,10 +52,15 @@ pub(crate) struct Captured {
 }
 
 /// Runs `command` with `input` as its stdin, and kills it when it outlives `timeout`.
-pub(crate) fn capture_command(mut command: Command, input: Option<&[u8]>, timeout: Duration) -> io::Result<Captured> {
+pub(crate) fn capture_command(command: Command, input: Option<&[u8]>, timeout: Duration) -> io::Result<Captured> {
+    capture_command_capped(command, input, timeout, usize::MAX)
+}
+
+/// Like `capture_command`, keeping only the first `max_stdout` bytes of stdout.
+pub(crate) fn capture_command_capped(mut command: Command, input: Option<&[u8]>, timeout: Duration, max_stdout: usize) -> io::Result<Captured> {
     command.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = spawn::spawn(&mut command)?;
-    let out = Drain::start(child.stdout.take());
+    let out = Drain::start_capped(child.stdout.take(), max_stdout);
     let err = Drain::start(child.stderr.take());
     // A writer thread, so a child that fills its stdout before reading all its stdin cannot deadlock against us.
     let writer = match (input, child.stdin.take()) {
