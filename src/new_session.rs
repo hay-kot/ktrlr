@@ -49,15 +49,16 @@ pub struct Repo {
 }
 
 impl Repo {
-    pub fn from_json(v: &Value) -> Repo {
+    /// `None` for a repo that does not name its machine: guessing `local` would offer another machine's path here.
+    pub fn from_json(v: &Value) -> Option<Repo> {
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
-        Repo {
-            machine: v["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(LOCAL).to_owned(),
+        Some(Repo {
+            machine: v["machine"].as_str().filter(|m| !m.is_empty())?.to_owned(),
             name: text("name"),
             remote: text("remote"),
             path: v["path"].as_str().filter(|p| !p.is_empty()).map(str::to_owned),
             pasted: false,
-        }
+        })
     }
 
     pub fn pasted(text: &str) -> Repo {
@@ -124,7 +125,7 @@ pub struct DaemonBackend;
 impl Backend for DaemonBackend {
     fn repos(&self) -> Result<Vec<Repo>, Failure> {
         let reply = crate::daemon::call("repo.list", json!({}))?;
-        Ok(reply["repos"].as_array().map(|repos| repos.iter().map(Repo::from_json).collect()).unwrap_or_default())
+        Ok(reply["repos"].as_array().map(|repos| repos.iter().filter_map(Repo::from_json).collect()).unwrap_or_default())
     }
 
     fn sessions(&self) -> Result<Vec<SessionRef>, Failure> {
@@ -134,9 +135,11 @@ impl Backend for DaemonBackend {
             .map(|sessions| {
                 sessions
                     .iter()
-                    .map(|s| SessionRef {
-                        machine: s["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(LOCAL).to_owned(),
-                        slug: s["slug"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| slugify(s["name"].as_str().unwrap_or_default())),
+                    .filter_map(|s| {
+                        Some(SessionRef {
+                            machine: s["machine"].as_str().filter(|m| !m.is_empty())?.to_owned(),
+                            slug: s["slug"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| slugify(s["name"].as_str().unwrap_or_default())),
+                        })
                     })
                     .collect()
             })
@@ -728,6 +731,13 @@ mod tests {
         assert_eq!(slugify("Fix/Menu  bar"), "fix-menu-bar");
         assert_eq!(slugify("--x--"), "x");
         assert_eq!(slugify("ktrlr: step 5"), "ktrlr-step-5");
+    }
+
+    #[test]
+    fn a_repo_without_a_machine_is_dropped_not_taken_as_local() {
+        assert_eq!(Repo::from_json(&json!({ "name": "app", "path": "/code/app" })), None);
+        assert_eq!(Repo::from_json(&json!({ "name": "app", "path": "/code/app", "machine": "" })), None);
+        assert_eq!(Repo::from_json(&json!({ "name": "app", "path": "/code/app", "machine": "box" })), Some(repo("app", "", Some("/code/app"), "box")));
     }
 
     #[test]
