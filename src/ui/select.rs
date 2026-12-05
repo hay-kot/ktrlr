@@ -11,6 +11,7 @@ use crate::settings::{color as c, z};
 /// Above the dialog the select sits in.
 const POPOVER_PRIORITY: usize = 40;
 const TRIGGER_HEIGHT: f32 = 40.0;
+const COMPACT_TRIGGER_HEIGHT: f32 = 28.0;
 const GAP: f32 = 6.0;
 const SEARCH_HEIGHT: f32 = 40.0;
 const ROWS_MAX: f32 = 300.0;
@@ -84,6 +85,10 @@ pub struct Select {
     placeholder: SharedString,
     empty: SharedString,
     searchable: bool,
+    /// The control is shorter, for a form row beside a text field.
+    compact: bool,
+    /// Why the whole control cannot be used now; it stays, faded, with this as its tooltip.
+    disabled: Option<SharedString>,
     filter: Filter,
     focus: FocusHandle,
     search: Entity<InputState>,
@@ -113,6 +118,8 @@ impl Select {
             placeholder: "Select".into(),
             empty: "Nothing to pick".into(),
             searchable: false,
+            compact: false,
+            disabled: None,
             filter: Rc::new(fuzzy_filter),
             focus: cx.focus_handle(),
             search,
@@ -166,6 +173,24 @@ impl Select {
         }
     }
 
+    pub fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+    }
+
+    /// Fades the control and closes its popover; `why` is the tooltip. `None` makes it usable again.
+    pub fn set_disabled(&mut self, why: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.disabled == why {
+            return;
+        }
+        self.disabled = why;
+        self.open = false;
+        cx.notify();
+    }
+
+    fn trigger_height(&self) -> f32 {
+        if self.compact { COMPACT_TRIGGER_HEIGHT } else { TRIGGER_HEIGHT }
+    }
+
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
@@ -177,6 +202,9 @@ impl Select {
 
     /// Opens the popover; `query` starts the search (the key that was typed).
     pub fn open(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled.is_some() {
+            return;
+        }
         self.open = true;
         if self.searchable {
             let query = query.to_owned();
@@ -229,7 +257,7 @@ impl Select {
     /// Handles a key press if it is this select's; false means it is not (Esc
     /// on a closed select, Tab, shortcuts), so the owner may act on it.
     pub fn handle_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.has_focus(window, cx) {
+        if self.disabled.is_some() || !self.has_focus(window, cx) {
             return false;
         }
         let m = keystroke.modifiers;
@@ -279,16 +307,23 @@ impl Render for Select {
             .relative()
             .flex()
             .items_center()
-            .gap(z(10.0))
-            .h(z(TRIGGER_HEIGHT))
-            .px(z(12.0))
-            .rounded(z(10.0))
+            .gap(z(if self.compact { 6.0 } else { 10.0 }))
+            .h(z(self.trigger_height()))
+            .px(z(if self.compact { 9.0 } else { 12.0 }))
+            .rounded(z(if self.compact { 7.0 } else { 10.0 }))
             .border_1()
             .border_color(super::form::ring(focused))
             .bg(c("canvas"))
-            .cursor_pointer()
-            .text_size(z(13.0))
-            .on_click(cx.listener(|this, _, window, cx| if this.open { this.close(window, cx) } else { this.open("", window, cx) }))
+            .text_size(z(if self.compact { 12.5 } else { 13.0 }))
+            .when(self.disabled.is_none(), |d| d.cursor_pointer())
+            .when_some(self.disabled.clone(), |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| super::Tip(why.clone())).into()))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.open {
+                    this.close(window, cx);
+                } else {
+                    this.open("", window, cx);
+                }
+            }))
             .child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full())
             .when_some(self.leading, |d, kind| d.child(icon(kind, 15.0, c("muted"))))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if shown.is_some() { c("foreground") } else { c("dim") }).child(shown.unwrap_or_else(|| self.placeholder.clone())))
@@ -339,8 +374,8 @@ impl Select {
         deferred(
             popover_chrome(SharedString::from(format!("{}-popover", self.id)))
                 .absolute()
-                .when(!place.above, |d| d.top(z(TRIGGER_HEIGHT + GAP)))
-                .when(place.above, |d| d.bottom(z(TRIGGER_HEIGHT + GAP)))
+                .when(!place.above, |d| d.top(z(self.trigger_height() + GAP)))
+                .when(place.above, |d| d.bottom(z(self.trigger_height() + GAP)))
                 .left_0()
                 .w_full()
                 .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, window, cx| {

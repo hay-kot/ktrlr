@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::query::Query;
 use super::tree::{self, Row};
-use super::{MenuFor, TasksView, blocked, mono, status_icon, text};
+use super::{MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, text, tip};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone};
 
@@ -18,6 +18,7 @@ const ROW: &str = "tasks-row";
 impl TasksView {
     pub(super) fn list(&self, items: &BTreeMap<String, Value>, query: &Query, loaded: bool, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
         let rows = tree::rows(items, self.segment, query, &self.collapsed);
+        let many = many_machines(items, &super::linked_machines());
         let empty = loaded && rows.is_empty();
         let list = div()
             .id("tasks-list")
@@ -32,8 +33,9 @@ impl TasksView {
                 }))
             })
             .on_click(cx.listener(|this, _, _, cx| this.deselect(cx)))
-            .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, cx))));
+            .children(rows.iter().filter_map(|row| Some(self.row(row, items.get(&row.id)?, many, cx))));
         let target = selected.map_or_else(|| "New epic".to_owned(), |s| format!("New task under {}", text(s, "title")));
+        let offline_parent = selected.and_then(offline_reason);
         let left = div()
             .flex()
             .flex_col()
@@ -41,14 +43,34 @@ impl TasksView {
             .min_w_0()
             .h_full()
             .child(list)
-            .child(div().flex().flex_col().gap(z(4.0)).p(z(10.0)).border_t_1().border_color(c("border")).child(div().text_size(z(11.5)).text_color(c("dim")).child(target)).child(ui::field(&self.new_title, Some(Icon::Plus))));
+            .child(
+                div()
+                    .id("tasks-new")
+                    .flex()
+                    .flex_col()
+                    .gap(z(4.0))
+                    .p(z(10.0))
+                    .border_t_1()
+                    .border_color(c("border"))
+                    .when_some(offline_parent, |d, why| d.opacity(0.55).tooltip(tip(why)))
+                    .child(div().text_size(z(11.5)).text_color(c("dim")).child(target))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(z(6.0))
+                            .when(self.machine_shown.is_some(), |d| d.child(div().w(z(150.0)).flex_none().child(self.machine.clone())))
+                            .child(div().flex_1().min_w_0().child(ui::field(&self.new_title, Some(Icon::Plus)))),
+                    ),
+            );
         div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| {
             d.child(self.detail_panel(0.42, cx).child(self.detail(item, items, progress, cx)))
         })
     }
 
-    fn row(&self, row: &Row, item: &Value, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn row(&self, row: &Row, item: &Value, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = row.id.clone();
+        let offline = offline_reason(item);
         let status = text(item, "status").to_owned();
         let selected = self.selected.as_deref() == Some(id.as_str());
         let open = !self.collapsed.contains(&id);
@@ -74,17 +96,25 @@ impl TasksView {
         let status_button = {
             let id = id.clone();
             let anchor = format!("status-{id}");
-            div().id(SharedString::from(format!("tasks-status-{id}"))).relative().flex_none().cursor_pointer().child(status_icon(&status, 15.0)).child(self.anchors.track(anchor.clone())).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                this.open_menu(MenuFor::Status(id.clone()), &anchor, event.position(), cx);
-            }))
+            let button = div().id(SharedString::from(format!("tasks-status-{id}"))).relative().flex_none().child(status_icon(&status, 15.0)).child(self.anchors.track(anchor.clone()));
+            match &offline {
+                Some(why) => button.tooltip(tip(why.clone())),
+                None => button.cursor_pointer().on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(MenuFor::Status(id.clone()), &anchor, event.position(), cx);
+                })),
+            }
         };
         let done_button = {
             let (id, status) = (id.clone(), status.clone());
-            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-done-{id}")), Icon::Check, false), ROW).on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.toggle_done(id.clone(), &status, window, cx);
-            }))
+            let button = ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-done-{id}")), Icon::Check, false), ROW);
+            match &offline {
+                Some(why) => button.cursor_default().tooltip(tip(why.clone())),
+                None => button.on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.toggle_done(id.clone(), &status, window, cx);
+                })),
+            }
         };
         let more_button = {
             let id = id.clone();
@@ -120,6 +150,7 @@ impl TasksView {
                     .text_color(if finished { c("muted") } else { c("foreground") })
                     .child(text(item, "title").to_owned()),
             )
+            .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child(machine.to_owned())))
             .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
             .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
             .when(!session.is_empty(), |d| d.child(ui::chip(session.to_owned(), Some(Icon::Terminal), Tone::Success)))
@@ -133,5 +164,6 @@ impl TasksView {
                     .child(div().absolute().inset_0().flex().items_center().justify_end().text_size(z(12.0)).text_color(c("dim")).group_hover(ROW, |s| s.opacity(0.0)).child(ui::ago(text(item, "updated_at"))))
                     .child(div().absolute().inset_0().flex().items_center().justify_end().gap(z(2.0)).child(done_button).child(more_button)),
             )
+            .when_some(offline, |d, why| d.opacity(0.55).tooltip(tip(why)))
     }
 }

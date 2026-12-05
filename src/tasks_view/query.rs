@@ -8,6 +8,7 @@
 
 use serde_json::Value;
 
+use crate::daemon::machine_of;
 use crate::ui::query_field::{Grammar, shape};
 
 pub const STATUSES: [&str; 4] = ["open", "in_progress", "done", "cancelled"];
@@ -40,11 +41,14 @@ pub struct Query {
     pub search: String,
     /// `repo:a,b`: any of them, ignoring case.
     pub repo: Vec<String>,
+    /// `machine:local,box`: any of them, ignoring case. `local` is this computer.
+    pub machine: Vec<String>,
 }
 
 enum Qualifier {
     Condition(Condition),
-    Repo(Vec<String>),
+    /// A field that lists values with commas (`repo`, `machine`).
+    List(Field, Vec<String>),
 }
 
 fn read(token: &str) -> Option<Qualifier> {
@@ -53,7 +57,11 @@ fn read(token: &str) -> Option<Qualifier> {
     match key.as_str() {
         "repo" if !negated => {
             let repos = list(&[',']);
-            (!repos.is_empty()).then_some(Qualifier::Repo(repos))
+            (!repos.is_empty()).then_some(Qualifier::List(Field::Repo, repos))
+        }
+        "machine" if !negated => {
+            let machines = list(&[',']);
+            (!machines.is_empty()).then_some(Qualifier::List(Field::Machine, machines))
         }
         "tag" => {
             let all = !negated && value.contains('+');
@@ -82,7 +90,8 @@ pub fn parse(text: &str) -> Query {
     for token in text.split_whitespace() {
         match read(token) {
             Some(Qualifier::Condition(c)) => query.conditions.push(c),
-            Some(Qualifier::Repo(r)) => query.repo.extend(r),
+            Some(Qualifier::List(Field::Machine, m)) => query.machine.extend(m),
+            Some(Qualifier::List(_, r)) => query.repo.extend(r),
             None => words.push(token),
         }
     }
@@ -118,6 +127,9 @@ impl Query {
         if !self.repo.is_empty() && !self.repo.iter().any(|r| text(item, "repo").eq_ignore_ascii_case(r)) {
             return false;
         }
+        if !self.machine.is_empty() && !self.machine.iter().any(|m| machine_of(item).eq_ignore_ascii_case(m)) {
+            return false;
+        }
         let words = self.search.to_lowercase();
         if !words.is_empty() && !text(item, "title").to_lowercase().contains(&words) && !text(item, "id").to_lowercase().contains(&words) {
             return false;
@@ -125,16 +137,17 @@ impl Query {
         self.conditions.iter().all(|c| matches_condition(item, c))
     }
 
-    /// How many qualifiers apply, the repo included: the Filter button's count.
+    /// How many qualifiers apply, the repo and machine included: the Filter button's count.
     pub fn active_filters(&self) -> usize {
-        self.conditions.len() + usize::from(!self.repo.is_empty())
+        self.conditions.len() + usize::from(!self.repo.is_empty()) + usize::from(!self.machine.is_empty())
     }
 
-    /// The values the query lists for a list field (repo or tag), as typed, so
+    /// The values the query lists for a list field (repo, machine or tag), as typed, so
     /// the Filter menu can show ones no task has.
     pub fn listed(&self, field: Field) -> Vec<String> {
         match field {
             Field::Repo => self.repo.clone(),
+            Field::Machine => self.machine.clone(),
             Field::Tag => self.conditions.iter().filter_map(|c| match c {
                 Condition::Tag { op, values } if *op != TagOp::None => Some(values.iter().cloned()),
                 _ => None,
@@ -145,8 +158,10 @@ impl Query {
 
     /// Whether the Filter menu shows `value` of `field` as checked.
     pub fn has(&self, field: Field, value: &str) -> bool {
-        if field == Field::Repo {
-            return self.repo.iter().any(|r| r.eq_ignore_ascii_case(value));
+        match field {
+            Field::Repo => return self.repo.iter().any(|r| r.eq_ignore_ascii_case(value)),
+            Field::Machine => return self.machine.iter().any(|m| m.eq_ignore_ascii_case(value)),
+            _ => {}
         }
         self.conditions.iter().any(|c| match (field, c) {
             (Field::Tag, Condition::Tag { op, values }) => *op != TagOp::None && values.iter().any(|v| v.eq_ignore_ascii_case(value)),
@@ -163,6 +178,7 @@ impl Query {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Repo,
+    Machine,
     Tag,
     Status,
     Assignee,
@@ -174,6 +190,7 @@ impl Field {
     pub fn key(self) -> &'static str {
         match self {
             Field::Repo => "repo",
+            Field::Machine => "machine",
             Field::Tag => "tag",
             Field::Status => "status",
             Field::Assignee => "assignee",
@@ -183,7 +200,7 @@ impl Field {
     }
 
     pub fn from_key(key: &str) -> Option<Field> {
-        [Field::Repo, Field::Tag, Field::Status, Field::Assignee, Field::Type, Field::Blocked].into_iter().find(|f| f.key() == key)
+        [Field::Repo, Field::Machine, Field::Tag, Field::Status, Field::Assignee, Field::Type, Field::Blocked].into_iter().find(|f| f.key() == key)
     }
 
     fn owns(self, condition: &Condition) -> bool {
@@ -196,6 +213,7 @@ impl Field {
     fn qualifier(self, value: &str) -> String {
         match self {
             Field::Repo => format!("repo:{value}"),
+            Field::Machine => format!("machine:{value}"),
             Field::Tag => format!("tag:{value}"),
             Field::Status => format!("status:{value}"),
             Field::Assignee => format!("is:{value}"),
@@ -232,11 +250,11 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
     let checked = parsed.has(field, value);
     let mut tokens: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
     let owned = |t: &String| match read(t) {
-        Some(Qualifier::Repo(_)) => field == Field::Repo,
+        Some(Qualifier::List(owner, _)) => field == owner,
         Some(Qualifier::Condition(c)) => field.owns(&c),
         None => false,
     };
-    if matches!(field, Field::Tag | Field::Status | Field::Repo) {
+    if matches!(field, Field::Tag | Field::Status | Field::Repo | Field::Machine) {
         let mut added = false;
         tokens = tokens
             .into_iter()
@@ -244,7 +262,7 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
                 let qualifier = read(&token).filter(|_| owned(&token));
                 let (mut condition, mut repos) = match qualifier {
                     Some(Qualifier::Condition(condition)) => (Some(condition), None),
-                    Some(Qualifier::Repo(repos)) => (None, Some(repos)),
+                    Some(Qualifier::List(_, repos)) => (None, Some(repos)),
                     None => return Some(token),
                 };
                 let all_tags = matches!(condition, Some(Condition::Tag { op: TagOp::All, .. }));
@@ -252,14 +270,14 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
                     (Some(Condition::Tag { op, values }), _) => (*op == TagOp::None, values),
                     (Some(Condition::Status { negated, values }), _) => (*negated, values),
                     (_, Some(repos)) => (false, repos),
-                    _ => unreachable!("owned by tag, status or repo"),
+                    _ => unreachable!("owned by tag, status, repo or machine"),
                 };
                 if checked && !negative {
                     values.retain(|v| !v.eq_ignore_ascii_case(value));
                     let empty = values.is_empty();
                     return (!empty).then(|| match (&condition, &repos) {
                         (Some(condition), _) => qualifier_text(condition),
-                        (_, Some(repos)) => format!("repo:{}", repos.join(",")),
+                        (_, Some(repos)) => format!("{}:{}", field.key(), repos.join(",")),
                         _ => unreachable!(),
                     });
                 }
@@ -268,7 +286,7 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
                     values.push(value.to_owned());
                     return Some(match (&condition, &repos) {
                         (Some(condition), _) => qualifier_text(condition),
-                        (_, Some(repos)) => format!("repo:{}", repos.join(",")),
+                        (_, Some(repos)) => format!("{}:{}", field.key(), repos.join(",")),
                         _ => unreachable!(),
                     });
                 }
@@ -288,7 +306,7 @@ pub fn toggle(text: &str, field: Field, value: &str) -> String {
 }
 
 /// The tasks search box's keys, for `ui::QueryField`.
-pub static GRAMMAR: Grammar = Grammar { keys: &["status:", "type:", "repo:", "tag:", "is:"], lists: &["status", "repo", "tag"], toggle: toggle_key, count: |text| parse(text).active_filters() };
+pub static GRAMMAR: Grammar = Grammar { keys: &["status:", "type:", "repo:", "machine:", "tag:", "is:"], lists: &["status", "repo", "machine", "tag"], toggle: toggle_key, count: |text| parse(text).active_filters() };
 
 fn toggle_key(text: &str, key: &str, value: &str) -> String {
     Field::from_key(key).map_or_else(|| text.to_owned(), |field| toggle(text, field, value))
@@ -342,6 +360,37 @@ mod tests {
         assert_eq!(toggle("repo:c/d parser", Field::Repo, "c/d"), "parser");
         assert_eq!(toggle(&toggle(&toggle("x", Field::Repo, "a/b"), Field::Repo, "c/d"), Field::Repo, "c/d"), "repo:a/b x");
         assert_eq!(q.listed(Field::Repo), ["hay-kot/ktrlr", "Other/App"]);
+    }
+
+    #[test]
+    fn machines_parse_match_and_toggle() {
+        let q = parse("machine:box,LOCAL parser");
+        assert_eq!(q.machine, ["box", "LOCAL"]);
+        assert_eq!((q.search.as_str(), q.active_filters()), ("parser", 1));
+        assert!(q.has(Field::Machine, "Box") && !q.has(Field::Machine, "vps"));
+        assert_eq!(q.listed(Field::Machine), ["box", "LOCAL"]);
+        let on = |machine: Option<&str>| {
+            let mut item = task("open", &[], "");
+            if let Some(machine) = machine {
+                item["machine"] = machine.into();
+            }
+            item
+        };
+        assert!(q.matches(&on(None)), "a task with no machine is this computer's");
+        assert!(q.matches(&on(Some("local"))) && q.matches(&on(Some("BOX"))));
+        assert!(!q.matches(&on(Some("vps"))));
+        assert!(parse("machine:box").matches(&on(Some("box"))) && !parse("machine:box").matches(&on(None)));
+        assert!(!parse("machine:local").matches(&on(Some("box"))));
+        assert_eq!(parse("-machine:box").search, "-machine:box", "a negated machine stays a word");
+        assert_eq!(parse("machine:").search, "machine:");
+
+        assert_eq!(toggle("parser", Field::Machine, "box"), "machine:box parser");
+        assert_eq!(toggle("machine:box parser", Field::Machine, "local"), "machine:box,local parser");
+        assert_eq!(toggle("machine:box,local parser", Field::Machine, "BOX"), "machine:local parser");
+        assert_eq!(toggle("machine:local repo:a/b", Field::Machine, "local"), "repo:a/b");
+        assert_eq!(toggle("repo:a/b", Field::Machine, "box"), "repo:a/b machine:box", "repo and machine edit apart");
+        assert_eq!(toggle("machine:box repo:a/b", Field::Repo, "c/d"), "machine:box repo:a/b,c/d");
+        assert_eq!(GRAMMAR.keys.contains(&"machine:"), true);
     }
 
     #[test]

@@ -9978,6 +9978,44 @@ mod tests {
     }
 
     #[test]
+    fn the_new_task_picker_follows_the_machines_and_the_selected_task() {
+        in_own_process("tasks_machine_picker");
+    }
+
+    #[gpui::test]
+    fn tasks_machine_picker(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("tasks_machine_picker") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"content","type":"block","content":{"view":"tasks"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let task = |id: &str, machine: &str| json!({ "id": id, "machine": machine, "title": "Task", "status": "open", "type": "epic", "tags": [], "repo": "", "session_id": "", "blocked": false });
+        crate::daemon::set_tasks_for_test(vec![task("t-1", "local")]);
+        view.update_in(cx, |this, window, cx| { this.run_as("tasks.open", json!({ "view": "list" }), false, window, cx); });
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        let tasks = view.update(cx, |this, _| this.tasks_view.clone());
+        assert_eq!(tasks.update(cx, |t, _| t.machine_picker()), None, "one machine: no picker");
+
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "connected" }), json!({ "name": "vps", "link": "offline" })]);
+        crate::daemon::set_tasks_for_test(vec![task("t-1", "local"), task("box/t-1", "box")]);
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        let picker = tasks.update(cx, |t, _| t.machine_picker());
+        assert_eq!(picker, Some((vec![("local".into(), true), ("box".into(), true), ("vps".into(), false)], "local".into(), false)));
+
+        tasks.update(cx, |t, cx| t.select("box/t-1".into(), cx));
+        draw(cx);
+        draw(cx);
+        let picker = tasks.update(cx, |t, _| t.machine_picker());
+        assert_eq!(picker.map(|(_, shown, locked)| (shown, locked)), Some(("box".into(), true)), "a child shows its parent's machine and cannot change it");
+    }
+
+    #[test]
     fn a_person_confirms_a_task_delete() {
         in_own_process("task_delete_asks");
     }

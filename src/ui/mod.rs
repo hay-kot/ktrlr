@@ -27,6 +27,24 @@ pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
 pub use time::{ago, ago_long};
 
+/// A tooltip: one short line over a small control.
+pub struct Tip(pub SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(z(8.0))
+            .py(z(4.0))
+            .rounded(z(6.0))
+            .border_1()
+            .border_color(c("border"))
+            .bg(c("popover"))
+            .text_size(z(12.0))
+            .text_color(c("foreground"))
+            .child(self.0.clone())
+    }
+}
+
 /// The colors a chip comes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -332,12 +350,18 @@ impl Anchors {
 pub enum MenuEntry {
     Label(SharedString),
     Item { id: SharedString, label: SharedString, icon: Option<Icon>, checked: bool },
+    /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
+    Disabled { label: SharedString, icon: Option<Icon>, why: SharedString },
     Separator,
 }
 
 impl MenuEntry {
     pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
         MenuEntry::Item { id: id.into(), label: label.into(), icon, checked }
+    }
+
+    pub fn disabled(label: impl Into<SharedString>, icon: Option<Icon>, why: impl Into<SharedString>) -> Self {
+        MenuEntry::Disabled { label: label.into(), icon, why: why.into() }
     }
 }
 
@@ -371,6 +395,19 @@ pub fn menu(
         .children(entries.into_iter().enumerate().map(|(n, entry)| match entry {
             MenuEntry::Label(text) => div().px(z(8.0)).pt(z(6.0)).pb(z(2.0)).text_size(z(11.0)).text_color(c("dim")).child(text).into_any_element(),
             MenuEntry::Separator => div().my(z(4.0)).h(px(1.0)).bg(c("border")).into_any_element(),
+            MenuEntry::Disabled { label, icon: kind, why } => div()
+                .id(("menu-item", n))
+                .flex()
+                .items_center()
+                .gap(z(8.0))
+                .h(z(28.0))
+                .px(z(8.0))
+                .opacity(0.5)
+                .text_color(c("foreground"))
+                .tooltip(move |_, cx| cx.new(|_| Tip(why.clone())).into())
+                .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
+                .child(div().flex_1().whitespace_nowrap().child(label))
+                .into_any_element(),
             MenuEntry::Item { id, label, icon: kind, checked } => {
                 let on_select = on_select.clone();
                 div()

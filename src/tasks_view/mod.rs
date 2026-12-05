@@ -19,9 +19,11 @@ use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
-use crate::daemon;
+use crate::daemon::{self, machine_of};
+use crate::new_session::{LOCAL, machine_label};
+use crate::sessions::Offline;
 use crate::settings::{self, color as c, z};
-use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField};
+use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem};
 use query::Field;
 use tree::Segment;
 
@@ -78,6 +80,11 @@ pub struct TasksView {
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
     new_title: Entity<InputState>,
+    /// Where a new epic goes. A new child shows its parent's machine instead.
+    machine: Entity<Select>,
+    machine_chosen: String,
+    /// What `machine` shows now, so a render only touches the select when that changes.
+    machine_shown: Option<MachineSelect>,
     new_comment: Entity<TextareaState>,
     error: Option<String>,
     /// Enter was pressed; handled at the next render, which has the window
@@ -85,6 +92,7 @@ pub struct TasksView {
     pending_create: bool,
     pending_comment: bool,
     _watch: Task<()>,
+    _subscriptions: Vec<Subscription>,
 }
 
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
@@ -153,18 +161,106 @@ fn extra_completes() -> HashMap<String, Vec<String>> {
     HashMap::from([("status".into(), query::STATUSES.iter().map(|s| s.to_string()).collect()), ("is".into(), ["blocked", "assigned", "unassigned"].map(String::from).to_vec())])
 }
 
-/// Sessions a task can go to, by name: active ones of the task's repo first,
-/// then the rest, at most eight so the menu stays short.
-fn assignable(repo: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(bool, String, String)> = daemon::with_sessions(|d| {
-        d.items
-            .iter()
-            .filter(|(_, s)| s["state"] == "active")
-            .map(|(id, s)| (s["repo"].as_str() != Some(repo) || repo.is_empty(), s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned(), id.clone()))
-            .collect()
-    });
+/// Sessions a task can go to, by name: active ones on the task's machine
+/// (a task links only to a session there), those of the task's repo first,
+/// then the rest, at most eight so the menu stays short. Ids are as stored:
+/// qualified for another machine's.
+fn assignable(sessions: &BTreeMap<String, Value>, repo: &str, machine: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(bool, String, String)> = sessions
+        .iter()
+        .filter(|(_, s)| s["state"] == "active" && machine_of(s) == machine)
+        .map(|(id, s)| (s["repo"].as_str() != Some(repo) || repo.is_empty(), s["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(id).to_owned(), id.clone()))
+        .collect();
     out.sort();
     out.into_iter().take(8).map(|(_, name, id)| (id, name)).collect()
+}
+
+/// A tooltip that gives the reason a control is faded.
+pub(crate) fn tip(why: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()
+}
+
+/// The other machines the daemon links to, with each one's link state.
+fn linked_machines() -> Vec<Value> {
+    daemon::with_machines(|m| m.list())
+}
+
+/// Whether the app knows more than one machine. With one, no machine shows anywhere: it could never tell tasks apart.
+pub(crate) fn many_machines(items: &BTreeMap<String, Value>, linked: &[Value]) -> bool {
+    !linked.is_empty() || items.values().any(|i| machine_of(i) != LOCAL)
+}
+
+/// The machine to name beside a task, when the app knows more than one.
+pub(crate) fn machine_tag(item: &Value, many: bool) -> Option<&str> {
+    many.then(|| machine_label(machine_of(item)))
+}
+
+/// Why a task's write actions are faded: its machine is offline and the row comes from the hub's copy.
+pub(crate) fn offline_reason(item: &Value) -> Option<String> {
+    Offline::of(item).map(|o| o.reason())
+}
+
+/// The new-task machine picker as it should look.
+#[derive(Clone, Debug, PartialEq)]
+struct MachineSelect {
+    items: Vec<SelectItem>,
+    selected: SelectItem,
+    /// Set for a child: it goes on its parent's machine, so the picker only shows it.
+    locked: Option<&'static str>,
+}
+
+/// The picker for the machine of a new task, or `None` while the app knows one machine, where it can never apply.
+/// A machine whose link is not connected is listed but cannot be picked. A new child (`parent`) shows its parent's machine.
+fn machine_select(linked: &[Value], items: &BTreeMap<String, Value>, parent: Option<&Value>, chosen: &str) -> Option<MachineSelect> {
+    if !many_machines(items, linked) {
+        return None;
+    }
+    let link_of = |name: &str| linked.iter().find(|m| m["name"] == name).map(|m| m["link"].as_str().unwrap_or_default().to_owned());
+    let mut names: Vec<String> = vec![LOCAL.to_owned()];
+    for name in linked.iter().filter_map(|m| m["name"].as_str()).chain(items.values().map(machine_of)) {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names[1..].sort();
+    let entries: Vec<SelectItem> = names
+        .iter()
+        .map(|name| {
+            let item = SelectItem::new(name.clone(), machine_label(name).to_owned()).icon(Icon::Terminal);
+            let why = match link_of(name) {
+                _ if name == LOCAL => None,
+                Some(link) if link == "connected" => None,
+                Some(link) => Some(link.replace('_', " ")),
+                None => Some("not linked".to_owned()),
+            };
+            match why {
+                Some(why) => item.disabled(why),
+                None => item,
+            }
+        })
+        .collect();
+    let pick = |name: &str| entries.iter().find(|i| i.value == name).cloned();
+    if let Some(parent) = parent {
+        let selected = pick(machine_of(parent)).unwrap_or_else(|| SelectItem::new(machine_of(parent).to_owned(), machine_label(machine_of(parent)).to_owned()));
+        return Some(MachineSelect { items: entries, selected, locked: Some("A sub-task goes on its parent's machine") });
+    }
+    let selected = pick(chosen).filter(|i| !i.disabled).or_else(|| pick(LOCAL)).expect("this computer is always listed");
+    Some(MachineSelect { items: entries, selected, locked: None })
+}
+
+/// The `task.create` input for the title field: a child of `parent` (the daemon takes its machine from the parent),
+/// or an epic, which names its machine only when that is not this computer. A parent of an offline machine is an error with the reason.
+fn create_params(title: &str, items: &BTreeMap<String, Value>, linked: &[Value], parent: Option<&str>, chosen: &str) -> Result<Value, String> {
+    let parent_item = parent.and_then(|id| items.get(id));
+    if let Some(why) = parent_item.and_then(offline_reason) {
+        return Err(why);
+    }
+    let machine = machine_select(linked, items, parent_item, chosen).map_or_else(|| LOCAL.to_owned(), |m| m.selected.value.to_string());
+    Ok(match parent {
+        Some(parent) => json!({ "title": title, "parent_id": parent }),
+        None if machine == LOCAL => json!({ "title": title, "type": "epic" }),
+        None => json!({ "title": title, "type": "epic", "machine": machine }),
+    })
 }
 
 /// F opens the filter, unless a key press is typing.
@@ -194,6 +290,24 @@ impl TasksView {
             }
         })
         .detach();
+        let machine = cx.new(|cx| {
+            let mut select = Select::new("tasks-machine", window, cx);
+            select.set_compact(true);
+            select.set_leading_icon(Some(Icon::Terminal));
+            select
+        });
+        let mut subscriptions = vec![cx.subscribe(&machine, |this, _, SelectEvent::Change(item), cx| {
+            this.machine_chosen = item.value.to_string();
+            cx.notify();
+        })];
+        // The select's popover draws deferred, and its search box and arrows take keys as actions, so keys reach it from here.
+        let weak = cx.entity().downgrade();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = weak.update(cx, |this, cx| this.machine.update(cx, |select, cx| select.handle_key(&event.keystroke, window, cx))).unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        }));
         let new_comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("Leave a comment").auto_grow(2, 10));
         // Enter is a newline here; Cmd+Enter (Ctrl+Enter off macOS) posts.
         cx.subscribe(&new_comment, |this, _, event: &InputEvent, cx| {
@@ -224,11 +338,15 @@ impl TasksView {
             detail_width: resize::DetailWidth::load(place),
             anchors: ui::Anchors::default(),
             new_title,
+            machine,
+            machine_chosen: LOCAL.to_owned(),
+            machine_shown: None,
             new_comment,
             error: None,
             pending_create: false,
             pending_comment: false,
             _watch: watch,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -245,6 +363,12 @@ impl TasksView {
 
     pub fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
+    }
+
+    /// What the machine picker shows: its items with whether each can be picked, the chosen value, and whether the picker is locked.
+    #[cfg(test)]
+    pub fn machine_picker(&self) -> Option<(Vec<(String, bool)>, String, bool)> {
+        self.machine_shown.as_ref().map(|m| (m.items.iter().map(|i| (i.value.to_string(), !i.disabled)).collect(), m.selected.value.to_string(), m.locked.is_some()))
     }
 
     pub fn select(&mut self, id: String, cx: &mut Context<Self>) {
@@ -361,9 +485,14 @@ impl TasksView {
         if title.is_empty() {
             return;
         }
-        let params = match &self.selected {
-            Some(parent) => json!({ "title": title, "parent_id": parent }),
-            None => json!({ "title": title, "type": "epic" }),
+        let items = daemon::with_tasks(|t| t.items.clone());
+        let params = match create_params(&title, &items, &linked_machines(), self.selected.as_deref(), &self.machine_chosen) {
+            Ok(params) => params,
+            Err(why) => {
+                self.error = Some(why);
+                cx.notify();
+                return;
+            }
         };
         if let Some(parent) = &self.selected {
             self.collapsed.remove(parent);
@@ -380,12 +509,22 @@ impl TasksView {
         let field = self.new_comment.read(cx);
         let message = without_newline_before(&field.value(), field.cursor()).trim().to_owned();
         let Some(id) = self.selected.clone().filter(|_| !message.is_empty()) else { return };
+        if let Some(why) = daemon::with_tasks(|t| t.items.get(&id).and_then(offline_reason)) {
+            self.error = Some(why);
+            cx.notify();
+            return;
+        }
         self.send("task.comment", json!({ "id": id, "message": message }), |this, _, window, cx| {
             this.new_comment.update(cx, |s, cx| s.set_value("", window, cx));
         }, window, cx);
     }
 
     fn set_status(&mut self, id: String, status: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(why) = daemon::with_tasks(|t| t.items.get(&id).and_then(offline_reason)) {
+            self.error = Some(why);
+            cx.notify();
+            return;
+        }
         self.send("task.update", json!({ "id": id, "status": status }), |_, _, _, _| {}, window, cx);
     }
 
@@ -434,7 +573,7 @@ impl TasksView {
             return Ok(());
         }
         if let Some(field) = field.filter(|f| Field::from_key(f).is_none()) {
-            return Err(format!("no filter field {field:?}: status, type, assignee, blocked, repo or tag"));
+            return Err(format!("no filter field {field:?}: status, type, assignee, blocked, repo, machine or tag"));
         }
         self.query.update(cx, |q, cx| q.open_filter(true, field, window, cx));
         Ok(())
@@ -443,6 +582,22 @@ impl TasksView {
     /// F: opens the filter below its button, or closes it.
     fn toggle_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.update(cx, |q, cx| q.toggle_filter(point(px(0.0), px(0.0)), window, cx));
+    }
+
+    /// Keeps the machine picker in step with what the daemon knows. It is touched only when it would change, because a select that notifies in every render never lets the window rest.
+    fn sync_machine_select(&mut self, items: &BTreeMap<String, Value>, selected: Option<&Value>, cx: &mut Context<Self>) {
+        let wanted = machine_select(&linked_machines(), items, selected, &self.machine_chosen);
+        if wanted == self.machine_shown {
+            return;
+        }
+        if let Some(wanted) = &wanted {
+            self.machine.update(cx, |select, cx| {
+                select.set_items(wanted.items.clone(), cx);
+                select.set_selected(Some(wanted.selected.clone()), cx);
+                select.set_disabled(wanted.locked.map(SharedString::from), cx);
+            });
+        }
+        self.machine_shown = wanted;
     }
 
     fn render_menu(&self, items: &BTreeMap<String, Value>, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -455,24 +610,31 @@ impl TasksView {
         let element = match &open.kind {
             MenuFor::Status(task) | MenuFor::Actions(task) => {
                 let current = items.get(task).map(|i| text(i, "status").to_owned()).unwrap_or_default();
-                let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| MenuEntry::item(format!("status:{s}"), *l, None, *s == current)).collect();
+                let why = items.get(task).and_then(offline_reason);
+                // A write on a task of an offline machine stays in the menu, faded, with the reason.
+                let write = |id: String, label: String, icon: Option<Icon>, checked: bool| match &why {
+                    Some(why) => MenuEntry::disabled(label, icon, why.clone()),
+                    None => MenuEntry::item(id, label, icon, checked),
+                };
+                let mut entries: Vec<MenuEntry> = STATUS_LABELS.iter().map(|(s, l)| write(format!("status:{s}"), (*l).to_owned(), None, *s == current)).collect();
                 if matches!(open.kind, MenuFor::Actions(_)) {
                     let item = items.get(task);
                     let assigned = item.map(|i| text(i, "session_id").to_owned()).unwrap_or_default();
                     entries.insert(0, MenuEntry::Label("Status".into()));
                     entries.push(MenuEntry::Separator);
                     entries.push(MenuEntry::Label("Assign".into()));
-                    for (id, name) in assignable(item.map_or("", |i| text(i, "repo"))) {
+                    let sessions = daemon::with_sessions(|d| d.items.clone());
+                    for (id, name) in assignable(&sessions, item.map_or("", |i| text(i, "repo")), item.map_or(LOCAL, machine_of)) {
                         let on = id == assigned;
-                        entries.push(MenuEntry::item(format!("assign:{id}"), name, Some(Icon::Terminal), on));
+                        entries.push(write(format!("assign:{id}"), name, Some(Icon::Terminal), on));
                     }
                     if !assigned.is_empty() {
-                        entries.push(MenuEntry::item("unassign", "Unassign", None, false));
+                        entries.push(write("unassign".into(), "Unassign".into(), None, false));
                     }
                     entries.push(MenuEntry::Separator);
                     entries.push(MenuEntry::item("open", "Open", None, false));
                     entries.push(MenuEntry::item("copy-id", "Copy ID", Some(Icon::Copy), false));
-                    entries.push(MenuEntry::item("delete", "Delete\u{2026}", None, false));
+                    entries.push(write("delete".into(), "Delete\u{2026}".into(), None, false));
                 }
                 let task = task.clone();
                 ui::menu(
@@ -600,6 +762,7 @@ impl Render for TasksView {
             self.selected = None;
             self.detail = None;
         }
+        self.sync_machine_select(&items, selected.as_ref(), cx);
         if self.last_shown.as_ref().is_some_and(|id| !items.contains_key(id)) && loaded {
             self.last_shown = None;
         }
@@ -609,7 +772,9 @@ impl Render for TasksView {
             Mode::List => self.list(&items, &query, loaded, selected.as_ref(), &progress, cx).into_any_element(),
             Mode::Board => self.board(&items, &query, &progress, cx).into_any_element(),
         };
-        let fields = filters::fields(&items, &query);
+        let linked = linked_machines();
+        let linked_names: Vec<String> = linked.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
+        let fields = filters::fields(&items, &linked_names, &query);
         self.query.update(cx, |q, cx| q.set_fields(fields, extra_completes(), cx));
         let menu = self.render_menu(&items, cx);
         base.child(self.toolbar(counts, cx))
@@ -624,8 +789,86 @@ impl Render for TasksView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{detail_after, hard_breaks, opens_filter, without_newline_before};
+    use super::{assignable, create_params, detail_after, hard_breaks, machine_select, machine_tag, many_machines, offline_reason, opens_filter, without_newline_before};
     use gpui::Keystroke;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    fn tasks(rows: Vec<Value>) -> BTreeMap<String, Value> {
+        rows.into_iter().map(|r| (r["id"].as_str().unwrap().to_owned(), r)).collect()
+    }
+
+    fn linked(rows: &[(&str, &str)]) -> Vec<Value> {
+        rows.iter().map(|(name, link)| json!({"name": name, "link": link})).collect()
+    }
+
+    #[test]
+    fn machines_show_only_when_the_app_knows_more_than_one() {
+        let local = tasks(vec![json!({"id": "t-1", "machine": "local"}), json!({"id": "t-2"})]);
+        assert!(!many_machines(&local, &[]));
+        assert_eq!(machine_tag(&local["t-1"], false), None);
+        assert!(machine_select(&[], &local, None, "local").is_none(), "the picker can never apply with one machine");
+        assert!(many_machines(&local, &linked(&[("box", "connected")])), "a linked machine counts before it has tasks");
+        let remote = tasks(vec![json!({"id": "t-1"}), json!({"id": "box/t-1", "machine": "box"})]);
+        assert!(many_machines(&remote, &[]), "so does a task of another machine");
+        assert_eq!((machine_tag(&remote["t-1"], true), machine_tag(&remote["box/t-1"], true)), (Some("This computer"), Some("box")));
+    }
+
+    #[test]
+    fn the_machine_picker_lists_machines_and_disables_the_ones_not_connected() {
+        let items = tasks(vec![json!({"id": "t-1"}), json!({"id": "gone/t-1", "machine": "gone"})]);
+        let links = linked(&[("vps", "needs_login"), ("box", "connected")]);
+        let picker = machine_select(&links, &items, None, "box").unwrap();
+        let listed: Vec<(&str, bool, Option<&str>)> = picker.items.iter().map(|i| (i.value.as_ref(), i.disabled, i.note.as_deref())).collect();
+        assert_eq!(listed, [("local", false, None), ("box", false, None), ("gone", true, Some("not linked")), ("vps", true, Some("needs login"))]);
+        assert_eq!((picker.selected.value.as_ref(), picker.locked), ("box", None));
+        let fallback = machine_select(&links, &items, None, "vps").unwrap();
+        assert_eq!(fallback.selected.value.as_ref(), "local", "a choice that cannot be used any more falls back to this computer");
+        assert_eq!(machine_select(&links, &items, None, "nope").unwrap().selected.value.as_ref(), "local");
+    }
+
+    #[test]
+    fn a_new_epic_names_its_machine_only_when_it_is_not_this_computer() {
+        let items = tasks(vec![json!({"id": "t-1"})]);
+        let links = linked(&[("box", "connected"), ("vps", "offline")]);
+        let epic = |chosen: &str| create_params("Ship it", &items, &links, None, chosen).unwrap();
+        assert_eq!(epic("local"), json!({"title": "Ship it", "type": "epic"}));
+        assert_eq!(epic("box"), json!({"title": "Ship it", "type": "epic", "machine": "box"}));
+        assert_eq!(epic("vps"), json!({"title": "Ship it", "type": "epic"}), "a machine that is not connected is not sent");
+        assert_eq!(create_params("Ship it", &items, &[], None, "box").unwrap(), json!({"title": "Ship it", "type": "epic"}), "with one machine the choice never applies");
+    }
+
+    #[test]
+    fn a_new_child_goes_by_its_parent_and_shows_the_parents_machine() {
+        let items = tasks(vec![json!({"id": "t-1"}), json!({"id": "box/t-1", "machine": "box"}), json!({"id": "far/t-1", "machine": "far", "stale": true, "as_of": "2026-12-05T10:00:00Z"})]);
+        let links = linked(&[("box", "connected"), ("far", "offline")]);
+        let child = create_params("Step", &items, &links, Some("box/t-1"), "local").unwrap();
+        assert_eq!(child, json!({"title": "Step", "parent_id": "box/t-1"}), "the daemon takes the machine from the parent; none is sent");
+        let picker = machine_select(&links, &items, items.get("box/t-1"), "local").unwrap();
+        assert_eq!((picker.selected.value.as_ref(), picker.locked.is_some()), ("box", true));
+        assert!(machine_select(&links, &items, items.get("t-1"), "box").unwrap().locked.is_some());
+        let why = create_params("Step", &items, &links, Some("far/t-1"), "local").unwrap_err();
+        assert!(why.starts_with("far is offline, last seen"), "{why}");
+        assert_eq!(offline_reason(&items["far/t-1"]).as_deref(), Some(why.as_str()));
+        assert_eq!(offline_reason(&items["t-1"]), None);
+    }
+
+    #[test]
+    fn a_task_assigns_only_to_sessions_on_its_machine() {
+        let session = |id: &str, machine: &str, repo: &str, state: &str| (id.to_owned(), json!({"id": id, "machine": machine, "name": id, "repo": repo, "state": state}));
+        let sessions: BTreeMap<String, Value> = [
+            session("s-1", "local", "a/b", "active"),
+            session("s-2", "local", "c/d", "active"),
+            session("box/s-1", "box", "a/b", "active"),
+            session("box/s-2", "box", "a/b", "stopped"),
+        ]
+        .into_iter()
+        .collect();
+        let ids = |repo: &str, machine: &str| assignable(&sessions, repo, machine).into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids("c/d", "local"), ["s-2", "s-1"], "the repo's sessions first");
+        assert_eq!(ids("a/b", "box"), ["box/s-1"], "qualified ids as stored, and only active ones");
+        assert!(ids("a/b", "vps").is_empty());
+    }
 
     #[test]
     fn f_opens_the_filter_only_when_nothing_is_typing() {

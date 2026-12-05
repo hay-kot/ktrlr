@@ -9,7 +9,7 @@ use gpui_base::TextView;
 use serde_json::Value;
 
 use super::tree;
-use super::{MenuFor, TasksView, blocked, mono, status_icon, status_label, text};
+use super::{MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, status_label, text, tip};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone};
 
@@ -24,6 +24,8 @@ fn markdown(id: String, source: &str) -> TextView {
 impl TasksView {
     pub(super) fn detail(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = text(item, "id").to_owned();
+        let offline = offline_reason(item);
+        let machine = machine_tag(item, many_machines(items, &super::linked_machines())).map(str::to_owned);
         let status = text(item, "status").to_owned();
         let epic = text(item, "type") == "epic";
         let session = text(item, "session_id");
@@ -74,6 +76,7 @@ impl TasksView {
             .border_b_1()
             .border_color(c("border"))
             .child(breadcrumb)
+            .when_some(machine, |d, machine| d.child(div().id("tasks-detail-machine").flex_none().text_size(z(12.0)).text_color(c("dim")).child(machine).when_some(offline.clone(), |d, why| d.tooltip(tip(why)))))
             .child(div().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(id.clone()))
             .child({
                 let id = id.clone();
@@ -83,14 +86,17 @@ impl TasksView {
 
         let status_picker = {
             let id = id.clone();
-            ui::control("tasks-detail-status", status_open)
+            let control = ui::control("tasks-detail-status", status_open)
                 .relative()
                 .child(self.anchors.track("detail-status"))
                 .min_w(z(150.0))
                 .child(status_icon(&status, 14.0))
                 .child(div().flex_1().child(status_label(&status)))
-                .child(ui::icon(Icon::ChevronDown, 12.0, c("dim")))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Status(id.clone()), "detail-status", event.position(), cx)))
+                .child(ui::icon(Icon::ChevronDown, 12.0, c("dim")));
+            match &offline {
+                Some(why) => control.cursor_default().opacity(0.55).tooltip(tip(why.clone())),
+                None => control.on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Status(id.clone()), "detail-status", event.position(), cx))),
+            }
         };
         let facts = div()
             .flex()
@@ -199,7 +205,13 @@ impl TasksView {
                             ),
                     )
             }))
-            .child(ui::text_area(&self.new_comment, if cfg!(target_os = "macos") { "Cmd+Enter to post" } else { "Ctrl+Enter to post" }).mt(z(4.0)));
+            .child(
+                div()
+                    .id("tasks-comment-box")
+                    .mt(z(4.0))
+                    .when_some(offline.clone(), |d, why| d.opacity(0.55).tooltip(tip(why)))
+                    .child(ui::text_area(&self.new_comment, if cfg!(target_os = "macos") { "Cmd+Enter to post" } else { "Ctrl+Enter to post" })),
+            );
 
         div()
             .id("tasks-detail")

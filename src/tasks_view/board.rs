@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::query::Query;
 use super::tree;
-use super::{TasksView, blocked, mono, status_icon, status_label, text};
+use super::{TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, status_label, text, tip};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone};
 
@@ -19,9 +19,10 @@ const CARDS_PER_COLUMN: usize = 200;
 impl TasksView {
     pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
         let columns = tree::columns(items, query);
+        let many = many_machines(items, &super::linked_machines());
         div().id("tasks-board").flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).on_click(cx.listener(|this, _, _, cx| this.deselect(cx))).children(columns.into_iter().map(|column| {
             let total = column.ids.len();
-            let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, items, progress, cx))).collect();
+            let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, items, progress, many, cx))).collect();
             div()
                 .flex()
                 .flex_col()
@@ -74,8 +75,9 @@ impl TasksView {
         }))
     }
 
-    fn card(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn card(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = text(item, "id").to_owned();
+        let offline = offline_reason(item);
         let selected = self.selected.as_deref() == Some(id.as_str());
         let epic = text(item, "type") == "epic";
         let session = text(item, "session_id");
@@ -122,7 +124,7 @@ impl TasksView {
                     .justify_between()
                     .text_size(z(11.5))
                     .text_color(c("dim"))
-                    .child(div().font_family(mono()).child(id.clone()))
+                    .child(div().flex().gap(z(8.0)).child(div().font_family(mono()).child(id.clone())).children(machine_tag(item, many).map(|m| div().child(m.to_owned()))))
                     .child(ui::ago(text(item, "updated_at"))),
             )
             .child(
@@ -134,6 +136,7 @@ impl TasksView {
                     .child(div().flex_1().min_w_0().text_size(z(13.5)).line_height(z(19.0)).child(text(item, "title").to_owned())),
             )
             .when(!chips.is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips)))
+            .when_some(offline, |d, why| d.opacity(0.55).tooltip(tip(why)))
     }
 
     /// The detail over the board, from the right, with the board dimmed

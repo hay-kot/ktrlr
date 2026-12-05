@@ -34,36 +34,46 @@ pub struct Status {
     pub hint: Option<String>,
 }
 
-/// The tasks the daemon streams, kept current from its events.
+/// The tasks of every machine, as the daemon's `tasks` topic sends them. Each machine has its own seq and its own snapshot, so one machine's snapshot or `missed` never touches another's tasks.
 #[derive(Debug, Default)]
 pub struct Tasks {
     /// False until the first snapshot arrives.
     pub loaded: bool,
-    pub seq: u64,
+    /// The last seq seen for each machine.
+    seqs: HashMap<String, u64>,
+    /// By id as the daemon sends it: bare for this machine's own, `box/t-1a2b` for another's.
     pub items: BTreeMap<String, Value>,
     /// Bumped for a task on each of its comment events, so an open detail
-    /// view knows to fetch its comments again.
+    /// view knows to fetch its comments again. Keyed by id as sent.
     pub comment_revs: HashMap<String, u64>,
 }
 
 impl Tasks {
-    fn replace(&mut self, seq: u64, items: Vec<Value>) {
+    /// Replaces one machine's tasks with its snapshot. The tasks of the other machines stay.
+    fn replace(&mut self, machine: &str, seq: u64, items: Vec<Value>) {
         self.loaded = true;
-        self.seq = seq;
-        self.items = items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))).collect();
-        // Comments may have changed while events were lost.
-        for rev in self.comment_revs.values_mut() {
-            *rev += 1;
+        self.seqs.insert(machine.to_owned(), seq);
+        self.items.retain(|_, item| machine_of(item) != machine);
+        self.items.extend(items.into_iter().filter_map(|item| Some((item["id"].as_str()?.to_owned(), item))));
+        self.bump_comments_of(machine);
+    }
+
+    /// Comments may have changed while events were lost.
+    fn bump_comments_of(&mut self, machine: &str) {
+        for (id, rev) in &mut self.comment_revs {
+            if pin_key(id).0 == machine {
+                *rev += 1;
+            }
         }
     }
 
-    /// Applies one event. Events at or below the current seq are already in
+    /// Applies one event of `machine`. Events at or below that machine's seq are already in
     /// the state (a `missed` snapshot covers them) and are dropped.
-    fn apply(&mut self, seq: u64, kind: &str, data: Value) {
-        if seq <= self.seq {
+    fn apply(&mut self, machine: &str, seq: u64, kind: &str, data: Value) {
+        if seq <= self.seqs.get(machine).copied().unwrap_or(0) {
             return;
         }
-        self.seq = seq;
+        self.seqs.insert(machine.to_owned(), seq);
         match kind {
             "task.created" | "task.updated" => {
                 if let Some(id) = data["id"].as_str() {
@@ -84,10 +94,35 @@ impl Tasks {
             _ => {}
         }
     }
+
+    /// Shows a machine whose link is down from the hub's last copy of its tasks (`task.list` marks them `stale`). The next snapshot of that machine replaces them.
+    fn replace_stale(&mut self, machine: &str, as_of: Option<&str>, items: Vec<Value>) {
+        self.items.retain(|_, item| machine_of(item) != machine);
+        self.seqs.remove(machine);
+        for mut item in items {
+            let Some(id) = item["id"].as_str().map(str::to_owned) else { continue };
+            item["stale"] = json!(true);
+            item["as_of"] = json!(as_of);
+            self.items.insert(id, item);
+        }
+    }
+
+    /// Drops every task of another machine, for a stream that starts again: its snapshots follow.
+    fn forget_remote(&mut self) {
+        self.items.retain(|_, item| machine_of(item) == LOCAL_MACHINE);
+        self.comment_revs.retain(|id, _| pin_key(id).0 == LOCAL_MACHINE);
+        self.seqs.retain(|machine, _| machine == LOCAL_MACHINE);
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.items.retain(|_, item| machine_of(item) != machine);
+        self.comment_revs.retain(|id, _| pin_key(id).0 != machine);
+        self.seqs.remove(machine);
+    }
 }
 
 /// The machine a record names. A record without one is this daemon's own: only the hub's own rows can lack it.
-fn machine_of(record: &Value) -> &str {
+pub(crate) fn machine_of(record: &Value) -> &str {
     record["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(LOCAL_MACHINE)
 }
 
@@ -397,9 +432,9 @@ impl Shared {
         let machine = snapshot.machine;
         self.sessions.replace(&machine, seq, snapshot.sessions.unwrap_or_default());
         self.runs.replace(&machine, seq, snapshot.runs.unwrap_or_default());
-        // Tasks stay on this machine until slice 3 of remote machines (hc-jtfeobb8): a remote snapshot has none, and its seq must not reach the task store's.
+        self.tasks.replace(&machine, seq, snapshot.tasks.unwrap_or_default());
+        // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
-            self.tasks.replace(seq, snapshot.tasks.unwrap_or_default());
             self.machines.replace(seq, snapshot.machines.unwrap_or_default());
             self.pins.replace(seq, &snapshot.pins.unwrap_or_default());
         }
@@ -412,8 +447,10 @@ impl Shared {
             self.sessions.apply(&machine, seq, data);
         } else if kind.starts_with("run.") {
             self.runs.apply(&machine, seq, &kind, data);
+        } else if kind.starts_with("task.") {
+            self.tasks.apply(&machine, seq, &kind, data);
         } else if machine != LOCAL_MACHINE {
-            // Tasks stay on this machine until slice 3 of remote machines (hc-jtfeobb8). The machines topic is the hub's own.
+            // The machines and pins topics are the hub's own.
         } else if kind == "pins" {
             self.pins.apply(seq, &data);
         } else if kind.starts_with("machine.") {
@@ -422,12 +459,24 @@ impl Shared {
             if let Some(name) = removed {
                 self.sessions.forget(&name);
                 self.runs.forget(&name);
+                self.tasks.forget(&name);
             }
             return left;
-        } else {
-            self.tasks.apply(seq, &kind, data);
         }
         false
+    }
+
+    /// Applies the machines of a `task.list` reply that are listed from the hub's copy, under the same rule as `apply_listed`.
+    fn apply_listed_tasks(&mut self, reply: &Value) {
+        let rows = reply["tasks"].as_array().map(Vec::as_slice).unwrap_or_default();
+        for entry in reply["machines"].as_array().into_iter().flatten() {
+            let Some(name) = entry["name"].as_str().filter(|n| *n != LOCAL_MACHINE) else { continue };
+            if entry["stale"] != true || self.machines.items.get(name).is_some_and(|m| m["link"] == "connected") {
+                continue;
+            }
+            let mine = rows.iter().filter(|r| machine_of(r) == name).cloned().collect();
+            self.tasks.replace_stale(name, entry["as_of"].as_str(), mine);
+        }
     }
 
     /// Applies the machines of a `session.list` reply that are listed from the hub's copy. A machine whose link is connected in the store is skipped: its snapshot is newer than the reply may be.
@@ -547,6 +596,12 @@ pub fn apply_event_for_test(event: Value) {
     });
 }
 
+/// A `task.list` reply, for window tests.
+#[cfg(test)]
+pub fn apply_listed_tasks_for_test(reply: &Value) {
+    change(|s| s.apply_listed_tasks(reply));
+}
+
 /// A `session.list` reply, for window tests.
 #[cfg(test)]
 pub fn apply_listed_for_test(reply: &Value) {
@@ -580,8 +635,8 @@ pub fn set_sessions_for_test(items: Vec<Value>) {
 #[cfg(test)]
 pub fn set_tasks_for_test(items: Vec<Value>) {
     change(|s| {
-        s.tasks.loaded = true;
-        s.tasks.items = items.into_iter().filter_map(|i| Some((i["id"].as_str()?.to_owned(), i))).collect();
+        s.tasks = Tasks::default();
+        s.tasks.replace(LOCAL_MACHINE, 1, items);
     });
 }
 
@@ -665,6 +720,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
         s.sessions.forget_remote();
         s.runs.forget_remote();
+        s.tasks.forget_remote();
         s.apply_snapshot(reply.seq, reply.snapshot);
     });
     request_stale_refresh();
@@ -695,16 +751,27 @@ fn request_stale_refresh() {
     let _ = STALE_REFRESH.0.try_send(());
 }
 
-/// Offline machines send no events, so their rows come only from `session.list`, which the hub answers from its copy. It runs on its own connection so a slow machine (3 s) never holds up `call`.
+/// Offline machines send no events, so their rows come only from `session.list` and `task.list`, which the hub answers from its copy. It runs on its own connection so a slow machine (3 s) never holds up `call`.
 fn refresh_stale_loop() {
     while STALE_REFRESH.1.recv_blocking().is_ok() {
         if !with_machines(Machines::not_connected) {
             continue;
         }
-        let reply = ktrlr_client::connect_existing(&Paths::from_env(), &client_name()).and_then(|mut client| client.call("session.list", json!({})));
-        match reply {
+        let client = ktrlr_client::connect_existing(&Paths::from_env(), &client_name());
+        let mut client = match client {
+            Ok(client) => client,
+            Err(e) => {
+                tracing::info!("listing offline machines: {}", e.message);
+                continue;
+            }
+        };
+        match client.call("session.list", json!({})) {
             Ok(reply) => change(|s| s.apply_listed(&reply)),
             Err(e) => tracing::info!("session.list for offline machines: {}", e.message),
+        }
+        match client.call("task.list", json!({ "status": "all" })) {
+            Ok(reply) => change(|s| s.apply_listed_tasks(&reply)),
+            Err(e) => tracing::info!("task.list for offline machines: {}", e.message),
         }
     }
 }
@@ -740,17 +807,17 @@ mod tests {
     #[test]
     fn events_after_the_snapshot_apply_and_older_ones_drop() {
         let mut tasks = Tasks::default();
-        tasks.replace(4, vec![json!({"id": "t-1", "title": "a"})]);
-        tasks.apply(4, "task.created", json!({"id": "t-0"}));
+        tasks.replace(LOCAL_MACHINE, 4, vec![json!({"id": "t-1", "title": "a"})]);
+        tasks.apply(LOCAL_MACHINE, 4, "task.created", json!({"id": "t-0"}));
         assert!(!tasks.items.contains_key("t-0"), "seq 4 is in the snapshot");
-        tasks.apply(5, "task.updated", json!({"id": "t-1", "title": "b"}));
-        tasks.apply(6, "task.created", json!({"id": "t-2"}));
-        tasks.apply(7, "task.comment.created", json!({"id": "tc-1", "item_id": "t-2"}));
+        tasks.apply(LOCAL_MACHINE, 5, "task.updated", json!({"id": "t-1", "title": "b"}));
+        tasks.apply(LOCAL_MACHINE, 6, "task.created", json!({"id": "t-2"}));
+        tasks.apply(LOCAL_MACHINE, 7, "task.comment.created", json!({"id": "tc-1", "item_id": "t-2"}));
         assert_eq!(tasks.items["t-1"]["title"], "b");
         assert!(tasks.items.contains_key("t-2"));
         assert_eq!(tasks.comment_revs["t-2"], 1);
-        assert_eq!(tasks.seq, 7);
-        tasks.apply(8, "task.deleted", json!({"id": "t-2"}));
+        assert_eq!(tasks.seqs[LOCAL_MACHINE], 7);
+        tasks.apply(LOCAL_MACHINE, 8, "task.deleted", json!({"id": "t-2"}));
         assert!(!tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"), "a deleted task leaves the list");
     }
 
@@ -770,12 +837,12 @@ mod tests {
     #[test]
     fn a_missed_snapshot_replaces_everything_and_refreshes_comments() {
         let mut tasks = Tasks::default();
-        tasks.replace(1, vec![json!({"id": "t-1"})]);
-        tasks.apply(2, "task.comment.created", json!({"item_id": "t-1"}));
-        tasks.replace(9, vec![json!({"id": "t-3"})]);
+        tasks.replace(LOCAL_MACHINE, 1, vec![json!({"id": "t-1"})]);
+        tasks.apply(LOCAL_MACHINE, 2, "task.comment.created", json!({"item_id": "t-1"}));
+        tasks.replace(LOCAL_MACHINE, 9, vec![json!({"id": "t-3"})]);
         assert_eq!(tasks.items.keys().collect::<Vec<_>>(), ["t-3"]);
         assert_eq!(tasks.comment_revs["t-1"], 2);
-        tasks.apply(9, "task.created", json!({"id": "t-4"}));
+        tasks.apply(LOCAL_MACHINE, 9, "task.created", json!({"id": "t-4"}));
         assert!(!tasks.items.contains_key("t-4"));
     }
 
@@ -897,14 +964,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missed_for_box_leaves_local_and_the_tasks_alone() {
+    fn a_missed_for_box_leaves_local_alone() {
         let mut s = Shared::new();
-        s.apply_snapshot(5, Snapshot { tasks: Some(vec![json!({"id": "t-1"})]), ..snapshot("local", vec![session("s-1", "local", "a")], vec![]) });
-        s.apply_snapshot(2, snapshot("box", vec![session("box/s-1", "box", "a")], vec![]));
+        s.apply_snapshot(5, Snapshot { tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![session("s-1", "local", "a")], vec![]) });
+        s.apply_snapshot(2, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![session("box/s-1", "box", "a")], vec![]) });
         s.apply_snapshot(40, snapshot("box", vec![], vec![]));
         assert_eq!(ids(&s), ["s-1"]);
-        assert_eq!(s.tasks.items.keys().collect::<Vec<_>>(), ["t-1"]);
-        assert_eq!(s.tasks.seq, 5, "box's seq never reaches the task store");
+        assert_eq!(s.tasks.items.keys().collect::<Vec<_>>(), ["t-1"], "box's snapshot without tasks empties box only");
+        assert_eq!(s.tasks.seqs["local"], 5, "each machine counts its own seq");
+        assert_eq!(s.tasks.seqs["box"], 40);
     }
 
     #[test]
@@ -922,15 +990,98 @@ mod tests {
         assert!(s.runs.items.contains_key("box/r-1"));
     }
 
+    fn task(id: &str, machine: &str) -> Value {
+        json!({"id": id, "machine": machine, "title": "a", "status": "open"})
+    }
+
+    fn task_ids(shared: &Shared) -> Vec<&str> {
+        shared.tasks.items.keys().map(String::as_str).collect()
+    }
+
     #[test]
-    fn tasks_and_machine_events_of_another_machine_are_skipped() {
+    fn the_same_task_id_on_two_machines_stays_two_rows() {
+        let mut s = Shared::new();
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("t-1a2b", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1a2b", "box")]), ..snapshot("box", vec![], vec![]) });
+        assert_eq!(task_ids(&s), ["box/t-1a2b", "t-1a2b"]);
+    }
+
+    #[test]
+    fn task_events_apply_to_their_machine_by_that_machines_seq() {
+        let mut s = Shared::new();
+        s.apply_snapshot(10, snapshot("local", vec![], vec![]));
+        s.apply_snapshot(2, Snapshot { tasks: Some(vec![]), ..snapshot("box", vec![], vec![]) });
+        s.apply_event(event("box", 3, "task.created", task("box/t-9", "box")));
+        s.apply_event(event("box", 2, "task.created", task("box/t-old", "box")));
+        s.apply_event(event("local", 11, "task.created", task("t-1", "local")));
+        assert_eq!(task_ids(&s), ["box/t-9", "t-1"], "box's seq 3 is below local's 10 and still applies; its seq 2 is in the snapshot");
+        s.apply_event(event("box", 4, "task.comment.created", json!({"id": "tc-1", "item_id": "box/t-9"})));
+        assert_eq!(s.tasks.comment_revs["box/t-9"], 1);
+        s.apply_event(event("box", 5, "task.deleted", json!({"id": "box/t-9"})));
+        assert_eq!(task_ids(&s), ["t-1"]);
+        assert!(s.tasks.comment_revs.is_empty());
+    }
+
+    #[test]
+    fn machine_events_of_another_machine_are_skipped() {
         let mut s = Shared::new();
         s.apply_snapshot(1, snapshot("local", vec![], vec![]));
-        s.apply_event(event("box", 2, "task.created", json!({"id": "t-9"})));
         s.apply_event(event("box", 3, "machine.updated", json!({"name": "far", "link": "connected"})));
-        assert!(s.tasks.items.is_empty() && s.machines.items.is_empty());
-        s.apply_event(event("local", 2, "task.created", json!({"id": "t-1"})));
-        assert!(s.tasks.items.contains_key("t-1"));
+        assert!(s.machines.items.is_empty());
+    }
+
+    #[test]
+    fn a_missed_for_box_refreshes_only_boxs_comments() {
+        let mut s = Shared::new();
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        s.apply_event(event("local", 2, "task.comment.created", json!({"item_id": "t-1"})));
+        s.apply_event(event("box", 2, "task.comment.created", json!({"item_id": "box/t-1"})));
+        s.apply_snapshot(9, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        assert_eq!((s.tasks.comment_revs["t-1"], s.tasks.comment_revs["box/t-1"]), (1, 2));
+    }
+
+    #[test]
+    fn a_machine_that_goes_offline_keeps_its_tasks_from_the_hubs_copy_until_its_snapshot() {
+        let mut s = Shared::new();
+        s.apply_snapshot(1, Snapshot { machines: Some(vec![json!({"name": "box", "link": "connected"})]), tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(4, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        assert!(s.apply_event(event("local", 2, "machine.updated", json!({"name": "box", "link": "offline"}))));
+        let reply = json!({
+            "tasks": [task("t-1", "local"), {"id": "box/t-2", "machine": "box", "title": "cached", "status": "open", "stale": true}],
+            "machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "as_of": "2026-12-05T10:00:00Z", "stale": true}],
+        });
+        s.apply_listed_tasks(&reply);
+        assert_eq!(task_ids(&s), ["box/t-2", "t-1"], "the hub's copy replaces box's rows");
+        let row = &s.tasks.items["box/t-2"];
+        assert_eq!((row["stale"].clone(), row["as_of"].clone()), (json!(true), json!("2026-12-05T10:00:00Z")));
+        assert_eq!(s.tasks.items["t-1"].get("stale"), None, "this machine's rows are not marked");
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-2", "box")]), ..snapshot("box", vec![], vec![]) });
+        assert_eq!(s.tasks.items["box/t-2"].get("stale"), None, "the snapshot replaces the copy");
+    }
+
+    #[test]
+    fn a_task_list_that_arrives_after_the_link_came_back_does_not_bring_stale_rows_back() {
+        let mut s = Shared::new();
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(4, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        s.apply_listed_tasks(&json!({"tasks": [{"id": "box/t-2", "machine": "box", "stale": true}], "machines": [{"name": "box", "state": "offline", "stale": true}]}));
+        assert_eq!(task_ids(&s), ["box/t-1"]);
+    }
+
+    #[test]
+    fn removing_a_machine_drops_its_tasks_and_a_restarted_stream_drops_every_remote_task() {
+        let mut s = Shared::new();
+        s.machines.replace(1, vec![json!({"name": "box", "link": "connected"})]);
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("t-1", "local")]), ..snapshot("local", vec![], vec![]) });
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        s.apply_event(event("box", 2, "task.comment.created", json!({"item_id": "box/t-1"})));
+        s.tasks.forget_remote();
+        assert_eq!(task_ids(&s), ["t-1"]);
+        assert!(s.tasks.comment_revs.is_empty() && !s.tasks.seqs.contains_key("box"));
+        s.apply_snapshot(1, Snapshot { tasks: Some(vec![task("box/t-1", "box")]), ..snapshot("box", vec![], vec![]) });
+        s.apply_event(event("local", 2, "machine.removed", json!({"name": "box"})));
+        assert_eq!(task_ids(&s), ["t-1"]);
     }
 
     #[test]

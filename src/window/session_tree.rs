@@ -8,7 +8,7 @@ use super::{AppWindow, Kind, Span, c};
 use crate::sessions::tree::{Action, Key, NodeId, Row};
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, TerminalFacts};
 use crate::settings::{self, z};
-use crate::ui::{self, Icon, hover_only, icon};
+use crate::ui::{self, Icon, Tip, hover_only, icon};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
@@ -54,24 +54,6 @@ impl Render for TreeDrag {
         let label = div().flex_1().min_w_0().truncate().font_family(settings::get().font_family.clone()).child(self.row.label.clone());
         let row = terminal_row_body(div().debug_selector(|| "sessions-drag".into()).flex().items_center(), &self.row, label.into_any_element(), false);
         ui::lifted_row(row.when_some(self.width, |d, w| d.w(w)).text_color(c("foreground")).text_size(z(12.5)))
-    }
-}
-
-/// A tooltip: one short line over a small control.
-struct Tip(SharedString);
-
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(z(8.0))
-            .py(z(4.0))
-            .rounded(z(6.0))
-            .border_1()
-            .border_color(c("border"))
-            .bg(c("popover"))
-            .text_size(z(12.0))
-            .text_color(c("foreground"))
-            .child(self.0.clone())
     }
 }
 
