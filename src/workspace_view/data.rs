@@ -74,6 +74,10 @@ pub struct Schedule {
     /// Off in the manifest: it never fires and the actions do not apply.
     pub disabled: bool,
     pub enabled_here: bool,
+    /// The host name of the machine that fires it; absent until a machine has taken the schedule.
+    pub owner: Option<String>,
+    /// Whether the machine that answered is the owner.
+    pub owned_here: bool,
     /// The first of the times it comes due, as the daemon writes it.
     pub next: Option<String>,
     pub last: Option<LastFire>,
@@ -95,6 +99,8 @@ impl Schedule {
             disabled: v["disabled"] == true,
             // A daemon that does not say it is off here still fires it.
             enabled_here: v["enabled_here"] != false,
+            owner: v["owner"].as_str().filter(|o| !o.is_empty()).map(str::to_owned),
+            owned_here: v["owned_here"] == true,
             next: v["next"].as_array().and_then(|t| t.first()).and_then(Value::as_str).map(str::to_owned),
             last,
         })
@@ -199,7 +205,7 @@ pub trait Backend: Send + Sync + 'static {
     fn add(&self, input: Value) -> Result<Value, Failure>;
     /// Every schedule on `machine`; the view keeps the rows of its own workspace.
     fn schedules(&self, machine: &str) -> Result<Vec<Schedule>, Failure>;
-    /// `schedule.pause`, `schedule.resume` or `schedule.run` on one schedule of `workspace`.
+    /// `schedule.pause`, `schedule.resume`, `schedule.run` or `schedule.own` on one schedule of `workspace`.
     fn schedule_action(&self, op: &str, workspace: &str, schedule: &str) -> Result<Value, Failure>;
 }
 
@@ -284,13 +290,14 @@ mod tests {
     #[test]
     fn a_schedule_row_parses_in_full() {
         let row = json!({
-            "workspace": "box/workspace/ops", "machine": "box", "id": "nightly", "name": "Nightly", "cron": "0 3 * * *", "paused": true, "disabled": false, "on_missed": "skip", "enabled_here": false,
+            "workspace": "box/workspace/ops", "machine": "box", "id": "nightly", "name": "Nightly", "cron": "0 3 * * *", "paused": true, "disabled": false, "on_missed": "skip", "enabled_here": false, "owner": "studio", "owned_here": true,
             "next": ["2026-12-06T03:00:00.000000000Z", "2026-12-07T03:00:00.000000000Z"],
             "last": { "at": "2026-12-05T03:00:00.000000000Z", "status": "failed", "error": "no agent" }
         });
         let s = Schedule::from_json(&row).unwrap();
         assert_eq!((s.workspace.as_str(), s.id.as_str(), s.name.as_str(), s.cron.as_str()), ("box/workspace/ops", "nightly", "Nightly", "0 3 * * *"));
         assert!(s.paused && !s.disabled && !s.enabled_here);
+        assert_eq!((s.owner.as_deref(), s.owned_here), (Some("studio"), true));
         assert_eq!(s.next.as_deref(), Some("2026-12-06T03:00:00.000000000Z"));
         assert_eq!(s.last, Some(LastFire { at: "2026-12-05T03:00:00.000000000Z".into(), status: "failed".into(), error: Some("no agent".into()) }));
     }
@@ -298,7 +305,7 @@ mod tests {
     #[test]
     fn a_minimal_schedule_row_takes_defaults_and_a_row_without_ids_is_dropped() {
         let s = Schedule::from_json(&json!({ "workspace": "local/workspace/a", "id": "tick" })).unwrap();
-        assert_eq!((s.name.as_str(), s.paused, s.disabled, s.enabled_here, s.next, s.last), ("tick", false, false, true, None, None));
+        assert_eq!((s.name.as_str(), s.paused, s.disabled, s.enabled_here, s.next, s.last, s.owner, s.owned_here), ("tick", false, false, true, None, None, None, false));
         assert!(Schedule::from_json(&json!({ "id": "tick" })).is_none());
         assert!(Schedule::from_json(&json!({ "workspace": "local/workspace/a" })).is_none());
     }

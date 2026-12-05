@@ -10755,6 +10755,9 @@ mod tests {
             assert_eq!(this.workspace_views.len(), 1);
             assert_eq!(this.model.tab(&tab).map(|t| t.name.as_str()), Some("homelab"));
         });
+        // A click on the workspace row's name (or Enter on the row) asks for the editor: the shown tab, not a second one.
+        view.update_in(cx, |this, window, cx| this.session_tree_open(Some(crate::sessions::tree::Action::Open(crate::sessions::tree::NodeId::Workspace(id.into()))), window, cx));
+        view.update(cx, |this, _| assert_eq!(this.workspace_views.len(), 1, "the row's open focuses the editor tab it has"));
         let made = view.update_in(cx, |this, window, cx| this.run_as("workspace.new", json!({ "machine": "local" }), false, window, cx));
         assert_ne!(made["tab"], opened["tab"]);
         view.update(cx, |this, _| assert_eq!(this.workspace_views.len(), 2));

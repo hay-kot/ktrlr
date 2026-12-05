@@ -281,7 +281,7 @@ pub struct LooseTerminal {
 /// What a key or click asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Show a session, or focus a terminal.
+    /// Show a session, focus a terminal, or open a workspace's editor.
     Open(NodeId),
 }
 
@@ -652,8 +652,9 @@ impl TreeState {
             },
             Key::Enter => {
                 self.cursor = Some(row.id.clone());
+                // Right and Left fold a workspace, so Enter is free to open its editor.
                 return match row.id {
-                    NodeId::Session(_) | NodeId::Terminal { .. } => Some(Action::Open(row.id.clone())),
+                    NodeId::Session(_) | NodeId::Terminal { .. } | NodeId::Workspace(_) => Some(Action::Open(row.id.clone())),
                     _ => {
                         self.toggle(row);
                         None
@@ -1000,6 +1001,15 @@ mod tests {
         let ktrlr = rows.iter().find(|r| r.label == "ktrlr").unwrap();
         assert_eq!(state.click(ktrlr), None);
         assert!(!outline(&state.rows(&sessions)).iter().any(|l| l.contains("api")));
+    }
+
+    #[test]
+    fn enter_opens_a_workspace_editor_while_left_folds_it() {
+        let rows = TreeState::default().workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW);
+        let mut state = TreeState { cursor: Some(rows[0].id.clone()), ..Default::default() };
+        assert_eq!(state.key(Key::Enter, &rows), Some(Action::Open(NodeId::Workspace("local/workspace/homelab".into()))));
+        assert_eq!(state.key(Key::Left, &rows), None);
+        assert!(!outline(&state.workspace_rows(&[chat("fix-dns", None, "local/workspace/homelab")], &[workspace("local/workspace/homelab", "homelab", None)], NOW)).iter().any(|l| l.contains("fix-dns")), "Left folded it");
     }
 
     #[test]

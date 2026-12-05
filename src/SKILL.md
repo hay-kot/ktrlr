@@ -119,7 +119,9 @@ flags are kept per layout.
 
 `workspace.open {id}` opens a workspace's editor as a tab (name, command, MCP
 servers, skill packages, context, problems; Save sends only what changed; an
-external workspace is read-only). `workspace.new {machine?, existing?}` opens the
+external workspace is read-only; its schedules list who owns each, and Run here
+makes the workspace's machine the owner). A click on a workspace row's name in
+the Chats tree opens it too. `workspace.new {machine?, existing?}` opens the
 form that makes a workspace, or with `existing: true` registers a folder by its
 path. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,
 and an external workspace is only unregistered.

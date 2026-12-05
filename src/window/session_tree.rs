@@ -1062,12 +1062,31 @@ impl AppWindow {
                     this.open_row_menu(&node, window, cx);
                 }))
             })
-            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
+            .child(self.group_label(row, cx))
             .when(!open && !fold, |d| d.child(div().flex_none().child(row.count.to_string())))
             .child(div().flex_1())
             .when_some(new, |d, (key, input)| d.child(self.band_new(key, input, offline.clone(), cx)))
             .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx)))
             .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, 13.0, c("dim"))))
+    }
+
+    /// A group's name. A workspace's name opens its editor and the rest of the row folds it.
+    fn group_label(&self, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone());
+        let NodeId::Workspace(id) = &row.id else { return label.into_any_element() };
+        let node = row.id.clone();
+        let key = format!("sessions-band-edit-{id}");
+        label
+            .id(SharedString::from(key.clone()))
+            .debug_selector(move || key.clone())
+            .cursor_pointer()
+            .hover(|s| s.text_color(c("foreground")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.session_tree_open(Some(Action::Open(node.clone())), window, cx);
+            }))
+            .into_any_element()
     }
 
     /// A band's "+": `session.new` with `input`, a new session on the repo or a new chat in the workspace, on the machine the band is grouped under.
@@ -1349,6 +1368,7 @@ impl AppWindow {
                 return self.show_empty_session(id, window, cx);
             }
             NodeId::Session(id) => self.run("space.select", json!({ "id": id }), window, cx),
+            NodeId::Workspace(id) => self.run("workspace.open", json!({ "id": id }), window, cx),
             // A daemon session's terminal the window has not placed yet goes by its address.
             NodeId::Terminal { pane, .. } if self.model.tab_of(&pane).is_none() => self.run("pane.focus", json!({ "terminal": pane }), window, cx),
             NodeId::Terminal { pane, .. } => self.run("pane.focus", json!({ "pane": pane }), window, cx),

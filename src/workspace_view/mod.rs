@@ -300,9 +300,15 @@ impl WorkspaceView {
         !schedule.disabled && !self.schedules_acting.contains(&schedule.id)
     }
 
+    /// Run here moves a schedule to the machine that serves this workspace. The manifest's disabled flag does not matter: the owner is who would fire it once enabled.
+    fn schedule_ownable(&self, schedule: &Schedule) -> bool {
+        !schedule.owned_here && !self.schedules_acting.contains(&schedule.id)
+    }
+
     fn schedule_action(&mut self, op: &'static str, schedule_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(workspace), Some(schedule)) = (self.id.clone(), self.schedules.iter().find(|s| s.id == schedule_id).cloned()) else { return };
-        if !self.schedule_actionable(&schedule) {
+        let allowed = if op == "schedule.own" { self.schedule_ownable(&schedule) } else { self.schedule_actionable(&schedule) };
+        if !allowed {
             return;
         }
         self.schedules_acting.insert(schedule.id.clone());
@@ -339,7 +345,9 @@ impl WorkspaceView {
             },
         };
         let (pause_op, pause_label) = if schedule.paused { ("schedule.resume", strings::RESUME) } else { ("schedule.pause", strings::PAUSE) };
-        let (pause_id, run_id) = (schedule.id.clone(), schedule.id.clone());
+        let (pause_id, run_id, own_id) = (schedule.id.clone(), schedule.id.clone(), schedule.id.clone());
+        let owner = strings::runs_on(schedule.owner.as_deref(), schedule.owned_here);
+        let ownable = self.schedule_ownable(schedule);
         let dim = |text: String| div().min_w_0().truncate().text_size(z(11.5)).text_color(c("dim")).child(text);
         div()
             .flex()
@@ -365,11 +373,13 @@ impl WorkspaceView {
                             .child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).font_family(settings::get().font_family.clone()).child(schedule.cron.clone()))
                             .when_some(state, |d, state| d.child(div().flex_none().text_size(z(11.0)).text_color(c("muted")).child(state))),
                     )
+                    .child(dim(owner))
                     .child(dim(next))
                     .child(dim(last)),
             )
             // Pause and Resume differ in width: a fixed slot keeps Run now in place when the label flips.
             .child(div().flex().flex_none().w(z(104.0)).child(Button::new(("ws-schedule-pause", index), pause_label, ButtonKind::Secondary).grow().disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action(pause_op, &pause_id, window, cx)))))
+            .child(Button::new(("ws-schedule-own", index), strings::RUN_HERE, ButtonKind::Secondary).disabled(!ownable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action("schedule.own", &own_id, window, cx))))
             .child(Button::new(("ws-schedule-run", index), strings::RUN_NOW, ButtonKind::Secondary).disabled(!actionable).on_click(cx.listener(move |this, _, window, cx| this.schedule_action("schedule.run", &run_id, window, cx))))
     }
 
@@ -907,7 +917,7 @@ mod tests {
     }
 
     fn schedule(workspace: &str, id: &str, name: &str) -> Schedule {
-        Schedule { workspace: workspace.into(), id: id.into(), name: name.into(), cron: "0 3 * * *".into(), paused: false, disabled: false, enabled_here: true, next: None, last: None }
+        Schedule { workspace: workspace.into(), id: id.into(), name: name.into(), cron: "0 3 * * *".into(), paused: false, disabled: false, enabled_here: true, owner: Some("studio".into()), owned_here: true, next: None, last: None }
     }
 
     impl Backend for Fake {
@@ -1129,6 +1139,30 @@ mod tests {
         assert_eq!(*actions.lock().unwrap(), [("schedule.pause".to_owned(), "local/workspace/ops".to_owned(), "a".to_owned()), ("schedule.resume".to_owned(), "local/workspace/ops".to_owned(), "nightly".to_owned())]);
         assert_eq!(listed.lock().unwrap().len(), 3, "the load, then one reload per action");
         assert!(cx.read(|cx| view.read(cx).schedules_acting.is_empty()));
+    }
+
+    #[gpui::test]
+    fn run_here_owns_a_schedule_another_machine_runs_and_is_off_for_one_this_machine_runs(cx: &mut TestAppContext) {
+        let mut theirs = schedule("box/workspace/ops", "theirs", "Theirs");
+        (theirs.owner, theirs.owned_here) = (Some("laptop".into()), false);
+        let mut unowned = schedule("box/workspace/ops", "free", "Free");
+        (unowned.owner, unowned.owned_here) = (None, false);
+        let backend = Fake { schedules: vec![schedule("box/workspace/ops", "mine", "Mine"), theirs, unowned], ..Fake::default() };
+        let (actions, listed) = (backend.actions.clone(), backend.listed.clone());
+        let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
+        let rows = cx.read(|cx| view.read(cx).schedules.iter().map(|s| (s.id.clone(), super::strings::runs_on(s.owner.as_deref(), s.owned_here), view.read(cx).schedule_ownable(s))).collect::<Vec<_>>());
+        assert_eq!(rows, [
+            ("free".to_owned(), "No owner yet".to_owned(), true),
+            ("mine".to_owned(), "Runs on studio (this machine)".to_owned(), false),
+            ("theirs".to_owned(), "Runs on laptop".to_owned(), true),
+        ]);
+        view.update_in(cx, |v, window, cx| {
+            v.schedule_action("schedule.own", "mine", window, cx);
+            v.schedule_action("schedule.own", "theirs", window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*actions.lock().unwrap(), [("schedule.own".to_owned(), "box/workspace/ops".to_owned(), "theirs".to_owned())]);
+        assert_eq!(listed.lock().unwrap().len(), 2, "the list reloads after the op");
     }
 
     #[gpui::test]

@@ -1360,14 +1360,19 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   workspace. `workspace.delete {id, confirmed?}` asks a person first ("moves the
   folder to the Trash on <machine> and deletes N chats"; an external workspace is
   only unregistered), sends `workspace.delete` with `confirmed`, and closes the
-  workspace's editor tabs. A workspace row in the Chats tree has the same Edit
-  and Delete in its ⋮ and right-click menu, and the Chats heading's folder
+  workspace's editor tabs. A click on a workspace row's name in the Chats tree
+  (or Enter on the row) opens its editor; the rest of the row, and Left and
+  Right, fold it. The row has the same Edit and Delete in its ⋮ and right-click menu, and the Chats heading's folder
   button offers New workspace and Add existing folder. The per-machine overrides
   of an external workspace live in daemon.json; the editor does not write them.
   The editor also lists the workspace's schedules (`schedule.list` on its
   machine): name, cron, next time, last fire and a state when it does not fire.
-  Each row has Pause or Resume (`schedule.pause`, `schedule.resume`) and Run now
-  (`schedule.run`); a schedule disabled in the manifest keeps them faded. The
+  A row says where it fires: "Runs on <host>" (with "(this machine)" when the
+  answering machine owns it) or "No owner yet". Each row has Pause or Resume
+  (`schedule.pause`, `schedule.resume`), Run here (`schedule.own`: this
+  workspace's machine takes the schedule; faded when it already owns it) and
+  Run now (`schedule.run`); a schedule disabled in the manifest keeps Pause and
+  Run now faded. The
   list refetches on `schedule.changed`. Schedules are edited in agent-workspace.yaml.
 - The words "Chats" and "Workspace" are working names.
 
