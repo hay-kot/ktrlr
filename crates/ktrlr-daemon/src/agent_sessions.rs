@@ -6,7 +6,7 @@
 //! Git and core calls run outside the state lock; only reads and writes of
 //! the store and the published views take it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -21,7 +21,7 @@ use ktrlr_ops::agent::sessions::{SessionCreate, SessionDelete, SessionDeleteOut,
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
-use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
+use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, SessionTerminal, SessionView, TAB_LABEL, TERMINAL_LABEL, shown_status};
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
 
@@ -58,11 +58,30 @@ pub(crate) fn session_error(error: SessionError) -> RpcError {
     }
 }
 
+/// The session a terminal belongs to: an explicit `ktrlr.session` wins, else its `ktrlr.space`
+/// when that is the id of a session this daemon stores. External tools (svx) start terminals
+/// in a session's space without the session label.
+fn session_of<'a>(t: &'a Terminal, stored: &BTreeSet<String>) -> Option<&'a String> {
+    let label = |key: &str| t.labels.get(key).filter(|v| !v.is_empty());
+    label(SESSION_LABEL).or_else(|| label(SPACE_LABEL).filter(|space| stored.contains(*space)))
+}
+
+/// A terminal started without `ktrlr.terminal` is named by its tab, then its program.
+fn fallback_name(t: &Terminal) -> String {
+    let label = |key: &str| t.labels.get(key).filter(|v| !v.is_empty());
+    let from_tab = label(SPACE_LABEL)
+        .zip(label(TAB_LABEL))
+        .and_then(|(space, tab)| tab.strip_prefix(space.as_str())?.strip_prefix(':'))
+        .filter(|rest| !rest.is_empty());
+    let from_argv = t.argv.first().and_then(|program| Path::new(program).file_name()).and_then(|n| n.to_str()).filter(|n| !n.is_empty());
+    from_tab.or(from_argv).map_or_else(|| t.address.clone(), str::to_owned)
+}
+
 fn session_terminal(t: &Terminal) -> SessionTerminal {
     let label = |key: &str| t.labels.get(key).filter(|v| !v.is_empty());
     let seen = label(SEEN_LABEL).and_then(|v| v.parse().ok());
     SessionTerminal {
-        name: label(TERMINAL_LABEL).cloned().unwrap_or_else(|| t.address.clone()),
+        name: label(TERMINAL_LABEL).cloned().unwrap_or_else(|| fallback_name(t)),
         role: if label(ROLE_LABEL).map(String::as_str) == Some(Role::Agent.as_str()) { Role::Agent } else { Role::Shell },
         address: t.address.clone(),
         machine: sessions::machine_of(&t.address).to_owned(),
@@ -113,15 +132,17 @@ fn has_live(terminals: Option<&Vec<Terminal>>) -> bool {
 /// Replaces the live terminals and publishes every session whose view moved.
 /// Answers the active sessions that went from some live terminals to none.
 fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) -> Vec<String> {
+    let all = state.sessions.list();
+    let stored: BTreeSet<String> = all.iter().flatten().map(|s| s.id.clone()).collect();
     let mut by_session: BTreeMap<String, Vec<Terminal>> = BTreeMap::new();
     for t in terminals {
-        if let Some(id) = t.labels.get(SESSION_LABEL).filter(|v| !v.is_empty()) {
-            by_session.entry(id.clone()).or_default().push(t);
+        if let Some(id) = session_of(&t, &stored).cloned() {
+            by_session.entry(id).or_default().push(t);
         }
     }
     let before = std::mem::replace(&mut state.live.terminals, by_session);
     state.live.loaded = true;
-    let Ok(all) = state.sessions.list() else { return Vec::new() };
+    let Ok(all) = all else { return Vec::new() };
     let mut ended = Vec::new();
     for session in all.iter().filter(|s| s.state == SessionState::Active) {
         if has_live(before.get(&session.id)) && !has_live(state.live.terminals.get(&session.id)) {
@@ -193,7 +214,7 @@ fn watch(inner: &Arc<Inner>) {
         match inner.terminals.watch() {
             Ok(mut stream) => {
                 backoff = Duration::from_secs(1);
-                let mut board = StatusBoard::new(SESSION_LABEL);
+                let mut board = StatusBoard::with_keys(&[SESSION_LABEL, SPACE_LABEL]);
                 loop {
                     let changes = stream.next();
                     let closed = changes.iter().any(|c| matches!(c, Change::Closed));
@@ -324,8 +345,8 @@ pub(crate) fn run_spec(machine_id: &str, session: &Session, token: Option<&str>,
         (SESSION_LABEL, session.id.clone()),
         (TERMINAL_LABEL, name.to_owned()),
         (ROLE_LABEL, role.as_str().to_owned()),
-        ("ktrlr.space", session.id.clone()),
-        ("ktrlr.tab", format!("{}:{name}", session.id)),
+        (SPACE_LABEL, session.id.clone()),
+        (TAB_LABEL, format!("{}:{name}", session.id)),
         (SEEN_LABEL, "0".to_owned()),
     ];
     spec.labels = labels.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
@@ -413,7 +434,21 @@ pub(crate) fn spawn_terminals(inner: &Arc<Inner>, session: &Session, prompt: Opt
 /// The session's terminals from core, once the watcher runs.
 pub(crate) fn live_terminals(inner: &Arc<Inner>, session: &Session) -> Vec<Terminal> {
     ensure_watching(inner);
-    inner.terminals.list(&Labels::from([(SESSION_LABEL.to_owned(), session.id.clone())]), false).unwrap_or_default()
+    session_terminals(inner, &session.id, false).unwrap_or_default()
+}
+
+/// Core's terminals of the session: those labeled with its id, plus those in its space that no
+/// other session claims (`session_of`'s rule, asked of core by label).
+fn session_terminals(inner: &Arc<Inner>, session: &str, include_ended: bool) -> Result<Vec<Terminal>, RpcError> {
+    let by = |key: &str| Labels::from([(key.to_owned(), session.to_owned())]);
+    let mut terminals = inner.terminals.list(&by(SESSION_LABEL), include_ended)?;
+    for t in inner.terminals.list(&by(SPACE_LABEL), include_ended)? {
+        let unclaimed = t.labels.get(SESSION_LABEL).is_none_or(String::is_empty);
+        if unclaimed && !terminals.iter().any(|known| known.address == t.address) {
+            terminals.push(t);
+        }
+    }
+    Ok(terminals)
 }
 
 /// Starts the session's terminals and publishes it with them. The session must already be stored as active.
@@ -472,7 +507,7 @@ pub(crate) fn remove_worktree(runner: &dyn GitRunner, session: &Session, base: &
 /// sub-agents (docs/commands.md, `terminal.kill`); whether it also ends processes
 /// the terminal's programs detached is core's own rule, not enforced here.
 pub(crate) fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcError> {
-    let terminals = inner.terminals.list(&Labels::from([(SESSION_LABEL.to_owned(), session.id.clone())]), true)?;
+    let terminals = session_terminals(inner, &session.id, true)?;
     for t in terminals {
         if let Err(e) = inner.terminals.kill(&t.address)
             && e.kind() != ErrorKind::NotFound
@@ -699,7 +734,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
 /// from a fresh core listing.
 fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String), RpcError> {
     let session = resolve(&inner.state(), reference)?;
-    let terminals = inner.terminals.list(&Labels::from([(SESSION_LABEL.to_owned(), session.id.clone())]), false)?;
+    let terminals = session_terminals(inner, &session.id, false)?;
     let view = SessionView::new(session, None, terminals.iter().map(session_terminal).collect());
     let found = view.terminal(terminal).ok_or_else(|| {
         let what = terminal.map_or_else(|| "no terminal".to_owned(), |t| format!("no terminal {t:?}"));

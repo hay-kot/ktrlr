@@ -128,7 +128,7 @@ impl Terminals for Fake {
     fn read(&self, terminal: &str, lines: usize) -> Result<ReadResult, RpcError> {
         let core = self.core.lock().unwrap();
         let t = core.terminals.get(terminal).ok_or_else(|| missing(terminal))?;
-        let text = core.screens.get(terminal).cloned().unwrap_or_else(|| format!("{} says hi ({lines})", t.labels["ktrlr.terminal"]));
+        let text = core.screens.get(terminal).cloned().unwrap_or_else(|| format!("{} says hi ({lines})", t.labels.get("ktrlr.terminal").unwrap_or(&t.address)));
         Ok(ReadResult { text, complete: true, how: "screen".into(), why: None })
     }
 
@@ -3000,4 +3000,72 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     assert_eq!(read(&mut conn, "local/drive/hay-kot/ktrlr", "plans/none.md"), "not_found");
     assert_eq!(read(&mut conn, "box/drive/hay-kot/ktrlr", "plans/x.md"), "not_found", "box is no linked machine");
     assert_eq!(kind(&conn.call("drive.projects", json!({"machine": "box"})).unwrap_err()), "not_found");
+}
+
+fn add_terminal(h: &Harness, argv: &[&str], labels: &[(&str, &str)]) -> String {
+    let mut core = h.fake.core.lock().unwrap();
+    core.next += 1;
+    let address = format!("t{}", core.next);
+    let labels = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    let terminal = Terminal { address: address.clone(), state: "live".into(), argv: argv.iter().map(|a| (*a).to_owned()).collect(), labels, ..Terminal::default() };
+    core.terminals.insert(address.clone(), terminal);
+    address
+}
+
+fn shown_terminals(conn: &mut Conn, session: &str) -> Vec<(String, String)> {
+    let view = conn.call("session.show", json!({"session": session})).unwrap();
+    let mut shown: Vec<(String, String)> = view["terminals"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_owned(), t["address"].as_str().unwrap().to_owned())).filter(|(name, _)| name != "shell").collect();
+    shown.sort();
+    shown
+}
+
+fn live_names(conn: &mut Conn, session: &str) -> Vec<String> {
+    let listed = conn.call("session.list", json!({})).unwrap();
+    let view = listed["sessions"].as_array().unwrap().iter().find(|s| s["id"] == session).unwrap();
+    let mut names: Vec<String> = view["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).filter(|name| name != "shell").collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn terminals_started_in_a_sessions_space_by_external_tools_belong_to_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let other = create(&mut conn, json!({"name": "o", "path": h.folder("o"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let tab = format!("{id}:svx.web");
+    let web = add_terminal(&h, &["svx", "run"], &[("ktrlr.space", &id), ("ktrlr.tab", &tab), ("ktrlr.keep", "0")]);
+    let bare = add_terminal(&h, &["/usr/bin/tail", "-f"], &[("ktrlr.space", &id)]);
+    let claimed = add_terminal(&h, &["x"], &[("ktrlr.space", &id), ("ktrlr.session", &other), ("ktrlr.terminal", "mine")]);
+    let unknown = add_terminal(&h, &["y"], &[("ktrlr.space", "nope"), ("ktrlr.tab", "nope:svx.api")]);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+
+    let expected = vec![("svx.web".to_owned(), web.clone()), ("tail".to_owned(), bare.clone())];
+    let deadline = Instant::now() + TIMEOUT;
+    while live_names(&mut conn, &id) != ["svx.web", "tail"] {
+        assert!(Instant::now() < deadline, "the space-only terminals never showed in the live list: {:?}", live_names(&mut conn, &id));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(shown_terminals(&mut conn, "s"), expected);
+    assert_eq!(live_names(&mut conn, &other), ["mine"], "an explicit session label wins over the space");
+    let others = shown_terminals(&mut conn, "o");
+    assert_eq!(others, vec![("mine".to_owned(), claimed)]);
+    assert!(others.iter().chain(&expected).all(|(_, address)| *address != unknown), "an unknown space belongs to no session");
+
+    let read = conn.call("session.read", json!({"session": "s", "terminal": "svx.web"})).unwrap();
+    assert_eq!(read["address"], web.as_str());
+}
+
+#[test]
+fn recycling_a_session_ends_its_space_only_terminals() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let tab = format!("{id}:svx.web");
+    add_terminal(&h, &["svx"], &[("ktrlr.space", &id), ("ktrlr.tab", &tab)]);
+    let unrelated = add_terminal(&h, &["z"], &[("ktrlr.space", "nope")]);
+
+    conn.call("session.recycle", json!({"session": "s", "force": true})).unwrap();
+    let left: Vec<String> = h.fake.terminals().into_iter().map(|t| t.address).collect();
+    assert_eq!(left, [unrelated], "only the session's terminals end");
 }

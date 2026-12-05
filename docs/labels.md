@@ -61,6 +61,22 @@ In the desktop app, mods pin with `pin.add {terminal}` and `pin.remove {terminal
 
 Ktrlr turns on core keep for each terminal it shows in a pane, so a lost terminal or one a signal ended comes back as a login shell at the same address. A tool that watches its program's exit (a service runner, a test harness) labels the terminal `ktrlr.keep=0` before Ktrlr adopts it. Ktrlr then never turns keep on for it: when the program ends, the terminal finishes, its pane closes and the daemon drops its pin. Only the value `0` opts out. Ktrlr does not turn off a keep that is on already.
 
+## Labels external tools set
+
+A tool that starts a terminal in a coding session's space (a service runner such as svx) labels it so the app shows it as a tab and the daemon counts it in the session:
+
+```
+hc run --label ktrlr.space=<session id> --label ktrlr.tab=<session id>:svx.<stack>.<svc> --label ktrlr.keep=0 -- <command>
+```
+
+- `ktrlr.space`: the app space the terminal shows in. A session's space id is the session id, so a terminal there belongs to that session unless `ktrlr.session` names another. A space that is not a session stored by the daemon gives no membership.
+- `ktrlr.tab`: `<space>:<tab>`. The tab part names the terminal in `session.show` when `ktrlr.terminal` is not set. With neither, the name is the program's basename (argv[0]), then the address.
+- `ktrlr.session`: explicit membership. It wins over `ktrlr.space`.
+- `ktrlr.terminal`: the terminal's name in its session.
+- `ktrlr.keep=0`: see the section above.
+
+The daemon applies this to its own core's terminals, so a terminal on another machine joins the session through that machine's daemon. Recycling or deleting the session ends these terminals too.
+
 ## Adding more
 
 Labels suit small values that change at human speed. Use the `ktrlr.`

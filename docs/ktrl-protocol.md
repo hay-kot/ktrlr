@@ -142,7 +142,7 @@ Core ops over this machine's [herdr-core](https://github.com/herdrdev/herdr-core
 
 ### Sessions
 
-Agent ops. A session is a folder on this machine plus the core terminals labeled `ktrlr.session=<id>`: an agent (default `claude`) and named shells. The daemon stores the record; terminals and status are read live from core.
+Agent ops. A session is a folder on this machine plus the core terminals labeled `ktrlr.session=<id>` (or labeled `ktrlr.space=<id>` with no `ktrlr.session`, see `labels.md`): an agent (default `claude`) and named shells. The daemon stores the record; terminals and status are read live from core.
 
 | Method | What it does |
 | --- | --- |

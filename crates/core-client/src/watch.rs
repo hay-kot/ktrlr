@@ -223,10 +223,11 @@ pub struct StatusChange {
     pub status: Option<Status>,
 }
 
-/// The terminals that carry `key`, grouped by that label's value, with their status changes.
-/// The caller picks the key; the board has no default.
+/// The terminals that carry one of the board's label keys, grouped by that label's value, with
+/// their status changes. The caller picks the keys; the board has no default. A terminal's value
+/// comes from the first key it carries, so the keys are in priority order.
 pub struct StatusBoard {
-    key: String,
+    keys: Vec<String>,
     terminals: BTreeMap<String, Terminal>,
 }
 
@@ -235,9 +236,23 @@ fn same_report(a: &Option<Status>, b: &Option<Status>) -> bool {
     fields(a) == fields(b)
 }
 
+/// A free function so a caller can read it while it holds a mutable borrow of the board's terminals.
+fn first_value<'a>(keys: &[String], terminal: &'a Terminal) -> Option<&'a String> {
+    keys.iter().find_map(|key| terminal.labels.get(key))
+}
+
 impl StatusBoard {
     pub fn new(key: &str) -> Self {
-        Self { key: key.to_owned(), terminals: BTreeMap::new() }
+        Self::with_keys(&[key])
+    }
+
+    /// A board of the terminals that carry any of `keys`.
+    pub fn with_keys(keys: &[&str]) -> Self {
+        Self { keys: keys.iter().map(|k| (*k).to_owned()).collect(), terminals: BTreeMap::new() }
+    }
+
+    fn value_of<'a>(&self, terminal: &'a Terminal) -> Option<&'a String> {
+        first_value(&self.keys, terminal)
     }
 
     /// Status changes for terminals with the key: a new status word, kind or msg, the
@@ -246,7 +261,7 @@ impl StatusBoard {
         let mut out = Vec::new();
         match change {
             Change::Snapshot(terminals) => {
-                let fresh: Vec<&Terminal> = terminals.iter().filter(|t| t.labels.contains_key(&self.key)).collect();
+                let fresh: Vec<&Terminal> = terminals.iter().filter(|t| self.value_of(t).is_some()).collect();
                 let gone: Vec<String> = self.terminals.keys().filter(|a| !fresh.iter().any(|t| &t.address == *a)).cloned().collect();
                 for address in gone {
                     self.remove(&address, &mut out);
@@ -259,13 +274,14 @@ impl StatusBoard {
                 EventKind::Created(t) | EventKind::Restarted(t) => self.replace(t.clone(), &mut out),
                 EventKind::Status { status, records, reported, status_ms } => {
                     if let Some(known) = self.terminals.get_mut(address) {
+                        let value = first_value(&self.keys, known).cloned().unwrap_or_default();
                         let before = known.status.clone();
                         known.status = status.clone();
                         known.records = records.clone();
                         known.reported = *reported;
                         known.status_ms = *status_ms;
                         if !same_report(&before, status) {
-                            out.push(StatusChange { value: known.labels[&self.key].clone(), address: address.clone(), status: status.clone() });
+                            out.push(StatusChange { value, address: address.clone(), status: status.clone() });
                         }
                     }
                 }
@@ -299,12 +315,12 @@ impl StatusBoard {
 
     /// The terminals whose key label has `value`.
     pub fn terminals<'a>(&'a self, value: &'a str) -> impl Iterator<Item = &'a Terminal> {
-        self.terminals.values().filter(move |t| t.labels.get(&self.key).is_some_and(|v| v == value))
+        self.terminals.values().filter(move |t| self.value_of(t).is_some_and(|v| v == value))
     }
 
     /// A whole record: the terminal gains, keeps or loses the key.
     fn replace(&mut self, terminal: Terminal, out: &mut Vec<StatusChange>) {
-        if terminal.labels.contains_key(&self.key) {
+        if self.value_of(&terminal).is_some() {
             self.upsert(terminal, out);
         } else {
             self.remove(&terminal.address.clone(), out);
@@ -312,15 +328,15 @@ impl StatusBoard {
     }
 
     fn upsert(&mut self, terminal: Terminal, out: &mut Vec<StatusChange>) {
-        let value = terminal.labels[&self.key].clone();
+        let value = self.value_of(&terminal).cloned().unwrap_or_default();
         let address = terminal.address.clone();
         let status = terminal.status.clone();
         match self.terminals.insert(address.clone(), terminal) {
             None => out.push(StatusChange { value, address, status }),
             Some(old) => {
-                let old_value = &old.labels[&self.key];
-                if *old_value != value {
-                    out.push(StatusChange { value: old_value.clone(), address: address.clone(), status: None });
+                let old_value = self.value_of(&old).cloned().unwrap_or_default();
+                if old_value != value {
+                    out.push(StatusChange { value: old_value, address: address.clone(), status: None });
                     out.push(StatusChange { value, address, status });
                 } else if !same_report(&old.status, &status) {
                     out.push(StatusChange { value, address, status });
@@ -331,7 +347,7 @@ impl StatusBoard {
 
     fn remove(&mut self, address: &str, out: &mut Vec<StatusChange>) {
         if let Some(old) = self.terminals.remove(address) {
-            out.push(StatusChange { value: old.labels[&self.key].clone(), address: address.to_owned(), status: None });
+            out.push(StatusChange { value: self.value_of(&old).cloned().unwrap_or_default(), address: address.to_owned(), status: None });
         }
     }
 }
@@ -568,5 +584,26 @@ mod tests {
         assert_eq!(board.apply(&event("t1", EventKind::Removed)), vec![]);
         assert_eq!(summary(&board.apply(&event("t2", EventKind::Removed))), vec![pair("s1", None)]);
         assert_eq!(board.apply(&Change::Closed), vec![]);
+    }
+
+    #[test]
+    fn a_board_with_several_keys_tracks_terminals_with_any_and_the_first_key_names_the_value() {
+        let labeled = |address: &str, labels: &[(&str, &str)]| Terminal {
+            address: address.into(),
+            labels: labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            ..Default::default()
+        };
+        let mut board = StatusBoard::with_keys(&["session", "space"]);
+        let changes = board.apply(&Change::Snapshot(vec![
+            labeled("t1", &[("session", "s1")]),
+            labeled("t2", &[("space", "s2")]),
+            labeled("t3", &[("session", "s1"), ("space", "s2")]),
+            labeled("t4", &[("other", "x")]),
+        ]));
+        assert_eq!(summary(&changes), vec![pair("s1", None), pair("s2", None), pair("s1", None)]);
+        assert_eq!(board.terminals("s1").count(), 2);
+        assert_eq!(board.terminals("s2").count(), 1);
+        let lost = board.apply(&event("t2", EventKind::Labels { labels: Labels::new(), record: None }));
+        assert_eq!(summary(&lost), vec![pair("s2", None)]);
     }
 }

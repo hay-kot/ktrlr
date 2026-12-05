@@ -2099,7 +2099,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `full`); `--path <folder>` uses a folder as it is; `--agent "codex"`,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
   `KTRLR_SESSION=<machine_id>/<id>` and the `ktrlr.space` label, so the window shows
-  the session as a space, and the sidebar tree lists it.
+  the session as a space, and the sidebar tree lists it. A terminal that only
+  has `ktrlr.space=<session id>` (a tool's `hc run`) belongs to that session
+  too, unless its `ktrlr.session` names another.
 - Per-repo setup rules (`rules` and `agents` in `daemon.json`, see below) give
   a session of a matching repo its agent, branch, copied files and terminals
   with no flags. `ktrl rules resolve --remote acme/app [--machine box]` shows

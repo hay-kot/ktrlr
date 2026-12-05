@@ -10,6 +10,10 @@ use crate::Session;
 pub const SESSION_LABEL: &str = "ktrlr.session";
 /// The terminal's name inside its session (`claude`, `shell`).
 pub const TERMINAL_LABEL: &str = "ktrlr.terminal";
+/// The app space a terminal shows in. A session's space id is the session id.
+pub const SPACE_LABEL: &str = "ktrlr.space";
+/// `<space>:<tab>`: the tab a terminal shows in.
+pub const TAB_LABEL: &str = "ktrlr.tab";
 /// `agent` or `shell`.
 pub const ROLE_LABEL: &str = "ktrlr.role";
 /// The last turn a person looked at (docs/labels.md).
