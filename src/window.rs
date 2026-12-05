@@ -627,6 +627,9 @@ pub struct AppWindow {
     session_tasks_views: HashMap<String, Entity<crate::tasks_view::TasksView>>,
     /// The new-session dialog (`session.new`) with the subscription that closes it.
     new_session: Option<(Entity<crate::new_session::NewSession>, Subscription)>,
+    /// A space to show once it exists: a created session's terminals reach
+    /// the app later than session.create answers, and adoption makes its space.
+    pending_space: Option<(String, std::time::Instant)>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
@@ -757,6 +760,7 @@ impl AppWindow {
             tasks_views: HashMap::new(),
             session_tasks_views: HashMap::new(),
             new_session: None,
+            pending_space: None,
             _focus_lost: None,
             _place: None,
             place_write: None,
@@ -2946,6 +2950,21 @@ impl AppWindow {
         false
     }
 
+    /// Shows the pending space when it exists. A session whose terminals never
+    /// arrive stops waiting after a minute, so a later adoption does not jump.
+    fn show_pending_space(&mut self, cx: &mut Context<Self>) {
+        let Some((id, since)) = self.pending_space.clone() else { return };
+        match pending_space(&self.model, &id, since.elapsed()) {
+            Pending::Show => {
+                self.model.active = Some(id);
+                self.pending_space = None;
+                cx.notify();
+            }
+            Pending::GiveUp => self.pending_space = None,
+            Pending::Wait => {}
+        }
+    }
+
     fn start_adoptions(&mut self, machine: String, orphans: Vec<Adoption>, window: &mut Window, cx: &mut Context<Self>) {
         self.checking_adoptions.insert(machine.clone());
         let generation = self.core_generation;
@@ -2985,6 +3004,7 @@ impl AppWindow {
                 }).collect::<Vec<_>>();
                 if !verified.is_empty() {
                     this.adopt(verified);
+                    this.show_pending_space(cx);
                     this.sync(window, cx);
                     this.flush_documents(false, window, cx);
                 }
@@ -3718,7 +3738,11 @@ impl AppWindow {
                 let subscription = cx.subscribe_in(&dialog, window, |this, _, event: &crate::new_session::NewSessionEvent, window, cx| {
                     this.close_new_session(window, cx);
                     if let crate::new_session::NewSessionEvent::Created(Some(id)) = event {
-                        this.run("space.select", json!({ "id": id }), window, cx);
+                        if this.model.space(id).is_some() {
+                            this.run("space.select", json!({ "id": id }), window, cx);
+                        } else {
+                            this.pending_space = Some((id.clone(), std::time::Instant::now()));
+                        }
                     }
                 });
                 self.new_session = Some((dialog, subscription));
@@ -6725,6 +6749,23 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 }
 
 type Adoption = (String, String, Option<String>);
+
+#[derive(Debug, PartialEq)]
+enum Pending {
+    Show,
+    Wait,
+    GiveUp,
+}
+
+fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pending {
+    if model.space(id).is_some() {
+        Pending::Show
+    } else if waited > std::time::Duration::from_secs(60) {
+        Pending::GiveUp
+    } else {
+        Pending::Wait
+    }
+}
 
 fn adopt_layouts(model: &mut Model, mut verified: Vec<Adoption>, mut folder: impl FnMut(&str) -> String) {
     // Each split uses the last pane. Apply a machine's batch in address order,
@@ -10807,6 +10848,16 @@ export default class Probe extends View { render() { return div().child("probe")
         let terminals = super::default_layout("terminals");
         assert!(terminals.find("tabs").is_some());
         assert!(matches!(terminals.find("main").and_then(|n| n.content()), Some(super::Content::Context { .. })));
+    }
+
+    #[test]
+    fn a_created_sessions_space_shows_once_adoption_makes_it() {
+        use std::time::Duration;
+        let mut model = super::Model::default();
+        assert_eq!(super::pending_space(&model, "sess1", Duration::from_secs(1)), super::Pending::Wait);
+        super::adopt_layouts(&mut model, vec![("t1".into(), "sess1".into(), Some("sess1:shell".into()))], |_| "/code".into());
+        assert_eq!(super::pending_space(&model, "sess1", Duration::from_secs(1)), super::Pending::Show);
+        assert_eq!(super::pending_space(&model, "other", Duration::from_secs(61)), super::Pending::GiveUp);
     }
 
     #[test]
