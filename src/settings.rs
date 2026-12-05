@@ -569,6 +569,9 @@ pub struct Person {
     /// Popup launchers by id: each is the command `launcher.<id>`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub launchers: BTreeMap<String, crate::launchers::Launcher>,
+    /// Saved views by page kind (views.rs).
+    #[serde(skip_serializing_if = "crate::views::Views::is_empty")]
+    pub views: crate::views::Views,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -636,6 +639,7 @@ impl Default for Person {
             colors: BTreeMap::new(),
             layouts: serde_json::Value::Null,
             launchers: BTreeMap::new(),
+            views: crate::views::Views::default(),
         }
     }
 }
@@ -941,6 +945,9 @@ fn parse_person(text: &str) -> Result<Person, String> {
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
+    if let Some(problem) = person.views.problems() {
+        return Err(problem);
+    }
     Ok(person)
 }
 
@@ -958,6 +965,19 @@ pub fn telemetry_setting(person: &Result<Person, String>) -> bool {
 
 pub fn write_person(person: &Person) -> std::io::Result<()> {
     edit_person_file(&path(), |raw| person_text(person, raw.unwrap_or("{}")).map(Some))
+}
+
+/// Writes `views` into settings.json and leaves every other key as it is.
+pub fn write_views(views: &crate::views::Views) -> std::io::Result<()> {
+    edit_person_file(&path(), |previous| {
+        let mut raw: serde_json::Map<String, serde_json::Value> = serde_json::from_str(previous.unwrap_or("{}"))?;
+        if views.is_empty() {
+            raw.remove("views");
+        } else {
+            raw.insert("views".into(), serde_json::to_value(views)?);
+        }
+        Ok(Some(serde_json::to_string_pretty(&raw)? + "\n"))
+    })
 }
 
 pub fn clear_wsl() -> std::io::Result<()> {
@@ -1473,7 +1493,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

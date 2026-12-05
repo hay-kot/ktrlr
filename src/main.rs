@@ -21,6 +21,7 @@ mod new_session;
 mod confirm;
 mod session_risk;
 mod session_edit;
+mod views;
 mod session_tags;
 mod mirror;
 mod mirror_sync;

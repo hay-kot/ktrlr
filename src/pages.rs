@@ -229,24 +229,77 @@ impl Tabs {
         Ok(was_active.then(|| self.active.clone()).flatten())
     }
 
+    /// Opens a new tab of a view's kind showing that view, after the active tab's kind's last tab.
+    pub fn open_view(&mut self, kind: &str, view: &crate::views::View, kinds: &[Kind]) -> Result<String, String> {
+        let k = kinds.iter().find(|k| k.layout == kind).ok_or_else(|| format!("no page kind {kind:?} is on"))?;
+        if k.single {
+            return Err(format!("{} has one tab only", k.title));
+        }
+        let id = self.new_id(k);
+        let at = self.open.iter().rposition(|t| t.kind == kind).map_or(self.open.len(), |i| i + 1);
+        let query = (!view.query.is_empty()).then(|| view.query.clone());
+        self.open.insert(at, Tab { id: id.clone(), kind: kind.to_owned(), view: Some(view.id.clone()), query, mode: view.mode.clone(), ..Tab::default() });
+        self.active = Some(id.clone());
+        Ok(id)
+    }
+
+    /// A saved view changed from `before` to `after`: each tab on it that still showed `before`
+    /// shows `after`. A tab whose query someone edited keeps its own.
+    pub fn follow_view(&mut self, kind: &str, before: &crate::views::View, after: &crate::views::View) {
+        for t in self.open.iter_mut().chain(self.parked.iter_mut().map(|p| &mut p.tab)) {
+            if t.kind == kind && t.view.as_deref() == Some(before.id.as_str()) && !edited(t, before) {
+                t.query = (!after.query.is_empty()).then(|| after.query.clone());
+                t.mode = after.mode.clone();
+            }
+        }
+    }
+
+    /// A view was deleted: its tabs keep their query and lose the label.
+    pub fn forget_view(&mut self, kind: &str, id: &str) {
+        for t in self.open.iter_mut().chain(self.parked.iter_mut().map(|p| &mut p.tab)) {
+            if t.kind == kind && t.view.as_deref() == Some(id) {
+                t.view = None;
+            }
+        }
+    }
+
+    /// Marks a tab as showing a view (after Save as).
+    pub fn set_view(&mut self, id: &str, view: Option<&str>) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        tab.view = view.map(str::to_owned);
+        Ok(())
+    }
+
     /// What mods read as `pages()`: the tabs in order, by the name the person
-    /// gave them, else the kind's title; tabs of one opened kind after the
-    /// first are numbered (Tasks, Tasks 2).
+    /// gave them, else their view's name, else the kind's title; tabs of one
+    /// kind after the first are numbered (Tasks, Tasks 2).
     pub fn shown(&self, kinds: &[Kind]) -> Vec<Value> {
+        let views = crate::views::current();
         let mut seen = std::collections::HashMap::<&str, usize>::new();
         self.open
             .iter()
             .filter_map(|t| {
                 let k = kinds.iter().find(|k| k.layout == t.kind)?;
+                let view = t.view.as_deref().and_then(|v| views.get(&t.kind, v));
                 let n = seen.entry(&t.kind).and_modify(|n| *n += 1).or_insert(1);
-                let default = if *n > 1 { format!("{} {n}", k.title) } else { k.title.clone() };
+                let default = match view {
+                    Some(v) => v.name.clone(),
+                    None if *n > 1 => format!("{} {n}", k.title),
+                    None => k.title.clone(),
+                };
                 Some(json!({
-                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "query": t.query, "view": t.view, "mode": t.mode, "icon": k.icon,
+                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "query": t.query, "mode": t.mode,
+                    "view": view.map(|v| json!({ "id": v.id, "name": v.name, "edited": edited(t, v) })), "icon": k.icon,
                     "feature": k.feature, "single": k.single, "active": self.active.as_deref() == Some(&t.id),
                 }))
             })
             .collect()
     }
+}
+
+/// Whether a tab's query or board differs from the view it came from.
+pub fn edited(tab: &Tab, view: &crate::views::View) -> bool {
+    tab.query.as_deref().unwrap_or_default() != view.query || tab.mode != view.mode
 }
 
 /// The page kinds offered now (features.rs `pages` over the layouts there are).

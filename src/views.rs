@@ -1,0 +1,181 @@
+//! Saved views (settings.json `views`): a name for a page tab's query, per kind
+//! of page. The + menu opens one as its own tab, and a tab's switcher puts one
+//! in place (`.hive/designs/saved-views.html`). A view is the person's
+//! preference, so it lives with the other settings and reloads live; the tab
+//! keeps its own copy of the query, and the view only labels it.
+
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+/// The kinds of page that have views: the ones whose tab keeps a query.
+pub const KINDS: [&str; 2] = ["code", crate::tasks_view::PAGE];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct View {
+    /// Stable, so a rename keeps the tabs that came from it.
+    pub id: String,
+    pub name: String,
+    /// The page's own filter text: the sessions filter on Code, the tasks search on Tasks.
+    #[serde(default)]
+    pub query: String,
+    /// Tasks: "board"; None: the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Views {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code: Vec<View>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<View>,
+}
+
+impl Views {
+    pub fn is_empty(&self) -> bool {
+        self.code.is_empty() && self.tasks.is_empty()
+    }
+
+    pub fn of(&self, kind: &str) -> Result<&[View], String> {
+        match kind {
+            "code" => Ok(&self.code),
+            "tasks" => Ok(&self.tasks),
+            _ => Err(no_views(kind)),
+        }
+    }
+
+    fn of_mut(&mut self, kind: &str) -> Result<&mut Vec<View>, String> {
+        match kind {
+            "code" => Ok(&mut self.code),
+            "tasks" => Ok(&mut self.tasks),
+            _ => Err(no_views(kind)),
+        }
+    }
+
+    pub fn get(&self, kind: &str, id: &str) -> Option<&View> {
+        self.of(kind).ok()?.iter().find(|v| v.id == id)
+    }
+
+    /// Why settings.json's views can't be used, if they can't.
+    pub fn problems(&self) -> Option<String> {
+        for kind in KINDS {
+            let views = self.of(kind).unwrap_or_default();
+            for (i, v) in views.iter().enumerate() {
+                if v.id.trim().is_empty() || v.name.trim().is_empty() {
+                    return Some(format!("views.{kind}[{i}] needs an id and a name"));
+                }
+                if views[..i].iter().any(|w| w.id == v.id) {
+                    return Some(format!("views.{kind} has two views with the id {:?}", v.id));
+                }
+                if v.mode.as_deref().is_some_and(|m| kind != crate::tasks_view::PAGE || m != "board") {
+                    return Some(format!("views.{kind}[{i}].mode: only a tasks view has one, and it is \"board\""));
+                }
+            }
+        }
+        None
+    }
+
+    /// Writes a view: `id` updates that one, else a new one named `name` (its id made from the
+    /// name). Returns its id and the query it had before, for the tabs that showed it.
+    pub fn save(&mut self, kind: &str, id: Option<&str>, name: Option<&str>, query: &str, mode: Option<&str>) -> Result<(String, Option<View>), String> {
+        let mode = mode.filter(|m| *m == "board" && kind == crate::tasks_view::PAGE).map(str::to_owned);
+        let query = query.trim().to_owned();
+        let views = self.of_mut(kind)?;
+        if let Some(id) = id {
+            let view = views.iter_mut().find(|v| v.id == id).ok_or_else(|| format!("no {kind} view {id:?}"))?;
+            let before = view.clone();
+            if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+                view.name = name.to_owned();
+            }
+            (view.query, view.mode) = (query, mode);
+            return Ok((before.id.clone(), Some(before)));
+        }
+        let name = name.map(str::trim).filter(|n| !n.is_empty()).ok_or("a new view needs a name")?;
+        let id = new_id(name, views);
+        views.push(View { id: id.clone(), name: name.to_owned(), query, mode });
+        Ok((id, None))
+    }
+
+    pub fn delete(&mut self, kind: &str, id: &str) -> Result<(), String> {
+        let views = self.of_mut(kind)?;
+        let before = views.len();
+        views.retain(|v| v.id != id);
+        if views.len() == before {
+            return Err(format!("no {kind} view {id:?}"));
+        }
+        Ok(())
+    }
+}
+
+fn no_views(kind: &str) -> String {
+    format!("{kind:?} has no views: views are for {}", KINDS.join(" and "))
+}
+
+/// The name in lowercase words joined by dashes, numbered when another view has it.
+fn new_id(name: &str, views: &[View]) -> String {
+    let words: Vec<String> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    let base = if words.is_empty() { "view".to_owned() } else { words.join("-") };
+    let taken = |id: &str| views.iter().any(|v| v.id == id);
+    std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}-{n}"))).find(|id| !taken(id)).expect("unbounded")
+}
+
+// The window's views, for mods' `views()` and the page titles, which must not read the file on
+// every render.
+static CURRENT: Mutex<Option<Views>> = Mutex::new(None);
+
+pub fn publish(views: &Views) {
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(views.clone());
+}
+
+pub fn current() -> Views {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(id: &str, query: &str) -> View {
+        View { id: id.into(), name: id.into(), query: query.into(), mode: None }
+    }
+
+    #[test]
+    fn a_new_view_takes_an_id_from_its_name_and_a_saved_one_keeps_it() {
+        let mut v = Views::default();
+        assert_eq!(v.save("tasks", None, Some("Orchestrator Backlog"), " tag:orchestrator ", Some("board")).unwrap().0, "orchestrator-backlog");
+        assert_eq!(v.save("tasks", None, Some("Orchestrator backlog!"), "", None).unwrap().0, "orchestrator-backlog-2");
+        let (id, before) = v.save("tasks", Some("orchestrator-backlog"), Some("Backlog"), "tag:orch", None).unwrap();
+        assert_eq!((id.as_str(), before.map(|b| b.query)), ("orchestrator-backlog", Some("tag:orchestrator".into())));
+        assert_eq!(v.get("tasks", "orchestrator-backlog"), Some(&View { id: "orchestrator-backlog".into(), name: "Backlog".into(), query: "tag:orch".into(), mode: None }));
+        assert!(v.save("tasks", None, Some("  "), "", None).is_err(), "a new view needs a name");
+        assert!(v.save("tasks", Some("nope"), None, "", None).is_err());
+        assert!(v.save("inbox", None, Some("x"), "", None).unwrap_err().contains("no views"));
+    }
+
+    #[test]
+    fn only_a_tasks_view_has_a_board_and_ids_are_unique() {
+        let mut v = Views::default();
+        v.save("code", None, Some("Watched"), "tag:watched", Some("board")).unwrap();
+        assert_eq!(v.code[0].mode, None, "Code has no board");
+        assert_eq!(v.problems(), None);
+        v.code.push(view("watched", ""));
+        assert!(v.problems().unwrap().contains("two views"));
+        v.code.pop();
+        v.code[0].mode = Some("board".into());
+        assert!(v.problems().unwrap().contains("mode"));
+        v.code[0].mode = None;
+        v.tasks.push(view("", ""));
+        assert!(v.problems().unwrap().contains("needs an id"));
+    }
+
+    #[test]
+    fn delete_takes_one_view() {
+        let mut v = Views { code: vec![view("a", ""), view("b", "")], tasks: vec![] };
+        v.delete("code", "a").unwrap();
+        assert_eq!(v.code, [view("b", "")]);
+        assert!(v.delete("code", "a").is_err());
+    }
+}

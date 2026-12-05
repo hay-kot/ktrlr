@@ -1754,6 +1754,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let kinds = crate::pages::kinds();
             Ok(to_host(&Value::Array(crate::pages::load(&kinds).shown(&kinds))))
         })
+        .function("views", |_| {
+            let views = crate::views::current();
+            Ok(to_host(&json!({ "code": views.code, "tasks": views.tasks })))
+        })
         .function("pageKinds", |_| {
             let names = crate::window::layout_names();
             let read = |name: &str| std::fs::read_to_string(crate::window::layout_path(name)).ok();

@@ -160,6 +160,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("modEnabled".into(), json!(true)),
         ("nodeEnabled".into(), json!(true)),
         ("pages".into(), json!([{ "id": "code", "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true, "active": true }])),
+        ("views".into(), json!({ "code": [], "tasks": [] })),
             ("viewKinds".into(), json!([{ "kind": "tasks", "title": "Tasks", "icon": "tasks" }])),
             ("pageKinds".into(), json!([{ "layout": "code", "title": "Code", "icon": "code", "feature": "sessions", "pinned": true }, { "layout": "tasks", "title": "Tasks", "icon": "tasks", "feature": "tasks", "pinned": false }])),
         ("theme".into(), serde_json::to_value(&*crate::settings::theme()).unwrap()),
@@ -647,6 +648,19 @@ fn ktrlr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
         let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
         assert!(tree.contains(expected), "{tree}");
     }
+}
+
+/// hc-bsqvyci8, hc-ql3lreiy: the + menu lists each page's saved views under it, with the query.
+#[gpui::test]
+fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, json!({}), updates("current", "current"));
+    values.insert("views".into(), json!({ "code": [{ "id": "watched", "name": "Watched Sessions", "query": "tag:watched" }], "tasks": [{ "id": "orch", "name": "Orchestrator Backlog", "query": "tag:orchestrator" }] }));
+    let tree = describe_with_values(cx, &staged, "mods/page-menu", values, None).unwrap();
+    let at = |text: &str| tree.find(&format!("\"{text}\"")).unwrap_or_else(|| panic!("{text} missing: {tree}"));
+    assert!(at("Code") < at("Watched Sessions") && at("Watched Sessions") < at("Tasks") && at("Tasks") < at("Orchestrator Backlog"), "{tree}");
+    assert!(tree.contains("page-menu-view-tasks-orch") && tree.contains("tag:orchestrator"), "{tree}");
 }
 
 /// hc-nkvw2nl6: a daemon session's or chat's menu has one Edit... for its name and

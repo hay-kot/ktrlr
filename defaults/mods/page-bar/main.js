@@ -154,7 +154,7 @@ export default class PageBar extends View {
       .child(button("page-forward", "mods/page-bar/forward.svg", "Forward", () => go(h, 1, open), h.list.slice(h.at + 1).some(id => open.has(id))))
       .child(h_flex().flex_1().min_w(0).pl(8).gap(GAP).items_center().overflow_hidden()
         .children(tabs.map(tab))
-        .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 220 }))))
+        .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
       .when(sidebarRight, el => el.child(sidebarButton()))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()
         .child(caption("page-minimize", "min", "Minimize", "window.minimize"))

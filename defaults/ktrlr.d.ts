@@ -489,9 +489,23 @@ export interface Page extends PageKind {
   query: string | null;
   /** A Tasks tab's "board"; null: the list. */
   mode: "board" | null;
-  /** The saved view it opened from, if any. */
-  view: string | null;
+  /** The saved view it opened from (settings.json `views`), if it still exists: `edited`
+   *  when the tab's query or board differs from the view's. */
+  view: { id: string; name: string; edited: boolean } | null;
 }
+
+/** A saved view (settings.json `views`): a name for a Code or Tasks tab's query. */
+export interface SavedView {
+  id: string;
+  name: string;
+  /** The page's filter text: the sessions filter on Code, the tasks search on Tasks. */
+  query: string;
+  /** Tasks only. */
+  mode?: "board";
+}
+
+/** The saved views by page kind; `view.open {kind, id}` opens one as a tab. */
+export function views(): { code: SavedView[]; tasks: SavedView[] };
 
 /** The kinds of page there are now: each enabled feature's in registry order,
  *  then the layouts whose root has `"page": { title, icon, single? }` (Chats,

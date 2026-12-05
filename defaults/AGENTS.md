@@ -1124,6 +1124,25 @@ What's about the user, never a look:
   program. When a popup goes, the keyboard goes back to the terminal that opened
   it, else the active pane. It belongs to no space or tab. `launcher.open {id}`
   does the same and answers `shown`. Applied live.
+- `views`: saved views, named queries for Code and Tasks tabs. The page
+  bar's + menu lists them under their page and opens one as its own tab
+  (`view.open`), titled after the view:
+  ```json
+  "views": {
+    "code": [{ "id": "watched", "name": "Watched Sessions", "query": "tag:watched" }],
+    "tasks": [
+      { "id": "orch", "name": "Orchestrator Backlog", "query": "tag:orchestrator", "mode": "board" },
+      { "id": "assigned", "name": "Assigned a Session", "query": "is:assigned" }
+    ]
+  }
+  ```
+  `query` is the page's own filter text (the sessions filter on Code, the
+  tasks search on Tasks) and `mode` (tasks only) is `"board"`. A tab keeps its
+  own copy of the query: editing it leaves the view alone until `view.save`,
+  which updates the view and every other tab on it that still showed the old
+  query. A tab with no view saves a new one (`view.save {name}`), as does
+  `view.save {name, new: true}`. `view.delete {kind, id}` leaves its tabs open
+  with their queries. The ids stay when a view is renamed.
 - `terminal_line_height` (default 1, 0.8..2), `terminal_cell_width`
   (default 1, 0.8..2) and `terminal_scroll_speed` (default 1, 0.1..5):
   terminal row height, column width and wheel/trackpad speed, used where the
@@ -1317,6 +1336,10 @@ when the feature is on again; only closing a tab removes it.
 
 - `page.open {"kind": "tasks"}` opens a page of a kind (a new tab unless the
   kind is single) and shows it.
+- `view.open {"kind": "tasks", "id": "orch"}` opens a saved view (settings.json
+  `views`, `view.list`) as a new tab; the + menu lists them under their page.
+  `pages()[].view` is `{id, name, edited}` for a tab that came from one:
+  `edited` when its query or board differs from the view's.
 - `page.select {"id": ...}` shows a tab; `page.close {"id": ...}` closes one.
 - `page.rename {"id": ..., "name": "Review"}` names a tab (a double-click on
   it, or Rename in its right-click menu, edits it in place); an empty name
