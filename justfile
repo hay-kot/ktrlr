@@ -1,5 +1,12 @@
 set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
+# Builds stay below the machine's core count and at lower priority: several
+# session checkouts building at once with every core hard-locked a Mac
+# (2026-12-05). mise.toml sets the same job cap for raw cargo.
+export CARGO_BUILD_JOBS := env("CARGO_BUILD_JOBS", "6")
+nice := if os_family() == "unix" { "nice -n 10" } else { "" }
+cargo := nice + " cargo"
+
 # The daemon, CLI and their crates: headless, tested on every OS.
 ktrl_pkgs := "-p ktrlr-proto -p ktrlr-tasks -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl"
 # Domain library crates the daemon links later: headless, tested on every OS.
@@ -15,6 +22,10 @@ notes-check version:
     bun scripts/notes-media.ts check "{{version}}"
 
 check: test
+
+# Any cargo command under the build caps: `just cargo test -p ktrlr-daemon`.
+cargo *args:
+    {{cargo}} {{args}}
 
 notices:
     bun scripts/notices.ts
@@ -66,7 +77,7 @@ pre-release: test docs-check
     echo "review: the mod guide (defaults/AGENTS.md), README.md and docs/ describe the changes above."
 
 build:
-    cargo build --locked --workspace
+    {{cargo}} build --locked --workspace
 
 # A PNG of the running window, read back from the app (starts a scratch one if needed).
 [unix]
@@ -88,19 +99,19 @@ record secs out="ktrlr-record.mp4" fps="10":
 # Cut a release on GitHub from this Mac: bump, build, tag, upload (scripts/release).
 [macos]
 release version sha="":
-    bash scripts/release {{version}} {{sha}}
+    {{nice}} bash scripts/release {{version}} {{sha}}
 
 # Vendored gpui-base unit tests (Linux only; CI runs this on Linux alongside ktrlr-shell).
 [linux]
 test-base *args:
-    bash scripts/test-base {{args}}
+    {{nice}} bash scripts/test-base {{args}}
 
 [linux]
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p ktrlr -p ktrlr-shell {{ktrl_pkgs}} {{lib_pkgs}}
-    bash scripts/test-base
+    {{cargo}} test --locked -p ktrlr -p ktrlr-shell {{ktrl_pkgs}} {{lib_pkgs}}
+    {{nice}} bash scripts/test-base
 
 # ktrlr-shell tests run on Linux only, as in CI: some fail on macOS and
 # Windows and predate the fork.
@@ -109,20 +120,20 @@ test:
 test:
     bun install --frozen-lockfile
     bun run test:scripts
-    cargo test --locked -p ktrlr {{ktrl_pkgs}} {{lib_pkgs}}
+    {{cargo}} test --locked -p ktrlr {{ktrl_pkgs}} {{lib_pkgs}}
 
 docs-generate: build
     bun scripts/docs.ts generate
 
 api-update:
-    cargo test --locked -p ktrlr --test api_lock update_api_baseline -- --ignored --nocapture
+    {{cargo}} test --locked -p ktrlr --test api_lock update_api_baseline -- --ignored --nocapture
 
 # Accept a change to the public op catalog (api/ktrl-ops.json). See docs/ktrl-protocol.md.
 ops-update:
-    cargo test --locked -p ktrlr-ops --test catalog_lock update_catalog_lock -- --ignored
+    {{cargo}} test --locked -p ktrlr-ops --test catalog_lock update_catalog_lock -- --ignored
 
 api-bless:
-    cargo test --locked -p ktrlr --test api_lock bless_api_baseline -- --ignored --nocapture
+    {{cargo}} test --locked -p ktrlr --test api_lock bless_api_baseline -- --ignored --nocapture
 
 docs-check: build
     bun test scripts/docs.test.ts
@@ -130,11 +141,11 @@ docs-check: build
 
 [linux]
 install:
-    bash scripts/install-linux
+    {{nice}} bash scripts/install-linux
 
 [macos]
 install:
-    bash scripts/install-macos
+    {{nice}} bash scripts/install-macos
 
 [windows]
 install:

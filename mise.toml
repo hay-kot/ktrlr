@@ -1,3 +1,6 @@
 [tools]
 zig = "0.16.0"
 just = "latest"
+
+[env]
+CARGO_BUILD_JOBS = "6"

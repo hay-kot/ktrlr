@@ -21,10 +21,15 @@ ktrlr is in rapid-iteration mode. There are no PRs, and GitHub Actions is disabl
 
 1. Work on `main` and commit.
 2. Run `git pull --rebase origin main`.
-3. Run `cargo check -p <crate>` and `cargo test -p <crate>` for each crate you touched. Run the `ktrlr` app crate's tests only when `src/` changed.
+3. Run `just cargo check -p <crate>` and `just cargo test -p <crate>` for each crate you touched. Run the `ktrlr` app crate's tests only when `src/` changed.
 4. Push fast-forward only: no merge commits, no force pushes.
 
-The full `just build` and `just test` run on `main` after the push, in a dedicated gate session. Whoever broke `main` fixes it forward.
+The full `just build` and `just test` run on `main` after the push, in a dedicated gate session, only when `main` moved since its last green run. Whoever broke `main` fixes it forward.
+
+Builds share one machine with other sessions. Several checkouts that built at once with every core locked it up and forced a hard reboot, so:
+
+- Run cargo through `just` (`just build`, `just test`, `just cargo <args>`), never bare. The recipes cap jobs at 6 (`CARGO_BUILD_JOBS`, also set in `mise.toml`) and run under `nice -n 10`.
+- Subagents never build or test in their own git worktree. Builds and tests run only in the session's main checkout, where cargo's build lock queues them.
 
 Keep `.github/workflows/ci.yml` building and testing, so CI can start again later. Do not enable Actions. Commits are signed.
 
