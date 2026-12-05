@@ -2,6 +2,7 @@ import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents as allAgents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, setSectionEmpty, window, layoutOptions } from "ktrlr";
 import { scopeOf } from "./menus.js";
+import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 
 /** The agents on the machines the shown Code tab is scoped to: every agent with no scope. */
 export function agents() {
@@ -142,10 +143,9 @@ export class AgentList {
     const full = byPriority;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
-    return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
-      .when(a.focused, el => el.bg(t.row_step).text_color(t.focus))
+    return h_flex().id(`agent-${a.address}`).h(30).mt(ROW_GAP).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center()
+      .when(a.focused, el => quietSelection(el, t))
       .hover(s => s.bg(t.row_step)).cursor_pointer()
-      .tooltip([a.space_name, detail, machine].filter(Boolean).join(" · "))
       .on_hover((over, cx) => {
         if (over) this.hovered = a.address;
         else if (this.hovered === a.address) this.hovered = null;
@@ -182,8 +182,8 @@ export class AgentList {
 
   subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {
     const pic = appIcon(k.program, 14, t);
-    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()
-      .when(k.address === shown, el => el.bg(t.row_step).text_color(t.focus)).hover(s => s.bg(t.row_step)).cursor_pointer()
+    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(ROW_INSET + 20).pr(ROW_RIGHT).flex_none().items_center()
+      .when(k.address === shown, el => quietSelection(el, t)).hover(s => s.bg(t.row_step)).cursor_pointer()
       .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
       .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
@@ -250,10 +250,10 @@ export class AgentList {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const top = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
-      const header = h_flex().id(`agent-section-${id}`).mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
+      const header = h_flex().id(`agent-section-${id}`).mt(ROW_GAP).h(GROUP_HEIGHT).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center().text_size(11.5)
         .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_medium().truncate().child(label))
         .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
-        .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
+        .hover(s => s.bg(t.row_step)).cursor_pointer()
         .on_click((_e, cx) => {
           if (idle) {
             this.idleOpen = !open;

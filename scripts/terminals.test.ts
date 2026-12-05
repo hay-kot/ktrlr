@@ -68,7 +68,9 @@ async function list() {
   const opened: unknown[] = [];
   const element = () => new Element();
   const Rename = new Function("div", "InputState", "Input", await source("rename.js", "Rename"))(element, FakeInput, { new: element });
+  const shape = new Function("div", `${await source("rows.js", "")}\nreturn { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection };`)(element);
   const values: Record<string, unknown> = {
+    ...shape,
     div: element, svg: element, h_flex: element, Rename, appIcon: () => null, mark: element,
     spaces: () => world.spaces, panes: () => world.panes, run: (...args: unknown[]) => ran.push(args),
     openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({ drag: "drag" }),

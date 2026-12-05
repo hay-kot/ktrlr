@@ -3,6 +3,7 @@ import { h_flex } from "gpui-base";
 import { openOverlay, panes, spaces, run, theme } from "ktrlr";
 import { appIcon, mark } from "./agents.js";
 import { Rename } from "./rename.js";
+import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 
 // Terminals no session owns: the panes of every space that is not a daemon session's
 // and that the shown page tab's filter lists (`listed`), in tab order so a drag's
@@ -52,7 +53,7 @@ export class TerminalRows {
     const mine = items.filter(p => p.space === this.drag.space);
     const from = mine.findIndex(p => p.pane === this.drag.pane);
     if (from < 0) return null;
-    const to = Math.max(0, Math.min(mine.length - 1, from + Math.round(this.drag.dy / ROW)));
+    const to = Math.max(0, Math.min(mine.length - 1, from + Math.round(this.drag.dy / (ROW + ROW_GAP))));
     return { from, to, row: mine[to] };
   }
 
@@ -112,10 +113,11 @@ export class TerminalRows {
       const pic = appIcon(p.program, 15, t) ?? svg("mods/workspace-chrome/terminal.svg").size(15).flex_none().text_color(t.dim);
       const editing = !rail && this.rename.editing(p.pane);
       const held = this.drag?.pane === p.pane;
-      const row = h_flex().id(`plain-${p.pane}`).h(ROW).rounded(7).flex_none().items_center().relative()
-        .when(p.focused, el => el.bg(t.row_step).text_color(t.focus))
+      const row = h_flex().id(`plain-${p.pane}`).h(ROW).flex_none().items_center().relative()
+        .when(!rail, el => el.mt(ROW_GAP))
+        .when(p.focused, el => quietSelection(el, t))
         .hover(s => s.bg(t.row_step)).cursor_pointer()
-        .tooltip([label(p), p.cwd, p.machine].filter(Boolean).join(" · "))
+        .when(rail, el => el.rounded(7).tooltip([label(p), p.cwd, p.machine].filter(Boolean).join(" · ")))
         .on_hover(this.hover(p.pane))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
@@ -137,10 +139,11 @@ export class TerminalRows {
             .when(drop.from < drop.to, line => line.bottom(0))
             .when(drop.from > drop.to, line => line.top(0))));
       if (rail) return row.justify_center().child(pic);
-      return row.px(8).gap(7).child(pic)
-        .child(div().flex_1().min_w(0).truncate().text_color(p.focused ? t.focus : p.status === "idle" ? t.muted : t.foreground)
+      // The name keeps its width and the detail gives way first, so a long parent path never hides the name.
+      return row.pl(ROW_INSET).pr(ROW_RIGHT).gap(7).child(pic)
+        .child(div().min_w(0).truncate().text_color(p.focused ? t.focus : p.status === "idle" ? t.muted : t.foreground)
           .child(editing ? this.rename.field(t) : label(p)))
-        .when(Boolean(p.detail), el => el.child(div().min_w(0).truncate().text_size(10.5).text_color(t.dim).child(p.detail)))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.dim).child(p.detail ?? ""))
         .when(Boolean(p.machine), el => el.child(div().text_size(10).text_color(t.dim).child(p.machine)))
         .when(Boolean(p.status), el => el.child(mark(t, p.status, true)))
         .child(this.close(t, p, p.focused || this.hovered === p.pane));

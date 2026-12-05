@@ -2095,3 +2095,32 @@ fn status_bar_counts_agents_in_the_singular_and_the_plural(cx: &mut TestAppConte
     assert!(tree.contains("2 agents"), "two agents are plural: {tree}");
     assert!(tree.contains("2 need you") && !tree.contains("2 needs you"), "two blocked agents need you: {tree}");
 }
+
+/// hc-xl3hsx0u: Terminals rows share the Pinned rows' shape: square, full bleed, 4 px apart, the
+/// left focus bar for the shown one, and a long parent path never hides the name.
+#[gpui::test]
+fn sidebar_terminal_rows_match_the_pinned_rows(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let shell = json!({"key":"zsh","name":"zsh","icon":null,"tint":false,"shell":true,"agent":false});
+    let pane = |id: &str, display: &str, detail: Option<&str>, focused: bool| json!({"pane":id,"terminal":format!("t-{id}"),"tab":format!("tab-{id}"),"title":"zsh","name":null,"display":display,"detail":detail,"cwd":"/srv/a/very/long/parent/path/api","program":shell,"focused":focused,"zoomed":false});
+    let tab = |id: &str| json!({"id":format!("tab-{id}"),"index":1,"name":"shell","named":false,"active":true,"status":null,"panes":1,"zoomed":false});
+    let mut values = fixture(true, json!({"part":"terminals"}), updates("current", "current"));
+    values.insert("spaces".into(), json!([{"id":"terminals","index":1,"name":"~","folder":"","machine":null,"plain":true,"session":false,"branch":null,"active":true,"status":null,"tabs":[tab("p1"), tab("p2")]}]));
+    values.insert("panes".into(), json!([pane("p1", "api", Some("/srv/a/very/long/parent/path"), true), pane("p2", "~", None, false)]));
+    let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+    let line = |id: &str| tree.lines().find(|l| l.contains(&format!("\"{id}\""))).unwrap_or_else(|| panic!("{id} missing: {tree}")).to_owned();
+    assert!(!line("sheet-terminals").contains(".px["), "the list is full bleed: {tree}");
+    for id in ["plain-p1", "plain-p2"] {
+        let row = line(id);
+        for want in [".h[Number(30.0)]", ".mt[Number(4.0)]", ".pl[Number(14.0)]", ".pr[Number(12.0)]"] {
+            assert!(row.contains(want), "{id} lacks {want}: {row}");
+        }
+        assert!(!row.contains(".rounded") && !row.contains(":tooltip"), "{id} is square with no tooltip: {row}");
+    }
+    let bar = tree.lines().skip_while(|l| !l.contains("\"plain-p1\"")).nth(1).unwrap();
+    assert!(bar.contains(".absolute") && bar.contains(".w[Number(2.0)]"), "the shown row has the focus bar: {tree}");
+    assert!(!tree.lines().skip_while(|l| !l.contains("\"plain-p2\"")).nth(1).unwrap().contains(".w[Number(2.0)]"), "{tree}");
+    let name = tree.lines().position(|l| l.trim() == "text \"api\"").unwrap();
+    assert!(!tree.lines().nth(name - 1).unwrap().contains(".flex_1"), "the name keeps its width; the detail gives way: {tree}");
+}

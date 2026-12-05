@@ -1028,7 +1028,8 @@ impl AppWindow {
     /// A repo (or machine) heading, drawn as the Agents panel's "Grouped by
     /// space" subheading (sheet-side/agents.js) so both lists look the same: a
     /// quiet label, and the count, what needs the person and a chevron only
-    /// while it is folded. Keep the two in step.
+    /// while it is folded. Keep the two in step. Its box is a row's (`session_row`,
+    /// sheet-side/rows.js): square, full bleed, the same height and inset.
     fn group_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = row.expanded == Some(true);
         let offline = row.offline.as_ref().map(Offline::reason);
@@ -1049,16 +1050,14 @@ impl AppWindow {
         let more = menu.as_ref().map(|node| (node.clone(), format!("more-{}", row.id.key())));
         el.group(BAND)
             .mt(z(4.0))
-            .h(z(26.0))
+            .h(z(30.0))
             .flex_none()
-            .mx(z(6.0))
-            .pl(z(8.0 + INDENT * row.depth as f32))
-            .pr(z(8.0))
+            .pl(z(14.0 + INDENT * row.depth as f32))
+            .pr(z(12.0))
             .gap(z(7.0))
-            .rounded(z(7.0))
             .text_color(c("dim"))
             .text_size(z(11.5))
-            .hover(|s| s.bg(c("hover")))
+            .hover(|s| s.bg(c("row_step")))
             .when_some(offline.clone(), |d, why| d.opacity(0.55).tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .when_some(menu, |d, node| {
                 d.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {

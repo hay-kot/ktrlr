@@ -143,7 +143,7 @@ export default class SheetSide extends View {
       .child(this.heading(t, narrow ? "" : "Sessions", "sheet-spaces-heading", "spaces", 0,
         this.button(t, "sheet-new-space", "plus", "New terminal", () => run("space.new")))
         .when(narrow, el => el.justify_center().px(0)))
-      .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
+      .child(v_flex().id("sheet-spaces").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
           if (this.spaces.activeAt < 0) return;
@@ -163,7 +163,7 @@ export default class SheetSide extends View {
           this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
         .when(!narrow && count === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
           .child("Terminals outside any session show up here."))))
-      .child(v_flex().id("sheet-terminals").flex_1().min_h(0).px(narrow ? 0 : 8)
+      .child(v_flex().id("sheet-terminals").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
         .on_window_mouse_move((e, cx) => this.terminals.move(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.terminals.up(cx))
@@ -183,7 +183,7 @@ export default class SheetSide extends View {
         .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
           .tooltip("Older versions and agents inside tmux may not report it.")
           .child("Agents show up here once they report their status."))))
-      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
+      .child(v_flex().id("sheet-agents").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
         .child(v_flex().id("sheet-agents-rows").flex_none().pb(narrow ? 36 : 8).on_size_change(size => this.height.setRows(size)).children(rows)))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
