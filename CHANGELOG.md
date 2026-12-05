@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.43] - 2026-12-05
+
+### Features
+- Drive shows code in color, in code blocks inside documents and in code files, which open read-only with line numbers and folds. Drive is off by default: turn it on in features.json.
+- If you reach ktrlr's terminals from the Herdr phone app, done and pinned stay in step between the phone and the desktop.
+
+### Improvements
+- Sidebar sections in Code are easier to tell apart: each header is a band, with its rows in a recessed well, in Hive's colors. Selection and hover change color instead of filling the row.
+- Terminal rows show useful names instead of all reading "shell": a rename, else the running program, else the folder. Rows that still match show their parent path or machine.
+
 ## [0.1.42] - 2026-12-05
 
 ### Features
