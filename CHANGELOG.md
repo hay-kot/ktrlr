@@ -1,5 +1,9 @@
 # ktrlr changelog
 
+## [0.1.28] - 2026-12-05
+
+- feat: show agent chats on a chats page with a new-chat dialog
+
 ## [0.1.27] - 2026-12-05
 
 - fix: count only a script's CPU time against its interpreter budget
