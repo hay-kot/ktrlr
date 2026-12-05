@@ -59,7 +59,8 @@ function shortcut(name) {
 
 // What goes in a new pane: the + menu opens it as a tab, a pane header's split
 // icon in a session (props.split = { pane, direction }) puts it beside that
-// pane. One list for both: Terminal first, the agents installed, then the
+// pane. One list for both: Terminal first, the session's own agent (a session
+// row's +) and the agents installed, then the
 // views that open in that space (viewKinds(space): Tasks only in a session).
 // Launchers stay on keys and the palette. The plain terminals space is
 // terminals only. ↑/↓ move the one highlighted row, Enter picks it.
@@ -102,18 +103,26 @@ export default class NewMenu extends View {
     const plain = Boolean(space?.plain);
     // Into a split beside the pane, or a tab of its own.
     const open = what => split ? run("pane.split", { ...split, ...what }) : run("tab.new", { space: space?.id, ...what });
-    const installed = plain ? [] : this.agents.filter(a => a.installed);
+    // A session row's +: the session's own agent (its rules' profile) first, and its terminals start through the daemon,
+    // which also works while the session has no space yet.
+    const session = !split && props().session ? props().space : null;
+    const terminal = session ? () => run("session.open", { id: session, terminal: "shell" }) : () => open({});
+    const starters = [
+      ...(session ? [{ id: "session-agent", icon: svg("mods/workspace-chrome/play.svg").size(14).text_color(t.foreground), name: "Session agent",
+        pick: () => run("session.open", { id: session, terminal: "agent" }) }] : []),
+      ...(plain ? [] : this.agents.filter(a => a.installed).map(a => ({ id: a.key, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name,
+        pick: () => open({ argv: a.run }) }))),
+    ].map((c, i) => ({ ...c, hint: i < 9 ? String(i + 1) : "" }));
     const views = space ? viewKinds(space.id) : [];
     const choices = [
-      { id: "terminal", icon: svg("icons/shell.svg").size(14), name: "Terminal", pick: () => open({}), hint: split ? "" : shortcut("tab.new") },
-      ...installed.map((a, i) => ({ id: a.key, icon: a.tint ? svg(a.icon).size(14).text_color(t.foreground) : image(a.icon).size(14), name: a.name,
-        pick: () => open({ argv: a.run }), hint: i < 9 ? String(i + 1) : "" })),
+      { id: "terminal", icon: svg("icons/shell.svg").size(14), name: "Terminal", pick: terminal, hint: split ? "" : shortcut("tab.new") },
+      ...starters,
       ...views.map(v => ({ id: `view-${v.kind}`, icon: svg(`mods/page-bar/${v.icon}.svg`).size(14).text_color(t.foreground), name: v.title,
-        pick: () => open({ view: v.kind }) })),
+        pick: () => session && ["tasks", "runs"].includes(v.kind) ? run(`session.${v.kind}`, { id: session }) : open({ view: v.kind }) })),
     ];
     this.at = Math.min(this.at, choices.length - 1);
     const rows = (from, list) => list.map((_, i) => { const c = choices[from + i]; return this.row(from + i, c.id, c.icon, c.name, c.pick, c.hint); });
-    const agentsHeight = plain ? 0 : 30 + Math.max(1, installed.length + (this.failed ? 1 : 0)) * 31;
+    const agentsHeight = plain ? 0 : 30 + Math.max(1, starters.length + (this.failed ? 1 : 0)) * 31;
     const section = title => div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child(title);
     return v_flex().min_h(0).w_full().h(Math.min(491, 10 + 31 + agentsHeight + (views.length ? 30 + views.length * 31 : 0))).bg(t.popover).p(5).text_size(12.8)
       .id("new-menu").track_focus(this.handle)
@@ -125,7 +134,7 @@ export default class NewMenu extends View {
         }
         // Terminal is highlighted first: Enter keeps what the split icon always did.
         const choice = e.key === "enter" ? choices[this.at] : /^[1-9]$/.test(e.key) ? choices[Number(e.key)] : null;
-        if (!choice || (e.key !== "enter" && !installed[Number(e.key) - 1])) return;
+        if (!choice || (e.key !== "enter" && !starters[Number(e.key) - 1])) return;
         closeOverlay(props().overlay);
         choice.pick();
       })
@@ -133,10 +142,10 @@ export default class NewMenu extends View {
       .child(v_flex().flex_1().min_h(0).overflow_y_scrollbar()
         .when(!plain, el => el
           .child(section("Start an agent"))
-          .children(rows(1, installed))
+          .children(rows(1, starters))
           .when(this.failed || this.agents.length === 0, el => el.child(div().px(9).py(6).text_color(t.dim).child(this.failed ? "Could not check installed agents" : "Checking installed agents…"))))
         .when(views.length > 0, el => el
           .child(section("Views"))
-          .children(rows(1 + installed.length, views))));
+          .children(rows(1 + starters.length, views))));
   }
 }

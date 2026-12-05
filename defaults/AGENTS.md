@@ -835,7 +835,9 @@ The main ones:
   `spaces()[i].notify` and `agents()[i].notify` give the state; the `notify_on`
   setting picks the events),
   `session.open {id?, terminal?}` (start one terminal in a daemon session: `agent`, the default, `shell`, or a name it was created with; a stopped session becomes active),
-  `session.tasks {id?}` (the tasks view, filtered to the session's repository),
+  `session.tasks {id?}` and `session.runs {id?}` (show the session's own Tasks or Runs
+  pane inside it: the tab that has one, else a new tab; tasks filter to the session's
+  repository, runs to the session),
   `session.stop {id?}`, `session.start {id?}`, `session.recycle {id?, force?}`,
   `session.delete {id?, force?}` (daemon sessions only; id defaults to the
   shown one. Stop ends the terminals and keeps the checkout, name and row, dimmed in the

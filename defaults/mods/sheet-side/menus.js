@@ -1,7 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, exec, keys, machines, modEnabled, openOverlay, panes, props, run, spaces, window } from "ktrlr";
-import { coreMachines, PALETTE, markFill, place } from "./spaces.js";
+import { agents, closeOverlay, keys, machines, props, run, spaces, window } from "ktrlr";
+import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { moveSection, moveTarget, sidebarSections, toggleSection } from "./sections.js";
 
 export function formatShortcut(keys, mac) {
@@ -75,29 +75,10 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
-    if (options.menu === "sections" || options.menu === "agent" || options.menu === "items") return;
-    if (options.menu !== "space") {
-      this.scroll = ScrollHandle.new();
-      cx.spawn(async cx => {
-        try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}
-      });
-      return;
-    }
-    const space = spaces().find(s => s.id === options.space);
-    const cwd = space && place(space, panes());
-    if (!cwd) return;
+    if (["sections", "agent", "items", "space"].includes(options.menu)) return;
+    this.scroll = ScrollHandle.new();
     cx.spawn(async cx => {
-      try {
-        const on = space.machine;
-        const [top, common] = await Promise.all([
-          exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-          exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
-        ]);
-        if (top.code === 0 && common.code === 0) {
-          this.git = common.stdout.replace(/\n$/, "") === `${top.stdout.replace(/\n$/, "")}/.git` ? "main" : "linked";
-          cx.notify();
-        }
-      } catch {}
+      try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}
     });
   }
 
@@ -140,10 +121,10 @@ export class SidebarMenu {
       : [open, act("Cancel", "square", "run.cancel", { id: runId }, true)];
   }
 
-  // A session on a machine whose link is down: what needs the machine stays listed, faded, with the reason. Its runs are the hub's own copy.
+  // A session on a machine whose link is down: what needs the machine stays listed, faded, with the reason.
   fadeOffline(items) {
     const why = this.options.offline;
-    return why ? items.map(item => item.label === "Runs" ? item : { ...item, disabled: why }) : items;
+    return why ? items.map(item => ({ ...item, disabled: why })) : items;
   }
 
   spaceItems() {
@@ -154,28 +135,9 @@ export class SidebarMenu {
       closeOverlay(props().overlay);
       run(name, { id });
     } });
-    const worktree = (label, action) => ({ label, icon: "git-branch", action: () => {
-      closeOverlay(props().overlay);
-      openOverlay({ mod: "worktree", kind: "dialog",
-        ...(action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }),
-        props: { space: id, action } });
-    } });
-    // What a session with no open tabs needs first: a way to start something in it.
-    const start = (label, icon, name, args = {}) => ({ label, icon, action: () => {
-      closeOverlay(props().overlay);
-      run(name, { id, ...args });
-    } });
-    const session = this.sessionState() !== null;
+    // Right-click and ⋮ configure the session; the row's + starts things in it (new-menu).
     return [
-      ...(session ? [
-        start("Start agent", "play", "session.open", { terminal: "agent" }),
-        start("New terminal", "terminal", "session.open", { terminal: "shell" }),
-        start("Tasks", "circle-check", "session.tasks"),
-        { label: "Runs", icon: "file-text", action: () => { closeOverlay(props().overlay); run("runs.open", { session: id }); } },
-      ] : []),
-      { ...command("Rename", "square-pen", "space.rename"), separated: session },
-      ...(this.git && modEnabled("worktree") ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
-      ...(this.git === "linked" && modEnabled("worktree") ? [worktree("Remove worktree", "remove")] : []),
+      command("Rename", "square-pen", "space.rename"),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
       { label: "Notify me", icon: "bell", checked: spaces().find(s => s.id === id)?.notify === true, action: () => {
         closeOverlay(props().overlay);

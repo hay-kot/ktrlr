@@ -32,7 +32,7 @@
       "title": "Runs",
       "about": "Every background job the daemon runs, such as a session checkout, with its steps and live log. Filter by status or kind and read why one failed.",
       "default": true,
-      "adds": { "pages": [{ "layout": "runs", "title": "Runs", "icon": "runs", "single": true }], "commands": ["runs.open"] }
+      "adds": { "pages": [{ "layout": "runs", "title": "Runs", "icon": "runs", "single": true }], "views": [{ "kind": "runs", "title": "Runs", "icon": "runs", "view": "runs", "where": ["sessions"] }], "commands": ["runs.open", "session.runs"] }
     },
     {
       "id": "drive",

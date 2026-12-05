@@ -27,8 +27,8 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
-/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Start agent, New terminal, Tasks, Rename, worktrees, Color, Notify me, Show in Code (chats), Stop or Start, Recycle, Delete.
-const SESSION_MENU_HEIGHT: f32 = 492.0;
+/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Rename, Color (and its swatches), Notify me, Tags, Show in Code (chats), Stop or Start, Recycle, Delete.
+const SESSION_MENU_HEIGHT: f32 = 340.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
@@ -112,8 +112,8 @@ impl AppWindow {
         match view {
             "sessions" => self.render_session_tree(block, false, cx),
             "chats" => self.render_session_tree(block, true, cx),
-            crate::tasks_view::VIEW => self.shown_tasks_view().into_any_element(),
-            crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
+            crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
+            crate::runs_view::VIEW => self.runs_panes.get(block).unwrap_or(&self.runs_view).clone().into_any_element(),
             crate::workspace_view::VIEW => match self.workspace_views.get(block) {
                 Some((editor, _)) => editor.clone().into_any_element(),
                 None => div().into_any_element(),

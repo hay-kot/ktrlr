@@ -107,6 +107,11 @@ impl RunsView {
         .detach();
     }
 
+    /// The session the list is narrowed to, if any.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
     /// What `runs.open` asks for: a run to select (the filters give way so it shows), or a session to narrow to.
     pub fn show(&mut self, id: Option<String>, session: Option<String>, cx: &mut Context<Self>) {
         self.menu = None;
