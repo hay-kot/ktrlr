@@ -93,6 +93,10 @@ The mod API (`gpui-kit.d.ts` and `defaults/ktrlr.d.ts`) is locked in `api/` and 
 
 Gate per OS only where the OS really behaves differently. A one-line `cfg!(windows)` next to the quirk is fine, with a comment that says why. Anything bigger goes behind one small module per concern, not `#[cfg]` spread through shared code. Give the quirk a test on its platform and keep the other platforms' behavior unchanged and tested. Check macOS and Linux changes on those systems, not only by cross-compiling.
 
+## UI conventions
+
+Read `.claude/skills/ui-design/SKILL.md` before you change anything people see. It records Hayden's UI rules with code pointers: no layout shift (fade and disable, never hide), one drag color (the `drag` theme token), quiet selection (a left bar, not a fill), only real options, Hive's look, text areas for writing, and fixed chrome rows. Add a rule there when Hayden states a new one.
+
 ## Code
 
 - Comment the why, never the what. Patches to vendored crates carry `HERDR:` markers, and `vendor/PATCHES.md` is their ledger; keep both up to date when you change `vendor/`.

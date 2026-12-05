@@ -1,0 +1,61 @@
+---
+name: ui-design
+description: ktrlr's UI conventions (Hayden's rules): no layout shift, one drag color, quiet selection, only real options, Hive's look, shared form widgets, text areas for writing, fixed chrome rows. Use before you add or change anything people see in the ktrlr app, its shipped mods or layouts.
+---
+
+# ktrlr UI conventions
+
+Hayden's rules for the app's look and behavior. Each one has a place in the code that already follows it: copy that, don't invent a new style. The longer list of his preferences, with how often he said each, is `.hive/design-docs/hayden-preferences.md` ("UI and interaction").
+
+## No layout shift: fade and disable, never hide
+
+A control that can't act right now stays where it is, faded and disabled, with a tooltip that says why. Removing it moves everything next to it, which Hayden finds distracting.
+
+- Page bar sidebar button: `defaults/mods/page-bar/main.js` (`sidebarButton`). On a page without a sidebar it is `button(..., false).opacity(0.4)` with the tooltip "This page has no sidebar", and it keeps the side of the last page that had one (`page-bar.sidebar-side` in shared state).
+- Back and forward in the same bar disable in place (`button(..., enabled)`).
+- Only hide something when it can never apply on this machine or platform (the window caption buttons on macOS).
+
+## One drag color: the `drag` theme token
+
+Every drag affordance uses the theme's `drag` color: the Agents panel's blue. It is the accent unless a theme sets `drag`. Never use `accent` or a hex value for a drag state.
+
+- Rust: `settings::DRAG` (`src/settings.rs`), used as `c(settings::DRAG)`.
+- Mods: `theme().drag`.
+- Layout dividers: `hover` and `active` default to `drag` (`Divider::color_for`, `src/layout.rs`). Don't set them in a shipped layout. A resizable boundary without a divider (pane gaps) draws a `drag` line while it is hovered or dragged (`separator`, `src/window.rs`).
+- Pane grip and drop target: `src/window/pane_drag.rs`.
+- Dragged tabs: `reorder.js` in `page-bar` and `session-tabs` (mods don't share files, so keep the two copies the same). The tab in hand gets a `drag` border. A bar that sets its own border after `tab()` asks `reorder.held(id)`.
+- Drop lines in lists: `defaults/mods/sheet-side/spaces.js`.
+
+## Quiet selection: a left bar, not a fill
+
+A selected row in a tree gets a 2 px accent bar on its left edge and at most a faint tint (accent at 8%). A solid fill hides structure under it, such as the tree's guide lines.
+
+- `quiet_selection` in `src/window/session_tree.rs`.
+- Flat Linear-style lists (the tasks list, `ui::list_row`) and tabs keep their own selected background: there is no structure under them to hide.
+
+## Only real options
+
+Menus list what works on this machine now. No "not installed" rows and no entries Hayden never uses.
+
+- The new tab menu shows only agents that the installed check finds (`defaults/mods/new-menu/main.js`, `knownAgents()`).
+- Views in that menu come from the feature registry (`features.json` `adds.views`, `viewKinds()`), so a feature that is off shows nothing.
+
+## Hive's look is the bar
+
+When in doubt, match Hive: Linear-style tasks, Hive's sidebar, tabs, session tree and dialogs. Use theme tokens (`c("chrome")`, `theme().border`), never hex values. The token map to Hive is `.hive/research/hive-theme-map.md`, and reference screenshots are in `.hive/reference/`. Before you call UI work done, put your screenshot next to the matching Hive screenshot and fix what differs.
+
+## Forms use the shared widgets
+
+Build forms and dialogs from `src/ui/mod.rs`, in Hive's style: `field`, `search_field`, `text_area`, `control` (a select), `menu`, `chip`, `icon_button`, `segmented`. Keep them compact. Use a select, not a segmented row, for a list that can grow. The primary action is an accent button with its key hint. A dialog has a header with an X. No list stays open by default.
+
+## Text areas where people write
+
+Comments, prompts and other free text get a multi-line text area: Enter types a newline, Cmd+Enter (Ctrl+Enter off macOS) sends, and the hint says so. See `ui::text_area` in `src/tasks_view/detail.rs`.
+
+## Chrome rows keep their size
+
+Page bars and tab rows have a fixed height. Their column is `"resizable": false`, and `layout_sync` ignores a saved size whose parent can't resize, so an old drag can't bring a taller bar back. A test checks the shipped page layouts (`shipped_page_bars_cannot_be_resized`, `src/layout_sync.rs`).
+
+## Where state goes
+
+Which tabs, views and pages are open is app view state in shared.json (`page.tabs`, `session.views`), not layout files. Views read their data through daemon ops, and their items carry the machine they belong to (`.hive/design-docs/ktrlr-architecture.md`, "every feature is multi-machine").
