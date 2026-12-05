@@ -1,5 +1,17 @@
 # ktrlr changelog
 
+## [0.1.50] - 2026-12-05
+
+### Features
+- An agent can open a Drive document beside its session, on any machine. It opens as a background tab with a dot until you look at it. Drive is off by default: turn it on in features.json. Try it: `ktrl drive show <path> --session <id>`.
+
+### Improvements
+- Agent toasts name the session, say what it is working on or waiting for, and show the repo, the agent and, for another machine, its name. A blocked agent's toast has an amber bar.
+
+### Fixes
+- A diff of a whole file never follows a link to a file outside its repository.
+- A commit on another machine can be retried safely, and a slow commit hook no longer looks like a lost reply.
+
 ## [0.1.49] - 2026-12-05
 
 ### Features
