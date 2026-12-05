@@ -152,6 +152,6 @@ impl TasksView {
                     .bg(Hsla { a: 0.45, ..Hsla::black() })
                     .on_click(cx.listener(|this, _, _, cx| this.deselect(cx))),
             )
-            .child(div().w(relative(0.55)).min_w(z(420.0)).h_full().border_l_1().border_color(c("border")).bg(c("chrome")).shadow_lg().child(self.detail(item, items, progress, cx)))
+            .child(self.detail_panel(0.55, cx).shadow_lg().child(self.detail(item, items, progress, cx)))
     }
 }

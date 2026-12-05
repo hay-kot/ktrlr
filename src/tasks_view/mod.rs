@@ -9,6 +9,7 @@ mod detail;
 mod filters;
 mod list;
 pub mod query;
+mod resize;
 pub mod tree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -82,6 +83,7 @@ pub struct TasksView {
     completion_closed: Option<String>,
     /// The query text whose tokens the field colors now.
     decorated: Option<String>,
+    detail_width: resize::DetailWidth,
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
     new_title: Entity<InputState>,
@@ -191,7 +193,8 @@ fn mono() -> SharedString {
 }
 
 impl TasksView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `place` keeps the detail panel's width apart per kind of place: `page` or `pane`.
+    pub fn new(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search or filter: repo:owner/name status:open is:blocked"));
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -254,6 +257,7 @@ impl TasksView {
             filter,
             menu: None,
             completes: HashMap::new(),
+            detail_width: resize::DetailWidth::load(place),
             completion_at: 0,
             completion_closed: None,
             decorated: None,
@@ -805,6 +809,7 @@ impl Render for TasksView {
             .child(div().relative().flex().flex_1().min_h_0().child(body).when_some(selected.filter(|_| self.mode == Mode::Board), |d, item| d.child(self.slide_over(&item, &items, &progress, cx))))
             .children(menu)
             .children(completion)
+            .child(self.resize_listener(cx))
             .child(self.filter.clone())
             .into_any_element()
     }

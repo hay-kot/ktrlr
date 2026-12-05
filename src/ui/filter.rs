@@ -67,11 +67,6 @@ fn order(values: &[FilterValue], pinned: &[bool]) -> Vec<usize> {
     at
 }
 
-/// The indexes of `values` in display order.
-pub fn ordered(values: &[FilterValue]) -> Vec<usize> {
-    order(values, &values.iter().map(|v| v.checked).collect::<Vec<_>>())
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Field(usize),
@@ -469,7 +464,7 @@ pub(crate) mod harness {
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use super::harness::{below_button, host};
-    use super::{FilterField, FilterValue, Icon, Pinned, ordered, rows};
+    use super::{FilterField, FilterValue, Icon, Pinned, order, rows};
     use gpui::TestAppContext;
 
     fn value(name: &str, count: usize, checked: bool) -> FilterValue {
@@ -487,7 +482,8 @@ mod tests {
     #[test]
     fn values_list_checked_first_then_most_used_then_by_label() {
         let values = vec![value("b", 5, false), value("a", 5, false), value("rare", 1, true), value("busy", 90, false), value("also", 1, true)];
-        assert_eq!(labels(&values, ordered(&values)), ["also", "rare", "busy", "a", "b"]);
+        let checked: Vec<bool> = values.iter().map(|v| v.checked).collect();
+        assert_eq!(labels(&values, order(&values, &checked)), ["also", "rare", "busy", "a", "b"]);
     }
 
     #[test]

@@ -785,7 +785,7 @@ impl AppWindow {
             update_status: String::new(),
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
-            tasks_view: Self::new_tasks_view(window, cx),
+            tasks_view: Self::new_tasks_view("page", window, cx),
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
@@ -1490,7 +1490,7 @@ impl AppWindow {
                 continue;
             }
             let scope = props["scope"].as_str().map(str::to_owned);
-            let view = Self::new_tasks_view(window, cx);
+            let view = Self::new_tasks_view("pane", window, cx);
             if scope.is_some() {
                 view.update(cx, |v, cx| v.show(None, scope, false, window, cx));
             }
@@ -1654,7 +1654,7 @@ impl AppWindow {
         if let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) {
             let id = tab.id.clone();
             if !self.tasks_views.contains_key(&id) {
-                let view = Self::new_tasks_view(window, cx);
+                let view = Self::new_tasks_view("page", window, cx);
                 self.tasks_views.insert(id, view);
             }
         }
@@ -6390,8 +6390,8 @@ impl AppWindow {
     }
 
     /// A tasks view whose actions that need the person (a delete) run here, where the confirm lives.
-    fn new_tasks_view(window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::tasks_view::TasksView> {
-        let view = cx.new(|cx| crate::tasks_view::TasksView::new(window, cx));
+    fn new_tasks_view(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<crate::tasks_view::TasksView> {
+        let view = cx.new(|cx| crate::tasks_view::TasksView::new(place, window, cx));
         cx.subscribe_in(&view, window, |this, _, event: &crate::tasks_view::TasksEvent, window, cx| {
             let crate::tasks_view::TasksEvent::Run(name, args) = event;
             this.run_as(name, args.clone(), true, window, cx);
@@ -6612,9 +6612,16 @@ impl AppWindow {
                 .absolute()
                 .when(row, |d| d.top_0().bottom_0().left(px((width - hit) / 2.0)).w(px(hit)).cursor_col_resize())
                 .when(!row, |d| d.left_0().right_0().top(px((width - hit) / 2.0)).h(px(hit)).cursor_row_resize())
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     if let Some(space) = this.model.space_of(&container)
                         && this.require_document(space.machine.as_deref()).is_err() { return; }
+                    if event.click_count >= 2 && this.reset_divider(&container, index) {
+                        this.section_drag = None;
+                        cx.stop_propagation();
+                        this.drag = Some(Drag { container: container.clone(), index, axis });
+                        this.finish_divider_drag(window, cx);
+                        return;
+                    }
                     this.drag = Some(Drag { container: container.clone(), index, axis });
                     // The grab area reaches into the section header below, where the capture
                     // phase already started a section drag: the divider takes the press (hc-k2zm3wvp).
@@ -6741,6 +6748,31 @@ impl AppWindow {
         } else if let Some(parent) = self.find_node_mut(&container) {
             resize(parent);
         }
+    }
+
+    /// A double-click on a layout divider: the two sections beside it go back
+    /// to the sizes the layout file gives them. Only layout chrome has a file to
+    /// go back to; false for anything else.
+    fn reset_divider(&mut self, container: &str, index: usize) -> bool {
+        let Some(node) = self.chrome.find(container) else { return false };
+        let Some((a, b, _)) = self.resizable_divider(node, index) else { return false };
+        let ids = [a.id.clone(), b.id.clone()];
+        let sizes: Vec<(String, Option<Span>)> = ids.iter().map(|id| (id.clone(), self.file_chrome.find(id).and_then(|n| n.size))).collect();
+        let reset = |parent: &mut Node| {
+            if let Some(children) = parent.children_mut() {
+                for (id, size) in &sizes {
+                    if let Some(child) = children.iter_mut().find(|child| &child.id == id) {
+                        child.size = *size;
+                    }
+                }
+            }
+        };
+        for tree in [Some(&mut self.chrome), self.option_projection.as_mut().map(|p| &mut p.tree), self.feature_tree.as_mut()].into_iter().flatten() {
+            if let Some(parent) = tree.find_mut(container) {
+                reset(parent);
+            }
+        }
+        true
     }
 
     fn render_overlays(&self, viewport: Size<Pixels>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -9287,6 +9319,67 @@ mod tests {
                 }
             }
         }
+        // A double-click on the divider gives both sections the file's sizes again.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let moved = view.update(cx, |this, _| this.bounds.borrow().get("b").copied().unwrap());
+        assert!((moved.top() - top.top()).abs() > gpui::px(10.0), "the sweep left the divider elsewhere");
+        let on_line = gpui::point(moved.center().x, moved.top() - gpui::px(0.5));
+        cx.simulate_event(gpui::MouseDownEvent { position: on_line, button: MouseButton::Left, modifiers: Default::default(), click_count: 2, first_mouse: false });
+        cx.simulate_mouse_up(on_line, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let reset = view.update(cx, |this, _| this.bounds.borrow().get("b").copied().unwrap());
+        assert!((reset.top() - top.top()).abs() < gpui::px(1.0), "back to {top:?}, at {reset:?}");
+        assert_eq!(state(&view, cx), (false, false));
+    }
+
+    #[test]
+    fn the_task_detail_resizes_from_its_edge_and_a_double_click_resets_it() {
+        in_own_process("task_detail_resize");
+    }
+
+    #[gpui::test]
+    fn task_detail_resize(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent};
+        use serde_json::json;
+        if !running_alone("task_detail_resize") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"content","type":"block","content":{"view":"tasks"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_tasks_for_test(vec![json!({ "id": "t-1", "title": "Parser rework", "status": "open", "type": "task", "tags": [], "repo": "", "session_id": "", "blocked": false })]);
+        view.update_in(cx, |this, window, cx| { this.run_as("tasks.open", json!({ "id": "t-1", "view": "list" }), false, window, cx); });
+        cx.run_until_parked();
+        let draw = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        draw(cx);
+        let tasks = view.update(cx, |this, _| this.tasks_view.clone());
+        let widths = |cx: &mut gpui::VisualTestContext| tasks.update(cx, |t, _| t.detail_widths());
+        let (kept, drawn) = widths(cx);
+        assert!(kept.is_none() && drawn > gpui::px(0.0), "the default width at first: {kept:?} {drawn:?}");
+        let size = cx.update(|window, _| window.viewport_size());
+        let edge = gpui::point(size.width - drawn, size.height / 2.0);
+        cx.simulate_mouse_down(edge, MouseButton::Left, Default::default());
+        for k in 1..=4 {
+            cx.simulate_mouse_move(gpui::point(edge.x - gpui::px(25.0 * k as f32), edge.y), MouseButton::Left, Default::default());
+            draw(cx);
+        }
+        cx.simulate_mouse_up(gpui::point(edge.x - gpui::px(100.0), edge.y), MouseButton::Left, Default::default());
+        draw(cx);
+        let zoom = crate::settings::zoom();
+        let (kept, after) = widths(cx);
+        let want = f32::from(drawn + gpui::px(100.0)) / zoom;
+        assert!(kept.is_some_and(|k| (k - want).abs() < 2.0), "dragging the edge left by 100 px widens it: {kept:?}, want {want}");
+        assert!((after - drawn - gpui::px(100.0)).abs() <= gpui::px(3.0), "drawn {drawn:?} -> {after:?}");
+        let saved = crate::mods::shared("tasks.detail-width").and_then(|v| v["page"].as_f64());
+        assert!(saved.is_some_and(|s| (s as f32 - want).abs() < 2.0), "kept per page in shared.json: {saved:?}");
+        let edge = gpui::point(size.width - after, size.height / 2.0);
+        cx.simulate_event(MouseDownEvent { position: edge, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 2, first_mouse: false });
+        cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+        draw(cx);
+        assert_eq!(widths(cx).0, None, "a double-click goes back to the default width");
+        assert_eq!(crate::mods::shared("tasks.detail-width").and_then(|v| v.get("page").cloned()), None, "and forgets the kept one");
     }
 
     #[test]

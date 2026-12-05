@@ -91,6 +91,23 @@ Start a stopped daemon session (default: the shown one) again: its agent and she
 |---|---|
 | `id` | no |
 
+## `session.open`
+
+Start one terminal in a daemon session (default: the shown one), in its checkout and with its environment: terminal `agent` (default) is its agent, `shell` a new shell, or the name of a terminal it was created with. A stopped session becomes active. It is how a session with no open tabs gets a terminal again.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `terminal` | no |
+
+## `session.tasks`
+
+Open the tasks view for a daemon session (default: the shown one), filtered to its repository.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+
 ## `session.recycle`
 
 End a daemon session (default: the shown one) and free its checkout for the next session; a worktree session's worktree and branch are removed. A checkout with uncommitted or unpushed work is refused with that work listed: a person sees a dialog, a script an error, and force true goes on anyway.
@@ -108,6 +125,30 @@ Delete a daemon session (default: the shown one): end its terminals, remove the 
 |---|---|
 | `id` | no |
 | `force` | no |
+
+## `run.open`
+
+Open a run (a background command the daemon ran, such as a session's create) as a tab: its steps with status and duration, and its log, live while it runs. A tab that shows the run already is shown instead. The id is a session's `run_id`, or `ktrl run list`'s.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `run.retry`
+
+Start an ended run again (a failed session create repeats itself on the same session) and open the run it starts. It is a new run, linked to this one.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+
+## `run.cancel`
+
+Cancel a run that has not ended: its process is stopped. A creating session whose run is cancelled becomes failed, and can be retried or deleted.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
 
 ## `agent.notify`
 
@@ -180,6 +221,24 @@ Move a tab (the active one if no id) to a position in its space (1 = first), or 
 | `id` | no |
 | `index` | no |
 | `by` | no |
+
+## `tab.join`
+
+Move a whole tab into another tab of its space: its split tree goes beside the target pane, on edge (left, right, top or bottom; default right), and the emptied tab closes. The terminals keep running.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
+| `target` | yes |
+| `edge` | no |
+
+## `tab.drag`
+
+Hand a tab dragged out of a tab bar to the window while the button is held: dropped on another tab's pane edge, it joins that tab (tab.join). For tab bar mods.
+
+| Argument | Required |
+|---|---|
+| `id` | yes |
 
 ## `pane.split`
 
@@ -376,6 +435,14 @@ Swap a pane (default: the focused one) with its neighbor in a direction, or with
 | `direction` | no |
 | `pane` | no |
 | `target` | no |
+
+## `pane.detach`
+
+Take a pane (default: the focused one) out of its split into a tab of its own, right after its tab. The terminal keeps running.
+
+| Argument | Required |
+|---|---|
+| `pane` | no |
 
 ## `terminal.peek`
 
@@ -701,6 +768,15 @@ Move a page tab (the shown one if no id) to a position (1 = first), or `by` plac
 | `id` | no |
 | `index` | no |
 | `by` | no |
+
+## `page.rename`
+
+Rename a page tab (default: the shown one). An empty name gives it back its page's own name.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `name` | yes |
 
 ## `page.close`
 

@@ -43,7 +43,7 @@ impl TasksView {
             .child(list)
             .child(div().flex().flex_col().gap(z(4.0)).p(z(10.0)).border_t_1().border_color(c("border")).child(div().text_size(z(11.5)).text_color(c("dim")).child(target)).child(ui::field(&self.new_title, Some(Icon::Plus))));
         div().flex().flex_1().min_w_0().h_full().child(left).when_some(selected, |d, item| {
-            d.child(div().w(relative(0.42)).min_w(z(360.0)).h_full().flex_shrink_0().border_l_1().border_color(c("border")).bg(c("chrome")).child(self.detail(item, items, progress, cx)))
+            d.child(self.detail_panel(0.42, cx).child(self.detail(item, items, progress, cx)))
         })
     }
 

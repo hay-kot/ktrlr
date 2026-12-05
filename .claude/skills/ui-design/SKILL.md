@@ -120,6 +120,10 @@ Comments, prompts and other free text get a multi-line text area: Enter types a 
 
 Page bars and tab rows have a fixed height. Their column is `"resizable": false`, and `layout_sync` ignores a saved size whose parent can't resize, so an old drag can't bring a taller bar back. A test checks the shipped page layouts (`shipped_page_bars_cannot_be_resized`, `src/layout_sync.rs`).
 
+## Side panels resize from their edge
+
+Every side panel resizes like a layout divider (Hayden): a 6 px grab area on its edge with the row-resize or col-resize cursor, a 1 px `drag` line while hovered or held, a minimum width, and a double-click that goes back to the default. The width is kept per page, like a sidebar's. Layout dividers do this in `src/window.rs` (`separator`, `reset_divider`); a panel inside a view does it as the task detail does (`src/tasks_view/resize.rs`). The drag follows the pointer from the window's capture phase, so the pointer can leave the panel.
+
 ## Where state goes
 
 Which pages are open is app view state in shared.json (`page.tabs`), not layout files. A view (Tasks) is pane content in a tab's split tree, saved with the tab in its machine's core document like a terminal (`.hive/design-docs/composable-panes.md`); never a second list of tabs. Views read their data through daemon ops, and their items carry the machine they belong to (`.hive/design-docs/ktrlr-architecture.md`, "every feature is multi-machine").

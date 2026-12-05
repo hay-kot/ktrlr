@@ -327,7 +327,11 @@ Properties any node can have:
   is over it and `active` while dragging. Both default to the theme's `drag`
   color, so every edge looks the same; `{ "width": 1, "color": "#00000000" }`
   shows a line only then. A boundary without a divider (pane gaps) shows a
-  `drag` line while it is hovered or dragged.
+  `drag` line while it is hovered or dragged. A double-click on a boundary
+  gives the two nodes beside it the sizes the layout file has again.
+  The Tasks view's detail panel resizes the same way from its left edge;
+  its width is kept per place (the Tasks page, a Tasks pane) in shared.json
+  under `tasks.detail-width`.
 - `movable` (default true): panes can be dragged by the app's top-center grip within a split tab.
   Unlike `resizable`, it inherits: the nearest explicit ancestor wins, through the
   tab tree and then the layout's tab block and its ancestors. Root `"movable": false`
