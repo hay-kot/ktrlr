@@ -699,7 +699,6 @@ pub struct AppWindow {
     /// The run view of each run pane in a tab, by pane id, with the subscription that carries its Cancel and Retry.
     run_views: HashMap<String, (Entity<crate::run_view::RunView>, Subscription)>,
     /// A Runs view per Runs pane in a tab, narrowed to the session the pane's props name.
-    runs_panes: HashMap<String, Entity<crate::runs_view::RunsView>>,
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
     workspace_views: HashMap<String, (Entity<crate::workspace_view::WorkspaceView>, Subscription)>,
     /// The Runs page (`{ "view": "runs" }`): one per window, as the page has a single tab.
@@ -878,7 +877,6 @@ impl AppWindow {
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
-            runs_panes: HashMap::new(),
             workspace_views: HashMap::new(),
             runs_view: Self::new_runs_view(window, cx),
             failed_creates: Vec::new(),
@@ -1593,29 +1591,6 @@ impl AppWindow {
         let _ = std::fs::write(file("layout.error"), format!("layouts/{name}.json was not applied: {message}\n"));
     }
 
-    /// Gives each Runs pane in a tab its own Runs view, so its session filter is not the Runs page's.
-    fn sync_runs_panes(&mut self, cx: &mut Context<Self>) {
-        let panes: Vec<(String, Option<String>)> = self
-            .model
-            .tabs()
-            .flat_map(|t| t.root.panes())
-            .filter_map(|n| match n.content() {
-                Some(Content::View { view, props }) if view == crate::runs_view::VIEW => Some((n.id.clone(), props["session"].as_str().map(str::to_owned))),
-                _ => None,
-            })
-            .collect();
-        self.runs_panes.retain(|id, _| panes.iter().any(|(p, _)| p == id));
-        for (pane, session) in panes {
-            self.runs_panes.entry(pane).or_insert_with(|| {
-                cx.new(|cx| {
-                    let mut view = crate::runs_view::RunsView::new(cx);
-                    view.show(None, session, cx);
-                    view
-                })
-            });
-        }
-    }
-
     /// Gives each tasks pane in a tab its own tasks view, scoped as its props
     /// say, and drops the views of panes that are gone.
     fn sync_pane_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1629,7 +1604,6 @@ impl AppWindow {
             })
             .collect();
         self.pane_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
-        self.sync_runs_panes(cx);
         for (pane, props) in panes {
             if self.pane_views.contains_key(&pane) {
                 continue;
@@ -1904,9 +1878,6 @@ impl AppWindow {
             && let Some(slug) = crate::daemon::with_sessions(|d| d.items.get(space).and_then(|s| s["repo"].as_str().filter(|r| !r.is_empty()).map(str::to_owned)))
         {
             props["scope"] = json!(format!("repo:{slug}"));
-        }
-        if view == crate::runs_view::VIEW && props.get("session").is_none() && crate::daemon::with_sessions(|d| d.items.contains_key(space)) {
-            props["session"] = json!(space);
         }
         if let Some(name) = kind.mod_name {
             if self.view_mod(&name).is_none() {
@@ -4792,8 +4763,8 @@ impl AppWindow {
                 let terminal = Self::owned(a, "terminal").unwrap_or_else(|| "agent".into());
                 self.session_open(id, terminal, window, cx);
             }
-            "session.tasks" | "session.runs" => {
-                let view = if name == "session.tasks" { crate::tasks_view::VIEW } else { crate::runs_view::VIEW };
+            "session.tasks" => {
+                let view = crate::tasks_view::VIEW;
                 let Some(id) = Self::owned(a, "id").or_else(|| self.shown_empty_session()).or_else(|| self.model.active.clone()) else { return self.fail(format!("no session to show {view} for")) };
                 let r = self.open_session_view(id, view);
                 self.answer(r);
@@ -9832,11 +9803,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sessions_tasks_and_runs_open_inside_it() {
+    fn a_sessions_tasks_open_inside_it_and_runs_stay_global() {
         in_own_process("session_views");
     }
 
-    /// hc-wk1ipwbq: the session menu's Tasks and Runs open the session's own panes, not the global pages.
+    /// hc-wk1ipwbq: the session menu's Tasks opens the session's own pane, not the global page.
+    /// Runs is global only (hc-m6cqxgqf): no session opens its own.
     #[gpui::test]
     fn session_views(cx: &mut gpui::TestAppContext) {
         use crate::layout::Content;
@@ -9861,13 +9833,10 @@ mod tests {
                 Some(Content::View { view: "tasks".into(), props: json!({ "machine": null, "scope": "repo:a/app" }) }));
             assert!(this.pane_views.contains_key(&tasks_pane), "the pane has its own scoped tasks view");
 
-            let runs = this.run_as("session.runs", json!({ "id": "s-1" }), false, window, cx);
-            let runs_pane = runs["pane"].as_str().expect("a pane").to_owned();
-            assert_eq!(runs["space"], "s-1", "{runs}");
-            let pane_view = this.runs_panes.get(&runs_pane).cloned().expect("the pane has its own runs view");
-            assert_eq!(pane_view.read(cx).session(), Some("s-1"), "narrowed to the session");
-            assert_eq!(this.runs_view.read(cx).session(), None, "the Runs page keeps its own filter");
             assert_eq!(this.layout_name, layout, "no page switch");
+            let runs = this.run_as("session.runs", json!({ "id": "s-1" }), false, window, cx);
+            assert!(runs["error"].is_string(), "Runs is global only (hc-m6cqxgqf): {runs}");
+            assert!(!crate::features::views().iter().any(|k| k.kind == "runs" && k.fits(true)), "no session offers a Runs pane");
 
             let again = this.run_as("session.tasks", json!({ "id": "s-1" }), false, window, cx);
             assert_eq!(again["pane"], tasks["pane"], "a second ask shows the pane it has");

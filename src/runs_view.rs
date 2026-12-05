@@ -59,6 +59,11 @@ fn status_label(status: &str) -> &'static str {
 }
 
 /// The runs that pass the filters, in the order given.
+/// A session's name for the filter chip; its id when the daemon has not sent it.
+fn session_name(id: &str) -> String {
+    daemon::with_sessions(|d| d.items.get(id).and_then(|s| s["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned))).unwrap_or_else(|| id.to_owned())
+}
+
 fn visible<'a>(runs: &[&'a Value], status: Option<&str>, kind: Option<&str>, session: Option<&str>) -> Vec<&'a Value> {
     runs.iter()
         .copied()
@@ -194,6 +199,7 @@ impl RunsView {
             .child(self.anchors.track(id))
             .child(div().text_color(if active { c("foreground") } else { c("muted") }).child(label))
             .child(ui::icon(Icon::ChevronDown, 11.0, c("dim")))
+            .debug_selector(move || id.into())
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(filter, id, event.position(), cx)))
     }
 
@@ -275,8 +281,8 @@ impl Render for RunsView {
         let session_chip = self.session.clone().map(|session| {
             div()
                 .id("runs-session-filter")
+                .debug_selector(|| "runs-session-filter".into())
                 .flex()
-                .flex_none()
                 .items_center()
                 .gap(z(6.0))
                 .h(z(28.0))
@@ -287,20 +293,28 @@ impl Render for RunsView {
                 .text_size(z(12.5))
                 .cursor_pointer()
                 .hover(|s| s.bg(c("hover")))
+                .min_w_0()
+                .tooltip({
+                    let id = session.clone();
+                    move |_, cx| cx.new(|_| ui::Tip(id.clone().into())).into()
+                })
                 .child(ui::icon(Icon::Terminal, 12.0, c("muted")))
-                .child(session)
+                .child(div().min_w_0().truncate().child(session_name(&session)))
                 .child(ui::icon(Icon::Close, 11.0, c("dim")))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.session = None;
                     cx.notify();
                 }))
         });
+        // Wraps in a narrow pane instead of running over its edge (hc-m6cqxgqf).
         let filters = div()
             .flex()
             .flex_none()
+            .flex_wrap()
             .items_center()
             .gap(z(8.0))
-            .h(z(44.0))
+            .min_h(z(44.0))
+            .py(z(8.0))
             .px(z(14.0))
             .border_b_1()
             .border_color(c("border"))
@@ -308,7 +322,7 @@ impl Render for RunsView {
             .child(self.filter_button("runs-kind-filter", kind_label, self.kind.is_some(), Filter::Kind, cx))
             .children(session_chip)
             .child(div().flex_1())
-            .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(format!("{} runs", shown.len())));
+            .child(div().debug_selector(|| "runs-count".into()).flex_none().whitespace_nowrap().text_size(z(11.5)).text_color(c("dim")).child(format!("{} runs", shown.len())));
 
         let empty = shown.is_empty().then_some(if all.is_empty() { "No runs yet." } else { "No runs match." });
         let rows: Vec<_> = shown.iter().map(|run| self.row(run, cx)).collect();
@@ -342,7 +356,8 @@ impl Render for RunsView {
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(div().flex().flex_col().flex_none().w(z(380.0)).h_full().border_r_1().border_color(c("border")).child(filters).child(list))
+            // The list keeps 380 px when the pane has room and shrinks with a narrow pane.
+            .child(div().flex().flex_col().flex_shrink(1.0).min_w_0().w(z(380.0)).h_full().border_r_1().border_color(c("border")).child(filters).child(list))
             .child(div().flex_1().min_w_0().h_full().child(right))
             .children(self.render_menu(&statuses, &kinds, cx))
     }
@@ -352,6 +367,39 @@ impl Render for RunsView {
 mod tests {
     use super::{options, visible};
     use serde_json::{Value, json};
+
+    /// hc-m6cqxgqf: in a narrow pane the filter row wraps instead of running past
+    /// the pane's edge, and the session chip names the session, not its id.
+    #[gpui::test]
+    fn the_filter_row_stays_inside_a_narrow_pane_and_names_the_session(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, ParentElement as _, Render, Styled as _, px, size};
+        struct Pane(gpui::Entity<super::RunsView>);
+        impl Render for Pane {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                gpui::div().size_full().flex().child(self.0.clone())
+            }
+        }
+        cx.update(ktrlr_shell::init);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-5cc5w7z3", "name": "fix the login race", "state": "active", "terminals": []})]);
+        crate::daemon::set_runs_for_test(vec![run("r-1", "command", "failed", "s-5cc5w7z3")]);
+        let window = cx.open_window(size(px(240.), px(400.)), |_, cx| {
+            let runs = cx.new(|cx| {
+                let mut view = super::RunsView::new(cx);
+                view.show(None, Some("s-5cc5w7z3".into()), cx);
+                view
+            });
+            Pane(runs)
+        });
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        for part in ["runs-status-filter", "runs-kind-filter", "runs-session-filter", "runs-count"] {
+            let bounds = visual.debug_bounds(part).unwrap_or_else(|| panic!("{part} not drawn"));
+            assert!(bounds.right() <= px(240.), "{part} runs past the pane: {bounds:?}");
+        }
+        assert_eq!(super::session_name("s-5cc5w7z3"), "fix the login race");
+        assert_eq!(super::session_name("s-gone"), "s-gone", "an unknown session keeps its id");
+    }
 
     fn run(id: &str, kind: &str, status: &str, session: &str) -> Value {
         json!({"id": id, "kind": kind, "status": status, "links": {"session_id": session}})

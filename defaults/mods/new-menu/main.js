@@ -118,7 +118,7 @@ export default class NewMenu extends View {
       { id: "terminal", icon: svg("icons/shell.svg").size(14), name: "Terminal", pick: terminal, hint: split ? "" : shortcut("tab.new") },
       ...starters,
       ...views.map(v => ({ id: `view-${v.kind}`, icon: svg(`mods/page-bar/${v.icon}.svg`).size(14).text_color(t.foreground), name: v.title,
-        pick: () => session && ["tasks", "runs"].includes(v.kind) ? run(`session.${v.kind}`, { id: session }) : open({ view: v.kind }) })),
+        pick: () => session && v.kind === "tasks" ? run("session.tasks", { id: session }) : open({ view: v.kind }) })),
     ];
     this.at = Math.min(this.at, choices.length - 1);
     const rows = (from, list) => list.map((_, i) => { const c = choices[from + i]; return this.row(from + i, c.id, c.icon, c.name, c.pick, c.hint); });
