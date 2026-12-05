@@ -2,7 +2,7 @@
   "shells": ["zsh","bash","fish","sh","dash","nu","pwsh","powershell","cmd","elvish","xonsh","tcsh","csh","ksh","ion"],
   "interpreters": ["node","bun","bunx","deno","python","python3","npx","pnpm","yarn","uv","uvx","ruby","bundle","env","sudo","nice","time","watch","nodemon"],
   "programs": {
-    "claude": {"name":"Claude Code","icon":"icons/claude.svg","run":["claude"],"match":["claude-code"],"tint":false,"tile":"#1c1d21","color":"#ffffff"},
+    "claude": {"name":"Claude","icon":"icons/claude.svg","run":["claude"],"match":["claude-code"],"tint":false,"tile":"#1c1d21","color":"#ffffff"},
     "codex": {"name":"Codex","icon":"icons/codex.svg","run":["codex","--no-daemon"],"tint":false,"tile":"#1c1d21","color":"#ffffff"},
     "pi": {"name":"Pi","icon":"icons/pi.svg","run":["pi"],"tint":true,"tile":"#1c1d21","color":"#ffffff"},
     "pig": {"name":"PiG","icon":"icons/pig.svg","run":["pig"],"tint":false,"tile":"#1c1d21","color":"#ffffff"},
