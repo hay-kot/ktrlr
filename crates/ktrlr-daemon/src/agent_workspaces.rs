@@ -140,7 +140,7 @@ fn schedule_rows(workspace: &::workspaces::manifest::Workspace) -> Vec<ScheduleR
     workspace
         .schedules
         .iter()
-        .map(|s| ScheduleRow { id: s.id.clone(), name: s.display_name().to_owned(), cron: s.cron.clone(), disabled: s.disabled, on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned() })
+        .map(|s| ScheduleRow { id: s.id.clone(), name: s.display_name().to_owned(), cron: s.cron.clone(), prompt: s.prompt.clone(), disabled: s.disabled, on_missed: (if s.on_missed == OnMissed::Skip { "skip" } else { "run" }).to_owned() })
         .collect()
 }
 
@@ -604,7 +604,8 @@ fn create(inner: &Arc<Inner>, input: &WorkspaceCreateIn) -> Result<WorkspaceRow,
         schedules: input.schedules.iter().map(schedule_from).collect(),
         ..Workspace::default()
     };
-    create_workspace(&root, &input.dir, &workspace).map_err(write_error)?;
+    let path = create_workspace(&root, &input.dir, &workspace).map_err(write_error)?;
+    crate::scheduler::own_written(inner, &path, &schedule_ids(&workspace));
     written(inner, &input.dir)
 }
 
@@ -643,7 +644,14 @@ fn update(inner: &Arc<Inner>, input: &WorkspaceUpdateIn) -> Result<WorkspaceRow,
     }
     workspace.validate().map_err(write_error)?;
     write_workspace(&path.join(MANIFEST_FILE), &workspace).map_err(write_error)?;
+    if input.schedules.is_some() {
+        crate::scheduler::own_written(inner, &path, &schedule_ids(&workspace));
+    }
     written(inner, &id.key)
+}
+
+fn schedule_ids(workspace: &Workspace) -> Vec<String> {
+    workspace.schedules.iter().map(|s| s.id.clone()).collect()
 }
 
 fn workspace_chats(inner: &Arc<Inner>, key: &str) -> Vec<sessions::Session> {

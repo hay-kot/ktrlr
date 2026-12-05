@@ -60,6 +60,9 @@ pub struct ScheduleRow {
     pub id: String,
     pub name: String,
     pub cron: String,
+    /// What the chat a fire starts is asked to do.
+    #[serde(default)]
+    pub prompt: String,
     pub disabled: bool,
     /// What a fire that came due while nothing ran does: `run` or `skip`.
     pub on_missed: String,

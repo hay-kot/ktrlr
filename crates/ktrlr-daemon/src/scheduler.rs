@@ -175,6 +175,20 @@ pub(crate) fn write_owner(workspace: &Path, schedule: &str, owner: &Owner) -> st
     })
 }
 
+/// Makes this daemon the owner of the schedules a workspace write named, when they have no owner yet: the
+/// machine that adds a schedule runs it. A machine that does not run schedules leaves them for one that does.
+pub(crate) fn own_written(inner: &Arc<Inner>, workspace: &Path, schedules: &[String]) {
+    if !lock(&inner.config).agent_workspaces.schedules {
+        return;
+    }
+    let me = this_owner(inner);
+    for schedule in schedules {
+        if let Err(e) = create_owner(workspace, schedule, &me) {
+            tracing::warn!(workspace = %workspace.display(), schedule, error = %e, "cannot write an owner file; the first daemon to see the schedule takes it");
+        }
+    }
+}
+
 enum Ownership {
     Here,
     Elsewhere,

@@ -2640,6 +2640,40 @@ fn a_schedule_fires_only_on_its_owner_and_schedule_own_moves_it() {
 }
 
 #[test]
+fn the_machine_that_adds_a_schedule_owns_it_and_show_sends_its_prompt() {
+    let first = schedule_harness(DAILY);
+    let second = shared_root_harness(&first);
+    let (mut on_first, mut on_second) = (first.conn(), second.conn());
+    let deadline = Instant::now() + TIMEOUT;
+    while on_second.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the second daemon never read the shared root");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    settle(&first);
+    let weekly = json!({"id": "weekly", "name": "Weekly", "cron": "0 16 * * 5", "prompt": "write the rollup"});
+    // Disabled, so the tick below can only start the new schedule.
+    let daily = json!({"id": "daily", "name": "Daily check", "cron": "0 9 * * *", "prompt": "do the thing", "disabled": true});
+    on_second.call("workspace.update", json!({"workspace": HOME, "schedules": [daily, weekly]})).unwrap();
+    let owner = std::fs::read_to_string(first.paths.config_home.join("workspaces/home/.ktrlr/owners/weekly")).expect("the update wrote an owner file");
+    assert_eq!(owner.lines().next(), Some(std::fs::read_to_string(second.paths.data_home.join("machine_id")).unwrap().trim()), "the machine that added it owns it");
+    let daily_owner = std::fs::read_to_string(first.paths.config_home.join("workspaces/home/.ktrlr/owners/daily")).unwrap();
+    assert_eq!(daily_owner.lines().next(), Some(std::fs::read_to_string(first.paths.data_home.join("machine_id")).unwrap().trim()), "a schedule that had an owner keeps it");
+
+    // The first daemon ticks first at the new schedule's first sight and at its due time, and still does not take it.
+    while on_first.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "the first daemon never read the update");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    settle(&first);
+    assert_eq!(tick(&first, "2026-12-11T16:00:10"), 0);
+    assert!(!schedule_row(&mut on_first, "weekly")["owned_here"].as_bool().unwrap());
+
+    let shown = on_first.call("workspace.show", json!({"workspace": HOME})).unwrap();
+    let prompts: Vec<_> = shown["schedules"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_owned(), s["prompt"].as_str().unwrap().to_owned())).collect();
+    assert_eq!(prompts, [("daily".to_owned(), "do the thing".to_owned()), ("weekly".to_owned(), "write the rollup".to_owned())]);
+}
+
+#[test]
 fn a_schedule_without_an_owner_file_takes_one_and_does_not_fire_in_that_tick() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();

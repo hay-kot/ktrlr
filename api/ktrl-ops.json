@@ -8593,6 +8593,11 @@
               "on_missed": {
                 "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
                 "type": "string"
+              },
+              "prompt": {
+                "default": "",
+                "description": "What the chat a fire starts is asked to do.",
+                "type": "string"
               }
             },
             "required": [
@@ -8811,6 +8816,11 @@
               },
               "on_missed": {
                 "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              },
+              "prompt": {
+                "default": "",
+                "description": "What the chat a fire starts is asked to do.",
                 "type": "string"
               }
             },
@@ -9199,6 +9209,11 @@
               "on_missed": {
                 "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
                 "type": "string"
+              },
+              "prompt": {
+                "default": "",
+                "description": "What the chat a fire starts is asked to do.",
+                "type": "string"
               }
             },
             "required": [
@@ -9356,6 +9371,11 @@
               },
               "on_missed": {
                 "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              },
+              "prompt": {
+                "default": "",
+                "description": "What the chat a fire starts is asked to do.",
                 "type": "string"
               }
             },
@@ -9599,6 +9619,11 @@
               },
               "on_missed": {
                 "description": "What a fire that came due while nothing ran does: `run` or `skip`.",
+                "type": "string"
+              },
+              "prompt": {
+                "default": "",
+                "description": "What the chat a fire starts is asked to do.",
                 "type": "string"
               }
             },
