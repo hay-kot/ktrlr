@@ -33,11 +33,38 @@ fn embed(base: &Path, folder: &str, name: &str, file: &str) {
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join(file), code).unwrap();
 }
 
+/// The socket of the daemon that started this session's shell, when one answers there. That daemon sits
+/// at the default paths (`Paths::from_lookup` in crates/ktrlr-proto/src/paths.rs, with no home of its own):
+/// a build run by scripts/capture has a scratch `KTRLR_APP_HOME`, whose daemon never heard of the session.
+/// Any `ktrl` op starts a daemon when none answers, and a build must never do that, so it asks only a live one.
+fn session_daemon() -> Option<std::path::PathBuf> {
+    let var = |key: &str| std::env::var_os(key).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let home = std::env::home_dir()?;
+    let run_dir = var("XDG_RUNTIME_DIR").map(|runtime| runtime.join("ktrlr"))
+        .unwrap_or_else(|| var("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")).join("ktrlr").join("run"));
+    let socket = run_dir.join("daemon.sock");
+    #[cfg(unix)]
+    return std::os::unix::net::UnixStream::connect(&socket).ok().map(|_| socket);
+    #[cfg(not(unix))]
+    None
+}
+
+fn output(program: &str, args: &[&str], dir: &Path, secs: u64) -> Option<String> {
+    run(std::process::Command::new(program).args(args).current_dir(dir), secs)
+}
+
+/// `ktrl` pinned to the daemon at `socket`, with no scratch home in its way.
+fn output_with(program: &str, args: &[&str], dir: &Path, secs: u64, socket: &Path) -> Option<String> {
+    let mut command = std::process::Command::new(program);
+    command.args(args).current_dir(dir).env_remove("KTRLR_APP_HOME").env_remove("KTRLR_DATA_HOME").env("KTRLR_SOCKET", socket);
+    run(&mut command, secs)
+}
+
 /// A command's trimmed stdout, or None when it fails or runs past `secs`: a build never waits on a
 /// stuck daemon or git.
-fn output(program: &str, args: &[&str], dir: &Path, secs: u64) -> Option<String> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new(program).args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+fn run(command: &mut std::process::Command, secs: u64) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     loop {
         match child.try_wait().ok()? {
@@ -77,7 +104,7 @@ fn stamp(base: &Path) {
     let session = std::env::var("KTRLR_BUILD_SESSION").ok().filter(|s| !s.is_empty()).or_else(|| {
         let id = std::env::var("KTRLR_SESSION").ok()?;
         let id = id.rsplit('/').next()?.to_owned();
-        let shown = output("ktrl", &["session", "show", &id], base, 3);
+        let shown = session_daemon().and_then(|socket| output_with("ktrl", &["session", "show", &id], base, 3, &socket));
         let name = shown.and_then(|json| {
             let at = json.find("\"name\"")?;
             let rest = json[at + 6..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
