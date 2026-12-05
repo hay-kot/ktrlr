@@ -1,5 +1,14 @@
 # ktrlr changelog
 
+## [0.1.18] - 2026-12-05
+
+- fix: regenerate the op catalog lock after two schema changes crossed
+- feat: drag a tab into another tab's split, and a pane out to a tab
+- feat: stop a session when its last terminal ends and open terminals in it
+- fix: stop a section drag from latching the divider above it
+- feat: store the machine on every session and task record
+- fix: sort the sessions tree by name, A-Z and natural, within repos A-Z
+
 ## [0.1.17] - 2026-12-05
 
 - fix: count task.delete in the MCP round-trip test
