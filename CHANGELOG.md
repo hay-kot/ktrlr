@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.44] - 2026-12-05
+
+### Features
+- Start a chat from a workspace row's + in Code, or from the palette with "New chat in <workspace>". Workspaces on another machine say which one.
+
+### Improvements
+- Chats live in Code now: Pinned, the Chats section and the workspace editor. The separate Chats page is gone, and a saved Chats tab becomes your Code tab.
+
 ## [0.1.43] - 2026-12-05
 
 ### Features
