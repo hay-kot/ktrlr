@@ -2153,7 +2153,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   epic), and `--machine box` goes to `task create`, `task next` or `task list`.
   A task's links (blockers, parent, `--assign-session`) stay on one machine,
   and `--assign` is for tasks on this machine. A stale task list is filtered
-  like a live one. Runs still act on this machine only.
+  like a live one. `ktrl run list` merges every machine too (`--machine box`
+  narrows it); give a run's qualified id (`box/r-1a2b`) to `run show`, `logs`,
+  `cancel` or `retry`.
 - Agent workspaces are folders with an `agent-workspace.yaml` (Hive's version 6
   format) under a root, plus external folders listed in the root's
   `external-workspaces.yml`. `ktrl workspace list` merges every machine: each row has
@@ -2293,6 +2295,44 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the
   ktrlr repo.
+
+### A remote machine: set up and troubleshoot
+
+`ktrl machine add <ssh target> --wait` is several steps, and each can stop on
+its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
+`Install ktrl`, `Open the link` (`ktrl run show <run_id>`).
+
+- What lives on the remote: `~/.local/share/ktrlr/bin` holds `ktrl-<version>`
+  and the links `hc` and `herdr-core` to that machine's core. Its daemon
+  reads its own `~/.config/ktrlr/daemon.json` and logs to
+  `~/.local/share/ktrlr/daemon.log`. Nothing carries over from this computer:
+  `workspaces`, `repos`, `rules` and `agents` on the remote are set in the
+  remote's daemon.json (`ktrl rules resolve --machine box ...` shows what it
+  applies). Its agent workspaces are under its own root.
+- One core session: the app and every daemon use herdr-core session
+  `ktrlr`. `hc machine ls --json` (run with `HC_SESSION=ktrlr`) must show the
+  machine with `"session": "ktrlr"`. A machine core reaches in another
+  session gets a warning in `ktrl machine list`, and `ktrl machine update box`
+  adds it again in `ktrlr`. An add of a machine core already knows goes on
+  with that entry.
+- No `hc` beside ktrl: install fails with `install_failed` when the remote
+  has no herdr-core to link (it looks at the core that runs the install, then
+  `herdr-core` and `hc` on PATH, then `~/.local/bin/herdr-core`). Install
+  herdr-core there, or link it by hand as the hint says, then
+  `ktrl machine update box`.
+- Checks, in order: `ktrl machine list` (`link` and `error`; `needs_login`
+  and `host_key` are ssh's, fix them with a plain `ssh` to the target),
+  `ktrl machine connect box` to retry now (`--accept` after a rebuilt
+  machine, `identity_changed`), `ktrl repo list --machine box` (the repos
+  that daemon sees), `ktrl rules resolve --machine box --remote owner/repo`,
+  and `hc get box/<t>` for one of a session's terminals.
+- A create that failed on the remote: fix the cause there (a rule's setup, a
+  missing repo or tool), then `ktrl run retry box/<run>` with the id from
+  `ktrl run list --machine box --status failed`. The session keeps its name
+  and partial checkout; `ktrl session delete box/<id>` drops it instead.
+- A launcher or popup that should run there needs its program on that
+  machine: `ktrl machine which lazygit --machine box` looks for it the way
+  the launcher does.
 
 ## Keep in mind
 
