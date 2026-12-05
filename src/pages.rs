@@ -2,7 +2,7 @@
 //! `pages`: Code, Tasks, a layout of your own) is a layout; a tab is one open
 //! page of a kind. The bar shows only what the person opened: a new window
 //! has Code, the + menu opens any kind, and every tab closes. A single kind
-//! (Chats, Inbox) has at most one tab; others (Code, Tasks) open a new tab each time,
+//! (Inbox, Runs) has at most one tab; others (Code, Tasks) open a new tab each time,
 //! so two Tasks tabs keep their own view state. The bar never ends empty:
 //! closing the last tab leaves Code.
 //!
@@ -78,7 +78,46 @@ impl Kind {
     }
 }
 
+/// Page kinds that no longer exist, each with the kind that took over. A saved tab of one
+/// becomes the other, and `page.open` of it shows the other.
+const SUCCESSORS: &[(&str, &str)] = &[("chats", "code")];
+
+/// The kind that replaced `kind`, if it is retired.
+pub fn successor(kind: &str) -> Option<&'static str> {
+    SUCCESSORS.iter().find(|(old, _)| *old == kind).map(|(_, new)| *new)
+}
+
 impl Tabs {
+    /// Turns saved tabs of a retired kind into its successor: dropped when the successor already
+    /// has a tab (two Code tabs would split one person's layout state), else converted. A kind
+    /// that is still offered, such as a layout of the person's own with the old name, is theirs
+    /// and stays.
+    fn retire_kinds(&mut self, kinds: &[Kind]) {
+        for (old, new) in SUCCESSORS {
+            if kinds.iter().any(|k| k.layout == *old) {
+                continue;
+            }
+            let mut has_new = self.open.iter().chain(self.parked.iter().map(|p| &p.tab)).any(|t| t.kind == *new);
+            let was_active = self.active_tab().is_some_and(|t| t.kind == *old);
+            let mut keep = |tab: &mut Tab| {
+                if tab.kind != *old {
+                    return true;
+                }
+                let first = !has_new;
+                if first {
+                    *tab = Tab { id: (*new).to_owned(), kind: (*new).to_owned(), ..Tab::default() };
+                    has_new = true;
+                }
+                first
+            };
+            self.open.retain_mut(&mut keep);
+            self.parked.retain_mut(|p| keep(&mut p.tab));
+            if was_active {
+                self.active = self.open.iter().find(|t| t.kind == *new).map(|t| t.id.clone());
+            }
+        }
+    }
+
     /// Fits the tabs to the kinds offered now: a tab whose kind is offered shows, in the person's
     /// order; one whose kind is not waits in `parked` and comes back to its place when the kind
     /// does. With none shown, the first kind (Code) opens. A single kind's tab id is its kind, so
@@ -324,6 +363,7 @@ const KEY: &str = "page.tabs";
 /// The tabs as saved, fitted to `kinds`.
 pub fn load(kinds: &[Kind]) -> Tabs {
     let mut tabs: Tabs = crate::mods::shared(KEY).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    tabs.retire_kinds(kinds);
     tabs.sync(kinds);
     tabs
 }
@@ -435,6 +475,44 @@ mod tests {
         assert_eq!(ids(&t), ["code"]);
         assert!(t.close("nope", &kinds).is_err());
         assert_eq!(t.open("tasks", &kinds).as_deref(), Some("tasks-1"), "ids are reused once free");
+    }
+
+    fn saved(v: Value) -> Tabs {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_saved_chats_tab_becomes_code_or_goes_when_code_is_open() {
+        let offered = [kind("code", false), kind("tasks", false)];
+        let mut only = saved(json!({"open": [{"id": "chats", "kind": "chats", "query": "x"}, {"id": "tasks-1", "kind": "tasks"}], "active": "chats"}));
+        only.retire_kinds(&offered);
+        only.sync(&offered);
+        assert_eq!(ids(&only), ["code", "tasks-1"], "the chats tab turns into Code where it stood");
+        assert_eq!(only.active.as_deref(), Some("code"));
+        assert_eq!(only.get("code").unwrap().query, None, "its filter was the chats tree's, not Code's");
+
+        let mut both = saved(json!({"open": [{"id": "chats", "kind": "chats"}, {"id": "code-1", "kind": "code", "query": "keep"}], "active": "chats",
+            "parked": [{"at": 1, "tab": {"id": "chats-2", "kind": "chats"}}]}));
+        both.retire_kinds(&offered);
+        both.sync(&offered);
+        assert_eq!(ids(&both), ["code-1"], "one Code tab, the one that was already open");
+        assert_eq!(both.active.as_deref(), Some("code-1"));
+        assert!(both.parked.is_empty(), "nothing waits for a kind that is gone");
+    }
+
+    #[test]
+    fn a_chats_layout_the_person_owns_keeps_its_tabs() {
+        let offered = [kind("code", false), kind("chats", true)];
+        let mut t = saved(json!({"open": [{"id": "chats", "kind": "chats"}], "active": "chats"}));
+        t.retire_kinds(&offered);
+        t.sync(&offered);
+        assert_eq!(ids(&t), ["chats"]);
+    }
+
+    #[test]
+    fn retired_kinds_name_their_successor() {
+        assert_eq!(successor("chats"), Some("code"));
+        assert_eq!(successor("code"), None);
     }
 
     #[test]

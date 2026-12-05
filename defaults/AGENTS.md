@@ -305,7 +305,7 @@ A layout is a tree of nodes. Four types:
   `{ "slot": "status" }` is a place mods fill: every mod whose mod.json says
   `"slot": "status"` shows there side by side, by name, each `slot_size` px wide
   (default 40), and the block is as wide as they are together (hidden when none
-  does). Code, Chats, Inbox, Runs and Tasks have one at the right end of the page
+  does). Code, Inbox, Runs and Tasks have one at the right end of the page
   bar (`topbar` is a row of `page-tabs` and `status`).
 - `row` / `column`: children side by side / stacked.
 - `stack`: shows one child (`"active": "<child id>"`), with an optional
@@ -1309,16 +1309,17 @@ The features: `sessions` (Coding sessions: the Code page, the sessions tree
 in the sidebar, which takes the plain spaces list's place, and the Files and
 Changes panels; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
-`chats` (the Chats page, see "Chats"; on by default)
+`chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default)
 and `drive` (off by default; its views are still to come). Pages need no
 feature to be hidden: the bar shows only what was opened (see Pages), so a
 features.json that still names the old `inbox` loads and ignores it.
 
 ### Chats
 
-The `chats` feature adds the Chats page (`layouts/chats.json`): a tree of
-machine (only when a linked machine has workspaces or chats) > workspace > chat
-> terminals, and the shown chat's tabs and panes on the right, as on Code. A
+Chats live in Code: the Chats section at the bottom of its sidebar, the Pinned
+section, and the shown chat's tabs and panes on the right, as for a session.
+There is no Chats page: a saved Chats tab loads as Code, and `page.open {kind:
+"chats"}` shows the open Code tab. A
 chat is a session of kind `chat` that talks to an agent in a workspace folder
 (see "The ktrl daemon"). Workspaces come from `workspace.list` on every
 machine, so a workspace with no chat still has a row; its + starts a chat in it.
@@ -1327,9 +1328,10 @@ The sidebar's + opens the new-session dialog on its Chats segment.
 - The tree is the `{"view": "chats"}` view. A Code tab's Sessions tree lists code
   sessions only, its Pinned section the chats and sessions pinned; the Chats tree
   lists every chat and no code session. Code's `chats` section (the last child of
-  `sidebar-lists`, folded by default, owned by the `chats` feature) is the same
-  view as a library, with its own keyboard cursor apart from the Sessions tree's:
-  one group per workspace, and a workspace with no chat has no row. A workspace
+  `sidebar-lists`, folded by default, owned by the `chats` feature) is that view
+  as a library, with its own keyboard cursor apart from the Sessions tree's:
+  machine (only when a linked machine has workspaces or chats) > workspace > chat
+  > terminals, with one group per workspace, and a workspace with no chat has no row. A workspace
   shows its running chats and the chats touched in the last 7 days (by the
   daemon's `updated_at`); older stopped chats fold into an "N older" row at the
   end that a click, Enter or Right opens in place. A stopped chat is dimmed, and a
@@ -1370,7 +1372,7 @@ The sidebar's + opens the new-session dialog on its Chats segment.
   workspace. `workspace.delete {id, confirmed?}` asks a person first ("moves the
   folder to the Trash on <machine> and deletes N chats"; an external workspace is
   only unregistered), sends `workspace.delete` with `confirmed`, and closes the
-  workspace's editor tabs. A click on a workspace row's name in the Chats tree
+  workspace's editor tabs. A click on a workspace row's name in the Chats section
   (or Enter on the row) opens its editor; the rest of the row, and Left and
   Right, fold it. The row has the same Edit and Delete in its ⋮ and right-click menu, and the Chats heading's folder
   button offers New workspace and Add existing folder. The per-machine overrides
@@ -1392,14 +1394,14 @@ A page is a top tab: a whole layout (`layouts/<name>.json`) with its own
 sidebar, under a tab bar (the `page-bar` mod) with back and forward through
 the tabs shown and a + right after the last tab. Switching pages is
 `layout.switch` underneath. Each page shows its own session: Code the code sessions
-(and chats shown in Code), Chats the chats, and a page remembers its last one.
-A form opened on a page (`workspace.new` on Chats) stays on that page.
+(and chats shown in Code), and a page remembers its last one.
+A form opened on a page stays on that page.
 
 Page tabs act like tabs: the bar shows only the pages someone opened. A new
 window has Code alone; the + at the end of the bar lists every kind there is
 and opens one. Drag a tab to move it (`page.move`), and close any tab with
 its × (shown on the shown tab and on hover) or a middle-click; closing the
-last leaves Code. A single kind (Chats, Runs, Inbox) has at most one tab, and
+last leaves Code. A single kind (Runs, Inbox) has at most one tab, and
 opening it again shows that tab; the others (Tasks, and layouts of your own)
 open a new tab each time, each with its own state (two Tasks tabs keep their
 own search and list or board, across restarts). The window keeps the open
@@ -1485,8 +1487,7 @@ when the feature is on again; only closing a tab removes it.
 
 The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
 tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and
-`chats` (the Chats page: a tree of workspaces and their chats, see "Chats"; the
-`chats` feature adds it as a single page) and `inbox` (a placeholder for now,
+`inbox` (a placeholder for now,
 drawn by the `placeholder` mod with `props: {title, body}`). A
 layout of your own becomes a kind of page when its root says
 `"page": { "title": "Board", "icon": "board" }` (`"single": true` for one tab at most; icons:

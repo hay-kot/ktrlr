@@ -135,7 +135,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.palette", &[opt("scope")], "Toggle the command palette: every command and place by name, with its key; calling again closes it. scope opens it on one: all, goto, actions, mods or keys."),
     cmd("app.settings", &[opt("section")], "Open Settings. Sections are look, features, machines, alerts, updates, privacy, and keyboard (macOS only)."),
     cmd("feature.set", &[req("id"), req("enabled")], "Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json. What it adds shows or goes at once."),
-    cmd("page.open", &[req("kind")], "Open a page of a kind (pageKinds(): code, tasks, ...) and show it. A single kind (Code, Chats, Inbox) shows its tab when it is open; any other opens a new tab each time."),
+    cmd("page.open", &[req("kind")], "Open a page of a kind (pageKinds(): code, tasks, ...) and show it. A single kind (Inbox, Runs) shows its tab when it is open; any other opens a new tab each time."),
     cmd("page.select", &[req("id")], "Show the page tab with this id (pages())."),
     cmd("page.move", &[opt("id"), opt("index"), opt("by")], "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping."),
     cmd("page.rename", &[opt("id"), req("name")], "Rename a page tab (default: the shown one). An empty name gives it back its page's own name."),

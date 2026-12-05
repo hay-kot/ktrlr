@@ -735,7 +735,7 @@ mod tests {
 
     #[test]
     fn shipped_page_bars_cannot_be_resized() {
-        for name in ["code", "chats", "inbox", "tasks", "terminals"] {
+        for name in ["code", "inbox", "tasks", "terminals"] {
             let text = std::fs::read_to_string(format!("{}/defaults/layouts/{name}.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
             let root = node(serde_json::from_str(&text).unwrap());
             assert!(!root.resizable(), "{name}: its top row would drag taller");

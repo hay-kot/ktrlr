@@ -163,7 +163,6 @@ fn launch_failure(record: &Value, output: &str) -> Option<String> {
 const LAYOUTS: &[(&str, &str)] = &[
     ("main", include_str!("../defaults/layouts/main.json")),
     ("code", include_str!("../defaults/layouts/code.json")),
-    ("chats", include_str!("../defaults/layouts/chats.json")),
     ("tasks", include_str!("../defaults/layouts/tasks.json")),
     ("runs", include_str!("../defaults/layouts/runs.json")),
     ("drive", include_str!("../defaults/layouts/drive.json")),
@@ -221,15 +220,11 @@ fn feature_refusal(name: &str, args: &Value) -> Option<String> {
 
 /// Whether a page of `page_kind` (its tab `page_tab`) may show `space`. Each page shows its own
 /// content, so one page's session or form never turns up in another.
-fn page_fits(page_kind: &str, page_tab: &str, space: &str, chat: bool) -> bool {
+fn page_fits(page_kind: &str, page_tab: &str, space: &str) -> bool {
     if model::is_page_space(space) {
         return space == model::page_space(page_tab);
     }
-    match page_kind {
-        "code" => true,
-        "chats" => chat,
-        _ => false,
-    }
+    page_kind == "code"
 }
 
 pub(crate) fn layout_names() -> Vec<String> {
@@ -743,7 +738,7 @@ pub struct AppWindow {
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
     session_tree: crate::sessions::tree::TreeState,
-    /// The Chats page's own tree: its folds and cursor do not follow the Code tree's.
+    /// The Chats section's own tree: its folds and cursor do not follow the Code tree's.
     chats_tree: crate::sessions::tree::TreeState,
     /// The Pinned list's own tree: its rows start folded, and its folds and cursor do not follow the Sessions tree's.
     pinned_tree: crate::sessions::tree::TreeState,
@@ -2062,9 +2057,8 @@ impl AppWindow {
 
     /// Whether a page tab may show a space. Sessions the daemon has not listed yet fit, so a restart keeps what the window restored.
     fn page_shows(&self, tab: &crate::pages::Tab, space: &str) -> bool {
-        let loaded = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.get(space).map(|s| s["kind"] == "chat")));
-        let Some(item) = loaded else { return !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space, false) };
-        page_fits(&tab.kind, &tab.id, space, item.unwrap_or_default())
+        let loaded = crate::daemon::with_sessions(|d| d.loaded);
+        !loaded && !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space)
     }
 
     /// Puts the shown page tab's filter in the sidebar's filter field, and
@@ -5921,8 +5915,11 @@ impl AppWindow {
                         Some(kind.to_owned())
                     }
                     "page.open" => {
-                        let kind = Self::arg(a, "kind").unwrap_or_default();
-                        match tabs.open(kind, &kinds) {
+                        let asked = Self::arg(a, "kind").unwrap_or_default();
+                        let kind = crate::pages::successor(asked).unwrap_or(asked);
+                        // A retired kind has no tab of its own to open: show the successor's, so asking for it never adds a second Code tab.
+                        let opened = if kind == asked { tabs.open(kind, &kinds) } else { tabs.show_kind(kind, &kinds) };
+                        match opened {
                             Some(_) => tabs.active_tab().map(|t| t.kind.clone()),
                             None => return self.fail(format!("no page kind {kind:?} (see pageKinds())")),
                         }
@@ -9906,7 +9903,7 @@ mod tests {
         in_own_process("page_spaces");
     }
 
-    /// hc-h79awjoi: Chats shows neither Code's session nor a form opened from Code, a form
+    /// hc-h79awjoi: a second page shows neither Code's session nor a form opened from Code, a form
     /// opened on Chats stays on Chats, and each page gets its session back.
     #[gpui::test]
     fn page_spaces(cx: &mut gpui::TestAppContext) {
@@ -9920,7 +9917,7 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", page("Test", json!({"view":"sessions"})));
         let layouts = crate::mods::app_dir().join("layouts");
         std::fs::write(layouts.join("code.json"), page("Code", json!({"view":"sessions"})).to_string()).unwrap();
-        std::fs::write(layouts.join("chats.json"), page("Chats", json!({"view":"chats"})).to_string()).unwrap();
+        std::fs::write(layouts.join("notes.json"), page("Notes", json!({"view":"chats"})).to_string()).unwrap();
         crate::daemon::set_sessions_for_test(vec![
             json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []}),
             json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": []}),
@@ -9934,9 +9931,9 @@ mod tests {
         });
         let page_tab = |kind: &str| crate::pages::load(&crate::pages::kinds()).open.iter().find(|t| t.kind == kind).map(|t| t.id.clone()).unwrap_or_else(|| panic!("a {kind} page tab"));
 
-        view.update_in(cx, |this, window, cx| { this.switch_layout(Some("chats"), window, cx); });
+        view.update_in(cx, |this, window, cx| { this.switch_layout(Some("notes"), window, cx); });
         view.update(cx, |this, _| {
-            assert_ne!(this.model.active.as_deref(), Some("s-1"), "Chats does not show Code's session");
+            assert_ne!(this.model.active.as_deref(), Some("s-1"), "Notes does not show Code's session");
             assert_eq!(this.model.focused_pane(), None, "the keyboard is not in Code's terminal");
         });
         view.update_in(cx, |this, window, cx| this.switch_layout(Some("code"), window, cx));
@@ -9945,18 +9942,18 @@ mod tests {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pa"));
         });
 
-        view.update_in(cx, |this, window, cx| this.switch_layout(Some("chats"), window, cx));
-        let chats = crate::model::page_space(&page_tab("chats"));
+        view.update_in(cx, |this, window, cx| this.switch_layout(Some("notes"), window, cx));
+        let notes = crate::model::page_space(&page_tab("notes"));
         let made = view.update_in(cx, |this, window, cx| this.run_as("workspace.new", json!({ "machine": "local" }), false, window, cx));
-        assert_eq!(made["space"].as_str(), Some(chats.as_str()), "{made}");
-        view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(chats.as_str())));
+        assert_eq!(made["space"].as_str(), Some(notes.as_str()), "{made}");
+        view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(notes.as_str())));
         view.update_in(cx, |this, window, cx| this.switch_layout(Some("code"), window, cx));
         view.update(cx, |this, _| {
             assert_eq!(this.model.active.as_deref(), Some("s-1"), "the form is not shown in Code");
-            assert!(this.model.space(&chats).is_some(), "the form waits on its page");
+            assert!(this.model.space(&notes).is_some(), "the form waits on its page");
         });
-        view.update_in(cx, |this, window, cx| this.switch_layout(Some("chats"), window, cx));
-        view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(chats.as_str()), "Chats shows its form again"));
+        view.update_in(cx, |this, window, cx| this.switch_layout(Some("notes"), window, cx));
+        view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(notes.as_str()), "Notes shows its form again"));
 
         view.update(cx, |this, cx| {
             assert_eq!(this.plain_terminal_count(), 0, "a page space is not a terminal");
@@ -9964,24 +9961,26 @@ mod tests {
             assert!(ids.iter().all(|id| !matches!(id, NodeId::Session(s) if crate::model::is_page_space(s))), "{ids:?}");
         });
 
-        let chats_id = page_tab("chats");
-        view.update_in(cx, |this, window, cx| this.run("page.close", json!({ "id": chats_id }), window, cx));
-        view.update(cx, |this, _| assert!(this.model.space(&chats).is_none(), "closing the page ends its space"));
+        let notes_id = page_tab("notes");
+        view.update_in(cx, |this, window, cx| this.run("page.close", json!({ "id": notes_id }), window, cx));
+        view.update(cx, |this, _| assert!(this.model.space(&notes).is_none(), "closing the page ends its space"));
+
+        // The Chats page is gone: asking for it shows the Code tab that is open.
+        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "chats" }), window, cx));
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        assert_eq!(tabs.active_tab().map(|t| t.kind.as_str()), Some("code"));
+        assert_eq!(tabs.open.iter().filter(|t| t.kind == "code").count(), 1, "no second Code tab");
     }
 
     #[test]
     fn page_fits_by_kind() {
         use super::page_fits;
-        let page = crate::model::page_space("chats");
-        assert!(page_fits("code", "code", "s-1", false));
-        assert!(page_fits("code", "code", "terminals", false));
-        assert!(page_fits("code", "code", "c-1", true));
-        assert!(!page_fits("code", "code", &page, false), "another page's space");
-        assert!(page_fits("chats", "chats", "c-1", true));
-        assert!(!page_fits("chats", "chats", "s-1", false));
-        assert!(page_fits("chats", "chats", &page, false));
-        assert!(!page_fits("tasks", "tasks", "s-1", false));
-        assert!(page_fits("tasks", "tasks", &crate::model::page_space("tasks"), false));
+        let page = crate::model::page_space("tasks");
+        assert!(page_fits("code", "code", "s-1"));
+        assert!(page_fits("code", "code", "terminals"));
+        assert!(!page_fits("code", "code", &page), "another page's space");
+        assert!(!page_fits("tasks", "tasks", "s-1"));
+        assert!(page_fits("tasks", "tasks", &page));
     }
 
     #[test]

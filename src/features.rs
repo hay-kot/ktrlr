@@ -406,20 +406,21 @@ mod tests {
     fn pages_follow_their_features_and_layouts_can_be_pages() {
         reset_for_test();
         let titles = |p: Vec<Value>| p.iter().map(|p| p["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        let names: Vec<String> = ["main", "code", "chats", "tasks", "inbox", "mine", "plain"].map(String::from).into();
+        let names: Vec<String> = ["main", "code", "tasks", "inbox", "mine", "plain"].map(String::from).into();
         let read = |name: &str| match name {
             "mine" => Some(r#"{ "id": "root", "page": { "title": "Mine", "icon": "board" } }"#.to_owned()),
             "tasks" => Some(r#"{ "page": { "title": "Not twice" } }"#.to_owned()),
             _ => Some(r#"{ "id": "root" }"#.to_owned()),
         };
-        assert_eq!(titles(pages(&names, read)), ["Code", "Chats", "Mine"], "a feature's pages, then the layouts that are pages");
-        assert_eq!(pages(&names, read)[1]["single"], true);
+        assert!(registry().iter().all(|f| f.adds.pages.iter().all(|p| p.layout != "chats")), "Chats is a section of Code, not a page");
+        assert!(!crate::window::shipped_layouts().contains(&"chats"));
+        assert_eq!(titles(pages(&names, read)), ["Code", "Mine"], "a feature's pages, then the layouts that are pages");
         assert!(!titles(pages(&names[2..], read)).contains(&"Code".to_owned()), "a page without its layout isn't offered");
         install(parse(r#"{ "tasks": true }"#).unwrap());
-        assert_eq!(titles(pages(&names, read)), ["Code", "Tasks", "Chats", "Mine"]);
+        assert_eq!(titles(pages(&names, read)), ["Code", "Tasks", "Mine"]);
         install(parse(r#"{ "sessions": false }"#).unwrap());
         assert!(!layout_enabled("code") && layout_enabled("main"));
-        assert_eq!(titles(pages(&names, read)), ["Chats", "Mine"]);
+        assert_eq!(titles(pages(&names, read)), ["Mine"]);
     }
 
     #[test]

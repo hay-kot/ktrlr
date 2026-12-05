@@ -1,5 +1,5 @@
 //! The coding-sessions tree in the sidebar (`{ "view": "sessions" }` blocks;
-//! `{ "view": "chats" }` draws the Chats page's workspace tree the same way,
+//! `{ "view": "chats" }` draws the Chats section's workspace tree the same way,
 //! `{ "view": "pinned" }` the pinned chats, sessions and terminals),
 //! drawn after Hive Desktop's session list: a band per repo, sessions under
 //! it, and their terminals on connector lines with status on the right.

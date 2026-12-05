@@ -131,7 +131,7 @@ pub const COLOR_PROP: &str = "ktrlr.color";
 /// The prop a schedule puts on the chats it starts (the daemon's `SCHEDULE_PROP`): the schedule's id.
 pub const SCHEDULE_PROP: &str = "ktrlr.schedule";
 
-/// What the Chats page and its dialog call a chat: user-facing words kept in one place, since the names are working ones.
+/// What the Chats section and its dialog call a chat: user-facing words kept in one place, since the names are working ones.
 pub const CHATS_LABEL: &str = "Chats";
 pub const WORKSPACE_LABEL: &str = "Workspace";
 pub const CHATS_EMPTY: &str = "Chats show up here, under the workspace they talk in. A workspace is a folder with an agent-workspace.yaml under the daemon's agent_workspaces root.";

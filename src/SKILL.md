@@ -85,8 +85,9 @@ reason and cannot be picked, and picking one lists that machine's own repositori
 and agents. The + on a repo heading under a machine opens the dialog on that machine
 and repo. A create that fails shows the daemon's message in the dialog.
 
-The Chats page (the `chats` feature, on by default) lists chats: sessions that
-talk to an agent in an agent workspace folder, with no checkout. Its tree is
+Chats (the `chats` feature, on by default) are sessions that talk to an agent in an
+agent workspace folder, with no checkout. They live in Code: the Chats section of its
+sidebar (there is no Chats page; `page.open {kind: "chats"}` shows Code) lists them as
 machine (only with a linked machine) > workspace > chat > terminals, and a
 workspace with no chat still has a row whose + starts one at once, with no dialog:
 `chat.new {workspace}` (a workspace id from `ktrl workspace list`; the chat is named
@@ -95,7 +96,7 @@ every machine's workspace (with "on <machine>" when it is not this computer). Th
 Chats header's + and `session.new
 {kind: "chat", workspace?, machine?}` open the new-session dialog on its Chats
 segment: Machine, Workspace (that machine's `workspace.list` rows), name, prompt
-and "Pin" (`pin.add` after the chat is made). The Code page shows every chat; `pin.add {session}`
+and "Pin" (`pin.add` after the chat is made). `pin.add {session}`
 (Pin in its row menu; Unpin reverses it) also lists it in Pinned.
 Its menu's End is `session.stop`.
 
@@ -125,7 +126,7 @@ flags are kept per layout.
 servers, skill packages, context, problems; Save sends only what changed; an
 external workspace is read-only; its schedules list who owns each, and Run here
 makes the workspace's machine the owner). A click on a workspace row's name in
-the Chats tree opens it too. `workspace.new {machine?, existing?}` opens the
+the Chats section opens it too. `workspace.new {machine?, existing?}` opens the
 form that makes a workspace, or with `existing: true` registers a folder by its
 path. `workspace.delete {id, confirmed?}` deletes one: a person is asked first,
 and an external workspace is only unregistered.
@@ -321,8 +322,8 @@ those files or the generated guide. The app rewrites them on start.
   the window only.
 - Pages are the top tabs: each is a whole layout with its own sidebar.
   The bar shows only opened pages: a new window has Code; + lists every
-  kind. Every tab closes (the last leaves Code) and drags to reorder. Chats,
-  Runs and Inbox are single (one tab); Code, Tasks and layouts of your own (root
+  kind. Every tab closes (the last leaves Code) and drags to reorder. Runs
+  and Inbox are single (one tab); Code, Tasks and layouts of your own (root
   `"page": {"title", "icon"}`) open several at once: `page.open {kind}`,
   `page.select {id}`, `page.move {id, index}`, `page.close {id}`,
   `page.rename {id?, name}` (empty: the page's own name),
