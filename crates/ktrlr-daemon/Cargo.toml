@@ -1,0 +1,22 @@
+[package]
+name = "ktrlr-daemon"
+version = "0.1.0"
+description = "The ktrl daemon: one writer for tasks, with a JSON-RPC socket and an event stream."
+license.workspace = true
+publish.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+ktrlr-ops = { path = "../ktrlr-ops" }
+ktrlr-proto = { path = "../ktrlr-proto" }
+ktrlr-tasks = { path = "../tasks" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
