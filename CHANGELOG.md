@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.14] - 2026-12-05
+
+- test: check the multi-machine rule in the gate, and add its skill
+- feat: create one or many sessions with one session.create
+- feat: open, move and close page tabs, with Code as the only default
+- build: add just trim and drop incremental data for vendored crates
+- feat: ask what goes in a split from the pane header's split icons
+
 ## [0.1.13] - 2026-12-05
 
 - fix: give terminal and session records the machine they run on
