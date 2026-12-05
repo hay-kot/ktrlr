@@ -4281,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "ktrl"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "anyhow",
  "clap",
@@ -4300,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4347,7 +4347,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr-client"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "ktrlr-proto",
  "libc",
@@ -4367,7 +4367,7 @@ dependencies = [
 
 [[package]]
 name = "ktrlr-daemon"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "anyhow",
  "base64",
