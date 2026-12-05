@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.31] - 2026-12-05
+
+- fix: let the daemon lock test wait for a forked child to drop the lock
+- fix: open the session risk dialog only when its answer needs one
+- fix: pass the machine id to run_spec for the setup terminal
+- chore: regenerate third-party notices for the daemon's jiff dependency
+- fix: end the hostile test relay without python interpreter shutdown
+- feat: name the caller's machine in KTRLR_SESSION
+- feat: move the daemon.json machine entry when machine.rename runs
+- fix: let the hostile relay stop a delay when the test calls behave()
+- feat: run agent workspace schedules in the daemon
+- feat: run per-repo setup commands in a setup terminal before the agent
+- chore: cap cargo build jobs and priority in just recipes
+- feat: let a mod run long programs and read their output as it comes
+- feat: apply per-repo rules for agents, branches, copies and terminals
+
 ## [0.1.30] - 2026-12-05
 
 - fix: start the daemon.json watch off the daemon open path
