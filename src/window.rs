@@ -594,6 +594,9 @@ pub struct AppWindow {
     update_status: String,
     focus: FocusHandle,
     _tasks: Vec<Task<()>>,
+    /// The tasks pane (`{ "view": "tasks" }`); one per window, so every block
+    /// showing it shares the selection.
+    tasks_view: Entity<crate::tasks_view::TasksView>,
     /// Gives the keyboard back when what had it leaves the screen (`restore_focus`).
     _focus_lost: Option<Subscription>,
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
@@ -716,6 +719,7 @@ impl AppWindow {
             update_status: String::new(),
             focus: cx.focus_handle(),
             _tasks: Vec::new(),
+            tasks_view: cx.new(|cx| crate::tasks_view::TasksView::new(window, cx)),
             _focus_lost: None,
             _place: None,
             place_write: None,
@@ -4119,6 +4123,16 @@ impl AppWindow {
                 }
                 self.watched.features = None;
                 self.reload_config(window, cx);
+                return;
+            }
+            "tasks.open" => {
+                let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view }) if view == crate::tasks_view::VIEW));
+                if !shown {
+                    self.run("layout.switch", json!({ "name": "tasks" }), window, cx);
+                }
+                if let Some(id) = Self::owned(a, "id") {
+                    self.tasks_view.update(cx, |view, cx| view.select(id, cx));
+                }
                 return;
             }
             "feature.used" => {

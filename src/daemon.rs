@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use ktrlr_client::{Launcher, Notice};
+use ktrlr_client::{Client, Launcher, Notice};
 use ktrlr_proto::{ErrorKind, Paths, RpcError, Topic};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -88,6 +88,9 @@ struct Shared {
 
 static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), watchers: Vec::new() }));
 
+/// The connection `call` uses; none until the first call.
+static CALLS: Mutex<Option<Client>> = Mutex::new(None);
+
 fn shared() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -101,6 +104,18 @@ fn change(f: impl FnOnce(&mut Shared)) {
 
 pub fn status() -> Status {
     shared().status.clone()
+}
+
+/// Reads the task state under the lock.
+pub fn with_tasks<T>(f: impl FnOnce(&Tasks) -> T) -> T {
+    f(&shared().tasks)
+}
+
+/// Fires (coalesced) after the status or the tasks change.
+pub fn watch() -> async_channel::Receiver<()> {
+    let (tx, rx) = async_channel::bounded(1);
+    shared().watchers.push(tx);
+    rx
 }
 
 fn client_name() -> String {
@@ -176,6 +191,22 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
             }
         }
     }
+}
+
+/// Calls one daemon method, blocking. Run it off the UI thread.
+pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
+    let mut slot = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A kept connection may have died with its daemon: one fresh try.
+    for attempt in 0..2 {
+        if slot.is_none() {
+            *slot = Some(ktrlr_client::connect_existing(&Paths::from_env(), &client_name())?);
+        }
+        match slot.as_mut().expect("connected above").call(method, params.clone()) {
+            Err(e) if e.kind() == ErrorKind::Unavailable && attempt == 0 => *slot = None,
+            result => return result,
+        }
+    }
+    unreachable!("the second attempt returns")
 }
 
 /// For `ktrlr status`.

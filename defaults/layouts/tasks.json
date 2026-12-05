@@ -65,11 +65,7 @@
               "id": "content",
               "type": "block",
               "content": {
-                "mod": "placeholder",
-                "props": {
-                  "title": "Tasks",
-                  "body": "The task list you and your agents share: plan work, hand it out, and see what is in progress and done."
-                }
+                "view": "tasks"
               }
             }
           ]

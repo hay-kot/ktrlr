@@ -99,6 +99,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.palette", &[], "Toggle the command palette: every command by name, with its key; calling again closes it."),
     cmd("app.settings", &[opt("section")], "Open Settings. Sections are look, features, machines, alerts, updates, privacy, and keyboard (macOS only)."),
     cmd("feature.set", &[req("id"), req("enabled")], "Turn a feature (sessions, chats, tasks, drive, inbox) on or off in features.json. What it adds shows or goes at once."),
+    cmd("tasks.open", &[opt("id")], "Show the tasks view (switching to the tasks layout when no block shows it), and select a task by id."),
     cmd("feature.used", &[req("id")], "Say an agent used a feature: when it is off, the person is offered to turn it on (once per run)."),
     cmd("app.check_updates", &[], "Look for a newer Ktrlr release now."),
     cmd("app.update_core", &[], "Bring herdr-core to the version this Ktrlr pins; terminals keep running."),

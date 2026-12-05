@@ -48,6 +48,7 @@ impl AppWindow {
     pub(super) fn render_view(&self, block: &str, view: &str, cx: &mut Context<Self>) -> AnyElement {
         match view {
             "sessions" => self.render_session_tree(block, cx),
+            crate::tasks_view::VIEW => self.tasks_view.clone().into_any_element(),
             other => div().size_full().p(z(8.0)).text_color(c("dim")).child(format!("no view {other:?}")).into_any_element(),
         }
     }
