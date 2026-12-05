@@ -7,7 +7,7 @@
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { pages, layout, shared, setShared, run, openOverlay, theme, window, settings } from "ktrlr";
+import { pages, layout, shared, setShared, run, openOverlay, theme, window, settings, nextCommand } from "ktrlr";
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
@@ -17,7 +17,9 @@ const HISTORY = "page-bar.history";
 // Which end the sidebar button sat at on the last page with a sidebar: a page
 // without one keeps the button there, so switching pages never shifts the bar.
 const SIDEBAR_SIDE = "page-bar.sidebar-side";
-// The menu's Rename asks for the tab's field here: the layout runs one page-bar.
+// The menu's Rename names the tab here, then sends "page-bar.rename": the
+// layout runs one page-bar. The field opens from the command, not in render,
+// because an input can only take the keyboard outside render.
 const RENAME = "page-bar.rename";
 
 function findNode(node, id) {
@@ -55,22 +57,28 @@ function go(h, step, open) {
 const GAP = 2;
 
 export default class PageBar extends View {
-  init() {
+  init(_props, cx) {
     this.reorder = new Reorder("page.move");
     this.rename = new Rename();
     this.rename.init();
     this.hovered = null;
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if (await nextCommand() !== "rename") continue;
+        const id = shared(RENAME);
+        setShared(RENAME, null);
+        const p = pages().find(p => p.id === id);
+        if (p) this.startRename(p, cx);
+      }
+    });
+  }
+  startRename(p, cx) {
+    this.rename.start(p.id, p.title, name => run("page.rename", { id: p.id, name }), cx);
   }
   render(cx) {
     const t = theme(), w = window(), root = layout();
     // pages() reads the layout files; a drag re-renders on every pointer move.
     const tabs = this.reorder.dragging && this.tabs ? this.tabs : (this.tabs = pages());
-    const asked = shared(RENAME);
-    if (asked) {
-      setShared(RENAME, null);
-      const p = tabs.find(p => p.id === asked);
-      if (p) this.rename.start(p.id, p.title, name => run("page.rename", { id: p.id, name }), cx);
-    }
     const ids = tabs.map(p => p.id);
     const plan = this.reorder.plan(ids, GAP);
     const open = new Set(tabs.map(p => p.id));
@@ -110,7 +118,7 @@ export default class PageBar extends View {
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           if (editing) return;
-          if (e.click_count === 2) return this.rename.start(p.id, p.title, name => run("page.rename", { id: p.id, name }), cx);
+          if (e.click_count === 2) return this.startRename(p, cx);
           this.reorder.down(p.id, e);
         })
         .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })

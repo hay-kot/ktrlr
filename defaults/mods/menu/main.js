@@ -152,7 +152,7 @@ export default class Menu extends View {
     if (!it) return;
     closeOverlay(props()?.overlay);
     // The page bar edits the tab's name in place.
-    if (it[1] === "page-bar.rename") setShared("page-bar.rename", it[2].id);
+    if (it[1] === "page-bar.rename") { setShared("page-bar.rename", it[2].id); run("page-bar.rename"); }
     // The filter field is the shown tab's: show the tab, then give the field the keyboard.
     else if (it[1] === "page.filter") { run("page.select", it[2]); run("page.filter", it[2]); }
     else run(it[1], it[2]);

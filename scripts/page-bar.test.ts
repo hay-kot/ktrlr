@@ -46,6 +46,10 @@ class FakeInput {
 async function pageBar(tabs: Record<string, unknown>[], store: Record<string, unknown> = {}) {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
+  // nextCommand() as the host delivers "page-bar.<command>": one waiter at a time.
+  let waiting: ((command: string) => void) | null = null;
+  const nextCommand = () => new Promise<string>(resolve => { waiting = resolve; });
+  const send = async (command: string) => { waiting?.(command); await new Promise(r => setTimeout(r, 0)); };
   const read = async (file: string) => (await readFile(new URL(`../defaults/mods/page-bar/${file}`, import.meta.url), "utf8")).replace(/^import .*;\n/gm, "");
   const text = (await read("main.js")).replace("export default class PageBar", "return class PageBar");
   const element = () => new Element();
@@ -54,12 +58,12 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
     View: class {}, div: element, svg: element, h_flex: element, Rename,
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
     pages: () => tabs, layout: () => ({ id: "root", children: [] }), shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
-    run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), window: () => ({ platform: "linux" }), settings: () => ({ zoom: 1 }),
+    nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), window: () => ({ platform: "linux" }), settings: () => ({ zoom: 1 }),
   };
   const PageBar = new Function(...Object.keys(values), text)(...Object.values(values));
   const bar = new PageBar();
-  bar.init();
-  return { ran, opened, view: bar, render: () => bar.render(cx) as Element };
+  bar.init(null, { ...cx, spawn: (task: (cx: unknown) => Promise<void>) => { task(cx); } });
+  return { ran, opened, send, view: bar, render: () => bar.render(cx) as Element };
 }
 
 const press = (el: Element, button: string, clicks = 1) =>
@@ -108,8 +112,12 @@ test("a right-click opens the tab's menu, whose Rename edits the tab in place", 
   const bar = await pageBar(tabs, store);
   press(bar.render().findById("page-tasks-1")!, "right");
   expect(bar.opened).toEqual([{ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: "tasks-1", single: false } } }]);
+  // The menu names the tab, then sends the command: the field must open outside
+  // render, where an input can take the keyboard.
   store["page-bar.rename"] = "tasks-1";
   bar.render();
+  expect(FakeInput.last.focused).toBe(false);
+  await bar.send("rename");
   expect(store["page-bar.rename"]).toBe(null);
   expect(FakeInput.last.focused).toBe(true);
   expect(FakeInput.last.text).toBe("Tasks");

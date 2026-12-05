@@ -9073,6 +9073,93 @@ mod tests {
     }
 
     #[test]
+    fn a_page_tab_renames_from_a_double_click_or_its_menu() {
+        in_own_process("page_tab_rename");
+    }
+
+    /// hc-d14u9syx: every way to rename a page tab ends with the typed name.
+    /// The menu's Rename opened the field from the page bar's render, where
+    /// the input cannot take the keyboard: it showed and never got the keys.
+    #[gpui::test]
+    fn page_tab_rename(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+        use serde_json::json;
+        if !running_alone("page_tab_rename") { return; }
+        // As the shipped Code layout: the bar is the title bar and moves the window.
+        let layout = json!({ "id":"root", "type":"column", "titlebar":"none", "traffic_lights":[16, 13], "children":[
+            {"id":"topbar","type":"row","size":{"px":40},"window_drag":true,"children":[
+                {"id":"page-tabs","type":"block","window_drag":true,"content":{"mod":"page-bar"}}
+            ]},
+            {"id":"main","type":"block","content":{"tab":"active"}}
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        fn draw(cx: &mut gpui::VisualTestContext) {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+            }
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |this, cx| {
+                this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
+                this.live.insert("t1".into(), json!({ "address": "t1" }));
+                this.sync(window, cx);
+            });
+        });
+        let tabs = || crate::pages::load(&crate::pages::kinds());
+        let id = tabs().active.clone().expect("a page tab");
+        let name = |id: &str| tabs().get(id).and_then(|t| t.name.clone());
+        draw(cx);
+        // Mod elements carry no debug selector: the first tab sits after the
+        // traffic lights (16 + 84 px), the sidebar, back and forward buttons
+        // (3 x 28 px) and the tab strip's 8 px.
+        let first_tab = gpui::point(gpui::px(230.0), gpui::px(20.0));
+        let double_click = |cx: &mut gpui::VisualTestContext| {
+            for click_count in [1, 2] {
+                cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: first_tab, modifiers: Default::default(), click_count, first_mouse: false });
+                cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: first_tab, modifiers: Default::default(), click_count });
+                draw(cx);
+            }
+        };
+        let type_name = |cx: &mut gpui::VisualTestContext, text: &str| {
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            draw(cx);
+        };
+
+        double_click(cx);
+        assert_eq!(view.update(cx, |this, _| this.drag_from), None, "a press on a tab is the tab's, not the title bar's");
+        type_name(cx, "logs");
+        assert_eq!(name(&id).as_deref(), Some("logs"), "a double-click opens the field and Enter saves");
+
+        cx.simulate_event(MouseDownEvent { button: MouseButton::Right, position: first_tab, modifiers: Default::default(), click_count: 1, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { button: MouseButton::Right, position: first_tab, modifiers: Default::default(), click_count: 1 });
+        draw(cx);
+        assert!(view.update(cx, |this, _| !this.overlays.is_empty()), "the tab's menu opened");
+        // Rename is the menu's first row.
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        type_name(cx, "api");
+        assert_eq!(name(&id).as_deref(), Some("api"), "the menu's Rename opens the same field");
+
+        // The first click shows the page, which loads its own layout and page bar.
+        let mut other = layout;
+        other["page"] = json!({ "title": "Other" });
+        std::fs::write(crate::mods::app_dir().join("layouts/other.json"), other.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| this.run("page.open", json!({ "kind": "other" }), window, cx));
+        draw(cx);
+        assert_ne!(tabs().active.as_deref(), Some(id.as_str()));
+        double_click(cx);
+        type_name(cx, "web");
+        assert_eq!(name(&id).as_deref(), Some("web"), "a tab not shown renames too");
+    }
+
+    #[test]
     fn tree_rows_rename_in_place_and_close_like_their_tabs() {
         in_own_process("tree_rename_close");
     }
