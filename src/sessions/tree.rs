@@ -155,7 +155,18 @@ pub struct Row {
     pub missing: bool,
     /// A chat a schedule started: its row carries a clock.
     pub scheduled: bool,
+    /// A session's creation, in Unix seconds, for its age badge (`age_days`).
+    pub created_at: Option<i64>,
 }
+
+/// The whole days a session created at `created_at` has lived by `now` (Unix seconds), when that is at
+/// least `threshold` days: its age badge. None below it, with no stamp, or when `threshold` is 0 (off).
+pub fn age_days(created_at: Option<i64>, now: i64, threshold: u32) -> Option<i64> {
+    let days = (now - created_at?).div_euclid(DAY_SECS);
+    (threshold > 0 && days >= i64::from(threshold)).then_some(days)
+}
+
+const DAY_SECS: i64 = 24 * 60 * 60;
 
 /// The name a workspace id shows when no list row gives one: its key (`box/workspace/homelab` is `homelab`).
 fn workspace_label(id: &str) -> String {
@@ -186,6 +197,7 @@ fn terminal_row(s: &Session, t: &SessionTerminal, depth: usize, last: bool) -> R
         machine: None,
         missing: false,
         scheduled: false,
+        created_at: None,
     }
 }
 
@@ -211,11 +223,12 @@ fn missing_row(pin: &PinEntry) -> Row {
         machine: None,
         missing: true,
         scheduled: false,
+        created_at: None,
     }
 }
 
 /// A stopped chat not touched for this long goes under its workspace's "N older" row.
-const RECENT_SECS: i64 = 7 * 24 * 60 * 60;
+const RECENT_SECS: i64 = 7 * DAY_SECS;
 
 /// The workspace's fold of chats past `RECENT_SECS`. Its count stays when open, so the row reads the same either way.
 fn older_row(id: NodeId, chats: &[&Session], depth: usize, open: bool) -> Row {
@@ -244,6 +257,7 @@ fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], op
         machine: None,
         missing: false,
         scheduled: false,
+        created_at: None,
         depth,
         id,
     }
@@ -434,6 +448,7 @@ impl TreeState {
                 machine: None,
                 missing: false,
                 scheduled: false,
+                created_at: None,
                 depth: 0,
                 id,
             });
@@ -479,6 +494,7 @@ impl TreeState {
                     machine: None,
                     missing: false,
                     scheduled: false,
+                    created_at: None,
                     depth,
                     id,
                 });
@@ -512,6 +528,7 @@ impl TreeState {
                     machine: None,
                     missing: false,
                     scheduled: false,
+                    created_at: None,
                     depth,
                     id,
                 });
@@ -546,6 +563,7 @@ impl TreeState {
             machine: None,
             missing: false,
             scheduled: s.scheduled,
+            created_at: (!s.chat).then_some(s.created_at).flatten(),
             depth,
             id,
         });
@@ -693,6 +711,30 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
     const DAY: i64 = 86_400;
+
+    #[test]
+    fn a_session_shows_its_age_from_the_threshold_on() {
+        use super::age_days;
+        let created = Some(NOW - 7 * DAY);
+        assert_eq!(age_days(created, NOW, 7), Some(7), "seven whole days at a 7-day threshold");
+        assert_eq!(age_days(Some(NOW - 7 * DAY + 1), NOW, 7), None, "one second short of the seventh day");
+        assert_eq!(age_days(Some(NOW - 30 * DAY - 5), NOW, 7), Some(30));
+        assert_eq!(age_days(created, NOW, 0), None, "0 turns badges off");
+        assert_eq!(age_days(None, NOW, 7), None, "no stamp, no badge");
+        assert_eq!(age_days(Some(NOW + DAY), NOW, 1), None, "a clock behind the daemon's is no age");
+    }
+
+    #[test]
+    fn only_a_coding_session_row_carries_its_creation() {
+        let mut code = session("s-1", None, Some("app"), vec![]);
+        code.created_at = Some(NOW - 9 * DAY);
+        let mut chat = session("s-2", None, Some("app"), vec![]);
+        chat.created_at = Some(NOW - 9 * DAY);
+        chat.chat = true;
+        let tree = TreeState::new(Order::Priority);
+        let rows = tree.rows(&[code, chat]);
+        assert_eq!(rows.iter().map(|r| r.created_at).collect::<Vec<_>>(), [Some(NOW - 9 * DAY), None]);
+    }
 
     fn aged(mut s: Session, stopped: bool, days: i64) -> Session {
         s.stopped = stopped;

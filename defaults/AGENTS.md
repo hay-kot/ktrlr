@@ -1120,6 +1120,9 @@ What's about the user, never a look:
   an agent needs the person, or finished while they weren't looking at it.
   Linux needs `notify-send`; Windows doesn't notify yet. The macOS app must
   run from its bundle.
+- `session_age_days`: `7` (the default). A session in the Code tree shows a
+  small `Nd` badge once it is at least this many whole days old, counted from
+  when it was created; `0` shows no badges. Changes apply live.
 - `core`: the herdr-core binary to use instead of the pinned one Ktrlr
   installs in `~/.local/share/ktrlr`. Ktrlr never takes `hc` from PATH.
   Read at start.

@@ -40,6 +40,8 @@ pub struct Session {
     pub workspace: Option<String>,
     /// When the daemon last changed the session, in Unix seconds. None when the row has no readable stamp.
     pub updated_at: Option<i64>,
+    /// When the session was created, in Unix seconds. None when the row has no readable stamp.
+    pub created_at: Option<i64>,
     /// A schedule started this chat (`ktrlr.schedule` prop).
     pub scheduled: bool,
 }
@@ -309,6 +311,7 @@ impl SessionSource for DaemonSessions<'_> {
                     chat: item["kind"] == "chat",
                     workspace: text(&item["workspace"]),
                     updated_at: text(&item["updated_at"]).and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
+                    created_at: text(&item["created_at"]).and_then(|stamp| crate::ui::time::unix_seconds(&stamp)),
                     scheduled: text(&item["props"][SCHEDULE_PROP]).is_some(),
                 }
             })

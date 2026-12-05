@@ -1183,6 +1183,7 @@ impl AppWindow {
                     });
                 d.child(if closes { ui::hidden_on_hover(el, ROW) } else { el })
             })
+            .when_some(age_badge(row), |d, badge| d.child(if closes { ui::hidden_on_hover(badge, ROW) } else { badge }))
             // The branch gives its place to the hover X, as the status does.
             .when(row.note.is_none(), |d| d.when_some(row.detail.clone(), |d, branch| {
                 let branch = div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch);
@@ -1411,6 +1412,26 @@ fn nav_key(key: &str) -> Option<Key> {
 }
 
 /// A pinned row's machine, when it is not this computer.
+/// `Nd` on a session at least settings.json `session_age_days` old (hc-x77sq70s). Quiet on purpose: a faded row already means offline or stopped.
+fn age_badge(row: &Row) -> Option<Stateful<Div>> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let days = crate::sessions::tree::age_days(row.created_at, now, settings::get().session_age_days)?;
+    let tip = format!("Created {days} {} ago", if days == 1 { "day" } else { "days" });
+    Some(
+        div()
+            .id(SharedString::from(format!("sessions-age-{}", row.id.key())))
+            .flex_none()
+            .px(z(4.0))
+            .rounded(z(3.0))
+            .border_1()
+            .border_color(c("border"))
+            .text_size(z(10.5))
+            .text_color(c("dim"))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
+            .child(format!("{days}d")),
+    )
+}
+
 fn machine_label(machine: String) -> Div {
     div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(machine)
 }

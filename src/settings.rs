@@ -501,6 +501,9 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
 /// pointer or being dragged, a pane's grip, a dragged tab, a drop target.
 pub const DRAG: &str = "drag";
 
+/// A week, as the Chats tree folds its older chats (hc-x77sq70s; Hive's default was 5).
+pub const SESSION_AGE_DAYS: u32 = 7;
+
 /// settings.json: preferences used where a layout leaves its look unset.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -510,6 +513,8 @@ pub struct Person {
     pub sounds: Sounds,
     /// Which events send an OS notification to an opted-in session or agent: "blocked", "done".
     pub notify_on: Vec<String>,
+    /// Whole days since a session was created before its Code row shows an age badge; 0 shows none.
+    pub session_age_days: u32,
     /// The herdr-core to use, when it isn't where Ktrlr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -655,6 +660,7 @@ impl Default for Person {
             zoom: 1.0,
             sounds: Sounds::default(),
             notify_on: vec!["blocked".into(), "done".into()],
+            session_age_days: SESSION_AGE_DAYS,
             core: None,
             wsl: None,
             font: None,
@@ -703,6 +709,8 @@ pub struct Settings {
     pub terminal_cell_width: f32,
     /// Wheel and trackpad scroll multiplier, 0.1..5.
     pub terminal_scroll_speed: f32,
+    /// settings.json `session_age_days`.
+    pub session_age_days: u32,
     pub ui_font_family: String,
     pub ui_font_size: f32,
     /// How big the whole app is drawn (1 = as designed). The zoom keys change it.
@@ -762,6 +770,7 @@ impl Default for Settings {
             terminal_line_height: 1.0,
             terminal_cell_width: 1.0,
             terminal_scroll_speed: 1.0,
+            session_age_days: SESSION_AGE_DAYS,
             ui_font_family: "Geist".into(),
             ui_font_size: 13.0,
             zoom: 1.0,
@@ -808,6 +817,7 @@ impl Settings {
             terminal_line_height: look.terminal_line_height.unwrap_or(person.terminal_line_height).clamp(0.8, 2.0),
             terminal_cell_width: look.terminal_cell_width.unwrap_or(person.terminal_cell_width).clamp(0.8, 2.0),
             terminal_scroll_speed: look.terminal_scroll_speed.unwrap_or(person.terminal_scroll_speed).clamp(0.1, 5.0),
+            session_age_days: person.session_age_days,
             ui_font_family: look.ui_font.clone().or(person.ui_font.clone()).unwrap_or(d.ui_font_family),
             ui_font_size: d.ui_font_size,
             zoom: person.zoom,
