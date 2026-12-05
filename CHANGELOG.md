@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.10] - 2026-12-05
+
+- fix: hang button menus from their button instead of the pointer
+- feat: record daemon background work as runs with steps and live logs
+- fix: let people remove a session's color
+- fix: show a created session's space when it arrives, not before
+- fix: show the session tree's cursor only for keyboard focus
+
 ## [0.1.9] - 2026-12-05
 
 - fix: list only daemon sessions in Sessions, other spaces' terminals in Terminals
