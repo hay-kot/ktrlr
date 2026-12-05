@@ -580,9 +580,11 @@ export function theme(): Record<string, string>;
  *  views around it. Each is a leaf: wrap it in a div for clicks or layout.
  *    Badge.new("pending", { count: 3 })      a filled count (badge, badge_foreground)
  *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
+ *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,
+ *      the theme's working), accent (warm), danger (red) or outline; neutral by default
  *    SectionLabel.new("pick", { text: "Pick one" })   a sentence-case section heading (label) */
 export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
-export const Chip: { new: (id: string, props: { label: string }) => import("gpui-kit").NativeElement };
+export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
 export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and

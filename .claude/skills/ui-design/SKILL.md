@@ -133,7 +133,7 @@ Which pages are open is app view state in shared.json (`page.tabs`), not layout 
 A count, a chip, a section heading, a row's buttons and a code block look the same in every view and mod, because they name a role, not a base color (`add_component_tokens` in `src/settings.rs`; a theme may set any of them). Hayden compared the Approvals mod with Hive's applet (hc-pdqf3rbo, `.hive/reference/approvals-polish/`).
 
 - Count: a filled `badge` pill with dark ink (`ui::count_badge`, mods `Badge`), beside a neutral icon, never a bare colored number.
-- Chip: `chip`/`chip_foreground`, sentence case, never bright caps (`ui::chip` with `Tone::Neutral`, mods `Chip`).
+- Chip: `chip`/`chip_foreground`, sentence case, never bright caps (`ui::chip` with `Tone::Neutral`, mods `Chip`). A chip that carries meaning takes a tone: "Recommended" is green `Tone::Success` (mods `tone: "success"`), as in Hive's Approvals applet (hc-bdnuf12r).
 - Section heading: sentence case in `label`, never uppercase letter-spaced (`ui::section_label`, mods `SectionLabel`).
 - A row's buttons: one filled `primary`, the rest `secondary`. A dialog's full-width call to action stays the warm `ui::Button` primary.
 - Code blocks: `code` behind `code_foreground` text, set once for every TextView (`apply_theme`, `src/mods.rs`).

@@ -1647,6 +1647,8 @@ Rules:
   `Badge.new(id, { count })`, `Chip.new(id, { label })` and
   `SectionLabel.new(id, { text })` from `ktrlr` are the app's own count
   badge, quiet chip and sentence-case heading; wrap one in a div for clicks.
+  A chip takes `tone: "success" | "accent" | "danger" | "outline"` when it
+  means something, e.g. a green `success` "Recommended".
 - **Animate natively, never with a timer.** Every redraw of a mod redraws
   the whole window, so `cx.timer.every(90, () => cx.notify())` for a
   spinner costs real battery. Use `.frames(["⠋", "⠙", …], 90)` (shows

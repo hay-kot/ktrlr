@@ -303,7 +303,7 @@ export default class Approvals extends View {
           .bg(on ? t.accent : t.background).child(svg(I("check")).size(12).text_color(t.accent_foreground).opacity(on ? 1 : 0)))
         .child(v_flex().flex_1().gap(2)
           .child(h_flex().gap(6).child(div().text_size(12.5).child(label))
-            .when(recommended, (el) => el.child(Chip.new(`ap-rec-${a.id}-${key}`, { label: "Recommended" }))))
+            .when(recommended, (el) => el.child(Chip.new(`ap-rec-${a.id}-${key}`, { label: "Recommended", tone: "success" }))))
           .when(Boolean(detail), (el) => el.child(div().text_size(11.5).text_color(t.muted).child(detail))))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(typeof key === "number" && key <= 9 ? String(key) : ""));
     const options = (a.options ?? []).map((o, i) => option(i + 1, o.label, o.detail, answer.picks.has(i + 1), Boolean(o.recommended)));

@@ -1902,8 +1902,20 @@ fn shared_components(module: HostModule) -> HostModule {
             let count = args.props().get("count").and_then(HostValue::as_number).unwrap_or(0.0).max(0.0) as usize;
             crate::ui::count_badge(count).into_any_element()
         })
-        .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, crate::ui::Tone::Neutral).into_any_element())
+        .component("Chip", move |args, _, _| crate::ui::chip(text(&args, "label"), None, chip_tone(&text(&args, "tone"))).into_any_element())
         .component("SectionLabel", move |args, _, _| crate::ui::section_label(text(&args, "text")).into_any_element())
+}
+
+/// A mod's chip tone by name; anything else is the quiet neutral chip.
+fn chip_tone(name: &str) -> crate::ui::Tone {
+    use crate::ui::Tone;
+    match name {
+        "success" => Tone::Success,
+        "accent" => Tone::Accent,
+        "danger" => Tone::Danger,
+        "outline" => Tone::Outline,
+        _ => Tone::Neutral,
+    }
 }
 
 /// The runtime's base layer, themed from settings.json.
@@ -2874,5 +2886,20 @@ mod tests {
         assert_eq!(read("d/notes.md"), "my notes", "a dropped default with an added file stays");
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod chip_tone_tests {
+    use crate::ui::Tone;
+
+    #[test]
+    fn a_mod_chip_takes_a_named_tone_and_is_neutral_otherwise() {
+        assert_eq!(super::chip_tone("success"), Tone::Success);
+        assert_eq!(super::chip_tone("accent"), Tone::Accent);
+        assert_eq!(super::chip_tone("danger"), Tone::Danger);
+        assert_eq!(super::chip_tone("outline"), Tone::Outline);
+        assert_eq!(super::chip_tone(""), Tone::Neutral);
+        assert_eq!(super::chip_tone("green"), Tone::Neutral);
     }
 }
