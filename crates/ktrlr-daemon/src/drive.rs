@@ -12,12 +12,14 @@ use ktrlr_drive::{DriveError, Located, Root};
 use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
+use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
 use ktrlr_ops::core::drive::{DriveEntry, DriveList, DriveListOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
+use crate::agent_sessions::resolve;
 use crate::agent_workspaces::expand_home;
-use crate::{Inner, Router, lock};
+use crate::{Caller, Inner, Router, lock};
 
 /// Editors write a document in several steps; one event covers them.
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -221,8 +223,39 @@ fn local_project(id: &str) -> Result<&str, RpcError> {
     Ok(project)
 }
 
+/// `local_project` for a project the session's machine must own: another machine's is invalid, not missing.
+fn show_project(id: &str) -> Result<&str, RpcError> {
+    local_project(id).map_err(|e| match e.kind() {
+        ErrorKind::NotFound => RpcError::new(ErrorKind::Invalid, format!("project {id:?} is not on the session's machine")).hint("the document must be in the Drive of the machine the session runs on"),
+        _ => e,
+    })
+}
+
 fn project_id(project: &str) -> String {
     format!("{LOCAL}/drive/{project}")
+}
+
+/// The session `drive.show` is for: the one named, else the caller's. A caller of another machine
+/// has no session here, so it must name one.
+fn show_target(inner: &Inner, caller: Option<&Caller>, session: Option<&str>) -> Result<sessions::Session, RpcError> {
+    let reference = match (session, caller) {
+        (Some(reference), _) => reference,
+        (None, Some(caller)) => caller.assignee().map_err(|e| RpcError::new(ErrorKind::Invalid, e.message).hint("name the session: --session <session>"))?,
+        (None, None) => return Err(RpcError::new(ErrorKind::Invalid, "drive.show needs a session").hint("run it from a session's terminal, or pass --session")),
+    };
+    resolve(&inner.state(), reference)
+}
+
+/// The Drive project of a session: `<owner>/<repo>`, or `workspaces/<name>` for a chat.
+fn default_project(session: &sessions::Session) -> Result<String, RpcError> {
+    let folder = match (&session.workspace, session.repo.as_str()) {
+        (Some(key), _) if !key.starts_with('/') && !key.is_empty() => Some(format!("workspaces/{key}")),
+        (Some(_), _) => None,
+        (None, repo) if !repo.is_empty() => Some(repo.to_owned()),
+        (None, _) => None,
+    };
+    let folder = folder.ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("session {} has no Drive project of its own", session.id)).hint("pass --project <machine>/drive/<project>"))?;
+    Ok(project_id(&folder))
 }
 
 fn entry_kind(kind: ktrlr_drive::EntryKind) -> EntryKind {
@@ -269,6 +302,19 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveRead>(|inner, _, input| {
         let doc = root(inner).read(local_project(&input.project)?, &input.path).map_err(error)?;
         Ok(DriveReadOut { project: input.project, path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified })
+    });
+
+    router.bind_free::<DriveShow>(|inner, caller, input| {
+        let session = show_target(inner, caller, input.session.as_deref())?;
+        let project = match input.project {
+            Some(project) => project,
+            None => default_project(&session)?,
+        };
+        let folder = show_project(&project)?;
+        let doc = root(inner).read(folder, &input.path).map_err(error)?;
+        let shown = DriveShowOut { session: session.id, project, path: input.path, title: doc.title };
+        inner.state().hub.publish(Topic::Drive, "drive.show", json!({ "machine": LOCAL, "session": shown.session, "project": shown.project, "path": shown.path, "title": shown.title }));
+        Ok(shown)
     });
 }
 

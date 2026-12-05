@@ -358,6 +358,71 @@
     },
     {
       "effect": "write",
+      "guidance": "Check that the document exists in the session's machine's Drive, then ask the ktrlr apps to open it beside the session. session defaults to the calling session (KTRLR_SESSION); from another machine's session, name one with session. project defaults to the session's own: owner/repo for a session of a repo, workspaces/<name> for a chat in a workspace folder of the Drive. A session with no repo or no workspace needs project, and the project must be on the session's machine. Every running ktrlr app connected to that machine adds the document as a background tab in the session, marked unseen, when it shows that session. An app that is not running, or that has no tab of that session, never shows it: nothing is queued. An app with the drive feature off ignores the request. A document that the session's Drive pane already shows is marked unseen again instead of opening twice. Any session state works, active or stopped. An HTML document opens with the reader's note that it needs a web view. The path errors are those of drive.read: invalid, not found, or a folder. The call answers when the request is sent, not when an app shows it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path relative to the project, as drive.list gives it.",
+            "type": "string"
+          },
+          "project": {
+            "description": "A project id from drive.projects. Default: the session's own project, `<machine>/drive/<owner>/<repo>` for a session of a repo, `<machine>/drive/workspaces/<name>` for a chat.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The session to show it beside: an id from session.list (`box/s-1` names another machine). Default: the calling session (KTRLR_SESSION).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DriveShowIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.show",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "session": {
+            "description": "The session, as session.list names it.",
+            "type": "string"
+          },
+          "title": {
+            "description": "The document's title, as drive.read gives it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "project",
+          "path"
+        ],
+        "title": "DriveShowOut",
+        "type": "object"
+      },
+      "summary": "Open a Drive document beside a session",
+      "toolset": "drive"
+    },
+    {
+      "effect": "write",
       "guidance": "Remove the value under ns and key and answer the record, now null, with its new version. With version, it applies only when the record is at that version now, else it is a conflict. Deleting a key with no value changes nothing.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

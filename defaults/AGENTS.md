@@ -2387,6 +2387,15 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `project` and the changed `paths` when documents change on disk; `project` is
   null when the project list can have changed, and `paths` is `["*"]` when the
   whole project should be read again.
+  `ktrl drive show <path> [--session <id>] [--project <id>]` opens a document
+  beside a session: every running ktrlr app connected to the session's machine
+  adds it as a background Drive tab in that session, marked unseen. `--session`
+  defaults to the calling session (`KTRLR_SESSION`; from another machine's
+  session, name one), `--project` to the session's own (`<owner>/<repo>`, or
+  `workspaces/<name>` for a chat) and must be on the session's machine. Nothing
+  is saved: an app that is not running, or has no tab of that session, never
+  shows it. The `drive` topic sends it as `drive.show` with `machine`,
+  `session`, `project`, `path` and `title`.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;

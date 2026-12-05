@@ -29,7 +29,7 @@ use super::tasks;
 use crate::{Caller, Inner, State, op_ids};
 
 /// Ops whose target is a session reference under `session`.
-const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete"];
+const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
 const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "schedule.list", "drive.projects", "drive.list", "drive.read", "kv.get", "kv.list"];
@@ -94,9 +94,27 @@ fn by_reference(inner: &Arc<Inner>, method: &str, key: &str, mut params: Value) 
         }
         (Target::There(machine), id) => {
             params[key] = json!(format!("{LOCAL}/{id}"));
+            if method == "drive.show"
+                && let Err(e) = own_project(&machine, &mut params)
+            {
+                return Routed::Done(Err(e));
+            }
             let wait = send_wait(method, &params);
             Routed::Done(forward(inner, &machine, method, params, wait))
         }
+    }
+}
+
+/// `drive.show` names its project by the machine's name here (`box/drive/x`); the session's machine knows itself as `local`.
+/// A project of any other machine cannot be shown beside this session.
+fn own_project(machine: &str, params: &mut Value) -> Result<(), RpcError> {
+    let Some(id) = params.get("project").and_then(Value::as_str) else { return Ok(()) };
+    match super::drive_route::split(id) {
+        Some((named, project)) if named == machine => {
+            params["project"] = json!(format!("{LOCAL}/drive/{project}"));
+            Ok(())
+        }
+        _ => Err(RpcError::new(ErrorKind::Invalid, format!("project {id:?} is not on machine {machine}, where the session runs")).hint("the document must be in the Drive of the machine the session runs on")),
     }
 }
 

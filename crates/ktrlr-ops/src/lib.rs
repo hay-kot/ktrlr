@@ -186,6 +186,7 @@ impl Catalog {
                 info::<agent::schedules::ScheduleResume>(),
                 info::<agent::schedules::ScheduleRun>(),
                 info::<agent::schedules::ScheduleOwn>(),
+                info::<agent::drive::DriveShow>(),
             ],
         }
     }

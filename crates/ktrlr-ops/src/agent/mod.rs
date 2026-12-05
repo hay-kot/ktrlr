@@ -2,6 +2,7 @@
 //! checkouts with their agent and shell terminals. Agent code may use core;
 //! core never uses agent code.
 
+pub mod drive;
 pub mod pins;
 pub mod repos;
 pub mod rules;

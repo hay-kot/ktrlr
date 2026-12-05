@@ -1372,6 +1372,30 @@ fn two_machines_drive_read() {
     assert!(!stderr(&gone).contains("local/drive"), "an error never names the remote's own local: {}", stderr(&gone));
 }
 
+#[test]
+fn two_machines_drive_show() {
+    let machines = drive_machines();
+    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    machines.remote.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
+    machines.local.seed_session(SAME_ID, SAME_NAME, &path, State::Active);
+    let session = Fixture::qualified();
+    let (mut events, _) = subscribe_to(&machines.local, &["drive"]);
+    let local = &machines.local;
+
+    let refused = local.run(&["drive", "show", "plans/drive.md", "--session", &session, "--project", "local/drive/hay-kot/ktrlr"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    let elsewhere = local.run(&["drive", "show", "plans/drive.md", "--session", &session, "--project", "other/drive/hay-kot/ktrlr"]);
+    assert_eq!(elsewhere.status.code(), Some(2), "{}", stderr(&elsewhere));
+
+    let shown = local.json(&["drive", "show", "plans/drive.md", "--session", &session, "--project", "box/drive/hay-kot/ktrlr"]);
+    let want = json!({"session": session, "project": "box/drive/hay-kot/ktrlr", "path": "plans/drive.md", "title": "Drive plan"});
+    assert_eq!(shown, want);
+    let event = events.next_line(Duration::from_secs(10), |line| line["method"] == "event" && line["params"]["type"] == "drive.show").expect("drive.show from box");
+    assert_eq!(event["params"]["data"], json!({"machine": REMOTE, "session": session, "project": "box/drive/hay-kot/ktrlr", "path": "plans/drive.md", "title": "Drive plan"}), "{event}");
+    assert!(events.next_line(Duration::from_millis(500), |line| line["method"] == "event" && line["params"]["type"] == "drive.show").is_none(), "the refused calls published nothing and the shown one published once");
+}
+
 // ---- workspace ops through the hub ------------------------------------------
 //
 // Both machines hold a workspace with the same key and different names and

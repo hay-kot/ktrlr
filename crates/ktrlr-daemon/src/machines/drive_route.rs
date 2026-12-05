@@ -35,7 +35,7 @@ fn projects(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Route
 
 /// `box/drive/<project>` to `box` and `<project>`. Anything else is left to the
 /// handler here, which refuses it with the reason.
-fn split(id: &str) -> Option<(&str, &str)> {
+pub(super) fn split(id: &str) -> Option<(&str, &str)> {
     let (machine, rest) = id.split_once('/')?;
     let project = rest.strip_prefix("drive/").filter(|p| !p.is_empty())?;
     Some((machine, project))

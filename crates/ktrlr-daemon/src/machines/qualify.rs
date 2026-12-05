@@ -235,6 +235,13 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 *slot = Value::String(machine.to_owned());
             }
         }
+        "drive.show" => {
+            qualify_field(machine, data, "session");
+            drive_project_id(machine, data, "project");
+            if let Some(slot) = data.get_mut("machine") {
+                *slot = Value::String(machine.to_owned());
+            }
+        }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -269,6 +276,10 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
         "drive.list" | "drive.read" => drive_project_id(machine, reply, "project"),
+        "drive.show" => {
+            qualify_field(machine, reply, "session");
+            drive_project_id(machine, reply, "project");
+        }
         "drive.projects" => {
             if let Some(Value::Array(rows)) = reply.get_mut("projects") {
                 rows.iter_mut().for_each(|row| drive_project(machine, row));
@@ -400,6 +411,16 @@ mod tests {
         let mut root = json!({"machine": "local", "project": null, "paths": ["*"]});
         event_data("box", "drive.changed", &mut root);
         assert_eq!(root, json!({"machine": "box", "project": null, "paths": ["*"]}));
+    }
+
+    #[test]
+    fn a_drive_show_names_its_machine_in_the_session_and_the_project() {
+        let mut event = json!({"machine": "local", "session": "s-1", "project": "local/drive/hay-kot/ktrlr", "path": "plans/x.md", "title": "X plan"});
+        event_data("box", "drive.show", &mut event);
+        assert_eq!(event, json!({"machine": "box", "session": "box/s-1", "project": "box/drive/hay-kot/ktrlr", "path": "plans/x.md", "title": "X plan"}));
+        let mut answer = json!({"session": "s-1", "project": "local/drive/shared", "path": "a.md", "title": null});
+        reply("box", "drive.show", &mut answer);
+        assert_eq!(answer, json!({"session": "box/s-1", "project": "box/drive/shared", "path": "a.md", "title": null}));
     }
 
     #[test]

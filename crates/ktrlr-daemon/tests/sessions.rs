@@ -3347,6 +3347,74 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     assert_eq!(kind(&conn.call("drive.projects", json!({"machine": "box"})).unwrap_err()), "not_found");
 }
 
+fn drive_show_harness() -> (Harness, String) {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let root = h.dir.path().join("vault");
+    drive_doc(&root, "acme/app/plans/x.md", "---\ntitle: The plan\n---\n# Heading\n");
+    drive_doc(&root, "shared/y.md", "# Y\n");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while drive_project_ids(&mut conn).is_empty() {
+        assert!(Instant::now() < deadline, "the daemon never read the new root");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let folder = h.folder("work");
+    git(Path::new(&folder), &["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    let id = create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    (h, id)
+}
+
+#[test]
+fn drive_show_from_a_session_sends_the_event_with_the_sessions_own_project() {
+    let (h, id) = drive_show_harness();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), None);
+
+    let shown = agent.call("drive.show", json!({"path": "plans/x.md"})).unwrap();
+    let want = json!({"session": id, "project": "local/drive/acme/app", "path": "plans/x.md", "title": "The plan"});
+    assert_eq!(shown, want);
+    let event = sub.event_until(|kind, _| kind == "drive.show");
+    assert_eq!(event, json!({"machine": "local", "session": id, "project": "local/drive/acme/app", "path": "plans/x.md", "title": "The plan"}));
+
+    let named = h.conn().call("drive.show", json!({"session": "s", "project": "local/drive/shared", "path": "y.md"})).unwrap();
+    assert_eq!((named["session"].as_str(), named["project"].as_str(), named["title"].as_str()), (Some(id.as_str()), Some("local/drive/shared"), Some("Y")));
+    let event = sub.event_until(|kind, _| kind == "drive.show");
+    assert_eq!(event["path"], "y.md");
+}
+
+#[test]
+fn drive_show_errors_publish_nothing() {
+    let (h, id) = drive_show_harness();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let mut conn = h.conn();
+    let mut foreign = conn_as(&h, Some("m-zzzzzzzzzzzzzzzz/s-1"), None);
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), None);
+
+    let mut fails = |conn: &mut Conn, params: Value, want: &str| {
+        let error = conn.call("drive.show", params.clone()).unwrap_err();
+        assert_eq!(kind(&error), want, "{params}: {error}");
+    };
+    fails(&mut conn, json!({"path": "plans/x.md"}), "invalid");
+    fails(&mut foreign, json!({"path": "plans/x.md"}), "invalid");
+    fails(&mut conn, json!({"session": "nope", "path": "plans/x.md"}), "not_found");
+    fails(&mut conn, json!({"session": "s", "project": "box/drive/acme/app", "path": "plans/x.md"}), "invalid");
+    fails(&mut conn, json!({"session": "s", "project": "acme/app", "path": "plans/x.md"}), "invalid");
+    fails(&mut agent, json!({"path": "plans/none.md"}), "not_found");
+    fails(&mut agent, json!({"path": "../x.md"}), "invalid");
+    let folder_kind = kind(&conn.call("drive.read", json!({"project": "local/drive/acme/app", "path": "plans"})).unwrap_err()).to_owned();
+    fails(&mut agent, json!({"path": "plans"}), &folder_kind);
+    fails(&mut agent, json!({"path": " "}), "invalid");
+    let bare = create(&mut conn, json!({"name": "bare", "path": h.folder("bare"), "no_agent": true})).unwrap();
+    fails(&mut conn, json!({"session": bare["id"], "path": "plans/x.md"}), "invalid");
+
+    foreign.call("drive.show", json!({"session": id, "path": "plans/x.md"})).unwrap();
+    let first = sub.event_until(|kind, _| kind == "drive.show");
+    assert_eq!(first["path"], "plans/x.md", "the first event is the successful call: {first}");
+}
+
 fn add_terminal(h: &Harness, argv: &[&str], labels: &[(&str, &str)]) -> String {
     let mut core = h.fake.core.lock().unwrap();
     core.next += 1;
