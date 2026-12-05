@@ -7,7 +7,8 @@ export interface ExecResult {
   stderr: string;
 }
 
-/** Runs a program with the user's real environment (HOME, PATH, auth). 8 MiB output.
+/** Runs a program with the user's real environment (HOME, PATH, auth): locally, the one
+ *  their interactive shell sets up (a login shell on macOS), asked once per start. 8 MiB output.
  *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000 (10 minutes).
  *  `on`: on that machine (a space's `machine`) through herdr-core, its home by default.
  *  `stdin`: written to the program, then closed. `env`: set on top of the environment;

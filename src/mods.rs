@@ -1156,11 +1156,18 @@ pub(crate) struct ExecOptions {
     pub limit: Duration,
     pub stdin: Option<String>,
     pub env: Vec<(String, String)>,
+    /// Start from the person's shell environment (`core_bin::login_env`), as a mod's
+    /// programs do. The app's own programs and `hc` keep the app's environment, so
+    /// HC_SESSION and HOME stay what the app set.
+    pub login_env: bool,
 }
+
+/// How long a mod's first exec waits for the shell environment before it runs without.
+const LOGIN_ENV_WAIT: Duration = Duration::from_secs(5);
 
 impl ExecOptions {
     pub fn new(cwd: Option<String>, limit: Duration) -> Self {
-        Self { cwd, limit, stdin: None, env: Vec::new() }
+        Self { cwd, limit, stdin: None, env: Vec::new(), login_env: false }
     }
 }
 
@@ -1170,7 +1177,7 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
 
 pub(crate) fn run_with(command: &str, args: &[String], opts: ExecOptions) -> Result<(i32, String, String), String> {
     use std::io::{Read, Write};
-    let ExecOptions { cwd, limit, stdin, env } = opts;
+    let ExecOptions { cwd, limit, stdin, env, login_env } = opts;
     let wsl_host = cfg!(windows) && (command.eq_ignore_ascii_case("wsl.exe") || command.eq_ignore_ascii_case("wsl"));
     let wsl = wsl_host || crate::wsl::active().is_some();
     if wsl && (stdin.is_some() || !env.is_empty()) {
@@ -1186,6 +1193,9 @@ pub(crate) fn run_with(command: &str, args: &[String], opts: ExecOptions) -> Res
         c
     } else {
         let mut c = crate::spawn::detached_command(program);
+        if login_env && command != "hc" && let Some(shell) = crate::core_bin::login_env(LOGIN_ENV_WAIT) {
+            c.envs(shell.iter().map(|(k, v)| (k, v)));
+        }
         c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home)).envs(env);
         c
     };
@@ -1488,7 +1498,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let command = a.string(0)?.to_owned();
             if checking() { tracing::warn!("check: mod exec'd `{command}`; the child runs for real"); }
             let options = a.get(2);
-            let opts = ExecOptions { stdin: opt_str(options, "stdin"), env: exec_env(options)?, ..ExecOptions::new(opt_str(options, "cwd"), exec_limit(options)?) };
+            let opts = ExecOptions { stdin: opt_str(options, "stdin"), env: exec_env(options)?, login_env: true, ..ExecOptions::new(opt_str(options, "cwd"), exec_limit(options)?) };
             Ok(exec_future(command, strings(a.get(1)), opt_str(options, "on"), opts))
         })
         .async_function("readTextFile", |a| {

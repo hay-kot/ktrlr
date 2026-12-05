@@ -249,6 +249,110 @@ fn login_shell_path() -> Option<std::ffi::OsString> {
     login_path_answer(&out)
 }
 
+type Env = Vec<(std::ffi::OsString, std::ffi::OsString)>;
+
+static LOGIN_ENV: std::sync::OnceLock<Option<Env>> = std::sync::OnceLock::new();
+static LOGIN_ENV_STARTED: std::sync::Once = std::sync::Once::new();
+
+/// Starts capturing the person's shell environment on a thread, once.
+pub fn start_login_env() {
+    LOGIN_ENV_STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let shell = (!cfg!(windows) && crate::wsl::active().is_none()).then(|| crate::window::shell());
+            let env = shell.and_then(|shell| {
+                let login = cfg!(target_os = "macos");
+                let found = capture_env(Path::new(&shell), login, Duration::from_secs(5));
+                if let Err(e) = &found {
+                    tracing::warn!("mods run programs with the app's environment: {e}");
+                }
+                found.ok()
+            });
+            let _ = LOGIN_ENV.set(env);
+        });
+    });
+}
+
+/// The environment the person's interactive shell sets up (a login shell on macOS, as
+/// launchers start one), so a program a mod runs finds what their profile and rc files
+/// put on PATH even when the app started from the Dock. None on Windows, under WSL, or
+/// when the shell fails or takes longer than `wait` in all: then the app's own applies.
+pub fn login_env(wait: Duration) -> Option<&'static Env> {
+    start_login_env();
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(env) = LOGIN_ENV.get() {
+            return env.as_ref();
+        }
+        if std::time::Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const ENV_PROBE: &str = "printf 'ktrlr-env['; env -0; printf ']ktrlr-env'";
+
+fn capture_env(shell: &Path, login: bool, limit: Duration) -> Result<Env, String> {
+    let mut child = crate::spawn::detached_command(shell)
+        .args([if login { "-lic" } else { "-ic" }, ENV_PROBE])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", shell.display()))?;
+    let mut stdout = child.stdout.take().ok_or("no shell output")?;
+    // Drained on its own thread: a large environment can fill the pipe before the shell exits.
+    let read = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
+        out
+    });
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            // The shell leads its own session (detached_command): end what its rc files started too.
+            #[cfg(unix)]
+            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{} took longer than {} s to start", shell.display(), limit.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    env_answer(&read.join().unwrap_or_default()).ok_or_else(|| format!("{} did not print its environment", shell.display()))
+}
+
+/// The variables inside the probe's frame. A chatty rc file prints around it; the
+/// shell's own bookkeeping (where it was, how deep) is not the program's.
+fn env_answer(out: &[u8]) -> Option<Env> {
+    const OPEN: &[u8] = b"ktrlr-env[";
+    const CLOSE: &[u8] = b"]ktrlr-env";
+    let start = out.windows(OPEN.len()).position(|w| w == OPEN)? + OPEN.len();
+    let end = out.windows(CLOSE.len()).rposition(|w| w == CLOSE)?;
+    let vars: Env = out.get(start..end)?
+        .split(|b| *b == 0)
+        .filter_map(|entry| {
+            let eq = entry.iter().position(|b| *b == b'=').filter(|i| *i > 0)?;
+            let (k, v) = (&entry[..eq], &entry[eq + 1..]);
+            (!matches!(k, b"PWD" | b"OLDPWD" | b"SHLVL" | b"_")).then(|| (os_bytes(k), os_bytes(v)))
+        })
+        .collect();
+    vars.iter().any(|(k, _)| k == "PATH").then_some(vars)
+}
+
+#[cfg(unix)]
+fn os_bytes(b: &[u8]) -> std::ffi::OsString {
+    <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b).to_owned()
+}
+
+#[cfg(not(unix))]
+fn os_bytes(b: &[u8]) -> std::ffi::OsString {
+    String::from_utf8_lossy(b).into_owned().into()
+}
+
 /// The PATH inside the probe's frame: a chatty profile prints around it, and a shell that
 /// doesn't speak sh (nushell) answers an error, nothing, or `$PATH` literally.
 fn login_path_answer(out: &str) -> Option<std::ffi::OsString> {
@@ -426,6 +530,43 @@ fn core_error(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_environment_is_the_variables_inside_the_frame() {
+        let out = b"motd\nktrlr-env[PATH=/a:/b\0X=1=2\0EMPTY=\0PWD=/x\0SHLVL=2\0_=/usr/bin/env\0noequals\0=bad\0]ktrlr-env\n";
+        let env = env_answer(out).unwrap();
+        let pairs: Vec<(String, String)> = env.iter().map(|(k, v)| (k.to_string_lossy().into(), v.to_string_lossy().into())).collect();
+        assert_eq!(pairs, [("PATH".into(), "/a:/b".into()), ("X".into(), "1=2".into()), ("EMPTY".into(), "".into())]);
+        assert!(env_answer(b"ktrlr-env[X=1\0]ktrlr-env").is_none(), "no PATH: not a real answer");
+        assert!(env_answer(b"Error: nu::parser").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_environment_capture_survives_chatty_slow_and_broken_shells() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ktrlr-login-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shell = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let chatty = shell("chatty", "echo 'Last login: today'; export KTRLR_FROM_RC=yes; exec /bin/sh -c \"$2\"");
+        let env = capture_env(&chatty, true, Duration::from_secs(5)).unwrap();
+        assert!(env.iter().any(|(k, v)| k == "KTRLR_FROM_RC" && v == "yes"), "{env:?}");
+        assert!(env.iter().any(|(k, _)| k == "PATH"));
+
+        let started = std::time::Instant::now();
+        let hangs = shell("hangs", "sleep 30");
+        assert!(capture_env(&hangs, true, Duration::from_millis(300)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(5), "a hanging shell is given up on");
+
+        assert!(capture_env(&shell("fails", "exit 1"), true, Duration::from_secs(5)).is_err());
+        assert!(capture_env(&dir.join("missing"), true, Duration::from_secs(5)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_login_shell_answer_is_the_path_inside_the_frame() {

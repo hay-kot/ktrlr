@@ -191,6 +191,8 @@ fn main() {
     if update::apply_on_startup() {
         return;
     }
+    // Mods' first exec should not wait for the person's shell to start.
+    core_bin::start_login_env();
 
     telemetry::clock();
     // A first start sizes the app to the screen and the system's text size.

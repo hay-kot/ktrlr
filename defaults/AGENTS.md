@@ -1801,6 +1801,11 @@ All of it is in `ktrlr.d.ts`. In short:
   `stdin` is written to the program, then closed: pass a long text this way, not as an argument.
   `env` (`{ NAME: "value" }`) is set on top of the environment. With `on`, env values show in
   the process list there, so never pass secrets in it. With WSL, `stdin` and `env` reject for now.
+  Locally the program gets the environment the person's shell sets up (its interactive
+  form, a login shell on macOS, as launchers use), so tools their rc files put on PATH
+  are found even when Ktrlr started from the Dock. The shell is asked once per start;
+  if it fails or takes over 5 s, the app's own environment applies. `on` uses that
+  machine's core environment.
   `hc(args)` (`hc read <t>` gives a terminal's text),
   `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
   `knownAgents({ on })`: the agents people can start (programs.json's
