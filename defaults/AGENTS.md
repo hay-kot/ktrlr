@@ -135,11 +135,12 @@ the highlighted line shows where it will land.
   (and with no space open), + starts a terminal at once: agents and views
   belong to sessions. The tab bar follows the
   agent and shows the shell again after exit. Double-click a tab, or a
-  session or terminal in the sessions tree, to rename it in place (Enter
+  session or terminal in the sessions tree or the Terminals section, to rename it in place (Enter
   saves, Esc keeps the old name); a terminal alone in its tab renames the
   tab, so the tree and the tab bar show one name. The X on a tab or a
   terminal row closes it. The tree lists a session's terminals in its tab
-  order: `tab.move` moves both.
+  order: `tab.move` moves both, and dragging a terminal row within its
+  session (or within its space in the Terminals section) runs it.
 - A tab can be **settled** (`tab.settle`): put away on this screen, still running;
   `settled` on each tab. The shipped layouts don't use it (they list every
   tab); a mod that does can hide or fold settled tabs. Showing one, or an

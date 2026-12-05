@@ -24,7 +24,7 @@ Every drag affordance uses the theme's `drag` color: the Agents panel's blue. It
 - Layout dividers: `hover` and `active` default to `drag` (`Divider::color_for`, `src/layout.rs`). Don't set them in a shipped layout. A resizable boundary without a divider (pane gaps) draws a `drag` line while it is hovered or dragged (`separator`, `src/window.rs`).
 - Pane grip and drop target: `src/window/pane_drag.rs`.
 - Dragged tabs: `reorder.js` in `page-bar` and `session-tabs` (mods don't share files, so keep the two copies the same). The tab in hand gets a `drag` border. A bar that sets its own border after `tab()` asks `reorder.held(id)`.
-- Drop lines in lists: `defaults/mods/sheet-side/spaces.js`.
+- Drop lines in lists: `defaults/mods/sheet-side/spaces.js`. In the session tree: `row_reorder` in `src/window/session_tree.rs` (gpui's `on_drag` / `drag_over` / `on_drop`, a 2 px `drag` border on the side the row lands).
 
 ## Quiet selection: a left bar, not a fill
 
@@ -51,7 +51,7 @@ A menu or popover opened from a button sits below that button, left edges aligne
 
 A terminal or session does the same things wherever it shows: a sidebar row, a tab. A double-click renames it in place (Enter saves, Esc or a click elsewhere keeps the old name), an X on hover closes it, and right-click offers Rename and Close. The X keeps its place when hidden (opacity, or drawn over the row's trailing status), so hovering never shifts anything. A terminal alone in its tab renames the tab, so both places show one name, and the tree lists terminals in tab order so moving one moves the other.
 
-- Tree: `row_actions` in `src/window/session_tree.rs`. Tabs: `defaults/mods/session-tabs/main.js` with `rename.js` (copy it, mods don't share files).
+- Tree: `row_actions` in `src/window/session_tree.rs`. Tabs: `defaults/mods/session-tabs/main.js`. Terminals section: `TerminalRows` in `defaults/mods/sheet-side/terminals.js`. The mods share `rename.js` as copies (mods don't share files): keep them the same.
 - A session's X is its lifecycle's Recycle (with the risk dialog), not a close of its own.
 
 ## Only real options

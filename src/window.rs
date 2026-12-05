@@ -7848,6 +7848,41 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_tree_terminal_moves_its_tab() {
+        in_own_process("tree_drag");
+    }
+
+    /// Hayden: the sidebar and the tabs are one list. Dragging a terminal
+    /// row above another moves its tab there, so the tab bar follows.
+    #[gpui::test]
+    fn tree_drag(cx: &mut gpui::TestAppContext) {
+        use gpui::MouseButton;
+        use serde_json::json;
+        if !running_alone("tree_drag") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.space_mut("s-1").unwrap().tabs.push(crate::model::Tab::new("b", "", "pb", "t2"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+        });
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app",
+            "terminals": [{"name": "one", "role": "shell", "address": "t1"}, {"name": "two", "role": "shell", "address": "t2"}]})]);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let from = cx.debug_bounds("sessions-row-t\0pb").expect("row pb").center();
+        let to = cx.debug_bounds("sessions-row-t\0pa").expect("row pa").center();
+        cx.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(gpui::point(from.x, from.y - gpui::px(4.0)), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        cx.run_until_parked();
+        let order = view.update(cx, |this, _| this.model.space("s-1").unwrap().tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
+        assert_eq!(order, ["b", "a"], "the dragged terminal's tab moved above the other");
+    }
+
+    #[test]
     fn a_removed_session_color_stays_removed() {
         in_own_process("session_color_removal");
     }

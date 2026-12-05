@@ -34,6 +34,35 @@ const SPINNER: &[u8] = include_bytes!("../../assets/sessions/spinner.svg");
 const ALERT: &[u8] = include_bytes!("../../assets/sessions/alert.svg");
 const SHUT: &[u8] = include_bytes!("../../assets/sessions/chevron-right.svg");
 
+/// A terminal row in hand: dropping it on another row of its session moves
+/// its tab there (`tab.move`), so the tree and the tab bar keep one order.
+#[derive(Clone)]
+pub(super) struct TreeDrag {
+    session: String,
+    tab: String,
+    /// The tab's place among its space's tabs when the drag began.
+    from: usize,
+    label: String,
+}
+
+impl Render for TreeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(z(10.0))
+            .h(z(26.0))
+            .flex()
+            .items_center()
+            .rounded(z(6.0))
+            .border_1()
+            .border_color(c(settings::DRAG))
+            .bg(c("popover"))
+            .text_size(z(12.5))
+            .font_family(settings::get().font_family.clone())
+            .text_color(c("foreground"))
+            .child(self.label.clone())
+    }
+}
+
 /// A row being renamed in place: a double-click turns its label into a
 /// field. Enter saves, Esc or a click elsewhere keeps the old name.
 pub(super) struct TreeRename {
@@ -181,13 +210,14 @@ impl AppWindow {
                 }));
                 self.row_actions(el, row, cx)
             }
-            NodeId::Terminal { pane, .. } => {
-                let pane = pane.clone();
+            NodeId::Terminal { session, pane } => {
+                let menu_pane = pane.clone();
                 let el = self.terminal_row(el, row, cx).on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
-                    let Some(menu) = this.terminal_menu(&pane) else { return };
+                    let Some(menu) = this.terminal_menu(&menu_pane) else { return };
                     let spec = json!({ "mod": "menu", "kind": "popup", "width": 200, "props": menu });
                     this.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
                 }));
+                let el = self.row_reorder(el, session, pane, &row.label, cx);
                 self.row_actions(el, row, cx)
             }
         };
@@ -342,6 +372,36 @@ impl AppWindow {
             NodeId::Terminal { pane, .. } => self.model.tab_of(pane).map(|_| ("pane.close", json!({ "pane": pane }))),
             _ => None,
         }
+    }
+
+    /// Where a terminal's tab sits among its space's tabs.
+    fn tab_place(&self, pane: &str) -> Option<(String, usize)> {
+        let tab = self.model.tab_of(pane)?;
+        let at = self.model.space_of(&tab.id)?.tabs.iter().position(|t| t.id == tab.id)?;
+        Some((tab.id.clone(), at))
+    }
+
+    /// Dragging a terminal row reorders its session's tabs. Rows of the
+    /// same session draw a drop line, in the drag color, on the side the
+    /// dragged one lands; a terminal never moves to another session here.
+    fn row_reorder(&self, el: Stateful<Div>, session: &str, pane: &str, label: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Some((tab, at)) = self.tab_place(pane) else { return el };
+        let drag = TreeDrag { session: session.to_owned(), tab: tab.clone(), from: at, label: label.to_owned() };
+        let (over, dropped) = (session.to_owned(), session.to_owned());
+        el.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .drag_over::<TreeDrag>(move |style, drag, _, _| {
+                let line = c(settings::DRAG);
+                match (drag.session == over).then(|| drag.from.cmp(&at)) {
+                    Some(std::cmp::Ordering::Greater) => style.border_t_2().border_color(line),
+                    Some(std::cmp::Ordering::Less) => style.border_b_2().border_color(line),
+                    _ => style,
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &TreeDrag, window, cx| {
+                if drag.session == dropped && drag.tab != tab {
+                    this.run("tab.move", json!({ "id": drag.tab, "index": at + 1 }), window, cx);
+                }
+            }))
     }
 
     /// The menu mod's props for a terminal row: its tab's menu when it is
