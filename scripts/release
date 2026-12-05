@@ -9,7 +9,8 @@
 #    kept), commits "chore: release v<version>" and pushes it to main
 #    (rebases and retries when another session pushed first). The app ships
 #    CHANGELOG.md as What's New, and a test checks its top entry is the
-#    Cargo version.
+#    Cargo version. Regenerates THIRD-PARTY-NOTICES, which records the
+#    Cargo.toml hash and so changes with every bump.
 # 3. Builds the release app with scripts/package (KTRLR_APP_RELEASE set,
 #    ad hoc signed), then tags v<version> and pushes the tag.
 # 4. Writes dist/release/v<version>/: the tarball, latest.json (the updater's
@@ -43,6 +44,8 @@ out="dist/release/$tag"
 
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || fail "cut releases on an Apple Silicon Mac"
 command -v gh >/dev/null || fail "needs gh"
+command -v bun >/dev/null || fail "needs bun"
+cargo about --version >/dev/null 2>&1 || fail "needs cargo-about for THIRD-PARTY-NOTICES: cargo install cargo-about --version 0.9.3 --locked --features cli"
 gh auth status >/dev/null 2>&1 || fail "gh is not logged in: run gh auth login"
 [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || fail "check out main first"
 [[ -z $(git status --porcelain) ]] || fail "the working tree is dirty: commit or stash first"$'\n'"$(git status --short)"
@@ -92,8 +95,11 @@ else
     rm -f "$entry"
   fi
   [[ $(sed -n 's/^## \[\(.*\)\] - .*/\1/p' CHANGELOG.md | head -1) == "$version" ]] || fail "CHANGELOG.md's top entry must be $version"
-  if [[ -n $(git status --porcelain Cargo.toml Cargo.lock CHANGELOG.md) ]]; then
-    git add Cargo.toml Cargo.lock CHANGELOG.md
+  # THIRD-PARTY-NOTICES records the Cargo.toml hash and the workspace
+  # version, so a bump without it leaves the notices test red on main.
+  bun scripts/notices.ts >/dev/null
+  if [[ -n $(git status --porcelain Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES) ]]; then
+    git add Cargo.toml Cargo.lock CHANGELOG.md THIRD-PARTY-NOTICES
     git commit --quiet -m "chore: release $tag"
   fi
   for attempt in 1 2 3 4 5; do
