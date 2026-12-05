@@ -2121,14 +2121,21 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the daemon sees for the first time starts from that moment and fires for no
   earlier time; times that pass while it is paused are dropped, not made up.
   Two machines that share one workspace folder (an iCloud root) both serve it,
-  so before a fire the daemon creates the claim file
-  `<workspace>/.ktrlr/claims/<schedule>@<due unix time>` with the daemon's
-  machine id; if it exists, another daemon already fired that time and this one
-  skips. Claims older than 30 days are deleted. This is best effort: the folder
-  syncs late, so two machines awake in the same minute can both fire. Set
-  `agent_workspaces.schedules` to false on one of them when that matters.
+  and a schedule runs on exactly one of them, its owner. The owner file
+  `<workspace>/.ktrlr/owners/<schedule>` holds the owner's machine id and host
+  name. The first daemon that sees a schedule creates it, long before the first
+  due time so the folder can sync; a schedule from before owner files gets one at
+  the next tick and does not fire in that tick. A fire happens only on the owner.
+  `ktrl schedule own --workspace <id> --schedule <id>` makes the machine that
+  holds the workspace the owner (the old owner stops when the file reaches it).
+  Before a fire the owner also creates the claim file
+  `<workspace>/.ktrlr/claims/<schedule>@<due unix time>` with its machine id; if
+  it exists, a daemon already fired that time and this one skips. Claims older
+  than 30 days are deleted. `agent_workspaces.schedules` false on a machine keeps
+  it from taking or firing any schedule.
   `ktrl schedule list [--machine box]` lists every machine's schedules with
-  `workspace`, `id`, `paused`, `next` (three times) and `last` (`at`, `status`
+  `workspace`, `id`, `paused`, `owner` (host name, absent until a machine took it),
+  `owned_here`, `next` (three times) and `last` (`at`, `status`
   running, ended or failed, `session`, `run_id`, `error`); a machine that is
   offline has no rows (schedules are not cached; `machines` says it did not
   answer). `ktrl schedule pause --workspace <machine>/workspace/<key> --schedule <id>`

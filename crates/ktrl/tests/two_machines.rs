@@ -1468,6 +1468,20 @@ fn two_machines_schedule_resume() {
 }
 
 #[test]
+fn two_machines_schedule_own() {
+    let f = Scheduled::new();
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let there = local.json(&["schedule", "own", "--workspace", "box/workspace/same", "--schedule", "daily"]);
+    assert_eq!((there["workspace"].as_str(), there["owned_here"].as_bool(), there["owner"].is_string()), (Some("box/workspace/same"), Some(true), true), "{there}");
+    let owned = |scratch: &Scratch| scratch.json(&["schedule", "list", "--machine", "local"])["schedules"][0]["owned_here"].clone();
+    assert_eq!(owned(remote), json!(true), "box owns it");
+    assert_ne!(owned(local), json!(null));
+    let missing = local.run(&["schedule", "own", "--workspace", "box/workspace/same", "--schedule", "nope"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+    assert!(stderr(&missing).contains("box/workspace/same"), "the error names the machine: {}", stderr(&missing));
+}
+
+#[test]
 fn two_machines_schedule_run() {
     let f = Scheduled::new();
     let (local, remote) = (&f.machines.local, &f.machines.remote);

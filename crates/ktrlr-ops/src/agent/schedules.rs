@@ -49,6 +49,12 @@ pub struct ScheduleListRow {
     pub on_missed: String,
     /// Whether this machine's scheduler fires it: the machine switch and the workspace's own override.
     pub enabled_here: bool,
+    /// The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Whether the machine that answered owns the schedule. A schedule fires only on its owner.
+    #[serde(default)]
+    pub owned_here: bool,
     /// The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.
     pub next: Vec<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,7 +90,8 @@ impl Op for ScheduleList {
         summary: "List the schedules of agent workspaces with their next times and last fire",
         guidance: "Answer with every schedule of the workspaces of each machine, merged across the linked machines. \
                    next holds the next three times the schedule comes due on that machine, last the newest fire its scheduler tried. \
-                   enabled_here is false when the machine's agent_workspaces.schedules switch (or the workspace's override) is off: the schedule then never fires there.",
+                   enabled_here is false when the machine's agent_workspaces.schedules switch (or the workspace's override) is off: the schedule then never fires there. \
+                   A schedule fires on one machine only, its owner, even when several machines share the workspace folder. owner is the owner's host name (absent until a machine has taken the schedule), owned_here says whether the answering machine is the owner.",
     };
     type In = ScheduleListIn;
     type Out = ScheduleListOut;
@@ -137,6 +144,23 @@ impl Op for ScheduleResume {
         toolset: TOOLSET,
         summary: "Resume a paused schedule",
         guidance: "The schedule fires again at its next due time. Times that came due while it was paused are not made up. Answer with the schedule as schedule.list shows it. Resuming a schedule that is not paused changes nothing.",
+    };
+    type In = ScheduleRef;
+    type Out = ScheduleListRow;
+}
+
+pub struct ScheduleOwn;
+
+impl Op for ScheduleOwn {
+    const SPEC: Spec = Spec {
+        name: "schedule.own",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Make the machine that holds the workspace the owner of a schedule",
+        guidance: "A schedule fires only on its owner. The first machine that sees a schedule takes it; this op moves the schedule to the machine that serves the workspace id, and the old owner stops firing it. \
+                   Machines that share a workspace folder learn the new owner when the folder syncs, so the change can take a short while to reach them. Owning a schedule that this machine already owns changes nothing. \
+                   The owner does not fire while the machine's agent_workspaces.schedules switch is off. Answer with the schedule as schedule.list shows it. Fails with kind not_found for a schedule the manifest does not have.",
     };
     type In = ScheduleRef;
     type Out = ScheduleListRow;

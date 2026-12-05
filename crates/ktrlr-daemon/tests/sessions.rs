@@ -2594,10 +2594,69 @@ fn two_daemons_on_one_root_never_both_fire_the_same_due_time() {
     assert_ne!(first_id, second_id);
     assert!(!old.exists(), "a claim older than 30 days is pruned");
 
-    assert_eq!(tick(&second, "2026-12-06T09:00:10"), 1, "the next due time is nobody's yet");
-    assert_eq!(tick(&first, "2026-12-06T09:00:20"), 0);
+    assert_eq!(tick(&second, "2026-12-06T09:00:10"), 0, "the first daemon owns the schedule");
     assert_eq!(scheduled_chats(&mut first.conn()).len(), 1);
+    assert!(scheduled_chats(&mut on_second).is_empty());
+}
+
+fn owners(conn: &mut Conn) -> (Value, bool) {
+    let row = schedule_row(conn, "daily");
+    (row["owner"].clone(), row["owned_here"].as_bool().unwrap())
+}
+
+#[test]
+fn a_schedule_fires_only_on_its_owner_and_schedule_own_moves_it() {
+    let first = schedule_harness(DAILY);
+    let second = shared_root_harness(&first);
+    let (mut on_first, mut on_second) = (first.conn(), second.conn());
+    let deadline = Instant::now() + TIMEOUT;
+    while on_second.call("schedule.list", json!({})).unwrap()["schedules"].as_array().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the second daemon never read the shared root");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    settle(&first);
+    settle(&second);
+    let host = owners(&mut on_first).0;
+    assert!(host.as_str().is_some_and(|h| !h.is_empty()), "the owner is shown by host name: {host}");
+    assert_eq!((owners(&mut on_first), owners(&mut on_second)), ((host.clone(), true), (host.clone(), false)), "the first daemon that saw the schedule owns it");
+    let owner_file = std::fs::read_to_string(first.paths.config_home.join("workspaces/home/.ktrlr/owners/daily")).unwrap();
+    assert_eq!(owner_file.lines().next(), Some(std::fs::read_to_string(first.paths.data_home.join("machine_id")).unwrap().trim()));
+
+    assert_eq!(tick(&second, "2026-12-05T09:00:10"), 0, "not the owner, though it ticks first");
+    assert_eq!(tick(&first, "2026-12-05T09:00:20"), 1);
+    assert!(scheduled_chats(&mut on_second).is_empty());
+
+    let moved = on_second.call("schedule.own", schedule_ref("daily")).unwrap();
+    assert_eq!((moved["owned_here"].as_bool(), moved["owner"].is_string()), (Some(true), true), "{moved}");
+    assert_eq!((owners(&mut on_first).1, owners(&mut on_second).1), (false, true));
+    let chat = scheduled_chats(&mut on_first)[0]["id"].clone();
+    on_first.call("session.stop", json!({"session": chat})).unwrap();
+
+    assert_eq!(tick(&first, "2026-12-06T09:00:10"), 0, "the old owner stops");
+    assert_eq!(tick(&second, "2026-12-06T09:00:20"), 1);
     assert_eq!(scheduled_chats(&mut on_second).len(), 1);
+    assert_eq!(scheduled_chats(&mut on_first).len(), 1);
+    assert_eq!(kind(&on_second.call("schedule.own", schedule_ref("nope")).unwrap_err()), "not_found");
+}
+
+#[test]
+fn a_schedule_without_an_owner_file_takes_one_and_does_not_fire_in_that_tick() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    let file = h.paths.config_home.join("workspaces/home/.ktrlr/owners/daily");
+    // The daemon's own thread ticks by this clock when the folder changes; at the due time it must not fire either.
+    *h.clock.lock().unwrap() = at("2026-12-05T09:00:10");
+    std::fs::remove_file(&file).unwrap();
+
+    assert_eq!(tick(&h, "2026-12-05T09:00:10"), 0, "the tick that writes the file does not fire");
+    assert!(scheduled_chats(&mut conn).is_empty());
+    assert!(owners(&mut conn).1, "the file is written");
+    assert_eq!(tick(&h, "2026-12-06T09:00:10"), 1, "it fires from the next due time");
+
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(tick(&h, "2026-12-07T09:00:10"), 0, "an unreadable file is rewritten, and that tick does not fire");
+    assert!(owners(&mut conn).1);
 }
 
 #[test]

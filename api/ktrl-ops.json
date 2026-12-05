@@ -2808,7 +2808,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with every schedule of the workspaces of each machine, merged across the linked machines. next holds the next three times the schedule comes due on that machine, last the newest fire its scheduler tried. enabled_here is false when the machine's agent_workspaces.schedules switch (or the workspace's override) is off: the schedule then never fires there.",
+      "guidance": "Answer with every schedule of the workspaces of each machine, merged across the linked machines. next holds the next three times the schedule comes due on that machine, last the newest fire its scheduler tried. enabled_here is false when the machine's agent_workspaces.schedules switch (or the workspace's override) is off: the schedule then never fires there. A schedule fires on one machine only, its owner, even when several machines share the workspace folder. owner is the owner's host name (absent until a machine has taken the schedule), owned_here says whether the answering machine is the owner.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -2991,6 +2991,18 @@
                 "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
                 "type": "string"
               },
+              "owned_here": {
+                "default": false,
+                "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
+                "type": "boolean"
+              },
+              "owner": {
+                "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "paused": {
                 "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
                 "type": "boolean"
@@ -3043,6 +3055,156 @@
         "type": "object"
       },
       "summary": "List the schedules of agent workspaces with their next times and last fire",
+      "toolset": "workspaces"
+    },
+    {
+      "effect": "write",
+      "guidance": "A schedule fires only on its owner. The first machine that sees a schedule takes it; this op moves the schedule to the machine that serves the workspace id, and the old owner stops firing it. Machines that share a workspace folder learn the new owner when the folder syncs, so the change can take a short while to reach them. Owning a schedule that this machine already owns changes nothing. The owner does not fire while the machine's agent_workspaces.schedules switch is off. Answer with the schedule as schedule.list shows it. Fails with kind not_found for a schedule the manifest does not have.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "schedule": {
+            "description": "The schedule's id in the workspace's manifest.",
+            "type": "string"
+          },
+          "workspace": {
+            "description": "The workspace's id: <machine>/workspace/<key>, as workspace.list shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "schedule"
+        ],
+        "title": "ScheduleRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "schedule.own",
+      "output_schema": {
+        "$defs": {
+          "ScheduleLast": {
+            "properties": {
+              "at": {
+                "$ref": "#/$defs/Timestamp",
+                "description": "When the newest fire was tried."
+              },
+              "error": {
+                "description": "Why a fire failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "run_id": {
+                "description": "The `chat.schedule` run of the fire.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "description": "The chat the fire started, as the machine names it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "description": "`running` while the chat it started is active, `ended` after, `failed` when the fire could not start a chat.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "status"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "cron": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "enabled_here": {
+            "description": "Whether this machine's scheduler fires it: the machine switch and the workspace's own override.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScheduleLast"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "description": "The next times it comes due, in this machine's time zone, at most three. Empty for a `disabled` schedule.",
+            "items": {
+              "$ref": "#/$defs/Timestamp"
+            },
+            "type": "array"
+          },
+          "on_missed": {
+            "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
+            "type": "string"
+          },
+          "owned_here": {
+            "default": false,
+            "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
+            "type": "boolean"
+          },
+          "owner": {
+            "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paused": {
+            "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
+            "type": "boolean"
+          },
+          "workspace": {
+            "description": "The workspace's id: `<machine>/workspace/<key>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "machine",
+          "id",
+          "name",
+          "cron",
+          "paused",
+          "disabled",
+          "on_missed",
+          "enabled_here",
+          "next"
+        ],
+        "title": "ScheduleListRow",
+        "type": "object"
+      },
+      "summary": "Make the machine that holds the workspace the owner of a schedule",
       "toolset": "workspaces"
     },
     {
@@ -3155,6 +3317,18 @@
           "on_missed": {
             "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
             "type": "string"
+          },
+          "owned_here": {
+            "default": false,
+            "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
+            "type": "boolean"
+          },
+          "owner": {
+            "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "paused": {
             "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",
@@ -3293,6 +3467,18 @@
           "on_missed": {
             "description": "What a fire that came due while the daemon was down does: `run` or `skip`.",
             "type": "string"
+          },
+          "owned_here": {
+            "default": false,
+            "description": "Whether the machine that answered owns the schedule. A schedule fires only on its owner.",
+            "type": "boolean"
+          },
+          "owner": {
+            "description": "The host name of the machine that owns the schedule: the one machine that fires it. Absent while no machine has taken it yet.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "paused": {
             "description": "Paused here with schedule.pause. A schedule that is `disabled` in its manifest never fires, paused or not.",

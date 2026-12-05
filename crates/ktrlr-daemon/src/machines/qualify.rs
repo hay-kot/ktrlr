@@ -145,7 +145,7 @@ pub(crate) fn schedule_row(machine: &str, row: &mut Value) {
 /// What a schedule op answered: a row, a list of rows, or the chat and run a run now started.
 fn schedule_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "schedule.pause" | "schedule.resume" => schedule_row(machine, reply),
+        "schedule.pause" | "schedule.resume" | "schedule.own" => schedule_row(machine, reply),
         "schedule.list" => {
             if let Some(Value::Array(rows)) = reply.get_mut("schedules") {
                 rows.iter_mut().for_each(|row| schedule_row(machine, row));

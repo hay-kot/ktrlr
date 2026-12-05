@@ -171,6 +171,7 @@ impl Catalog {
                 info::<agent::schedules::SchedulePause>(),
                 info::<agent::schedules::ScheduleResume>(),
                 info::<agent::schedules::ScheduleRun>(),
+                info::<agent::schedules::ScheduleOwn>(),
             ],
         }
     }
