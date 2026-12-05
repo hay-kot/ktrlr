@@ -556,13 +556,13 @@ Open Settings. Sections are look, machines, alerts, updates, privacy, and keyboa
 
 ## `app.check_updates`
 
-Look for a newer Ktrlr and herdr-core now.
+Look for a newer Ktrlr release now.
 
 No arguments.
 
 ## `app.update_core`
 
-Update herdr-core to its latest release of this generation; terminals keep running.
+Bring herdr-core to the version this Ktrlr pins; terminals keep running.
 
 No arguments.
 
