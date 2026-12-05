@@ -31,6 +31,8 @@ struct Core {
     sent: Vec<(String, String)>,
     keys: Vec<(String, Vec<String>)>,
     screens: BTreeMap<String, String>,
+    /// Every `label` call, also one for an address the fake does not have.
+    label_writes: Vec<(String, Labels)>,
 }
 
 /// What the fake does with a `setup` terminal when it starts one.
@@ -52,6 +54,8 @@ struct Fake {
     /// While set, starting a terminal waits: a session create stays in its last step.
     hold: AtomicBool,
     setup: Mutex<Setup>,
+    /// Where the fake reports a label write back to the watch, as core does.
+    echo: Mutex<Sender<Vec<Change>>>,
 }
 
 struct Stream(Receiver<Vec<Change>>);
@@ -65,7 +69,7 @@ impl ChangeStream for Stream {
 impl Fake {
     fn new() -> (Arc<Fake>, Sender<Vec<Change>>) {
         let (tx, rx) = channel();
-        (Arc::new(Fake { core: Mutex::default(), stream: Mutex::new(Some(rx)), hold: AtomicBool::new(false), setup: Mutex::default() }), tx)
+        (Arc::new(Fake { core: Mutex::default(), stream: Mutex::new(Some(rx)), hold: AtomicBool::new(false), setup: Mutex::default(), echo: Mutex::new(tx.clone()) }), tx)
     }
 
     fn terminals(&self) -> Vec<Terminal> {
@@ -151,6 +155,7 @@ impl Terminals for Fake {
 
     fn label(&self, terminal: &str, labels: &Labels) -> Result<(), RpcError> {
         let mut core = self.core.lock().unwrap();
+        core.label_writes.push((terminal.to_owned(), labels.clone()));
         let t = core.terminals.get_mut(terminal).ok_or_else(|| missing(terminal))?;
         for (key, value) in labels {
             if value.is_empty() {
@@ -158,6 +163,11 @@ impl Terminals for Fake {
             } else {
                 t.labels.insert(key.clone(), value.clone());
             }
+        }
+        if labels.keys().any(|key| key.starts_with("herdr.") || key == "ktrlr.seen") {
+            let record = t.clone();
+            let event = Event { seq: 0, terminal: terminal.to_owned(), kind: EventKind::Labels { labels: record.labels.clone(), record: Some(record) } };
+            self.echo.lock().unwrap().send(vec![Change::Event(event)]).ok();
         }
         Ok(())
     }
@@ -273,6 +283,8 @@ impl Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         self.daemon.stop();
+        // The echo holds a sender of the watch stream: let go of it so the stream ends with the harness.
+        *self.fake.echo.lock().unwrap() = channel().0;
     }
 }
 
@@ -1664,6 +1676,158 @@ fn core_labels_move_into_pins_once_and_the_label_is_cleared() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
     assert_eq!(conn.call("pin.list", json!({})).unwrap()["pins"][0], first["pins"][0], "the pin keeps its time");
+}
+
+fn labeled(address: &str, labels: &[(&str, &str)]) -> Terminal {
+    let labels = labels.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    Terminal { address: address.into(), state: "live".into(), labels, ..Terminal::default() }
+}
+
+/// What core does when a client (the phone) labels a terminal: the label changes and the watch reports the whole map.
+fn phone_labels(h: &Harness, address: &str, labels: &[(&str, &str)]) {
+    let terminal = {
+        let mut core = h.fake.core.lock().unwrap();
+        let terminal = core.terminals.get_mut(address).expect("a fake terminal");
+        for (key, value) in labels {
+            if value.is_empty() {
+                terminal.labels.remove(*key);
+            } else {
+                terminal.labels.insert((*key).to_owned(), (*value).to_owned());
+            }
+        }
+        terminal.clone()
+    };
+    h.changes.send(vec![Change::Event(Event { seq: 1, terminal: address.into(), kind: EventKind::Labels { labels: terminal.labels.clone(), record: Some(terminal) } })]).unwrap();
+}
+
+fn label_of(h: &Harness, address: &str, key: &str) -> Option<String> {
+    h.fake.terminals().into_iter().find(|t| t.address == address).and_then(|t| t.labels.get(key).cloned())
+}
+
+fn wait_for_label(h: &Harness, address: &str, key: &str, expected: Option<&str>) {
+    let deadline = Instant::now() + TIMEOUT;
+    while label_of(h, address, key).as_deref() != expected {
+        assert!(Instant::now() < deadline, "{address} {key} never became {expected:?}, it is {:?}", label_of(h, address, key));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Gives the daemon time to act on what it was sent, for a check that nothing happens.
+fn let_daemon_act() {
+    std::thread::sleep(Duration::from_millis(400));
+}
+
+fn label_writes(h: &Harness) -> Vec<(String, Labels)> {
+    h.fake.core.lock().unwrap().label_writes.clone()
+}
+
+fn herdr_harness(terminals: Vec<Terminal>) -> Harness {
+    let h = Harness::start_with(|_, _| {}, terminals);
+    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
+    h
+}
+
+#[test]
+fn seen_carries_over_both_ways_and_a_lower_write_wins() {
+    let h = herdr_harness(vec![labeled("t1", &[("ktrlr.seen", "2"), ("herdr.seen", "2")])]);
+    let_daemon_act();
+    assert_eq!(label_writes(&h), [], "equal labels need no write");
+
+    phone_labels(&h, "t1", &[("ktrlr.seen", "3")]);
+    wait_for_label(&h, "t1", "herdr.seen", Some("3"));
+    phone_labels(&h, "t1", &[("herdr.seen", "4")]);
+    wait_for_label(&h, "t1", "ktrlr.seen", Some("4"));
+
+    phone_labels(&h, "t1", &[("ktrlr.seen", "3")]);
+    wait_for_label(&h, "t1", "herdr.seen", Some("3"));
+    phone_labels(&h, "t1", &[("herdr.seen", "1")]);
+    wait_for_label(&h, "t1", "ktrlr.seen", Some("1"));
+    let_daemon_act();
+    assert_eq!(label_of(&h, "t1", "herdr.seen").as_deref(), Some("1"), "the echo of a write does not loop");
+    assert_eq!(label_writes(&h).len(), 4);
+}
+
+#[test]
+fn seen_on_first_sight_takes_the_higher_value_and_skips_what_is_not_a_turn() {
+    let h = herdr_harness(vec![
+        labeled("t1", &[("ktrlr.seen", "5"), ("herdr.seen", "3")]),
+        labeled("t2", &[("ktrlr.seen", "2"), ("herdr.seen", "6")]),
+        labeled("t3", &[("ktrlr.seen", "4")]),
+        labeled("t4", &[("herdr.seen", "7")]),
+        labeled("t5", &[("ktrlr.seen", "3"), ("herdr.seen", "later")]),
+        labeled("t6", &[("ktrlr.seen", "soon")]),
+    ]);
+    wait_for_label(&h, "t1", "herdr.seen", Some("5"));
+    wait_for_label(&h, "t2", "ktrlr.seen", Some("6"));
+    wait_for_label(&h, "t3", "herdr.seen", Some("4"));
+    wait_for_label(&h, "t4", "ktrlr.seen", Some("7"));
+    let_daemon_act();
+    assert_eq!(label_of(&h, "t5", "herdr.seen").as_deref(), Some("later"));
+    assert_eq!(label_of(&h, "t6", "herdr.seen"), None);
+    assert!(label_writes(&h).iter().all(|(address, _)| address != "t5" && address != "t6"));
+}
+
+#[test]
+fn pin_add_and_remove_set_and_clear_herdr_pinned() {
+    let h = herdr_harness(vec![live("t1"), live("t2")]);
+    let mut conn = h.conn();
+    let_daemon_act();
+    conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
+    wait_for_label(&h, "t1", "herdr.pinned", Some("1"));
+    assert_eq!(label_of(&h, "t2", "herdr.pinned"), None);
+    conn.call("pin.remove", json!({"kind": "terminal", "target": "t1"})).unwrap();
+    wait_for_label(&h, "t1", "herdr.pinned", None);
+    let_daemon_act();
+    assert_eq!(label_writes(&h).len(), 2, "the echo of a write does not loop");
+}
+
+#[test]
+fn the_phone_pins_and_unpins_through_herdr_pinned() {
+    let h = herdr_harness(vec![live("t1"), live("t2")]);
+    let mut conn = h.conn();
+    conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
+    wait_for_label(&h, "t1", "herdr.pinned", Some("1"));
+
+    phone_labels(&h, "t2", &[("herdr.pinned", "1")]);
+    wait_for_pins(&mut conn, &[local("t1"), local("t2")]);
+    let_daemon_act();
+    assert_eq!(label_of(&h, "t2", "herdr.pinned").as_deref(), Some("1"), "the pin keeps the label");
+
+    phone_labels(&h, "t1", &[("herdr.pinned", "")]);
+    wait_for_pins(&mut conn, &[local("t2")]);
+    let_daemon_act();
+    assert_eq!(label_of(&h, "t1", "herdr.pinned"), None);
+}
+
+#[test]
+fn a_stale_herdr_pinned_without_a_pin_is_cleared_and_pins_nothing() {
+    let h = herdr_harness(vec![labeled("t1", &[("herdr.pinned", "1")]), live("t2")]);
+    let mut conn = h.conn();
+    conn.call("pin.add", json!({"kind": "terminal", "target": "t2"})).unwrap();
+    wait_for_label(&h, "t1", "herdr.pinned", None);
+    wait_for_label(&h, "t2", "herdr.pinned", Some("1"));
+    assert_eq!(pins_of(&mut conn, json!({})), [local("t2")]);
+}
+
+#[test]
+fn remote_terminals_and_herdrs_workspace_labels_are_left_alone() {
+    let h = herdr_harness(vec![
+        labeled("t1", &[("ktrlr.seen", "1"), ("herdr.space", "w1"), ("herdr.tab", "w1:1")]),
+        labeled("box/t7", &[("ktrlr.seen", "3"), ("herdr.pinned", "1")]),
+    ]);
+    let mut conn = h.conn();
+    conn.call("pin.add", json!({"machine": "box", "kind": "terminal", "target": "t7"})).unwrap();
+    conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
+    wait_for_label(&h, "t1", "herdr.seen", Some("1"));
+    wait_for_label(&h, "t1", "herdr.pinned", Some("1"));
+    h.changes.send(vec![Change::Event(Event { seq: 2, terminal: "box/t7".into(), kind: EventKind::Labels { labels: BTreeMap::from([("ktrlr.seen".to_owned(), "4".to_owned())]), record: None } })]).unwrap();
+    let_daemon_act();
+    let writes = label_writes(&h);
+    assert!(writes.iter().all(|(address, _)| address == "t1"), "{writes:?}");
+    let keys: Vec<&str> = writes.iter().flat_map(|(_, labels)| labels.keys().map(String::as_str)).collect();
+    assert!(keys.iter().all(|k| ["ktrlr.seen", "herdr.seen", "herdr.pinned"].contains(k)), "{keys:?}");
+    assert_eq!(label_of(&h, "t1", "herdr.space").as_deref(), Some("w1"));
+    assert_eq!(pins_of(&mut conn, json!({})), [("box".to_owned(), "t7".to_owned()), local("t1")]);
 }
 
 fn workspace_folder(root: &Path, dir: &str, name: &str) {

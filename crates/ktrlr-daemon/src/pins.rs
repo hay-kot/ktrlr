@@ -22,6 +22,41 @@ const LEGACY_LABEL: &str = "ktrlr.pinned";
 
 fn publish(state: &mut State, pins: &[Pin]) {
     state.hub.publish(Topic::Pins, "pins", json!({ "pins": pins }));
+    state.pins_changed.notify();
+}
+
+/// The addresses of the pinned local terminals. None when the store cannot say, so a caller never mistakes that for an empty list.
+pub(crate) fn local_terminal_pins(state: &State) -> Option<BTreeSet<String>> {
+    match state.sessions.pins() {
+        Ok(pins) => Some(pins.into_iter().filter(|p| p.kind == PinKind::Terminal && p.machine == LOCAL_MACHINE).map(|p| p.target).collect()),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read the pins");
+            None
+        }
+    }
+}
+
+/// Pins and unpins local terminals the way `pin.add` and `pin.remove` do: a new pin goes to the end.
+pub(crate) fn set_terminal_pins(state: &mut State, add: &[String], remove: &[String]) {
+    let mut changed = false;
+    let now = Timestamp::now();
+    for address in add {
+        changed |= state.sessions.pin((LOCAL_MACHINE, PinKind::Terminal, address), None, now).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "cannot pin a terminal the herdr label pinned");
+            false
+        });
+    }
+    for address in remove {
+        changed |= state.sessions.unpin((LOCAL_MACHINE, PinKind::Terminal, address)).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "cannot unpin a terminal the herdr label unpinned");
+            false
+        });
+    }
+    if changed {
+        if let Ok(pins) = state.sessions.pins() {
+            publish(state, &pins);
+        }
+    }
 }
 
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {

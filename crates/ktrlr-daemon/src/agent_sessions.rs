@@ -199,6 +199,7 @@ pub(crate) fn ensure_watching(inner: &Arc<Inner>) {
     if inner.watching.swap(true, Ordering::SeqCst) {
         return;
     }
+    crate::herdr_labels::start_pin_sync(inner);
     let inner = Arc::clone(inner);
     let spawned = std::thread::Builder::new().name("ktrl-sessions".into()).spawn(move || watch(&inner));
     if let Err(e) = spawned {
@@ -227,6 +228,7 @@ fn watch(inner: &Arc<Inner>) {
                         seen.follow(&mut state, &changes);
                         ended
                     };
+                    inner.herdr_labels.follow(inner, &changes);
                     stop_ended(inner, ended);
                     if closed {
                         break;

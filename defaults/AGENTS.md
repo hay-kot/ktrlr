@@ -1007,7 +1007,7 @@ The main ones:
   `pin.move {terminal | session, before?}` (pin a terminal such as `t7` or `box/t7`,
   or a session or chat such as `s-1` or `box/s-1`, through the daemon's `pin.*` ops; the
   daemon keeps pins, so every Ktrlr client of it shows them, and a pin stays until
-  unpinned or its target ends; `before` is `kind:id`, such as `terminal:box/t7`; read a pin as
+  unpinned or its target ends; the daemon also keeps the label `herdr.pinned=1` on pinned terminals of its machine, so the Herdr phone app agrees; `before` is `kind:id`, such as `terminal:box/t7`; read a pin as
   `agents()`, `panes()` or `spaces()` `pinned`). Copy, paste, paste-image and implicit
   right-click targeting follow keyboard focus, including peek and floating terminals;
   with no terminal holding keyboard focus, they use the focused pane or block.

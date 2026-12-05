@@ -53,9 +53,20 @@ client.
 
 ## Pins are not a label
 
-Pins used to be the label `ktrlr.pinned=1`. The daemon keeps them now (`pin.add`, `pin.remove`, `pin.move` and `pin.list`, see `ktrl-protocol.md`), and on its first start it moves any old label into a pin and clears it. Pinned agents go first, in the client's usual order.
+Pins used to be the label `ktrlr.pinned=1`. The daemon keeps them now (`pin.add`, `pin.remove`, `pin.move` and `pin.list`, see `ktrl-protocol.md`), and on its first start it moves any old label into a pin and clears it. Pinned agents go first, in the client's usual order. The daemon also mirrors pins onto Herdr's own label (see "Herdr's labels").
 
 In the desktop app, mods pin with `pin.add {terminal}` and `pin.remove {terminal}` and read `pinned` from `agents()`.
+
+## Herdr's labels
+
+The Herdr phone app reads and writes `herdr.seen` and `herdr.pinned` on herdr-core terminals. The ktrl daemon keeps them in agreement with ktrlr's state on the terminals of its own machine's core, in both directions, so the phone app and ktrlr clients show the same thing.
+
+- `herdr.seen` holds a turn number, like `ktrlr.seen`. The daemon keeps the two equal. When one side changes, the daemon copies it to the other side, also when the new value is lower (mark unread). When both differ with no earlier pair to compare (first sight, daemon start), the higher value wins. A value that is not a number is ignored.
+- `herdr.pinned=1` is on every pinned terminal and on no other. Pinning or unpinning in ktrlr sets or clears it. Setting it from the phone adds a pin at the end of the list, and clearing it removes the pin. On first sight the pin list wins, so a stale label from before does not pin a terminal again.
+
+A client may read either seen label and gets the same answer. Terminals of other machines (`box/t7`) are the business of that machine's daemon.
+
+The daemon never writes `herdr.space` or `herdr.tab`. Stock Herdr adopts a terminal that carries them into its own workspace and tab, and could end ktrlr's terminals with it.
 
 ## `ktrlr.keep=0`: show the terminal without keep
 

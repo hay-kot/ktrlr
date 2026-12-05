@@ -8,6 +8,7 @@ mod chats;
 pub mod config;
 mod drive;
 mod events;
+mod herdr_labels;
 pub mod hive_import;
 mod logging;
 mod machines;
@@ -121,11 +122,13 @@ pub struct State {
     pub(crate) config_error: Option<String>,
     /// The local agent workspaces as `workspace.list` has them, for the events snapshot, which only sees the state.
     pub(crate) workspace_rows: Vec<serde_json::Value>,
+    /// Wakes the herdr label sync when the pin list changes.
+    pub(crate) pins_changed: Arc<herdr_labels::Wake>,
 }
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new() }
+        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default() }
     }
 }
 
@@ -151,6 +154,7 @@ struct Inner {
     repos_dir: PathBuf,
     /// The session watcher runs.
     watching: AtomicBool,
+    herdr_labels: herdr_labels::HerdrLabels,
     started_at: Timestamp,
     stopping: AtomicBool,
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
@@ -192,7 +196,6 @@ impl Daemon {
         let hub = machines::Hub::open(&options.paths.data_home, options.machines.clone(), options.installer.clone())?;
         let mut state = State::new(tasks, sessions, runs);
         state.config_error = initial_error.clone();
-        let resume = agent_sessions::has_active(&state);
         let inner = Inner {
             state: Mutex::new(state),
             router,
@@ -206,6 +209,7 @@ impl Daemon {
             runs: run_service::Runs::new(),
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
+            herdr_labels: Default::default(),
             options,
             started_at: Timestamp::now(),
             stopping: AtomicBool::new(false),
@@ -237,10 +241,9 @@ impl Daemon {
         agent_workspaces::start(&inner);
         drive::rewatch(&inner);
         scheduler::start(&inner);
-        // Sessions from before a restart keep their status current without waiting for a call.
-        if resume {
-            agent_sessions::ensure_watching(&inner);
-        }
+        // Sessions from before a restart keep their status current without waiting for a call, and the herdr labels
+        // follow a phone's change with no session open.
+        agent_sessions::ensure_watching(&inner);
         pins::start_migration(&inner);
         Ok(Daemon { inner })
     }
