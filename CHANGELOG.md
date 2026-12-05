@@ -1,5 +1,23 @@
 # ktrlr changelog
 
+## [0.1.30] - 2026-12-05
+
+- fix: start the daemon.json watch off the daemon open path
+- feat: let a running mod add command palette rows
+- chore: regenerate third-party notices for the daemon's sha2 dependency
+- feat: tell a mod view pane which space, session and checkout it opened in
+- fix: start the agent workspace watch off the daemon open path
+- feat: add the Approvals mod, the first Hive applet rebuilt for ktrlr
+- feat: add a status slot to the page bar that mods fill from mod.json
+- chore: regenerate command docs
+- feat: let an agent end its own session with a session token
+- feat: run mod programs with the person's shell environment
+- feat: give mods modDir() and openPath(), and document copy and open_url
+- feat: give mod exec stdin and env, here and on other machines
+- chore: regenerate command docs
+- feat: edit, create and delete agent workspaces in a workspace view
+- feat: add op_id idempotency keys, hostile-machine harness and Retry
+
 ## [0.1.29] - 2026-12-05
 
 - fix: start a folder watch without the registry lock
