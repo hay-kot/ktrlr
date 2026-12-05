@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.16] - 2026-12-05
+
+- fix: give debug builds a larger JS budget so mod tests pass under load
+- fix: open a session row's + in that session when it has no terminals
+- fix: gate the split chooser and menus on sessions, and drop launchers
+- fix: give view panes the pane header and right-click menus
+- feat: open lifecycle dialogs at once and remove sessions optimistically
+
 ## [0.1.15] - 2026-12-05
 
 - docs: add Hive's remote-machine patterns and checks to the multi-machine skill
