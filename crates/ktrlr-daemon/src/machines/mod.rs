@@ -20,6 +20,7 @@ mod remote;
 mod route;
 mod tasks;
 mod workspace_route;
+mod drive_route;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

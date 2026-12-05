@@ -30,9 +30,6 @@ const PENDING: &[(&str, &str)] = &[
     ("machine.remove", "acts on this hub's machine list; covered in tests/machines.rs"),
     ("machine.rename", "acts on this hub's machine list; covered in tests/machines.rs"),
     ("machine.update", "acts on this hub's machine list and the install on the machine; covered in tests/machines.rs"),
-    ("drive.list", "hc-1r406elp leaf B: the hub forwards by the project id's machine"),
-    ("drive.projects", "hc-1r406elp leaf B: the hub merges every machine's projects"),
-    ("drive.read", "hc-1r406elp leaf B: the hub forwards by the project id's machine"),
     ("agent.pin", "hc-jtfeobb8"),
     ("agent.pins", "hc-jtfeobb8"),
     ("session.end", "never forwarded: it acts on the caller's own session on the daemon the caller is connected to; covered in crates/ktrlr-daemon/tests/sessions.rs"),
@@ -1121,6 +1118,82 @@ fn a_task_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
         assert_eq!(output.status.code(), Some(5), "unavailable: {}", stderr(&output));
         assert!(stderr(&output).contains("box is offline; nothing changed"), "{}", stderr(&output));
     }
+}
+
+// ---- drive ops through the hub ----------------------------------------------
+//
+// Each machine has its own Drive root (the default, `drive` in its data home).
+// Both hold a `shared` project with the same document and different text; only
+// the remote has the repo project.
+
+fn drive_doc(scratch: &Scratch, rel: &str, text: &str) {
+    let path = scratch.path(&format!("data/drive/{rel}"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn drive_machines() -> Machines {
+    let machines = Machines::new();
+    drive_doc(&machines.local, "shared/notes.md", "# Here\n");
+    drive_doc(&machines.remote, "shared/notes.md", "# There\n");
+    drive_doc(&machines.remote, "hay-kot/ktrlr/plans/drive.md", "---\ntitle: Drive plan\n---\nOn the box.\n");
+    machines.link(json!({}));
+    machines
+}
+
+#[test]
+fn two_machines_drive_projects() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let listed = local.json(&["drive", "projects"]);
+    let rows: Vec<(&str, &str)> = listed["projects"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["machine"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("local/drive/shared", "local"), ("box/drive/hay-kot/ktrlr", REMOTE), ("box/drive/shared", REMOTE)], "{listed}");
+    let states: Vec<(&str, &str)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{listed}");
+
+    let only_box = local.json(&["drive", "projects", "--machine", REMOTE]);
+    assert_eq!(only_box["projects"].as_array().unwrap().len(), 2, "{only_box}");
+    let only_here = local.json(&["drive", "projects", "--machine", "local"]);
+    assert_eq!(only_here["projects"].as_array().unwrap().len(), 1, "{only_here}");
+    assert_eq!(local.run(&["drive", "projects", "--machine", "nowhere"]).status.code(), Some(3));
+
+    let own = machines.remote.json(&["drive", "projects"]);
+    assert_eq!(own["projects"][0]["id"], "local/drive/hay-kot/ktrlr", "the remote names itself local: {own}");
+}
+
+#[test]
+fn two_machines_drive_list() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let there = local.json(&["drive", "list", "box/drive/hay-kot/ktrlr"]);
+    assert_eq!(there["project"], "box/drive/hay-kot/ktrlr", "{there}");
+    let paths: Vec<&str> = there["entries"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap()).collect();
+    assert!(paths.contains(&"plans/drive.md"), "the remote's own tree: {there}");
+    let here = local.json(&["drive", "list", "local/drive/shared"]);
+    assert_eq!(here["project"], "local/drive/shared", "{here}");
+
+    let missing = local.run(&["drive", "list", "local/drive/hay-kot/ktrlr"]);
+    assert_eq!(missing.status.code(), Some(3), "the repo project is only on the box: {}", stderr(&missing));
+    let bare = local.run(&["drive", "list", "hay-kot/ktrlr"]);
+    assert_eq!(bare.status.code(), Some(2), "a bare project names no machine: {}", stderr(&bare));
+    let unknown = local.run(&["drive", "list", "nowhere/drive/shared"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
+fn two_machines_drive_read() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let there = local.json(&["drive", "read", "box/drive/shared", "notes.md"]);
+    assert_eq!((there["project"].as_str(), there["body"].as_str()), (Some("box/drive/shared"), Some("# There\n")), "{there}");
+    let here = local.json(&["drive", "read", "local/drive/shared", "notes.md"]);
+    assert_eq!(here["body"], "# Here\n", "{here}");
+    let plan = local.json(&["drive", "read", "box/drive/hay-kot/ktrlr", "plans/drive.md"]);
+    assert_eq!(plan["front_matter"]["title"], "Drive plan", "{plan}");
+
+    let gone = local.run(&["drive", "read", "box/drive/shared", "missing.md"]);
+    assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
+    assert!(!stderr(&gone).contains("local/drive"), "an error never names the remote's own local: {}", stderr(&gone));
 }
 
 // ---- workspace ops through the hub ------------------------------------------

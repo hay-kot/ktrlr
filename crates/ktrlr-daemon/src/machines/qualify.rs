@@ -111,6 +111,22 @@ pub(crate) fn workspace_row(machine: &str, row: &mut Value) {
     }
 }
 
+/// A Drive project id (`local/drive/<project>`, or a bare `<project>`) as `<machine>/drive/<project>`.
+fn drive_project_id(machine: &str, object: &mut Value, key: &str) {
+    if let Some(Value::String(id)) = object.get_mut(key) {
+        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
+        *id = qualify(machine, &rest);
+    }
+}
+
+/// A project row as `drive.projects` has it.
+pub(crate) fn drive_project(machine: &str, row: &mut Value) {
+    drive_project_id(machine, row, "id");
+    if let Some(slot) = row.get_mut("machine") {
+        *slot = Value::String(machine.to_owned());
+    }
+}
+
 /// A schedule row: its workspace id and machine, as a workspace row has them, and the chat and run of its last fire.
 pub(crate) fn schedule_row(machine: &str, row: &mut Value) {
     if let Some(Value::String(id)) = row.get_mut("workspace") {
@@ -224,8 +240,22 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
     } else if method.starts_with("schedule.") {
         schedule_reply(machine, method, reply);
+    } else if method.starts_with("drive.") {
+        drive_reply(machine, method, reply);
     } else {
         session_reply(machine, method, reply);
+    }
+}
+
+fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
+    match method {
+        "drive.list" | "drive.read" => drive_project_id(machine, reply, "project"),
+        "drive.projects" => {
+            if let Some(Value::Array(rows)) = reply.get_mut("projects") {
+                rows.iter_mut().for_each(|row| drive_project(machine, row));
+            }
+        }
+        _ => {}
     }
 }
 
