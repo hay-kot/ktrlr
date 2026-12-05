@@ -351,9 +351,13 @@ pub fn theme_is_light(name: &str) -> bool {
     palette(name).map(|(p, _)| is_light(p.background)).unwrap_or(false)
 }
 
-fn is_light(c: u32) -> bool {
+fn luma(c: u32) -> f32 {
     let ch = |s: u32| ((c >> s) & 255) as f32 / 255.0;
-    0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0) > 0.5
+    0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+}
+
+fn is_light(c: u32) -> bool {
+    luma(c) > 0.5
 }
 
 /// Every theme that can be shown, presets first, each with its colors
@@ -473,15 +477,21 @@ fn add_component_tokens(t: &mut Theme) {
             t.insert((*token).to_owned(), value);
         }
     }
-    // A sidebar section's header band is the bars' own surface and its well is a step darker: the page in a dark
-    // theme, the popover surface in a light one. Taken from the final colors so a theme's own chrome and
-    // surface carry through.
-    let light = t.get("background").is_some_and(|b| u32::from_str_radix(b.trim_start_matches('#').get(..6).unwrap_or("0"), 16).is_ok_and(is_light));
-    for (token, from) in [("section_header", "chrome"), ("section_body", if light { "popover" } else { "surface" })] {
-        if !t.contains_key(token)
-            && let Some(value) = t.get(from).cloned()
-        {
-            t.insert(token.to_owned(), value);
+    // A sidebar section's header band is lighter than its well, as in Hive (Hayden). The candidates are the bars'
+    // own surface and the page (the popover surface in a light theme), from the final colors so a theme's own
+    // chrome and surface carry through; the lighter one is the band. Hive's presets already order them, but a
+    // derived theme's chrome steps darker than its page, so taking chrome as the band would invert the well.
+    let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
+    let light = rgb("background").is_some_and(is_light);
+    let page = if light { "popover" } else { "surface" };
+    if let (Some(chrome), Some(well)) = (rgb("chrome"), rgb(page)) {
+        let (band, well) = if luma(chrome) >= luma(well) { ("chrome", page) } else { (page, "chrome") };
+        for (token, from) in [("section_header", band), ("section_body", well)] {
+            if !t.contains_key(token)
+                && let Some(value) = t.get(from).cloned()
+            {
+                t.insert(token.to_owned(), value);
+            }
         }
     }
     if !t.contains_key("badge_foreground")
@@ -916,6 +926,24 @@ pub fn path() -> std::path::PathBuf {
 fn default_theme() -> Theme {
     let (p, overrides) = palette(DEFAULT_DARK).expect("the default theme is a preset");
     resolve(&p, &overrides)
+}
+
+/// t-eg19j57e: every theme draws a sidebar section's header band lighter than its well, as Hive does; a
+/// derived theme's chrome is darker than its page, so the band can't simply be chrome.
+#[test]
+fn every_theme_draws_the_section_band_lighter_than_its_well() {
+    let rgb = |t: &Theme, k: &str| u32::from_str_radix(t[k].trim_start_matches('#').get(..6).unwrap(), 16).unwrap();
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        assert!(luma(rgb(&t, "section_header")) > luma(rgb(&t, "section_body")), "{name}: band {} is not lighter than well {}", t["section_header"], t["section_body"]);
+    }
+    let hive = resolve(&HIVE, &palette("hive").unwrap().1);
+    assert_eq!((hive["section_header"].as_str(), hive["section_body"].as_str()), ("#161922", "#111318"), "Hive keeps its own pair");
+    let (p, o) = palette("hive-light").unwrap();
+    let light = resolve(&p, &o);
+    assert_eq!((light["section_header"].as_str(), light["section_body"].as_str()), ("#f6f8fa", "#eceff4"));
 }
 
 #[test]
