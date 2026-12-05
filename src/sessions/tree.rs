@@ -13,6 +13,44 @@ pub enum NodeId {
     Terminal { session: String, pane: String },
 }
 
+/// Case-insensitive natural order: runs of digits compare as numbers, so
+/// `hive-2` comes before `hive-10`. Ties fall back to the exact text.
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, _) => return Ordering::Less,
+            (_, None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut n = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        n.push(c);
+                        it.next();
+                    }
+                    n
+                };
+                let (m, n) = (take(&mut x), take(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                let order = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+                if order != Ordering::Equal {
+                    return order;
+                }
+            }
+            (Some(c), Some(d)) => {
+                let order = c.to_lowercase().cmp(d.to_lowercase());
+                if order != Ordering::Equal {
+                    return order;
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
 impl NodeId {
     /// What remembers a node's expand state.
     pub fn key(&self) -> String {
@@ -125,9 +163,11 @@ impl TreeState {
                 }
                 depth += 1;
             }
-            // Folders outside git go last, under "Other folders".
-            let (other, repos): (Vec<_>, Vec<_>) = repos.into_iter().partition(|(r, _)| r.is_none());
-            for (repo, list) in repos.into_iter().chain(other) {
+            // Repos A-Z, folders outside git last, under "Other folders".
+            let (other, mut repos): (Vec<_>, Vec<_>) = repos.into_iter().partition(|(r, _)| r.is_none());
+            repos.sort_by(|(a, _), (b, _)| natural(&a.as_ref().unwrap().1, &b.as_ref().unwrap().1));
+            for (repo, mut list) in repos.into_iter().chain(other) {
+                list.sort_by(|a, b| natural(&a.name, &b.name));
                 let id = NodeId::Repo { machine: machine.clone(), repo: repo.as_ref().map(|(sort, _)| sort.split_once('\0').unwrap().1.to_owned()) };
                 let open = self.is_expanded(&id);
                 rows.push(Row {
@@ -300,6 +340,20 @@ mod tests {
                 format!("{}{mark}{}{}", "  ".repeat(r.depth), r.label, r.status.map(|s| format!(" [{s}]")).unwrap_or_default())
             })
             .collect()
+    }
+
+    #[test]
+    fn sessions_sort_by_name_naturally_within_repos_sorted_by_name() {
+        let names = ["hive-10", "Hive-b", "hive-2", "alpha", "hive-a", "hive-1"];
+        let mut list: Vec<Session> = names.iter().map(|n| session(n, None, Some("hive"), vec![])).collect();
+        list.push(session("z", None, Some("Zeta"), vec![]));
+        list.push(session("k", None, Some("api"), vec![]));
+        list.push(session("loose", None, None, vec![]));
+        list[0].note = Some(Note { text: "creating".into(), failed: false, run_id: None });
+        let rows = TreeState::default().rows(&list);
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["api", "k", "hive", "alpha", "hive-1", "hive-2", "hive-10", "hive-a", "Hive-b", "Zeta", "z", "Other folders", "loose"]);
+        assert!(natural("a2", "A10").is_lt() && natural("x01", "x1").is_lt() && natural("b", "B").is_gt());
     }
 
     fn sample() -> Vec<Session> {

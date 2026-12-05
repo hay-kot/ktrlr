@@ -63,7 +63,9 @@ ktrlr do sessions.focus
 
 The sidebar's sessions tree lists the ktrl daemon's coding sessions
 (`ktrl session create`), grouped by repo (worktrees under their repo),
-with each session's terminals and agent status. Terminals of any other
+with each session's terminals and agent status. Repos and the sessions
+in each sort by name, A-Z, case-insensitive and natural (hive-2 before
+hive-10). Terminals of any other
 space show under Terminals. `sessions.focus` hands it the keyboard.
 
 A daemon session has a lifecycle the app runs through the daemon:
