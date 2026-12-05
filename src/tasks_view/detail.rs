@@ -196,11 +196,11 @@ impl TasksView {
                                     .bg(c("surface"))
                                     .text_size(z(13.0))
                                     .line_height(z(20.0))
-                                    .child(markdown(format!("tasks-comment-{}", text(comment, "id")), text(comment, "message"))),
+                                    .child(markdown(format!("tasks-comment-{}", text(comment, "id")), &super::hard_breaks(text(comment, "message")))),
                             ),
                     )
             }))
-            .child(ui::field(&self.new_comment, None).mt(z(4.0)));
+            .child(ui::text_area(&self.new_comment, if cfg!(target_os = "macos") { "Cmd+Enter to post" } else { "Ctrl+Enter to post" }).mt(z(4.0)));
 
         div()
             .id("tasks-detail")

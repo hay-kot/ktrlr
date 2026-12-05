@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{Input, InputEditorStyle, InputState};
+use gpui_base::input::{Input, InputEditorStyle, InputState, Textarea, TextareaState};
 
 use crate::settings::{color as c, z};
 pub use icons::{Icon, icon};
@@ -155,6 +155,23 @@ pub fn field(state: &Entity<InputState>, leading: Option<Icon>) -> Div {
         .bg(c("canvas"))
         .when_some(leading, |d, i| d.child(icon(i, 13.0, c("dim"))))
         .child(div().flex_1().min_w_0().text_size(z(12.5)).child(Input::new(state)))
+}
+
+/// A multi-line field in a bordered box, with a hint under the text (how to
+/// send it, say). Its height follows the state's rows or auto-grow.
+pub fn text_area(state: &Entity<TextareaState>, hint: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(z(4.0))
+        .px(z(10.0))
+        .py(z(8.0))
+        .rounded(z(7.0))
+        .border_1()
+        .border_color(c("border"))
+        .bg(c("canvas"))
+        .child(div().text_size(z(13.0)).child(Textarea::new(state)))
+        .child(div().flex().justify_end().text_size(z(11.0)).text_color(c("dim")).child(hint.into()))
 }
 
 /// The search box: a field with a magnifier.

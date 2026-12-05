@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_base::input::{InputEvent, InputState};
+use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -64,7 +64,7 @@ pub struct TasksView {
     detail: Option<Detail>,
     menu: Option<OpenMenu>,
     new_title: Entity<InputState>,
-    new_comment: Entity<InputState>,
+    new_comment: Entity<TextareaState>,
     error: Option<String>,
     /// Enter was pressed; handled at the next render, which has the window
     /// the field needs to clear itself.
@@ -96,6 +96,36 @@ pub(crate) fn blocked(item: &Value, children: usize) -> bool {
     item["blocker_ids"].as_array().is_some_and(|b| !b.is_empty()) || (item["blocked"] == true && children == 0)
 }
 
+/// The comment field's text without the newline Cmd+Enter typed at `cursor`
+/// on its way to posting: the vendored input inserts one before it reports
+/// the key (`HERDR (B22)` in gpui-kit's input state).
+fn without_newline_before(text: &str, cursor: usize) -> String {
+    match cursor.checked_sub(1).filter(|at| text.get(*at..cursor) == Some("\n")) {
+        Some(at) => format!("{}{}", &text[..at], &text[cursor..]),
+        None => text.to_owned(),
+    }
+}
+
+/// Markdown joins single newlines into one paragraph. A comment keeps the
+/// lines it was typed with, so each line break outside a code fence becomes
+/// a hard break.
+pub(crate) fn hard_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut fenced = false;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        }
+        out.push_str(line);
+        if let Some(next) = lines.peek() {
+            let breaks = !fenced && !line.trim().is_empty() && !next.trim().is_empty() && !line.ends_with("  ");
+            out.push_str(if breaks { "  \n" } else { "\n" });
+        }
+    }
+    out
+}
+
 fn mono() -> SharedString {
     settings::get().font_family.clone().into()
 }
@@ -117,9 +147,10 @@ impl TasksView {
             }
         })
         .detach();
-        let new_comment = cx.new(|cx| InputState::new(window, cx).placeholder("Leave a comment"));
+        let new_comment = cx.new(|cx| TextareaState::new(window, cx).placeholder("Leave a comment").auto_grow(2, 10));
+        // Enter is a newline here; Cmd+Enter (Ctrl+Enter off macOS) posts.
         cx.subscribe(&new_comment, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { .. } = event {
+            if let InputEvent::PressEnter { secondary: true, .. } = event {
                 this.pending_comment = true;
                 cx.notify();
             }
@@ -254,7 +285,8 @@ impl TasksView {
     }
 
     fn comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let message = self.new_comment.read(cx).value().trim().to_owned();
+        let field = self.new_comment.read(cx);
+        let message = without_newline_before(&field.value(), field.cursor()).trim().to_owned();
         let Some(id) = self.selected.clone().filter(|_| !message.is_empty()) else { return };
         self.send("task.comment", json!({ "id": id, "message": message }), |this, _, window, cx| {
             this.new_comment.update(cx, |s, cx| s.set_value("", window, cx));
@@ -427,9 +459,10 @@ impl Render for TasksView {
         if std::mem::take(&mut self.pending_comment) {
             self.comment(window, cx);
         }
-        for input in [&self.search, &self.new_title, &self.new_comment] {
+        for input in [&self.search, &self.new_title] {
             input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         }
+        self.new_comment.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         let base = div().relative().size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
         if !crate::features::enabled("tasks") {
             return base
@@ -459,5 +492,26 @@ impl Render for TasksView {
             .child(div().relative().flex().flex_1().min_h_0().child(body).when_some(selected.filter(|_| self.mode == Mode::Board), |d, item| d.child(self.slide_over(&item, &items, &progress, cx))))
             .children(menu)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's glob import brings its own `test` attribute.
+    use super::{hard_breaks, without_newline_before};
+
+    #[test]
+    fn posting_drops_only_the_newline_cmd_enter_typed() {
+        assert_eq!(without_newline_before("one\ntwo\n", 8), "one\ntwo");
+        assert_eq!(without_newline_before("one\n\ntwo", 4), "one\ntwo");
+        assert_eq!(without_newline_before("one\ntwo", 7), "one\ntwo", "no newline at the cursor");
+        assert_eq!(without_newline_before("", 0), "");
+    }
+
+    #[test]
+    fn typed_lines_stay_lines_outside_code_fences() {
+        assert_eq!(hard_breaks("a\nb\n\nc"), "a  \nb\n\nc");
+        assert_eq!(hard_breaks("```\nx\ny\n```\nz"), "```\nx\ny\n```  \nz");
+        assert_eq!(hard_breaks("one line"), "one line");
     }
 }
