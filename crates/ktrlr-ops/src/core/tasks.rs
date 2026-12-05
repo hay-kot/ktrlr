@@ -44,7 +44,7 @@ pub struct TaskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub parent_id: Option<String>,
-    /// The repository the task belongs to, as owner/repo. Defaults to the caller session's repository.
+    /// The repository the task belongs to, as owner/repo, if it belongs to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub repo: Option<String>,
@@ -90,7 +90,7 @@ impl Op for TaskCreate {
                    `task next` walks the tree and hands out only leaf tasks, \
                    and a parent task resolves when its children are done. \
                    Set assign to take the task yourself. \
-                   A task belongs to a repository (owner/repo): repo when given, else the repository of the caller's session, else none.",
+                   repo is optional: set it when the task belongs to a repository (owner/repo).",
     };
     type In = TaskCreateIn;
     type Out = Item;
@@ -110,7 +110,7 @@ pub struct TaskListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session_id: Option<String>,
-    /// Only items of this repository, as owner/repo. Defaults to the caller session's repository.
+    /// Only items of this repository, as owner/repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub repo: Option<String>,
@@ -137,8 +137,7 @@ impl Op for TaskList {
         toolset: TOOLSET,
         summary: "List tasks and epics",
         guidance: "List items, open ones by default. \
-                   A task belongs to a repository (owner/repo): repo when given, else the repository of the caller's session, else none. \
-                   An epic_id already scopes the read, so only an explicit repo narrows it. \
+                   repo, session_id, epic_id, status and tag narrow the list together. \
                    An empty list means nothing matched.",
     };
     type In = TaskListIn;
@@ -320,7 +319,7 @@ pub struct TaskNextIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 1)]
     pub epic_id: Option<String>,
-    /// Only tasks of this repository, as owner/repo. Defaults to the caller session's repository.
+    /// Only tasks of this repository, as owner/repo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub repo: Option<String>,
