@@ -130,8 +130,14 @@ impl AppWindow {
         }
     }
 
+    /// The sessions the shown page tab's filter lets through, for the tree.
+    pub(super) fn tree_sessions(&self, cx: &App) -> Vec<Session> {
+        let filter = self.code_filter();
+        self.sessions(cx).into_iter().filter(|s| filter.matches(s)).collect()
+    }
+
     fn render_session_tree(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
-        let sessions = self.sessions(cx);
+        let sessions = self.tree_sessions(cx);
         let rows = self.session_tree.rows(&sessions);
         let cursor = (self.session_tree_keys && self.session_tree_by_keyboard).then(|| self.session_tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
@@ -156,9 +162,10 @@ impl AppWindow {
                 cx.notify();
             }))
             .when(!narrow, |d| d.child(self.tree_heading(block, sessions.len(), cx)))
+            .when(!narrow, |d| d.child(div().flex_none().mx(z(12.0)).mb(z(4.0)).child(ui::search_field(&self.code_filter))))
             .when(sessions.is_empty() && !narrow, |d| {
                 d.child(div().px(z(16.0)).text_size(z(12.0)).text_color(c("dim")).whitespace_normal()
-                    .child("Sessions show up here: a checkout, its terminals and its agents."))
+                    .child(if self.code_filter().is_empty() { "Sessions show up here: a checkout, its terminals and its agents." } else { "No session matches this tab's filter." }))
             })
             .child(div().id("sessions-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(body))
             .into_any_element()
@@ -724,7 +731,7 @@ impl AppWindow {
         };
         cx.stop_propagation();
         self.session_tree_by_keyboard = true;
-        let rows = self.session_tree.rows(&self.sessions(cx));
+        let rows = self.session_tree.rows(&self.tree_sessions(cx));
         let action = self.session_tree.key(key, &rows);
         self.session_tree_open(action, window, cx);
         cx.notify();

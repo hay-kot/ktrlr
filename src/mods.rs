@@ -914,6 +914,12 @@ impl LiveReads {
 }
 
 /// A snapshot value for Rust-side use, recorded as read like `read`.
+/// What mods read as `spaces()` now.
+#[cfg(test)]
+pub fn spaces_for_test() -> Value {
+    SNAPSHOT.with(|s| s.borrow().spaces.clone())
+}
+
 fn read_value(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot) -> &Value) -> Value {
     REVISIONS.with_borrow(|r| reads.borrow_mut().record(key, r));
     SNAPSHOT.with(|s| f(&s.borrow()).clone())

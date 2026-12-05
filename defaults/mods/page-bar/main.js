@@ -114,11 +114,13 @@ export default class PageBar extends View {
           this.reorder.down(p.id, e);
         })
         .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); run("page.close", { id: p.id }); })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: p.id } } }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: p.id, single: p.single } } }); })
         .on_hover(hover(p.id))
         .on_click(() => { if (!p.active && !this.rename.active) run("page.select", { id: p.id }); })
         .child(svg(icon(p.icon)).size(15))
         .child(div().min_w(0).when(!editing, el => el.truncate()).child(editing ? this.rename.field(t) : p.title))
+        // A filtered tab says so: its sidebar lists only part of what there is.
+        .when(Boolean(p.filter), el => el.child(svg("mods/page-bar/filter.svg").size(11).flex_none().text_color(t.accent).tooltip(`Filtered: ${p.filter}`)))
         .child(close(p));
     };
 

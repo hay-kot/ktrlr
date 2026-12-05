@@ -2,7 +2,7 @@
 //! `pages`: Code, Tasks, a layout of your own) is a layout; a tab is one open
 //! page of a kind. The bar shows only what the person opened: a new window
 //! has Code, the + menu opens any kind, and every tab closes. A single kind
-//! (Code, Chats, Inbox) has at most one tab; others open a new tab each time,
+//! (Chats, Inbox) has at most one tab; others (Code, Tasks) open a new tab each time,
 //! so two Tasks tabs keep their own view state. The bar never ends empty:
 //! closing the last tab leaves Code.
 //!
@@ -21,6 +21,9 @@ pub struct Tab {
     /// A name the person gave it; None: the kind's title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// What a Code tab's sidebar lists (`sessions::filter`); None: all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +65,7 @@ impl Tabs {
         if open.is_empty()
             && let Some(first) = kinds.first()
         {
-            open.push(Tab { id: Self::new_id(&open, first), kind: first.layout.clone(), name: None });
+            open.push(Tab { id: Self::new_id(&open, first), kind: first.layout.clone(), name: None, filter: None });
         }
         if open != self.open {
             self.open = open;
@@ -93,6 +96,29 @@ impl Tabs {
         Ok(())
     }
 
+    /// Sets a tab's filter; an empty one shows everything.
+    pub fn set_filter(&mut self, id: &str, filter: &str) -> Result<(), String> {
+        let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        let filter = filter.trim();
+        tab.filter = (!filter.is_empty()).then(|| filter.to_owned());
+        Ok(())
+    }
+
+    /// A copy of a tab (its name and filter) right after it, shown. A single
+    /// kind has one tab, so it has no copy.
+    pub fn duplicate(&mut self, id: &str, kinds: &[Kind]) -> Result<String, String> {
+        let at = self.open.iter().position(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
+        let k = kinds.iter().find(|k| k.layout == self.open[at].kind).ok_or("its page kind is gone")?;
+        if k.single {
+            return Err(format!("{} has one tab only", k.title));
+        }
+        let copy = Tab { id: Self::new_id(&self.open, k), ..self.open[at].clone() };
+        let new = copy.id.clone();
+        self.open.insert(at + 1, copy);
+        self.active = Some(new.clone());
+        Ok(new)
+    }
+
     /// Names a tab; an empty name gives it back its kind's title.
     pub fn rename(&mut self, id: &str, name: &str) -> Result<(), String> {
         let tab = self.open.iter_mut().find(|t| t.id == id).ok_or_else(|| format!("no page {id:?}"))?;
@@ -115,7 +141,7 @@ impl Tabs {
         let k = kinds.iter().find(|k| k.layout == kind)?;
         let id = Self::new_id(&self.open, k);
         if self.get(&id).is_none() {
-            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), name: None });
+            self.open.push(Tab { id: id.clone(), kind: kind.to_owned(), name: None, filter: None });
         }
         self.active = Some(id.clone());
         Some(id)
@@ -162,7 +188,7 @@ impl Tabs {
                 let n = seen.entry(&t.kind).and_modify(|n| *n += 1).or_insert(1);
                 let default = if *n > 1 { format!("{} {n}", k.title) } else { k.title.clone() };
                 Some(json!({
-                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "icon": k.icon,
+                    "id": t.id, "layout": k.layout, "title": t.name.clone().unwrap_or_else(|| default.clone()), "named": t.name.is_some(), "filter": t.filter, "icon": k.icon,
                     "feature": k.feature, "single": k.single, "active": self.active.as_deref() == Some(&t.id),
                 }))
             })
@@ -222,6 +248,26 @@ mod tests {
         t.rename("tasks-2", "").unwrap();
         assert_eq!(titles(&t), ["Code", "Tasks", "Tasks 2"]);
         assert!(t.rename("nope", "x").is_err());
+    }
+
+    #[test]
+    fn a_tab_keeps_its_filter_and_a_duplicate_copies_it() {
+        let k = kinds();
+        let mut t = Tabs::default();
+        t.sync(&k);
+        t.open("tasks", &k);
+        t.set_filter("tasks-1", " machine:box ").unwrap();
+        t.rename("tasks-1", "Box").unwrap();
+        let copy = t.duplicate("tasks-1", &k).unwrap();
+        assert_eq!(ids(&t), ["code", "tasks-1", copy.as_str()]);
+        assert_eq!(t.active.as_deref(), Some(copy.as_str()));
+        let shown = t.shown(&k);
+        assert_eq!((shown[2]["title"].as_str(), shown[2]["filter"].as_str()), (Some("Box"), Some("machine:box")));
+        t.set_filter(&copy, "").unwrap();
+        assert!(t.shown(&k)[2]["filter"].is_null());
+        assert!(t.duplicate("code", &k).is_err(), "a single kind has one tab");
+        let back: Tabs = serde_json::from_value(serde_json::to_value(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
     }
 
     fn kinds() -> [Kind; 3] {

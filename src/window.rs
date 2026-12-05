@@ -666,6 +666,9 @@ pub struct AppWindow {
     _visibility: Option<Subscription>,
     session_tree: crate::sessions::tree::TreeState,
     session_tree_focus: FocusHandle,
+    /// The shown page tab's filter for its sidebar (`sessions::filter`), and its edits.
+    code_filter: Entity<gpui_base::input::InputState>,
+    code_filter_events: Option<Subscription>,
     /// The tree holds the keyboard (read at the frame's start: blocks render without the window).
     session_tree_keys: bool,
     /// The keyboard, not a click, put the tree's focus where it is: only then
@@ -811,6 +814,8 @@ impl AppWindow {
             _visibility: None,
             session_tree: Default::default(),
             session_tree_focus: cx.focus_handle(),
+            code_filter: cx.new(|cx| gpui_base::input::InputState::new(window, cx).placeholder("Filter: machine: repo: tag: status: kind:")),
+            code_filter_events: None,
             session_tree_keys: false,
             session_tree_by_keyboard: false,
             tree_rename: None,
@@ -1656,6 +1661,7 @@ impl AppWindow {
             tabs.show_kind(layout, &kinds);
         }
         crate::pages::save(&tabs);
+        self.sync_code_filter(&tabs, window, cx);
         self.tasks_views.retain(|id, _| tabs.get(id).is_some());
         if let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) {
             let id = tab.id.clone();
@@ -1665,6 +1671,31 @@ impl AppWindow {
             }
         }
         cx.notify();
+    }
+
+    /// Puts the shown page tab's filter in the sidebar's filter field, and
+    /// saves the field's edits to that tab.
+    fn sync_code_filter(&mut self, tabs: &crate::pages::Tabs, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code_filter_events.is_none() {
+            self.code_filter_events = Some(cx.subscribe_in(&self.code_filter, window, |this, input, event: &gpui_base::input::InputEvent, window, cx| {
+                if matches!(event, gpui_base::input::InputEvent::Change) {
+                    let text = input.read(cx).value().to_string();
+                    this.run("page.filter", json!({ "filter": text }), window, cx);
+                }
+            }));
+        }
+        let want = tabs.active_tab().and_then(|t| t.filter.clone()).unwrap_or_default();
+        if self.code_filter.read(cx).value() != want.as_str() {
+            self.code_filter.update(cx, |i, cx| i.set_value(want, window, cx));
+        }
+        // spaces()[].listed follows the shown tab's filter.
+        self.publish(cx);
+    }
+
+    /// The shown page tab's sidebar filter.
+    pub(super) fn code_filter(&self) -> crate::sessions::filter::Filter {
+        let tabs = crate::pages::load(&crate::pages::kinds());
+        crate::sessions::filter::Filter::parse(tabs.active_tab().and_then(|t| t.filter.as_deref()).unwrap_or_default())
     }
 
     /// The tasks view of the page tab shown, or the window's own off pages.
@@ -2597,6 +2628,7 @@ impl AppWindow {
         let view_kinds = crate::features::views();
         let sessions: HashMap<String, crate::sessions::Session> = self.sessions(cx).into_iter().map(|s| (s.id.clone(), s)).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
+        let filter = self.code_filter();
         let spaces: Vec<Value> = m
             .spaces
             .iter()
@@ -2622,7 +2654,10 @@ impl AppWindow {
                 // What people call it: a space's id or folder name is never a session's name.
                 json["title"] = session.map(|s| s.name.as_str()).filter(|n| !n.is_empty()).map_or_else(|| json["name"].clone(), |n| json!(n));
                 json["repo"] = session.and_then(|s| s.repo.as_ref()).map_or(Value::Null, |r| json!(r.name));
-                json["session"] = json!(crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()));
+                let is_session = crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref());
+                json["session"] = json!(is_session);
+                // Whether the shown page tab's filter lists its terminals under Terminals.
+                json["listed"] = json!(is_session || filter.shows_terminal_on(p.machine.as_deref()));
                 json["notify"] = json!(self.session_notifies(&p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
                 json
@@ -4997,6 +5032,45 @@ impl AppWindow {
                 }
                 self.watched.features = None;
                 self.reload_config(window, cx);
+                return;
+            }
+            "page.filter" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
+                    return self.fail("no page to filter".to_owned());
+                };
+                let Some(filter) = Self::arg(a, "filter") else {
+                    // A person asked from the tab's menu: the field takes the keyboard.
+                    if person && tabs.active.as_deref() == Some(id.as_str()) {
+                        self.code_filter.update(cx, |i, cx| i.focus(window, cx));
+                        return;
+                    }
+                    return self.fail("page.filter needs filter (empty: everything)");
+                };
+                if let Err(e) = tabs.set_filter(&id, filter) {
+                    return self.fail(e);
+                }
+                crate::pages::save(&tabs);
+                if tabs.active.as_deref() == Some(id.as_str()) {
+                    self.sync_code_filter(&tabs, window, cx);
+                }
+                cx.notify();
+                return;
+            }
+            "page.duplicate" => {
+                let kinds = crate::pages::kinds();
+                let mut tabs = crate::pages::load(&kinds);
+                let Some(id) = Self::owned(a, "id").or_else(|| tabs.active.clone()) else {
+                    return self.fail("no page to duplicate".to_owned());
+                };
+                match tabs.duplicate(&id, &kinds) {
+                    Ok(new) => self.answer(Ok(json!({ "id": new }))),
+                    Err(e) => return self.fail(e),
+                }
+                crate::pages::save(&tabs);
+                let kind = tabs.active_tab().map(|t| t.kind.clone());
+                self.switch_layout(kind.as_deref(), window, cx);
                 return;
             }
             "page.rename" => {
@@ -8799,6 +8873,54 @@ mod tests {
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
         });
+    }
+
+    #[test]
+    fn each_code_tab_filters_its_own_sidebar() {
+        in_own_process("code_tabs");
+    }
+
+    /// hc-sx0smlce: two Code tabs, one per machine. Each tab's filter decides
+    /// what its sessions tree and its Terminals section list.
+    #[gpui::test]
+    fn code_tabs(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("code_tabs") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []}),
+            json!({"id": "s-2", "name": "web", "state": "active", "path": "/r/web", "repo": "a/web", "machine": "box", "terminals": []}),
+        ]);
+        let names = |this: &super::AppWindow, cx: &gpui::App| this.tree_sessions(cx).iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("terminals", "", "/", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let first = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            assert!(this.run_as("page.filter", json!({ "filter": "machine:local" }), false, window, cx).get("error").is_none());
+            let copy = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a copy").to_owned();
+            assert!(this.run_as("page.filter", json!({ "id": copy, "filter": "machine:box kind:session" }), false, window, cx).get("error").is_none());
+            let tabs = crate::pages::load(&crate::pages::kinds());
+            assert_eq!(tabs.open.len(), 2, "two Code tabs");
+            assert_eq!(tabs.active.as_deref(), Some(copy.as_str()));
+            assert_eq!(names(this, cx), ["web"], "the box tab lists the box session");
+            assert_eq!(this.code_filter.read(cx).value(), "machine:box kind:session", "the field shows the shown tab's filter");
+            this.run_as("page.select", json!({ "id": first }), false, window, cx);
+            assert_eq!(names(this, cx), ["api"], "the local tab lists the local session");
+            assert_eq!(this.code_filter.read(cx).value(), "machine:local");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let listed = |cx: &mut gpui::VisualTestContext| view.update(cx, |_, _| {
+            crate::mods::spaces_for_test().as_array().unwrap().iter().find(|s| s["id"] == "terminals").map(|s| s["listed"].clone())
+        });
+        assert_eq!(listed(cx), Some(json!(true)), "local terminals list under machine:local");
+        view.update_in(cx, |this, window, cx| { this.run_as("page.filter", json!({ "filter": "kind:session" }), false, window, cx); });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(listed(cx), Some(json!(false)), "kind:session hides plain terminals");
     }
 
     #[test]

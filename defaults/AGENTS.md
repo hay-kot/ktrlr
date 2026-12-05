@@ -1222,7 +1222,7 @@ Page tabs act like tabs: the bar shows only the pages someone opened. A new
 window has Code alone; the + at the end of the bar lists every kind there is
 and opens one. Drag a tab to move it (`page.move`), and close any tab with
 its × (shown on the shown tab and on hover) or a middle-click; closing the
-last leaves Code. A single kind (Code, Chats, Inbox) has at most one tab, and
+last leaves Code. A single kind (Chats, Inbox) has at most one tab, and
 opening it again shows that tab; the others (Tasks, and layouts of your own)
 open a new tab each time, each with its own state (two Tasks tabs keep their
 own filter). The window keeps the open tabs and their order (shared.json
@@ -1239,6 +1239,16 @@ refused.
 - `page.rename {"id": ..., "name": "Review"}` names a tab (a double-click on
   it, or Rename in its right-click menu, edits it in place); an empty name
   gives it its page's own name back. Names are kept with the open tabs.
+- Code opens as many tabs as you like (the page menu's Code opens another,
+  `page.duplicate {"id"?: ...}` copies one with its name and filter). Each
+  tab keeps a filter for its sidebar, in the tasks search grammar:
+  `page.filter {"id"?: ..., "filter": "machine:box repo:hay-kot/hive tag:watched status:active kind:session"}`
+  (`machine:local` is this computer, `-` negates, other words match a
+  session's name, "" shows everything). The field at the top of the sessions
+  tree edits the shown tab's filter, a filtered tab shows a filter mark, and
+  its right-click menu offers Filter… and Duplicate. Plain terminals answer
+  only to `machine:` and `kind:`; `spaces()[].listed` says whether the
+  Terminals section lists a space under the shown tab's filter.
 - Each page's sidebar is its own: drag its edge to resize it, Cmd+B
   (Ctrl+Shift+B) hides it, and right-click the sidebar button (or
   `layout.flip {"id": "sidebar"}`) to move it to the other side. Each page

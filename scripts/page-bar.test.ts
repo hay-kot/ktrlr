@@ -107,7 +107,7 @@ test("a right-click opens the tab's menu, whose Rename edits the tab in place", 
   const store: Record<string, unknown> = {};
   const bar = await pageBar(tabs, store);
   press(bar.render().findById("page-tasks-1")!, "right");
-  expect(bar.opened).toEqual([{ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: "tasks-1" } } }]);
+  expect(bar.opened).toEqual([{ mod: "menu", kind: "popup", width: 200, props: { tab: "page", target: { id: "tasks-1", single: false } } }]);
   store["page-bar.rename"] = "tasks-1";
   bar.render();
   expect(store["page-bar.rename"]).toBe(null);

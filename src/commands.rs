@@ -125,6 +125,8 @@ pub const COMMANDS: &[Command] = &[
     cmd("page.select", &[req("id")], "Show the page tab with this id (pages())."),
     cmd("page.move", &[opt("id"), opt("index"), opt("by")], "Move a page tab (the shown one if no id) to a position (1 = first), or `by` places left (-) or right (+), wrapping."),
     cmd("page.rename", &[opt("id"), req("name")], "Rename a page tab (default: the shown one). An empty name gives it back its page's own name."),
+    cmd("page.filter", &[opt("id"), opt("filter")], "Set what a page tab's sidebar lists (default: the shown tab), in the tasks search grammar: machine: (local: this computer), repo:, tag:, status: (active, stopped, creating, failed), kind: (session, terminal), - to negate, other words match a session's name. Empty: everything. Without filter, the sidebar's filter field takes the keyboard."),
+    cmd("page.duplicate", &[opt("id")], "Open a copy of a page tab (default: the shown one), with its name and filter, right after it."),
     cmd("page.close", &[req("id")], "Close a page tab. Any page closes; closing the last one leaves Code."),
     cmd("tasks.open", &[opt("id"), opt("view"), opt("query")], "Show the tasks view (switching to the tasks layout when no block shows it), select a task by id, pick the list or board view, and put a query in its search box with the caret after it."),
     cmd("tasks.delete", &[req("id"), opt("confirmed")], "Delete a task, its comments and its blocker links. A person confirms first unless confirmed is true; a task with tasks under it is refused."),

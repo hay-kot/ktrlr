@@ -67,6 +67,8 @@ function items(p, git) {
     case "page":
       return [
         ["Rename", "page-bar.rename", { id: tg.id }],
+        ["Filter…", "page.filter", { id: tg.id }],
+        ...(tg.single ? [] : [["Duplicate", "page.duplicate", { id: tg.id }]]),
         ["Close", "page.close", { id: tg.id }],
       ];
     case "tab":
@@ -96,7 +98,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : command === "page.filter" ? "search" : command === "page.duplicate" ? "layers" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -177,6 +179,8 @@ export default class Menu extends View {
     closeOverlay(props()?.overlay);
     // The page bar edits the tab's name in place.
     if (it[1] === "page-bar.rename") setShared("page-bar.rename", it[2].id);
+    // The filter field is the shown tab's: show the tab, then give the field the keyboard.
+    else if (it[1] === "page.filter") { run("page.select", it[2]); run("page.filter", it[2]); }
     else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }

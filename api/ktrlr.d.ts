@@ -158,6 +158,9 @@ export interface SpaceInfo {
    *  tree lists it. The sidebar lists the terminals of every other space,
    *  plain or not, under Terminals. */
   session: boolean;
+  /** The shown page tab's filter (`page.filter`) lists its terminals:
+   *  always true for a session's space, whose rows the sessions tree filters. */
+  listed: boolean;
   /** The git branch of the terminal it shows first, else the session's, if any. */
   branch: string | null;
   /** The shown space. */

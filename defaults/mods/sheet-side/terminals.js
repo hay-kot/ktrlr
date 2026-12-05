@@ -4,11 +4,12 @@ import { openOverlay, panes, spaces, run, theme } from "ktrlr";
 import { appIcon, mark } from "./agents.js";
 import { Rename } from "./rename.js";
 
-// Terminals no session owns: the panes of every space that is not a daemon session's,
-// in tab order so a drag's drop position matches the tab bar.
+// Terminals no session owns: the panes of every space that is not a daemon session's
+// and that the shown page tab's filter lists (`listed`), in tab order so a drag's
+// drop position matches the tab bar.
 export function plainTerminals() {
   const all = panes().filter(p => p.terminal);
-  return spaces().filter(s => !s.session).flatMap(s => s.tabs.flatMap(tab => {
+  return spaces().filter(s => !s.session && s.listed !== false).flatMap(s => s.tabs.flatMap(tab => {
     const inTab = all.filter(p => p.tab === tab.id);
     // A tab named for its one terminal ("logs") names that terminal too, as in the sessions tree.
     const alone = inTab.length === 1;

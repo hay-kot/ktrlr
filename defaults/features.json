@@ -9,7 +9,7 @@
         "mods": ["files", "changes", "worktree"],
         "nodes": ["sessions"],
         "commands": ["sessions.focus"],
-        "pages": [{ "layout": "code", "title": "Code", "icon": "code", "single": true }]
+        "pages": [{ "layout": "code", "title": "Code", "icon": "code" }]
       },
       "hides": { "nodes": ["spaces"] }
     },

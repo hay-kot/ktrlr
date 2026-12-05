@@ -3,6 +3,7 @@
 //! of every other space are listed under Terminals (`spaces()[i].session`).
 
 pub mod calls;
+pub mod filter;
 pub mod notify;
 pub mod pending;
 pub mod tree;
