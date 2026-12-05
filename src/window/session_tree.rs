@@ -401,7 +401,12 @@ impl AppWindow {
     pub(super) fn tree_close_command(&self, node: &NodeId) -> Option<(&'static str, Value)> {
         match node {
             NodeId::Terminal { pane, .. } => self.model.tab_of(pane).map(|_| ("pane.close", json!({ "pane": pane }))),
-            NodeId::Session(id) => crate::daemon::with_sessions(|d| d.items.contains_key(id)).then(|| ("session.recycle", json!({ "id": id }))),
+            // A failed create has nothing to recycle: its X deletes it. A creating one has no X until its run ends.
+            NodeId::Session(id) => match crate::daemon::with_sessions(|d| d.items.get(id).map(|s| s["state"].as_str().unwrap_or_default().to_owned()))?.as_str() {
+                "creating" => None,
+                "failed" => Some(("session.delete", json!({ "id": id }))),
+                _ => Some(("session.recycle", json!({ "id": id }))),
+            },
             _ => None,
         }
     }

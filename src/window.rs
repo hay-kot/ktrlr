@@ -6903,7 +6903,8 @@ enum Pending {
 fn pending_space(model: &Model, id: &str, waited: std::time::Duration) -> Pending {
     if model.space(id).is_some() {
         Pending::Show
-    } else if waited > std::time::Duration::from_secs(60) {
+    // A create answers before its clone runs, and a large clone takes minutes.
+    } else if waited > std::time::Duration::from_secs(600) {
         Pending::GiveUp
     } else {
         Pending::Wait
@@ -11219,7 +11220,8 @@ export default class Probe extends View { render() { return div().child("probe")
         assert_eq!(super::pending_space(&model, "sess1", Duration::from_secs(1)), super::Pending::Wait);
         super::adopt_layouts(&mut model, vec![("t1".into(), "sess1".into(), Some("sess1:shell".into()))], |_| "/code".into());
         assert_eq!(super::pending_space(&model, "sess1", Duration::from_secs(1)), super::Pending::Show);
-        assert_eq!(super::pending_space(&model, "other", Duration::from_secs(61)), super::Pending::GiveUp);
+        assert_eq!(super::pending_space(&model, "other", Duration::from_secs(61)), super::Pending::Wait, "a clone can take minutes");
+        assert_eq!(super::pending_space(&model, "other", Duration::from_secs(601)), super::Pending::GiveUp);
     }
 
     #[test]

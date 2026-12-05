@@ -56,6 +56,13 @@ A terminal or session does the same things wherever it shows: a sidebar row, a t
 - Tree: `row_actions` in `src/window/session_tree.rs`. Tabs: `defaults/mods/session-tabs/main.js`. Terminals section: `TerminalRows` in `defaults/mods/sheet-side/terminals.js`. The mods share `rename.js` as copies (mods don't share files): keep them the same.
 - A session's X is its lifecycle's Recycle (with the risk dialog), not a close of its own.
 
+## Dialog buttons: Cancel left, primary right
+
+Every dialog puts its buttons in the same order, as macOS does: Cancel (or the dismissing action) on the left, the primary action on the right. Hayden's rule, hc-ikq30o6j.
+
+- Rust: `Dialog::actions(cancel, primary)` in `src/ui/dialog.rs` takes both and draws them in that order, so a dialog cannot pick its own. See `src/new_session.rs` and `src/session_risk.rs`.
+- Mods: `defaults/mods/confirm` and `defaults/mods/prompt` add Cancel first, then the primary. Do the same in a new mod dialog.
+
 ## Only real options
 
 Menus list what works on this machine now. No "not installed" rows and no entries Hayden never uses.
@@ -73,7 +80,7 @@ Build forms and dialogs from `src/ui/mod.rs`, in Hive's style: `field`, `search_
 
 The form widgets and the dialog are in `src/ui/`, and `src/new_session.rs` is the worked example:
 
-- `Dialog` (`ui/dialog.rs`): scrim and a 520px panel, a header (icon tile, title, `.trailing()` controls, X), the body, an `.error()` band and a `.footer()` band. Esc and a click on the scrim call `.on_dismiss()`.
+- `Dialog` (`ui/dialog.rs`): scrim and a 520px panel, a header (icon tile, title, `.trailing()` controls, X), the body, an `.error()` band and the footer's `.actions(cancel, primary)`. Esc and a click on the scrim call `.on_dismiss()`.
 - `Select` (`ui/select.rs`): a closed control that opens a popover list. `.searchable()` adds a search box that typing on the closed control opens. Rows can carry a quiet `.detail()` line and a `.disabled(note)`. The owning form forwards keys to `handle_key` from a keystroke interceptor, because inputs take Esc, Tab, Enter and the arrows as actions.
 - `form_field`, `text_field`, `text_area_field` (`ui/form.rs`): a label with an optional "(optional)" suffix, and the warm focus ring.
 - `Button` (`ui/button.rs`): `Primary` (warm accent, full width with `.grow()`, a `.kbd()` chip) or `Secondary` (outlined). Disabled buttons fade.

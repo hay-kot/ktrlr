@@ -80,12 +80,13 @@ impl Tasks {
     }
 }
 
-/// The daemon's active and stopped coding sessions, as its `sessions` topic sends them.
+/// The daemon's coding sessions that hold their name, as its `sessions` topic sends them.
 #[derive(Debug, Default)]
 pub struct Sessions {
     pub loaded: bool,
     pub seq: u64,
-    /// By id. A session leaves when it is recycled, corrupted or deleted.
+    /// By id: the sessions that hold their name (active, stopped, creating, failed).
+    /// A session leaves when it is recycled, corrupted or deleted.
     pub items: BTreeMap<String, Value>,
 }
 
@@ -102,7 +103,7 @@ impl Sessions {
         }
         self.seq = seq;
         let Some(id) = data["id"].as_str().map(str::to_owned) else { return };
-        if matches!(data["state"].as_str(), Some("active" | "stopped")) {
+        if matches!(data["state"].as_str(), Some("active" | "stopped" | "creating" | "failed")) {
             self.items.insert(id, data);
         } else {
             self.items.remove(&id);
@@ -315,6 +316,9 @@ mod tests {
         assert_eq!(sessions.items["s-2"]["state"], "stopped", "a stopped session stays in the tree");
         sessions.apply(7, json!({"id": "s-2"}));
         assert!(sessions.items.is_empty(), "session.deleted carries only the id");
+        sessions.apply(8, json!({"id": "s-3", "state": "creating"}));
+        sessions.apply(9, json!({"id": "s-4", "state": "failed"}));
+        assert_eq!(sessions.items.keys().collect::<Vec<_>>(), ["s-3", "s-4"], "creating and failed sessions hold their names too");
     }
 
     #[test]

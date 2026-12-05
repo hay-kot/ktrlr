@@ -1720,6 +1720,15 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
   `KTRLR_SESSION=<id>` and the `ktrlr.space` label, so the window shows
   the session as a space, and the sidebar tree lists it.
+- `session create` answers at once with the session in state `creating`
+  and its `run_id`; the clone and the terminals run in the background as
+  that run's steps. Follow it with `ktrl run logs <run_id> --follow`, or
+  pass `--wait` to get the active session (or the error) when it is done.
+  A create that fails leaves the session `failed`, with its name, its run
+  and any partial checkout: `ktrl run retry <run_id>` tries again (without
+  the prompt), `ktrl session delete <session>` gives up. Creating and
+  failed sessions cannot be stopped, started or recycled. A recycle is a
+  run too, but the call waits for it.
 - To drive sessions: `ktrl session list` (each agent's status: blocked,
   working, done, idle), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait]`, `--key escape` to press
@@ -1742,11 +1751,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   (a pasted remote shows as a "Use <text>" row). A machine select shows only
   with several machines; a repo with only a path on another machine is disabled.
   Then a name (placeholder and default: the prompt's first line as a slug, else
-  the repository's name; one that an active session already has on that machine
+  the repository's name; one that a session already holds on that machine
   is refused before sending), an optional prompt, and an agent select of the
   installed agents. Tab moves between fields, Cmd (macOS) or Ctrl + Enter creates,
-  Esc closes the list, then the dialog. It stays open with "Creating..." while
-  `session.create` runs, then shows the session. A failure shows its message and
+  Esc closes the list, then the dialog. It stays open with "Creating..." until
+  the daemon accepts the session, then shows it once its terminals start. A failure shows its message and
   hint in a band above the buttons, keeps every field and offers "Try again".
 - `ktrl repo list` lists the repositories a session can start in, newest
   used first: the `repos` entries and the folders under `workspaces` in

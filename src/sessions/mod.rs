@@ -94,6 +94,16 @@ pub struct DaemonSessions<'a> {
     pub focused_pane: Option<&'a str>,
 }
 
+/// What a session without a checkout yet shows in its branch's place, until
+/// the tree draws its run (hc-d84sdud5, slice 3).
+fn phase(item: &serde_json::Value) -> Option<String> {
+    match item["state"].as_str()? {
+        "creating" => Some("creating\u{2026}".into()),
+        "failed" => Some("failed".into()),
+        _ => None,
+    }
+}
+
 impl SessionSource for DaemonSessions<'_> {
     fn sessions(&self) -> Vec<Session> {
         let m = self.model;
@@ -142,7 +152,7 @@ impl SessionSource for DaemonSessions<'_> {
                         .then(|| Repo { name: repo_name(&common), key: common }),
                 };
                 let color = text(&item["props"][COLOR_PROP]);
-                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: text(&item["branch"]), active, color, stopped: item["state"] == "stopped", terminals }
+                Session { id, machine: None, repo, name: text(&item["name"]).unwrap_or_default(), branch: phase(item).or_else(|| text(&item["branch"])), active, color, stopped: item["state"] == "stopped", terminals }
             })
             .collect()
     }
@@ -313,6 +323,18 @@ mod tests {
         let rows = tree::TreeState::default().rows(&DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions());
         let off = rows.iter().find(|r| r.label == "off").expect("the stopped session keeps its row");
         assert!(off.stopped && off.expanded.is_none() && off.count == 0);
+    }
+
+    #[test]
+    fn a_creating_or_failed_session_shows_its_phase_for_its_branch() {
+        let m = Model::default();
+        let items = std::collections::BTreeMap::from([
+            ("s-1".to_owned(), serde_json::json!({"id": "s-1", "name": "new", "state": "creating", "path": "/w", "terminals": []})),
+            ("s-2".to_owned(), serde_json::json!({"id": "s-2", "name": "bad", "state": "failed", "path": "/w2", "branch": "main", "terminals": []})),
+        ]);
+        let facts = HashMap::new();
+        let listed: Vec<_> = DaemonSessions { items: &items, model: &m, facts: &facts, focused_pane: None }.sessions().into_iter().map(|s| (s.id, s.branch, s.stopped)).collect();
+        assert_eq!(listed, [("s-1".to_owned(), Some("creating\u{2026}".to_owned()), false), ("s-2".to_owned(), Some("failed".to_owned()), false)]);
     }
 
     #[test]

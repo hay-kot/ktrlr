@@ -3,6 +3,7 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
+use super::button::Button;
 use super::{Icon, icon, icon_button, warm};
 use crate::settings::{color as c, z};
 
@@ -26,13 +27,13 @@ pub struct Dialog {
     trailing: Vec<AnyElement>,
     body: Vec<AnyElement>,
     error: Option<AnyElement>,
-    footer: Vec<AnyElement>,
+    actions: Option<(Button, Button)>,
     on_dismiss: Option<DismissHandler>,
 }
 
 impl Dialog {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, icon: Icon) -> Self {
-        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, footer: Vec::new(), on_dismiss: None }
+        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, actions: None, on_dismiss: None }
     }
 
     /// A control in the header, left of the close button.
@@ -52,8 +53,11 @@ impl Dialog {
         self
     }
 
-    pub fn footer(mut self, element: impl IntoElement) -> Self {
-        self.footer.push(element.into_any_element());
+    /// The footer's buttons. Every dialog orders them the same way, as macOS
+    /// does: Cancel on the left, the primary action on the right (hc-ikq30o6j).
+    /// Taking both here keeps a dialog from choosing its own order.
+    pub fn actions(mut self, cancel: Button, primary: Button) -> Self {
+        self.actions = Some((cancel, primary));
         self
     }
 
@@ -96,7 +100,7 @@ impl RenderOnce for Dialog {
             .child(header)
             .child(div().flex().flex_col().gap(z(16.0)).p(z(20.0)).children(self.body))
             .children(self.error)
-            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).bg(c("chrome")).rounded_b(z(12.0)).children(self.footer));
+            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).bg(c("chrome")).rounded_b(z(12.0)).when_some(self.actions, |d, (cancel, primary)| d.child(cancel).child(primary)));
         deferred(
             div()
                 .id("dialog-scrim")

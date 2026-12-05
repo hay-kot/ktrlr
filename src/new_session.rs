@@ -668,8 +668,10 @@ impl Render for NewSession {
                 .child(text_area_field("Prompt", true, &self.prompt, prompt_focused, 150.0))
                 .child(form_field("Agent", true, self.agent.clone()))
                 .error(band)
-                .footer(Button::new("ns-create", label, ButtonKind::Primary).kbd(keys).grow().disabled(self.creating || check != Check::Ready).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
-                .footer(Button::new("ns-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::Close))))
+                .actions(
+                    Button::new("ns-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(NewSessionEvent::Close))),
+                    Button::new("ns-create", label, ButtonKind::Primary).kbd(keys).grow().disabled(self.creating || check != Check::Ready).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                )
                 .on_dismiss({
                     let this = cx.entity().downgrade();
                     move |_, cx| {

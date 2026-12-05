@@ -174,8 +174,10 @@ impl Render for SessionRisk {
         }
         div().id("session-risk").absolute().inset_0().track_focus(&self.focus).child(
             dialog
-                .footer(Button::new("session-risk-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Cancel))))
-                .footer(Button::new("session-risk-confirm", lifecycle.confirm_label(), ButtonKind::Primary).grow().on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Confirm))))
+                .actions(
+                    Button::new("session-risk-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Cancel))),
+                    Button::new("session-risk-confirm", lifecycle.confirm_label(), ButtonKind::Primary).grow().on_click(cx.listener(|_, _, _, cx| cx.emit(SessionRiskEvent::Confirm))),
+                )
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(SessionRiskEvent::Cancel)).ok();
                 }),
