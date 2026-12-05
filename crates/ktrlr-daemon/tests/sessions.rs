@@ -2925,6 +2925,23 @@ fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 }
 
 #[test]
+fn a_drive_root_that_cannot_be_watched_does_not_stop_a_later_root_from_being_watched() {
+    let h = Harness::start();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive", "config"]})).unwrap();
+    let file = h.paths.config_home.join("daemon.json");
+    let unwatchable = h.dir.path().join("no-parent").join("vault");
+    std::fs::write(&file, json!({"drive": {"root": unwatchable.to_str().unwrap()}}).to_string()).unwrap();
+    sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["*"]));
+
+    let root = h.dir.path().join("vault");
+    drive_doc(&root, "shared/a.md", "# A\n");
+    std::fs::write(&file, json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    let moved = sub.event_until(|kind, event| kind == "drive.changed" && event["paths"] == json!(["*"]));
+    assert_eq!(moved["machine"], "local");
+}
+
+#[test]
 fn a_document_written_under_the_drive_root_sends_drive_changed() {
     let h = Harness::start();
     let mut sub = h.conn();

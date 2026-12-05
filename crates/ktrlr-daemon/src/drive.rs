@@ -70,9 +70,15 @@ fn settle(inner: &Arc<Inner>) {
             return;
         }
         let watcher = start(&root, Arc::downgrade(inner));
+        let failed = watcher.is_none();
         let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watcher });
         if before.is_some_and(|w| w.root != root) {
             publish(inner, None, vec!["*".to_owned()]);
+        }
+        // A root that cannot be watched (inotify refuses a missing folder) would fail again at once:
+        // looping on it spins a core and holds `setup` from the next root. The next config change retries.
+        if failed && root_path(inner) == root {
+            return;
         }
     }
 }
