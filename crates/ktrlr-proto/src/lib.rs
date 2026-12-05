@@ -147,15 +147,23 @@ pub struct ErrorData {
     /// Always present on the wire, empty when there is no hint, as in herdr-core.
     #[serde(default)]
     pub hint: String,
+    /// Structured facts a client can act on, such as the risk behind a refused `session.recycle`. Left out when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<serde_json::Value>,
 }
 
 impl RpcError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        RpcError { code: kind.code(), message: message.into(), data: ErrorData { kind, hint: String::new() } }
+        RpcError { code: kind.code(), message: message.into(), data: ErrorData { kind, hint: String::new(), detail: None } }
     }
 
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.data.hint = hint.into();
+        self
+    }
+
+    pub fn detail(mut self, detail: serde_json::Value) -> Self {
+        self.data.detail = Some(detail);
         self
     }
 

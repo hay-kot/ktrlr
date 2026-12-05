@@ -4,6 +4,9 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::SessionError;
 
 /// What recycling runs in a clone, as Hive's `DefaultRecycleCommands`: back to
@@ -19,6 +22,11 @@ pub fn recycle_commands(default_branch: &str) -> Vec<Vec<String>> {
 }
 
 pub(crate) fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
+    git_untrimmed(dir, args).map(|out| out.trim().to_owned())
+}
+
+/// Like `git`, but keeps the output's leading whitespace, which `status --porcelain` uses.
+fn git_untrimmed(dir: Option<&Path>, args: &[&str]) -> Result<String, SessionError> {
     let mut command = Command::new("git");
     if let Some(dir) = dir {
         command.arg("-C").arg(dir);
@@ -34,7 +42,7 @@ pub(crate) fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, SessionEr
         let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
         return Err(SessionError::Git(format!("git {}: {err}", args.join(" "))));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 pub fn clone(remote: &str, dest: &Path) -> Result<(), SessionError> {
@@ -99,6 +107,35 @@ pub fn branch(path: &Path) -> Option<String> {
     head.trim().strip_prefix("ref: refs/heads/").map(str::to_owned)
 }
 
+/// Work in a checkout that deleting or resetting it would lose.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Risk {
+    /// The checked-out branch; None for a detached HEAD.
+    pub branch: Option<String>,
+    /// `git status --porcelain` lines: modified, staged and untracked files.
+    pub dirty: Vec<String>,
+    /// `git log --oneline` lines of commits that no remote has.
+    pub unpushed: Vec<String>,
+}
+
+impl Risk {
+    pub fn is_empty(&self) -> bool {
+        self.dirty.is_empty() && self.unpushed.is_empty()
+    }
+}
+
+/// What a reset or delete of the checkout at `path` would lose. A folder that is
+/// not a git checkout, or one whose git fails, has no risk to report.
+pub fn risk(path: &Path) -> Risk {
+    if is_valid_repo(path).is_err() {
+        return Risk::default();
+    }
+    let lines = |args: &[&str]| -> Vec<String> {
+        git_untrimmed(Some(path), args).map(|out| out.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+    };
+    Risk { branch: branch(path), dirty: lines(&["status", "--porcelain"]), unpushed: lines(&["log", "--oneline", "HEAD", "--not", "--remotes"]) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,5 +177,44 @@ mod tests {
         assert_eq!(branch(&checkout).as_deref(), Some("main"));
         assert!(!checkout.join("stray.txt").exists());
         pull(&checkout).unwrap();
+    }
+
+    #[test]
+    fn risk_lists_dirty_files_and_unpushed_commits() {
+        let (_root, _bare, checkout) = origin_and_clone();
+        assert_eq!(risk(&checkout), Risk { branch: Some("main".into()), dirty: vec![], unpushed: vec![] });
+        assert!(risk(&checkout).is_empty());
+
+        std::fs::write(checkout.join("new.txt"), "x").unwrap();
+        let untracked = risk(&checkout);
+        assert_eq!(untracked.dirty, ["?? new.txt"]);
+        assert!(!untracked.is_empty());
+        std::fs::remove_file(checkout.join("new.txt")).unwrap();
+
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "local"]);
+        let ahead = risk(&checkout);
+        assert!(ahead.dirty.is_empty());
+        assert_eq!(ahead.unpushed.len(), 1);
+        assert!(ahead.unpushed[0].ends_with("local"), "{:?}", ahead.unpushed);
+    }
+
+    #[test]
+    fn risk_sees_a_modified_tracked_file_with_its_status_columns() {
+        let (_root, _bare, checkout) = origin_and_clone();
+        std::fs::write(checkout.join("a.txt"), "one").unwrap();
+        run(&checkout, &["add", "a.txt"]);
+        run(&checkout, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "add a"]);
+        run(&checkout, &["push", "-q", "origin", "main"]);
+        assert!(risk(&checkout).is_empty(), "a pushed commit is not at risk");
+        std::fs::write(checkout.join("a.txt"), "two").unwrap();
+        assert_eq!(risk(&checkout).dirty, [" M a.txt"], "the leading space of the status column stays");
+    }
+
+    #[test]
+    fn a_folder_outside_git_has_no_risk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f.txt"), "x").unwrap();
+        assert_eq!(risk(dir.path()), Risk::default());
+        assert_eq!(risk(&dir.path().join("gone")), Risk::default());
     }
 }

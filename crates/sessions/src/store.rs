@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Session, SessionError, State, Timestamp};
+use crate::model::{Launch, Session, SessionError, State, Timestamp};
 use crate::name;
 
 const ID_PREFIX: &str = "s-";
@@ -20,9 +20,24 @@ CREATE TABLE sessions (
   state TEXT NOT NULL CHECK (state IN ('active','recycled','corrupted')),
   props TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX sessions_state ON sessions(state);
+",
+// SQLite cannot widen a CHECK, so the table is rebuilt to allow 'stopped' and gain `launch`.
+"
+CREATE TABLE sessions_next (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
+  remote TEXT NOT NULL DEFAULT '', repo TEXT NOT NULL DEFAULT '', path TEXT NOT NULL,
+  owned INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL CHECK (state IN ('active','stopped','recycled','corrupted')),
+  props TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  launch TEXT NOT NULL DEFAULT '{\"agent\":\"claude\",\"terminals\":[\"shell\"]}');
+INSERT INTO sessions_next (id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at)
+  SELECT id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at FROM sessions;
+DROP TABLE sessions;
+ALTER TABLE sessions_next RENAME TO sessions;
+CREATE INDEX sessions_state ON sessions(state);
 "];
 
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at";
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch";
 
 /// The session records of one machine.
 pub struct SessionStore {
@@ -59,8 +74,8 @@ impl SessionStore {
     /// Inserts or replaces the record with this id.
     pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
         self.conn.execute(
-            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0],
+            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch)],
         )?;
         Ok(())
     }
@@ -71,8 +86,8 @@ impl SessionStore {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
         tx.execute(
-            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0],
+            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch)],
         )?;
         tx.commit()?;
         Ok(())
@@ -85,6 +100,14 @@ impl SessionStore {
             .ok_or_else(|| SessionError::NotFound(format!("no session {id}")))
     }
 
+    /// Forgets the record. The checkout is the caller's to deal with.
+    pub fn delete(&mut self, id: &str) -> Result<(), SessionError> {
+        match self.conn.execute("DELETE FROM sessions WHERE id = ?", params![id])? {
+            0 => Err(SessionError::NotFound(format!("no session {id}"))),
+            _ => Ok(()),
+        }
+    }
+
     /// Every record, oldest first.
     pub fn list(&self) -> Result<Vec<Session>, SessionError> {
         let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM sessions ORDER BY created_at ASC, id ASC"))?;
@@ -93,16 +116,16 @@ impl SessionStore {
     }
 
     /// Renames the session and merges `props` into its own, key by key: a null
-    /// value removes the key. A rename must keep the slug free among active sessions.
+    /// value removes the key. A rename must keep the slug free among sessions that hold their name.
     pub fn update(&mut self, id: &str, new_name: Option<&str>, props: &Map<String, Value>, now: Timestamp) -> Result<Session, SessionError> {
         let mut session = self.get(id)?;
         if let Some(new_name) = new_name {
             name::validate(new_name).map_err(SessionError::Invalid)?;
             let new_name = new_name.trim();
             let slug = name::slugify(new_name);
-            let holder = self.list()?.into_iter().find(|o| o.id != session.id && o.state == State::Active && o.slug == slug);
-            if let Some(holder) = holder.filter(|_| session.state == State::Active) {
-                return Err(SessionError::Conflict(format!("{new_name:?} matches active session {:?}", holder.name)));
+            let holder = self.list()?.into_iter().find(|o| o.id != session.id && o.state.holds_name() && o.slug == slug);
+            if let Some(holder) = holder.filter(|_| session.state.holds_name()) {
+                return Err(SessionError::Conflict(format!("{new_name:?} matches session {:?}", holder.name)));
             }
             session.name = new_name.to_owned();
             session.slug = slug;
@@ -119,7 +142,7 @@ impl SessionStore {
         Ok(session)
     }
 
-    /// A session by id first, then an active one by name or slug, so a name
+    /// A session by id first, then one that holds its name, by name or slug, so a name
     /// that looks like another session's id still means the id.
     pub fn resolve(&self, reference: &str) -> Result<Session, SessionError> {
         match self.get(reference) {
@@ -129,24 +152,24 @@ impl SessionStore {
         let slug = name::slugify(reference);
         self.list()?
             .into_iter()
-            .find(|s| s.state == State::Active && (s.name == reference || s.slug == slug))
+            .find(|s| s.state.holds_name() && (s.name == reference || s.slug == slug))
             .ok_or_else(|| SessionError::NotFound(format!("no session {reference}")))
     }
 
-    /// The name to use for a new active session: `name` when its slug is free,
+    /// The name to use for a new session: `name` when its slug is free,
     /// else `name-<suffix>` when a suffix is given and that is free.
     pub fn claim_name(&self, wanted: &str, suffix: Option<&str>) -> Result<String, SessionError> {
         name::validate(wanted).map_err(SessionError::Invalid)?;
         let wanted = wanted.trim();
-        let active: Vec<Session> = self.list()?.into_iter().filter(|s| s.state == State::Active).collect();
+        let active: Vec<Session> = self.list()?.into_iter().filter(|s| s.state.holds_name()).collect();
         let holder = |slug: &str| active.iter().find(|s| s.slug == slug).map(|s| s.name.clone());
         let Some(taken_by) = holder(&name::slugify(wanted)) else { return Ok(wanted.to_owned()) };
         let Some(suffix) = suffix else {
-            return Err(SessionError::Conflict(format!("{wanted:?} matches active session {taken_by:?}")));
+            return Err(SessionError::Conflict(format!("{wanted:?} matches session {taken_by:?}")));
         };
         let suffixed = name::with_suffix(wanted, suffix);
         match holder(&name::slugify(&suffixed)) {
-            Some(taken_by) => Err(SessionError::Conflict(format!("{wanted:?} and {suffixed:?} match active session {taken_by:?}"))),
+            Some(taken_by) => Err(SessionError::Conflict(format!("{wanted:?} and {suffixed:?} match session {taken_by:?}"))),
             None => Ok(suffixed),
         }
     }
@@ -171,7 +194,7 @@ pub fn random_chars(len: usize) -> String {
     out
 }
 
-/// A new record, active from `now`.
+/// A new record, active from `now`, with the default launch (`session.create` sets the real one).
 pub fn new_session(id: String, name: String, path: String, remote: String, owned: bool, props: Map<String, Value>, now: Timestamp) -> Session {
     Session {
         id,
@@ -182,6 +205,7 @@ pub fn new_session(id: String, name: String, path: String, remote: String, owned
         path,
         owned,
         state: State::Active,
+        launch: Launch::default(),
         props,
         created_at: now,
         updated_at: now,
@@ -192,10 +216,15 @@ fn encode_props(props: &Map<String, Value>) -> String {
     serde_json::to_string(props).expect("a JSON object serializes")
 }
 
+fn encode_launch(launch: &Launch) -> String {
+    serde_json::to_string(launch).expect("a launch serializes")
+}
+
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let bad = |column: usize, what: String| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into());
     let state: String = row.get(7)?;
     let props: String = row.get(8)?;
+    let launch: String = row.get(11)?;
     Ok(Session {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -205,6 +234,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         path: row.get(5)?,
         owned: row.get(6)?,
         state: State::parse(&state).ok_or_else(|| bad(7, format!("unknown state {state:?}")))?,
+        launch: serde_json::from_str(&launch).map_err(|e| bad(11, e.to_string()))?,
         props: serde_json::from_str(&props).map_err(|e| bad(8, e.to_string()))?,
         created_at: Timestamp(row.get(9)?),
         updated_at: Timestamp(row.get(10)?),
@@ -312,5 +342,65 @@ mod tests {
         let path = dir.path().join("sessions.db");
         SessionStore::open(&path).unwrap().save(&session("s-a", "a", State::Active, 1)).unwrap();
         assert_eq!(SessionStore::open(&path).unwrap().list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stopped_session_keeps_its_name() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "Fix menu", State::Stopped, 1)).unwrap();
+        store.save(&session("s-b", "Other", State::Active, 2)).unwrap();
+        assert!(State::Active.holds_name() && State::Stopped.holds_name());
+        assert!(!State::Recycled.holds_name() && !State::Corrupted.holds_name());
+        assert!(matches!(store.claim_name("fix MENU", None), Err(SessionError::Conflict(_))));
+        assert_eq!(store.claim_name("fix menu", Some("2")).unwrap(), "fix menu-2");
+        assert_eq!(store.resolve("fix-menu").unwrap().id, "s-a");
+        assert!(matches!(store.update("s-b", Some("fix menu"), &Map::new(), Timestamp(3)), Err(SessionError::Conflict(_))));
+        assert_eq!(store.get("s-a").unwrap().state, State::Stopped);
+    }
+
+    #[test]
+    fn delete_forgets_one_record() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store.save(&session("s-a", "a", State::Active, 1)).unwrap();
+        store.save(&session("s-b", "b", State::Active, 2)).unwrap();
+        store.delete("s-a").unwrap();
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert!(matches!(store.delete("s-a"), Err(SessionError::NotFound(_))));
+    }
+
+    #[test]
+    fn the_launch_is_stored_with_the_record() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let mut a = session("s-a", "a", State::Active, 1);
+        a.launch = Launch { agent: None, terminals: vec!["api".into(), "ui".into()] };
+        store.save(&a).unwrap();
+        assert_eq!(store.get("s-a").unwrap().launch, a.launch);
+    }
+
+    #[test]
+    fn a_database_from_before_launch_gets_the_default_launch_and_can_hold_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at) VALUES ('s-old', 'Old', 'old', '', '', '/w', 0, 'recycled', '{\"k\":1}', 5, 6)",
+                [],
+            )
+            .unwrap();
+        }
+        let mut store = SessionStore::open(&path).unwrap();
+        let old = store.get("s-old").unwrap();
+        assert_eq!((old.state, old.launch.clone(), old.created_at, old.props.len()), (State::Recycled, Launch { agent: Some("claude".into()), terminals: vec!["shell".into()] }, Timestamp(5), 1));
+        let mut stopped = session("s-new", "new", State::Stopped, 7);
+        stopped.launch = Launch { agent: None, terminals: vec![] };
+        store.save(&stopped).unwrap();
+        drop(store);
+        let again = SessionStore::open(&path).unwrap();
+        assert_eq!(again.get("s-new").unwrap(), stopped);
+        let version: u32 = again.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
     }
 }

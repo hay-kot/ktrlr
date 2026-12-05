@@ -9,6 +9,8 @@ pub use ktrlr_tasks::Timestamp;
 pub enum State {
     /// In use: its name is taken and its terminals run.
     Active,
+    /// Its terminals are ended but its checkout and record stay, and it keeps its name.
+    Stopped,
     /// Done with. A clone the daemon owns waits here to be reused by the next session of its repo.
     Recycled,
     /// Its checkout failed a check; it is never reused.
@@ -19,18 +21,41 @@ impl State {
     pub fn as_str(self) -> &'static str {
         match self {
             State::Active => "active",
+            State::Stopped => "stopped",
             State::Recycled => "recycled",
             State::Corrupted => "corrupted",
         }
     }
 
+    /// Whether a session in this state keeps its name from every other session.
+    pub fn holds_name(self) -> bool {
+        matches!(self, State::Active | State::Stopped)
+    }
+
     pub(crate) fn parse(s: &str) -> Option<Self> {
         match s {
             "active" => Some(State::Active),
+            "stopped" => Some(State::Stopped),
             "recycled" => Some(State::Recycled),
             "corrupted" => Some(State::Corrupted),
             _ => None,
         }
+    }
+}
+
+/// What a session was started with, so `session.start` can start it again. The prompt is not kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Launch {
+    /// The agent command; None when the session started without an agent.
+    pub agent: Option<String>,
+    /// The shell terminals, by name.
+    pub terminals: Vec<String>,
+}
+
+impl Default for Launch {
+    /// What sessions started with before the record kept it.
+    fn default() -> Self {
+        Launch { agent: Some("claude".into()), terminals: vec!["shell".into()] }
     }
 }
 
@@ -39,7 +64,7 @@ impl State {
 pub struct Session {
     pub id: String,
     pub name: String,
-    /// The name as a slug: unique among active sessions.
+    /// The name as a slug: unique among active and stopped sessions.
     pub slug: String,
     /// The git remote it was cloned from; empty for a folder that is not a clone.
     pub remote: String,
@@ -50,6 +75,7 @@ pub struct Session {
     /// The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.
     pub owned: bool,
     pub state: State,
+    pub launch: Launch,
     /// Client-defined data. The store keeps it as given and never reads it.
     pub props: Map<String, Value>,
     pub created_at: Timestamp,

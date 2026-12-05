@@ -341,7 +341,7 @@ fn a_recycled_clone_is_reset_and_reused_by_the_next_session_of_its_repo() {
     let path = first["path"].as_str().unwrap().to_owned();
     assert!(first["owned"].as_bool().unwrap() && path.starts_with(h.paths.data_home.join("repos").to_string_lossy().as_ref()));
     std::fs::write(Path::new(&path).join("stray.txt"), "x").unwrap();
-    conn.call("session.recycle", json!({"session": "one"})).unwrap();
+    conn.call("session.recycle", json!({"session": "one", "force": true})).unwrap();
     assert!(!Path::new(&path).join("stray.txt").exists(), "recycling cleans the clone");
 
     let second = conn.call("session.create", json!({"name": "two", "remote": remote, "no_agent": true})).unwrap();
@@ -396,7 +396,7 @@ fn worktree_sessions_share_one_clone_and_recycling_one_removes_only_its_worktree
 
     let one_branch = one["branch"].as_str().unwrap().to_owned();
     git(&one_path, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
-    let recycled = conn.call("session.recycle", json!({"session": "one"})).unwrap();
+    let recycled = conn.call("session.recycle", json!({"session": "one", "force": true})).unwrap();
     assert_eq!(recycled["state"], "recycled");
     assert!(!one_path.exists(), "recycling removes the worktree");
     assert_eq!(git_out(&base, &["branch", "--list", &one_branch]), "", "and its branch");
@@ -407,6 +407,234 @@ fn worktree_sessions_share_one_clone_and_recycling_one_removes_only_its_worktree
     assert!(Path::new(three["path"].as_str().unwrap()).join(".git").is_dir(), "the input wins over daemon.json");
     let four = conn.call("session.create", json!({"name": "four", "remote": remote, "no_agent": true})).unwrap();
     assert_ne!(four["path"], one["path"], "a recycled worktree is never reused");
+}
+
+fn terminal_names(h: &Harness) -> Vec<String> {
+    let mut names: Vec<String> = h.fake.terminals().iter().map(|t| t.labels["ktrlr.terminal"].clone()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn stopping_a_session_ends_its_terminals_and_keeps_its_name_and_checkout() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let folder = h.folder("work");
+    let created = conn.call("session.create", json!({"name": "Fix menu", "path": folder})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    let stopped = conn.call("session.stop", json!({"session": "fix menu"})).unwrap();
+    assert_eq!((stopped["state"].as_str(), stopped["terminals"].as_array().unwrap().len()), (Some("stopped"), 0));
+    assert!(h.fake.terminals().is_empty());
+    assert!(Path::new(&folder).is_dir());
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["state"] == "stopped");
+
+    assert_eq!(kind(&conn.call("session.create", json!({"name": "FIX menu", "path": folder})).unwrap_err()), "conflict", "a stopped session keeps its name");
+    assert_eq!(kind(&conn.call("session.update", json!({"id": "s-nope", "name": "x"})).unwrap_err()), "not_found");
+    assert_eq!(conn.call("session.show", json!({"session": "fix-menu"})).unwrap()["id"], id.as_str(), "its name still resolves");
+    let listed = conn.call("session.list", json!({})).unwrap();
+    assert_eq!(listed["sessions"][0]["state"], "stopped", "the default listing has stopped sessions");
+    assert_eq!(conn.call("session.list", json!({"state": "stopped"})).unwrap()["sessions"].as_array().unwrap().len(), 1);
+    assert!(conn.call("session.list", json!({"state": "active"})).unwrap()["sessions"].as_array().unwrap().is_empty());
+    let snapshot = h.conn().call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    assert_eq!(snapshot["snapshot"]["sessions"][0]["state"], "stopped");
+
+    assert_eq!(kind(&conn.call("session.stop", json!({"session": id})).unwrap_err()), "conflict", "only an active session stops");
+}
+
+#[test]
+fn starting_a_stopped_session_runs_what_it_was_created_with() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("work");
+    let created = conn.call("session.create", json!({"name": "s", "path": folder, "agent": "codex --yolo", "prompt": "first message", "terminal": ["api", "ui"]})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict", "an active session is not started");
+
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    let started = conn.call("session.start", json!({"session": "s"})).unwrap();
+    assert_eq!(started["state"], "active");
+    assert_eq!(names(&started), [("codex".into(), "agent".into()), ("api".into(), "shell".into()), ("ui".into(), "shell".into())]);
+    assert_eq!(terminal_names(&h), ["api", "codex", "ui"]);
+    let terminals = h.fake.terminals();
+    let agent = terminals.iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
+    assert_eq!((agent.cwd.as_str(), agent.labels["ktrlr.space"].as_str(), agent.labels["ktrlr.tab"].as_str()), (folder.as_str(), id.as_str(), format!("{id}:codex").as_str()));
+    assert!(agent.argv.iter().any(|a| a.starts_with("codex --yolo ")), "{:?}", agent.argv);
+    assert!(!agent.argv.iter().any(|a| a == "first message"), "the prompt is not replayed: {:?}", agent.argv);
+    assert_eq!(h.fake.core.lock().unwrap().env[&agent.address]["KTRLR_SESSION"], id);
+    assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
+}
+
+#[test]
+fn a_session_without_an_agent_restarts_with_its_shells_only() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let created = conn.call("session.create", json!({"name": "plain", "path": h.folder("w"), "no_agent": true, "terminal": ["one", "two"]})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    conn.call("session.start", json!({"session": id})).unwrap();
+    assert_eq!(terminal_names(&h), ["one", "two"]);
+    assert!(h.fake.terminals().iter().all(|t| t.labels["ktrlr.role"] == "shell"));
+}
+
+#[test]
+fn a_stopped_session_whose_folder_is_gone_cannot_start_but_can_be_deleted() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("doomed");
+    let id = conn.call("session.create", json!({"name": "gone", "path": folder, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let error = conn.call("session.start", json!({"session": id})).unwrap_err();
+    assert_eq!(kind(&error), "conflict");
+    assert!(error["data"]["hint"].as_str().unwrap().contains("session delete"), "{error}");
+    assert!(h.fake.terminals().is_empty());
+    assert_eq!(conn.call("session.delete", json!({"session": id})).unwrap(), json!({"id": id, "removed": false}));
+}
+
+#[test]
+fn risk_lists_dirty_files_and_unpushed_commits_of_a_checkout() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let view = conn.call("session.create", json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
+    let path = PathBuf::from(view["path"].as_str().unwrap());
+
+    let clean = conn.call("session.risk", json!({"session": "r"})).unwrap();
+    assert_eq!(clean, json!({"session": view["id"], "owned": true, "branch": "main", "dirty": [], "unpushed": []}));
+
+    std::fs::write(path.join("new.txt"), "x").unwrap();
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "local work"]);
+    let risk = conn.call("session.risk", json!({"session": "r"})).unwrap();
+    assert_eq!(risk["dirty"], json!(["?? new.txt"]));
+    assert!(risk["unpushed"][0].as_str().unwrap().ends_with("local work"), "{risk}");
+
+    let adopted = conn.call("session.create", json!({"name": "mine", "path": h.folder("adopted"), "no_agent": true})).unwrap();
+    std::fs::write(Path::new(adopted["path"].as_str().unwrap()).join("f.txt"), "x").unwrap();
+    let info = conn.call("session.risk", json!({"session": "mine"})).unwrap();
+    assert_eq!((info["owned"].as_bool(), info["dirty"].clone()), (Some(false), json!(["?? f.txt"])));
+    assert_eq!(kind(&conn.call("session.risk", json!({"session": "nope"})).unwrap_err()), "not_found");
+}
+
+#[test]
+fn recycle_refuses_a_checkout_with_work_in_it_until_forced() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let view = conn.call("session.create", json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
+    let path = PathBuf::from(view["path"].as_str().unwrap());
+
+    std::fs::write(path.join("wip.txt"), "x").unwrap();
+    let error = conn.call("session.recycle", json!({"session": "r"})).unwrap_err();
+    assert_eq!(kind(&error), "conflict");
+    assert!(error["message"].as_str().unwrap().ends_with("has 1 changed file"), "{error}");
+    assert_eq!(error["data"]["detail"]["dirty"], json!(["?? wip.txt"]));
+    assert_eq!((error["data"]["detail"]["owned"].as_bool(), error["data"]["detail"]["branch"].as_str()), (Some(true), Some("main")));
+    assert!(path.join("wip.txt").exists(), "a refused recycle changes nothing");
+    assert_eq!(conn.call("session.show", json!({"session": "r"})).unwrap()["state"], "active");
+
+    std::fs::remove_file(path.join("wip.txt")).unwrap();
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "unpushed one"]);
+    let error = conn.call("session.recycle", json!({"session": "r"})).unwrap_err();
+    assert_eq!(kind(&error), "conflict");
+    assert_eq!(error["data"]["detail"]["unpushed"].as_array().unwrap().len(), 1);
+    assert!(error["message"].as_str().unwrap().contains("1 unpushed commit"), "{error}");
+
+    let recycled = conn.call("session.recycle", json!({"session": "r", "force": true})).unwrap();
+    assert_eq!(recycled["state"], "recycled");
+    assert_eq!(git_out(&path, &["log", "--oneline", "HEAD", "--not", "--remotes"]), "", "the clone is reset");
+}
+
+#[test]
+fn a_stopped_session_can_be_recycled() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = conn.call("session.create", json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    conn.call("session.stop", json!({"session": id})).unwrap();
+    assert_eq!(conn.call("session.recycle", json!({"session": id})).unwrap()["state"], "recycled");
+    assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict");
+    assert_eq!(kind(&conn.call("session.stop", json!({"session": id})).unwrap_err()), "conflict");
+}
+
+#[test]
+fn deleting_a_full_clone_removes_its_folder_ends_its_terminals_and_frees_the_name() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let remote = origin(&h);
+    let view = conn.call("session.create", json!({"name": "gone soon", "remote": remote})).unwrap();
+    let (id, path) = (view["id"].as_str().unwrap().to_owned(), PathBuf::from(view["path"].as_str().unwrap()));
+    assert!(path.is_dir() && !h.fake.terminals().is_empty());
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    std::fs::write(path.join("wip.txt"), "x").unwrap();
+    let refused = conn.call("session.delete", json!({"session": id})).unwrap_err();
+    assert_eq!((kind(&refused), refused["data"]["detail"]["dirty"].clone()), ("conflict", json!(["?? wip.txt"])));
+    assert!(path.join("wip.txt").exists() && !h.fake.terminals().is_empty(), "a refused delete changes nothing");
+
+    let out = conn.call("session.delete", json!({"session": "gone soon", "force": true})).unwrap();
+    assert_eq!(out, json!({"id": id, "removed": true}));
+    assert!(!path.exists());
+    assert!(h.fake.terminals().is_empty());
+    assert_eq!(sub.event_until(|kind, _| kind == "session.deleted"), json!({"id": id}));
+    assert_eq!(kind(&conn.call("session.show", json!({"session": id})).unwrap_err()), "not_found");
+    assert!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().is_empty());
+    conn.call("session.create", json!({"name": "gone soon", "path": h.folder("again"), "no_agent": true})).expect("the name is free");
+}
+
+#[test]
+fn deleting_a_worktree_session_removes_the_worktree_and_its_branch_only() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let one = conn.call("session.create", json!({"name": "one", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
+    let two = conn.call("session.create", json!({"name": "two", "remote": remote, "no_agent": true, "clone": "worktree"})).unwrap();
+    let (one_path, two_path) = (PathBuf::from(one["path"].as_str().unwrap()), PathBuf::from(two["path"].as_str().unwrap()));
+    let base = PathBuf::from(git_out(&one_path, &["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+    let branch = one["branch"].as_str().unwrap().to_owned();
+    git(&one_path, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+
+    assert_eq!(kind(&conn.call("session.delete", json!({"session": "one"})).unwrap_err()), "conflict");
+    assert_eq!(conn.call("session.delete", json!({"session": "one", "force": true})).unwrap()["removed"], true);
+    assert!(!one_path.exists());
+    assert_eq!(git_out(&base, &["branch", "--list", &branch]), "");
+    assert!(two_path.join(".git").is_file(), "the other worktree stays");
+
+    conn.call("session.stop", json!({"session": "two"})).unwrap();
+    assert_eq!(conn.call("session.delete", json!({"session": "two"})).unwrap()["removed"], true, "a stopped session with nothing at risk needs no force");
+    assert!(!two_path.exists());
+}
+
+#[test]
+fn deleting_an_adopted_folder_only_forgets_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("mine");
+    std::fs::write(Path::new(&folder).join("work.txt"), "keep me").unwrap();
+    git(Path::new(&folder), &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let id = conn.call("session.create", json!({"name": "adopted", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+
+    let out = conn.call("session.delete", json!({"session": id})).unwrap();
+    assert_eq!(out, json!({"id": id, "removed": false}), "no risk check and no removal for a folder the daemon did not make");
+    assert!(Path::new(&folder).join("work.txt").exists());
+    assert!(h.fake.terminals().is_empty());
+    assert!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_recycled_clone_can_be_deleted_too() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let remote = origin(&h);
+    let view = conn.call("session.create", json!({"name": "r", "remote": remote, "no_agent": true})).unwrap();
+    let path = PathBuf::from(view["path"].as_str().unwrap());
+    conn.call("session.recycle", json!({"session": "r"})).unwrap();
+    let out = conn.call("session.delete", json!({"session": view["id"]})).unwrap();
+    assert_eq!(out["removed"], true);
+    assert!(!path.exists());
+    assert_eq!(kind(&conn.call("session.delete", json!({"session": view["id"]})).unwrap_err()), "not_found");
 }
 
 #[test]

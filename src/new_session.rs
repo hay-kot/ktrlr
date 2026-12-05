@@ -94,7 +94,7 @@ fn owner_repo(remote: &str) -> Option<String> {
     (parts.len() == 2 && parts.iter().all(|p| !p.is_empty() && !p.contains('@') && !p.contains('.'))).then(|| format!("{}/{}", parts[1], parts[0]))
 }
 
-/// An active session, for the duplicate-name check.
+/// An active or stopped session, for the duplicate-name check.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRef {
     pub machine: String,
@@ -195,7 +195,7 @@ fn name_problem(name: &str) -> Option<String> {
     (!name.starts_with(|c: char| c.is_ascii_alphanumeric()) || !name.chars().all(allowed)).then(|| "Use letters, digits, spaces and - _ : . / only.".into())
 }
 
-/// Whether an active session on `machine` already has this name's slug.
+/// Whether an active or stopped session on `machine` already has this name's slug.
 pub fn name_taken(sessions: &[SessionRef], machine: &str, name: &str) -> bool {
     let slug = slugify(name);
     sessions.iter().any(|s| s.machine == machine && s.slug == slug)
@@ -260,7 +260,7 @@ pub fn check(repo: Option<&Repo>, machine: &str, name: &str, sessions: Option<&[
         return Check::Problem(problem);
     }
     if sessions.is_some_and(|s| name_taken(s, machine, name)) {
-        return Check::Problem(format!("A session named \"{name}\" is already active. Pick another name."));
+        return Check::Problem(format!("A session named \"{name}\" is already taken. Pick another name."));
     }
     Check::Ready
 }
@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(check(None, "local", "app", None), Check::Incomplete);
         assert_eq!(check(Some(&listed), "local", "", None), Check::Incomplete);
         assert_eq!(check(Some(&listed), "local", "app", None), Check::Ready);
-        assert!(matches!(check(Some(&listed), "local", "app", Some(&sessions)), Check::Problem(p) if p.contains("already active")));
+        assert!(matches!(check(Some(&listed), "local", "app", Some(&sessions)), Check::Problem(p) if p.contains("already taken")));
         assert!(matches!(check(Some(&listed), "local", "-bad", None), Check::Problem(_)));
         let elsewhere = repo("app", "", Some("/code/app"), "box");
         assert!(matches!(check(Some(&elsewhere), "local", "app", None), Check::Problem(p) if p.contains("only on box")));

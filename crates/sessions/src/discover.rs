@@ -286,6 +286,7 @@ mod tests {
             path: path.into(),
             owned: true,
             state,
+            launch: Default::default(),
             props: Map::new(),
             created_at: Timestamp(at),
             updated_at: Timestamp(at),

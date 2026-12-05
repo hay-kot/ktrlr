@@ -41,6 +41,8 @@ Errors use herdr-core's shape. `hint` is always present, and empty when there is
 {"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"no task t-abc12345","data":{"kind":"not_found","hint":""}}}
 ```
 
+`data` may also carry `detail`: structured facts a client can act on. It is left out when there are none. Today only a `conflict` from `session.recycle` and `session.delete` has one, the session's risk (below).
+
 | code | `kind` | when |
 | --- | --- | --- |
 | -32700 | `parse_error` | the line is not JSON, or is too long |
@@ -143,19 +145,24 @@ Agent ops. A session is a folder on this machine plus the core terminals labeled
 | Method | What it does |
 | --- | --- |
 | `session.create` | Clone `remote` into the daemon's data folder (reusing a recycled clone of the same repository after a pull), or with `clone: "worktree"` add a git worktree on a new branch `ktrlr/<slug>-<id>` from `origin/<default>` of one shared clone per repository (`repos/.base/<host>/<path>`, fetched on each create), or use the folder at `path` as it is. `clone` (`full` or `worktree`) defaults to the repository's `clone` in `daemon.json`, else `full`. Then start the agent (`agent`, `prompt`, or `no_agent`) and the shells (`terminal: [names]`, default `["shell"]`) |
-| `session.list` | Sessions with their terminals and status. `state` (default `active`, or `recycled`, `corrupted`, `all`) and `repo` narrow it |
+| `session.list` | Sessions with their terminals and status. `state` (default: `active` and `stopped`; or one of `active`, `stopped`, `recycled`, `corrupted`, `all`) and `repo` narrow it |
 | `session.show` | One session |
 | `session.update` | Rename a session and change its `props`: given keys merge, a `null` value removes the key, the rest stay. Emits `session.updated` |
-| `session.recycle` | End its terminals and mark it `recycled`. A clone the daemon made is first reset to the remote's default branch (`fetch`, `checkout -f`, `reset --hard`, `clean -fd`), and the next session of that repository reuses it. A worktree session's worktree and branch are removed instead, unpushed commits included, and it is never reused. A `path` folder is never reset |
+| `session.stop` | End an active session's terminals and mark it `stopped`. Its checkout and record stay and it keeps its name. Any other state is a `conflict`. Emits `session.updated` |
+| `session.start` | Start a stopped session again: its agent and shells (what `session.create` was given, minus the prompt) in the same checkout, with the same labels and environment, and mark it `active`. A session that is not `stopped`, or whose checkout folder is gone, is a `conflict` (the hint says to delete it). Emits `session.updated` |
+| `session.risk` | What a recycle or delete of the session's checkout would lose: the risk below, plus `session` and `owned`. `owned: false` is a folder given by `path`: nothing resets or deletes it, so the risk is only information |
+| `session.recycle` | Allowed from `active` or `stopped`. `force` (default false) goes on although the checkout has work at risk. Without it, a checkout the daemon made that has uncommitted or unpushed work fails with a `conflict` whose `data.detail` is the risk, and changes nothing. Then end its terminals and mark it `recycled`. A clone the daemon made is reset to the remote's default branch (`fetch`, `checkout -f`, `reset --hard`, `clean -fd`), and the next session of that repository reuses it. A worktree session's worktree and branch are removed instead, unpushed commits included, and it is never reused. A `path` folder is never checked or reset |
+| `session.delete` | Any state. The same risk check and `force` as `session.recycle`. Then end its terminals, remove the checkout the daemon made (a full clone's folder, or a worktree and its branch), forget the record, free the name, and emit `session.deleted` with `{id}`. A `path` folder is never touched, only forgotten. Answers `{id, removed}`: `removed` is true when a folder was removed |
 | `session.read` | `terminal.read` on the session's agent, or on `terminal` by name |
 | `repo.list` | Repositories a session can start in: the `repos` entries of `daemon.json`, the direct children of its `workspaces` folders that hold a `.git`, and the checkouts of stored sessions, one per remote (`remote`, `name` as owner/repo, `path`, `source` of `workspace`, `config` or `session`, `last_used`). A repository with no origin has an empty `remote`. Newest `last_used` first, then the rest by name. The folders are scanned on every call |
 | `session.send` | `text` (with the `terminal.send` options) or `key: [...]` to the session's agent, or to `terminal` |
 
-Sessions take an id (`s-` and eight characters) or an active session's name or slug. A session:
+Sessions take an id (`s-` and eight characters) or an active or stopped session's name or slug. A session:
 
 ```json
 { "id": "s-k3j9x0ab", "name": "fix login", "slug": "fix-login", "remote": "git@github.com:acme/app.git",
   "repo": "acme/app", "path": "/home/u/.local/share/ktrlr/repos/app-x81kd0", "owned": true, "state": "active",
+  "launch": { "agent": "claude", "terminals": ["shell"] },
   "props": {}, "created_at": "...", "updated_at": "...", "branch": "main", "status": "blocked",
   "terminals": [
     { "name": "claude", "role": "agent", "address": "t4", "status": "blocked", "turn": 3,
@@ -164,7 +171,10 @@ Sessions take an id (`s-` and eight characters) or an active session's name or s
 ```
 
 - **Status.** A terminal's `status` is what a person should see, by the rules in `docs/labels.md`: `blocked` (also `error`) needs a person, `working` is working, and any other report is `done` until someone has looked at that turn (`ktrlr.seen`), then `idle`. `null` means the program has not reported. The session's `status` is the most urgent of its terminals: blocked, then done, working, idle.
-- **Names.** Unique among active sessions by slug. A name is at most 60 characters of letters, digits, spaces and `- _ : . /`.
+- **States.** `active` (its terminals run), `stopped` (its terminals are ended; the checkout stays and the name stays taken), `recycled` (done; a clone the daemon made waits for reuse) and `corrupted` (its checkout failed a check; never reused). Active and stopped sessions are the ones in the `sessions` snapshot and the default `session.list`.
+- **Launch.** `launch` is what `session.start` runs again: `agent` (the command, `null` for a session made with `no_agent`) and `terminals` (the shell names). The prompt is not kept.
+- **Risk.** `{ "branch": "feat/x" | null, "dirty": ["?? new.txt", " M src/lib.rs"], "unpushed": ["fe4c6dc fix menu"] }`. `dirty` is the `git status --porcelain` lines, untracked files included. `unpushed` is `git log --oneline HEAD --not --remotes`. Both empty means nothing is at risk. A folder that is not a git checkout has no risk. `session.risk` answers it with `session` and `owned` added, and a refused recycle or delete puts that same object in `error.data.detail`.
+- **Names.** Unique among active and stopped sessions by slug. A name is at most 60 characters of letters, digits, spaces and `- _ : . /`.
 - **Terminals.** Each gets `KTRLR_SESSION=<id>` in its environment, so `ktrl` inside it acts for the session, and the labels `ktrlr.session`, `ktrlr.terminal` (its name), `ktrlr.role` (`agent` or `shell`), `ktrlr.space=<id>` and `ktrlr.tab=<id>:<name>`. The last two make the ktrlr app show the session as a space with one tab per terminal. The agent runs in the login shell, which stays open when it exits.
 - **Props** work as on tasks; they are set at create.
 
@@ -203,7 +213,7 @@ Core ops. A run is one piece of background work the daemon does: a command, or l
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "tasks": [ /* every item, all statuses, oldest first */ ] } }
-// with "sessions": "snapshot": { "sessions": [ /* every active session, as session.show has it */ ] }
+// with "sessions": "snapshot": { "sessions": [ /* every active and stopped session, as session.show has it */ ] }
 // with "config": "snapshot": { "config": { "file": "daemon.json", "error": null /* or why the last edit was refused */ } }
 // with "runs": "snapshot": { "runs": [ /* every run that has not ended, as run.show has it */ ] }
 ```
@@ -216,6 +226,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"task.comment.created","data":{ /* comment */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":45,"type":"session.created","data":{ /* session */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":46,"type":"session.updated","data":{ /* session */ }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":47,"type":"session.deleted","data":{ "id": "s-k3j9x0ab" }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":47,"type":"config.changed","data":{"file":"daemon.json","error":null}}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":48,"type":"config.invalid","data":{"file":"daemon.json","error":"<why>"}}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":49,"type":"run.created","data":{ "run": { /* run */ }, "steps": [] }}}
@@ -225,7 +236,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"tasks":[ /* ... */ ]}}}
 ```
 
-- **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or it is recycled (then its `state` is no longer `active`). One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
+- **Applying events.** Each event carries the whole item, comment or session. Replace the one with that id. A session is sent again whenever its view changes: a terminal starts or ends, an agent's status moves, or its state changes (stopped, recycled). A deleted session sends `session.deleted` with `{ "id": ... }` only: drop it. One write can send several events: an epic set to `done` updates every unfinished item under it, and a new child updates its parent's `blocked`.
 - **Runs.** `run.created` and `run.updated` carry the whole run with its steps, as `run.show` has them: replace the one with that id. `run.updated` follows a status change and every step that starts or ends. `run.log` carries a batch of log lines, in order and with their ids; the daemon sends one about every 250 ms while a run writes, and again when a step or the run ends. Append the lines to that run's log, and drop any whose `id` you already have. To catch up on a run you did not watch, read `run.logs` with `after`.
 - **Config.** `config.changed` follows an edit of `daemon.json` that the daemon applied. `config.invalid` follows one it refused; it keeps running on the last good config. Read the new values through the ops that use them (`repo.list` for `workspaces` and `repos`).
 - **seq.** It rises by one for each event across all topics. It starts again when the daemon restarts, so take a fresh snapshot after you reconnect.

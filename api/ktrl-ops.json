@@ -1153,7 +1153,7 @@
             ]
           },
           "name": {
-            "description": "The session's name. Unique among active sessions by its slug.",
+            "description": "The session's name. Unique among active and stopped sessions by its slug.",
             "type": "string"
           },
           "no_agent": {
@@ -1207,6 +1207,29 @@
       "name": "session.create",
       "output_schema": {
         "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
           "Report": {
             "properties": {
               "app": {
@@ -1297,6 +1320,11 @@
                 "type": "string"
               },
               {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
                 "const": "recycled",
                 "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
                 "type": "string"
@@ -1329,6 +1357,9 @@
           "id": {
             "type": "string"
           },
+          "launch": {
+            "$ref": "#/$defs/Launch"
+          },
           "machine": {
             "description": "The machine the session runs on.",
             "type": "string"
@@ -1358,7 +1389,7 @@
             "type": "string"
           },
           "slug": {
-            "description": "The name as a slug: unique among active sessions.",
+            "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
           "state": {
@@ -1391,6 +1422,7 @@
           "path",
           "owned",
           "state",
+          "launch",
           "props",
           "created_at",
           "updated_at",
@@ -1404,13 +1436,58 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Works on a session in any state. A checkout the daemon made is checked first as session.recycle does: with uncommitted or unpushed work and no force the call fails with kind conflict and the risk in error data.detail. Then end the terminals, remove the clone's folder (or the worktree and its branch), forget the record and free the name. A folder given by path is never touched, only forgotten. Answer with the id and whether a folder was removed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "force": {
+            "description": "Go on although the checkout has uncommitted or unpushed work, which is lost.",
+            "type": "boolean"
+          },
+          "session": {
+            "description": "The session's id, or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionForceRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "removed": {
+            "description": "A checkout folder was removed. False for a folder the daemon never made, and for a worktree already gone.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "removed"
+        ],
+        "title": "SessionDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete a coding session and the checkout the daemon made for it",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
-      "guidance": "List active sessions by default. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them.",
+      "guidance": "List active and stopped sessions by default. Each carries its terminals with the agent's status: blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, and the session's status is the most urgent of them.",
       "input_schema": {
         "$defs": {
           "StateFilter": {
             "enum": [
               "active",
+              "stopped",
               "recycled",
               "corrupted",
               "all"
@@ -1436,7 +1513,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only sessions in this state, or all. Default: active."
+            "description": "Only sessions in this state, or all. Default: active and stopped."
           }
         },
         "title": "SessionListIn",
@@ -1446,6 +1523,29 @@
       "name": "session.list",
       "output_schema": {
         "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
           "Report": {
             "properties": {
               "app": {
@@ -1544,6 +1644,9 @@
               "id": {
                 "type": "string"
               },
+              "launch": {
+                "$ref": "#/$defs/Launch"
+              },
               "machine": {
                 "description": "The machine the session runs on.",
                 "type": "string"
@@ -1573,7 +1676,7 @@
                 "type": "string"
               },
               "slug": {
-                "description": "The name as a slug: unique among active sessions.",
+                "description": "The name as a slug: unique among active and stopped sessions.",
                 "type": "string"
               },
               "state": {
@@ -1606,6 +1709,7 @@
               "path",
               "owned",
               "state",
+              "launch",
               "props",
               "created_at",
               "updated_at",
@@ -1619,6 +1723,11 @@
               {
                 "const": "active",
                 "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
                 "type": "string"
               },
               {
@@ -1673,7 +1782,7 @@
             ]
           },
           "session": {
-            "description": "The session's id, or an active session's name or slug.",
+            "description": "The session's id, or an active or stopped session's name or slug.",
             "type": "string"
           },
           "terminal": {
@@ -1726,25 +1835,52 @@
     },
     {
       "effect": "write",
-      "guidance": "End the session's terminals and mark it recycled, which frees its name. A clone the daemon made is first reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), which drops uncommitted and unpushed work, and the next session of that repository reuses it. A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. A folder given by path is never reset. A clone that fails the git check is marked corrupted and is not recycled.",
+      "guidance": "Works on an active or stopped session. A checkout the daemon made is checked first for uncommitted files (untracked ones too) and commits no remote has: with any, and no force, the call fails with kind conflict and error data.detail carries the risk as session.risk answers it. Then end the session's terminals and mark it recycled, which frees its name. A clone the daemon made is reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), which drops uncommitted and unpushed work, and the next session of that repository reuses it. A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. A folder given by path is never checked or reset. A clone that fails the git check is marked corrupted and is not recycled.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "force": {
+            "description": "Go on although the checkout has uncommitted or unpushed work, which is lost.",
+            "type": "boolean"
+          },
           "session": {
-            "description": "The session's id, or an active session's name or slug.",
+            "description": "The session's id, or an active or stopped session's name or slug.",
             "type": "string"
           }
         },
         "required": [
           "session"
         ],
-        "title": "SessionRef",
+        "title": "SessionForceRef",
         "type": "object"
       },
       "layer": "agent",
       "name": "session.recycle",
       "output_schema": {
         "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
           "Report": {
             "properties": {
               "app": {
@@ -1835,6 +1971,11 @@
                 "type": "string"
               },
               {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
                 "const": "recycled",
                 "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
                 "type": "string"
@@ -1867,6 +2008,9 @@
           "id": {
             "type": "string"
           },
+          "launch": {
+            "$ref": "#/$defs/Launch"
+          },
           "machine": {
             "description": "The machine the session runs on.",
             "type": "string"
@@ -1896,7 +2040,7 @@
             "type": "string"
           },
           "slug": {
-            "description": "The name as a slug: unique among active sessions.",
+            "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
           "state": {
@@ -1929,6 +2073,7 @@
           "path",
           "owned",
           "state",
+          "launch",
           "props",
           "created_at",
           "updated_at",
@@ -1939,6 +2084,70 @@
         "type": "object"
       },
       "summary": "End a coding session and keep its clone for the next one",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has). Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.risk",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "The risk of losing work in a session's checkout.",
+        "properties": {
+          "branch": {
+            "description": "The checked-out branch; None for a detached HEAD.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dirty": {
+            "description": "`git status --porcelain` lines: modified, staged and untracked files.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "owned": {
+            "description": "The daemon made the checkout, so recycle and delete act on it. When false the folder is the person's, nothing touches it, and the risk is only information.",
+            "type": "boolean"
+          },
+          "session": {
+            "type": "string"
+          },
+          "unpushed": {
+            "description": "`git log --oneline` lines of commits that no remote has.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "session",
+          "owned",
+          "dirty",
+          "unpushed"
+        ],
+        "title": "SessionRiskOut",
+        "type": "object"
+      },
+      "summary": "List the work a coding session's checkout would lose on recycle or delete",
       "toolset": "sessions"
     },
     {
@@ -1967,7 +2176,7 @@
             "type": "array"
           },
           "session": {
-            "description": "The session's id, or an active session's name or slug.",
+            "description": "The session's id, or an active or stopped session's name or slug.",
             "type": "string"
           },
           "terminal": {
@@ -2042,7 +2251,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "session": {
-            "description": "The session's id, or an active session's name or slug.",
+            "description": "The session's id, or an active or stopped session's name or slug.",
             "type": "string"
           }
         },
@@ -2056,6 +2265,29 @@
       "name": "session.show",
       "output_schema": {
         "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
           "Report": {
             "properties": {
               "app": {
@@ -2146,6 +2378,11 @@
                 "type": "string"
               },
               {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
                 "const": "recycled",
                 "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
                 "type": "string"
@@ -2178,6 +2415,9 @@
           "id": {
             "type": "string"
           },
+          "launch": {
+            "$ref": "#/$defs/Launch"
+          },
           "machine": {
             "description": "The machine the session runs on.",
             "type": "string"
@@ -2207,7 +2447,7 @@
             "type": "string"
           },
           "slug": {
-            "description": "The name as a slug: unique among active sessions.",
+            "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
           "state": {
@@ -2240,6 +2480,7 @@
           "path",
           "owned",
           "state",
+          "launch",
           "props",
           "created_at",
           "updated_at",
@@ -2254,6 +2495,504 @@
     },
     {
       "effect": "write",
+      "guidance": "Start the agent and the shells a stopped session was created with, in the same checkout and with the same labels and environment, and mark it active. The agent starts without a prompt. A session that is not stopped fails with kind conflict, and so does one whose checkout folder is gone: delete it then.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.start",
+      "output_schema": {
+        "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+        "properties": {
+          "branch": {
+            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "launch": {
+            "$ref": "#/$defs/Launch"
+          },
+          "machine": {
+            "description": "The machine the session runs on.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The checkout on this machine.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "remote": {
+            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/repo from the remote, empty when there is none.",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The name as a slug: unique among active and stopped sessions.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "status": {
+            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminals": {
+            "description": "Agents first, then by name.",
+            "items": {
+              "$ref": "#/$defs/SessionTerminal"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "remote",
+          "repo",
+          "path",
+          "owned",
+          "state",
+          "launch",
+          "props",
+          "created_at",
+          "updated_at",
+          "machine",
+          "terminals"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "summary": "Start a stopped coding session again",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "End the terminals of an active session (the agent and the shells) and mark it stopped. The checkout and the record stay and the session keeps its name; session.start runs it again. A session that is not active fails with kind conflict.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "session": {
+            "description": "The session's id, or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "title": "SessionRef",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "session.stop",
+      "output_schema": {
+        "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
+          "Report": {
+            "properties": {
+              "app": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "kind": {
+                "description": "For blocked: permission or question, as the program says.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "msg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "enum": [
+              "agent",
+              "shell"
+            ],
+            "type": "string"
+          },
+          "SessionTerminal": {
+            "properties": {
+              "address": {
+                "description": "The core terminal's address, for the terminal ops.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "report": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Report"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The program's own report (OSC 7501), as it sent it."
+              },
+              "role": {
+                "$ref": "#/$defs/Role"
+              },
+              "status": {
+                "description": "blocked, done, working or idle, by the shared rules in docs/labels.md; None until its program reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "description": "Core's turn counter: it rises each time the terminal stops working.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "name",
+              "role",
+              "address",
+              "turn"
+            ],
+            "type": "object"
+          },
+          "State": {
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "In use: its name is taken and its terminals run.",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
+                "const": "recycled",
+                "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
+                "type": "string"
+              },
+              {
+                "const": "corrupted",
+                "description": "Its checkout failed a check; it is never reused.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+        "properties": {
+          "branch": {
+            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "$ref": "#/$defs/Timestamp"
+          },
+          "id": {
+            "type": "string"
+          },
+          "launch": {
+            "$ref": "#/$defs/Launch"
+          },
+          "machine": {
+            "description": "The machine the session runs on.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owned": {
+            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "The checkout on this machine.",
+            "type": "string"
+          },
+          "props": {
+            "additionalProperties": true,
+            "description": "Client-defined data. The store keeps it as given and never reads it.",
+            "type": "object"
+          },
+          "remote": {
+            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "owner/repo from the remote, empty when there is none.",
+            "type": "string"
+          },
+          "slug": {
+            "description": "The name as a slug: unique among active and stopped sessions.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/State"
+          },
+          "status": {
+            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminals": {
+            "description": "Agents first, then by name.",
+            "items": {
+              "$ref": "#/$defs/SessionTerminal"
+            },
+            "type": "array"
+          },
+          "updated_at": {
+            "$ref": "#/$defs/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "remote",
+          "repo",
+          "path",
+          "owned",
+          "state",
+          "launch",
+          "props",
+          "created_at",
+          "updated_at",
+          "machine",
+          "terminals"
+        ],
+        "title": "SessionView",
+        "type": "object"
+      },
+      "summary": "Stop a coding session's terminals and keep its checkout",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Answer with the session as session.show shows it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2263,7 +3002,7 @@
             "type": "string"
           },
           "name": {
-            "description": "The new name. Unique among active sessions by its slug.",
+            "description": "The new name. Unique among active and stopped sessions by its slug.",
             "type": [
               "string",
               "null"
@@ -2288,6 +3027,29 @@
       "name": "session.update",
       "output_schema": {
         "$defs": {
+          "Launch": {
+            "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
+            "properties": {
+              "agent": {
+                "description": "The agent command; None when the session started without an agent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "The shell terminals, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "terminals"
+            ],
+            "type": "object"
+          },
           "Report": {
             "properties": {
               "app": {
@@ -2378,6 +3140,11 @@
                 "type": "string"
               },
               {
+                "const": "stopped",
+                "description": "Its terminals are ended but its checkout and record stay, and it keeps its name.",
+                "type": "string"
+              },
+              {
                 "const": "recycled",
                 "description": "Done with. A clone the daemon owns waits here to be reused by the next session of its repo.",
                 "type": "string"
@@ -2410,6 +3177,9 @@
           "id": {
             "type": "string"
           },
+          "launch": {
+            "$ref": "#/$defs/Launch"
+          },
           "machine": {
             "description": "The machine the session runs on.",
             "type": "string"
@@ -2439,7 +3209,7 @@
             "type": "string"
           },
           "slug": {
-            "description": "The name as a slug: unique among active sessions.",
+            "description": "The name as a slug: unique among active and stopped sessions.",
             "type": "string"
           },
           "state": {
@@ -2472,6 +3242,7 @@
           "path",
           "owned",
           "state",
+          "launch",
           "props",
           "created_at",
           "updated_at",

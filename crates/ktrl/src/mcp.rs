@@ -115,10 +115,13 @@ impl Server {
                 }
                 content
             }
-            Err(e) => json!({
-                "content": [{ "type": "text", "text": format!("{}: {}", e.kind().as_str(), e.message) }],
-                "isError": true,
-            }),
+            Err(e) => {
+                let mut text = format!("{}: {}", e.kind().as_str(), e.message);
+                if let Some(detail) = &e.data.detail {
+                    text.push_str(&format!("\ndetail: {detail}"));
+                }
+                json!({ "content": [{ "type": "text", "text": text }], "isError": true })
+            }
         })
     }
 

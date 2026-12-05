@@ -86,10 +86,11 @@ fn main() -> ExitCode {
         }
         Ok(None) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!(
-                "{}",
-                json!({"kind": e.kind().as_str(), "message": e.message, "hint": e.data.hint})
-            );
+            let mut report = json!({"kind": e.kind().as_str(), "message": e.message, "hint": e.data.hint});
+            if let Some(detail) = &e.data.detail {
+                report["detail"] = detail.clone();
+            }
+            eprintln!("{report}");
             ExitCode::from(e.kind().exit_code())
         }
     }

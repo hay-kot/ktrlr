@@ -15,12 +15,12 @@ use std::time::Duration;
 use core_client::types::{Labels, RunSpec, Terminal};
 use core_client::watch::{Change, StatusBoard};
 use ktrlr_ops::agent::repos::{RepoList, RepoListOut};
-use ktrlr_ops::agent::sessions::{CloneStrategy, SessionCreate, SessionCreateIn, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionSend, SessionShow, SessionUpdate, StateFilter};
+use ktrlr_ops::agent::sessions::{CloneStrategy, SessionCreate, SessionCreateIn, SessionDelete, SessionDeleteOut, SessionList, SessionListOut, SessionRead, SessionReadOut, SessionRecycle, SessionRisk, SessionRiskOut, SessionSend, SessionShow, SessionStart, SessionStop, SessionUpdate, StateFilter};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use ktrlr_tasks::Timestamp;
 use serde_json::Value;
 use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SessionTerminal, SessionView, TERMINAL_LABEL, shown_status};
-use sessions::{Session, SessionError, State as SessionState, discover, git, remote, worktree};
+use sessions::{Launch, Risk, Session, SessionError, State as SessionState, discover, git, remote, worktree};
 
 use crate::terminals::{DEFAULT_LINES, send_options, sent};
 use crate::{Inner, Router, State, lock};
@@ -104,11 +104,11 @@ fn set_live(state: &mut State, terminals: impl IntoIterator<Item = Terminal>) {
     }
 }
 
-/// The active sessions as the `sessions` snapshot has them.
+/// The active and stopped sessions as the `sessions` snapshot has them.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     let all = state.sessions.list().map_err(session_error)?;
     all.iter()
-        .filter(|s| s.state == SessionState::Active)
+        .filter(|s| s.state.holds_name())
         .map(|s| serde_json::to_value(view(&state.live, s)).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string())))
         .collect()
 }
@@ -310,7 +310,8 @@ fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, Rpc
         (None, None) => unreachable!("validate requires remote or path"),
     };
 
-    let session = sessions::new_session(sessions::new_id(), name, path.to_string_lossy().into_owned(), remote, owned, input.props.unwrap_or_default(), Timestamp::now());
+    let mut session = sessions::new_session(sessions::new_id(), name, path.to_string_lossy().into_owned(), remote, owned, input.props.unwrap_or_default(), Timestamp::now());
+    session.launch = Launch { agent: agent.clone(), terminals: shells.clone() };
     let stored = {
         let mut state = inner.state();
         // Another create may have taken the name while this one cloned.
@@ -334,12 +335,18 @@ fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, Rpc
         return Err(session_error(e));
     }
 
+    start_terminals(inner, &session, input.prompt.as_deref())
+}
+
+/// Starts the agent and shells the session was launched with, in its checkout, and
+/// publishes the session with them. The session must already be stored as active.
+fn start_terminals(inner: &Arc<Inner>, session: &Session, prompt: Option<&str>) -> Result<SessionView, RpcError> {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let mut specs = Vec::new();
-    if let (Some(agent), Some(name)) = (&agent, &agent_terminal) {
-        specs.push(run_spec(&session, name, Role::Agent, agent_argv(&shell, agent, input.prompt.as_deref())));
+    if let Some(agent) = &session.launch.agent {
+        specs.push(run_spec(session, &agent_name(agent), Role::Agent, agent_argv(&shell, agent, prompt)));
     }
-    specs.extend(shells.iter().map(|name| run_spec(&session, name, Role::Shell, Vec::new())));
+    specs.extend(session.launch.terminals.iter().map(|name| run_spec(session, name, Role::Shell, Vec::new())));
     let failed: Vec<String> = specs.iter().filter_map(|spec| inner.terminals.run(spec).err().map(|e| format!("{}: {}", spec.labels[TERMINAL_LABEL], e.message))).collect();
 
     ensure_watching(inner);
@@ -347,10 +354,10 @@ fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, Rpc
     let view = {
         let mut state = inner.state();
         state.live.terminals.insert(session.id.clone(), terminals);
-        publish(&mut state, &session, "session.updated")
+        publish(&mut state, session, "session.updated")
     };
     if !failed.is_empty() {
-        return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; "))).hint(format!("recycle it with `ktrl session recycle {}`", session.id)));
+        return Err(RpcError::new(ErrorKind::Unavailable, format!("session {} started without some terminals: {}", session.id, failed.join("; "))).hint(format!("stop it with `ktrl session stop {}`, fix the cause, then start it again", session.id)));
     }
     Ok(view)
 }
@@ -377,20 +384,31 @@ fn added_worktree(inner: &Inner, session: &Session) -> Option<(PathBuf, String)>
     Some((worktree::base_dir(&inner.repos_dir, &session.remote), branch))
 }
 
+/// Removes a worktree and its branch under the shared clone's lock. When the
+/// shared clone is gone, only the worktree folder is left to delete.
+fn remove_worktree(session: &Session, base: &Path, branch: &str) -> Result<bool, RpcError> {
+    let base_lock = worktree::lock(base);
+    let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let existed = Path::new(&session.path).exists();
+    if base.join("HEAD").is_file() {
+        worktree::remove(base, Path::new(&session.path), Some(branch)).map_err(session_error)?;
+    } else if existed {
+        std::fs::remove_dir_all(&session.path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
+    }
+    Ok(existed)
+}
+
 /// Ends a worktree session's terminals, then removes its worktree and branch.
 /// Unlike a clone it is not kept for reuse: the shared clone already makes the next create fast.
 fn recycle_worktree(inner: &Arc<Inner>, session: &Session, base: &Path, branch: &str) -> Result<SessionView, RpcError> {
     kill_terminals(inner, session)?;
-    let base_lock = worktree::lock(base);
-    let _held = base_lock.lock().unwrap_or_else(|e| e.into_inner());
-    if base.join("HEAD").is_file() {
-        worktree::remove(base, Path::new(&session.path), Some(branch)).map_err(session_error)?;
-    } else if Path::new(&session.path).exists() {
-        std::fs::remove_dir_all(&session.path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
-    }
+    remove_worktree(session, base, branch)?;
     Ok(mark(inner, session, SessionState::Recycled))
 }
 
+/// Ends every terminal core has for the session. Core ends a terminal with its
+/// sub-agents (docs/commands.md, `terminal.kill`); whether it also ends processes
+/// the terminal's programs detached is core's own rule, not enforced here.
 fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcError> {
     let terminals = inner.terminals.list(&Labels::from([(SESSION_LABEL.to_owned(), session.id.clone())]), true)?;
     for t in terminals {
@@ -403,11 +421,37 @@ fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<(), RpcError>
     Ok(())
 }
 
-fn recycle(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
-    let session = resolve(&inner.state(), reference)?;
-    if session.state != SessionState::Active {
-        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}", session.id, session.state.as_str())));
+fn risk_out(session: &Session, risk: Risk) -> SessionRiskOut {
+    SessionRiskOut { session: session.id.clone(), owned: session.owned, risk }
+}
+
+/// Refuses to touch a checkout the daemon made while it holds work that would be
+/// lost, unless `force`. The risk travels in the error's `detail` for clients.
+fn refuse_at_risk(session: &Session, force: bool) -> Result<(), RpcError> {
+    if !session.owned || force {
+        return Ok(());
     }
+    let risk = git::risk(Path::new(&session.path));
+    if risk.is_empty() {
+        return Ok(());
+    }
+    let count = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { many }));
+    let found: Vec<String> = [count(risk.dirty.len(), "changed file", "changed files"), count(risk.unpushed.len(), "unpushed commit", "unpushed commits")].into_iter().flatten().collect();
+    let message = format!("session {} has {}", session.id, found.join(" and "));
+    let detail = serde_json::to_value(risk_out(session, risk)).expect("a risk is JSON");
+    Err(RpcError::new(ErrorKind::Conflict, message).hint("force it to discard that work, or push or save it first").detail(detail))
+}
+
+fn wrong_state(session: &Session) -> RpcError {
+    RpcError::new(ErrorKind::Conflict, format!("session {} is {}", session.id, session.state.as_str()))
+}
+
+fn recycle(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionView, RpcError> {
+    let session = resolve(&inner.state(), reference)?;
+    if !session.state.holds_name() {
+        return Err(wrong_state(&session));
+    }
+    refuse_at_risk(&session, force)?;
     if let Some((base, branch)) = added_worktree(inner, &session) {
         return recycle_worktree(inner, &session, &base, &branch);
     }
@@ -421,6 +465,64 @@ fn recycle(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError>
     }
     kill_terminals(inner, &session)?;
     Ok(mark(inner, &session, SessionState::Recycled))
+}
+
+fn stop(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
+    let session = resolve(&inner.state(), reference)?;
+    if session.state != SessionState::Active {
+        return Err(wrong_state(&session));
+    }
+    kill_terminals(inner, &session)?;
+    Ok(mark(inner, &session, SessionState::Stopped))
+}
+
+fn start(inner: &Arc<Inner>, reference: &str) -> Result<SessionView, RpcError> {
+    let session = resolve(&inner.state(), reference)?;
+    if session.state != SessionState::Stopped {
+        return Err(wrong_state(&session));
+    }
+    if !Path::new(&session.path).is_dir() {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("the checkout of session {} is gone: {}", session.id, session.path)).hint(format!("delete the session with `ktrl session delete {}`", session.id)));
+    }
+    mark(inner, &session, SessionState::Active);
+    let active = Session { state: SessionState::Active, ..session };
+    start_terminals(inner, &active, None)
+}
+
+fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError> {
+    let session = resolve(&inner.state(), reference)?;
+    let risk = git::risk(Path::new(&session.path));
+    Ok(risk_out(&session, risk))
+}
+
+/// Whether the folder is one the daemon may delete: a clone it made under its own repos folder.
+fn owned_clone_folder(inner: &Inner, session: &Session) -> bool {
+    let path = Path::new(&session.path);
+    session.owned && path != inner.repos_dir && path.starts_with(&inner.repos_dir)
+}
+
+fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDeleteOut, RpcError> {
+    let session = resolve(&inner.state(), reference)?;
+    refuse_at_risk(&session, force)?;
+    kill_terminals(inner, &session)?;
+    let removed = match added_worktree(inner, &session) {
+        Some((base, branch)) => remove_worktree(&session, &base, &branch)?,
+        None if owned_clone_folder(inner, &session) => {
+            let path = Path::new(&session.path);
+            let existed = path.exists();
+            if existed {
+                std::fs::remove_dir_all(path).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove {}: {e}", session.path)))?;
+            }
+            existed
+        }
+        None => false,
+    };
+    let mut state = inner.state();
+    state.sessions.delete(&session.id).map_err(session_error)?;
+    state.live.terminals.remove(&session.id);
+    state.live.published.remove(&session.id);
+    state.hub.publish(Topic::Sessions, "session.deleted", serde_json::json!({ "id": session.id }));
+    Ok(SessionDeleteOut { id: session.id, removed })
 }
 
 /// The session and the address of its named terminal (its agent by default),
@@ -440,6 +542,7 @@ fn wants(filter: StateFilter, state: SessionState) -> bool {
     match filter {
         StateFilter::All => true,
         StateFilter::Active => state == SessionState::Active,
+        StateFilter::Stopped => state == SessionState::Stopped,
         StateFilter::Recycled => state == SessionState::Recycled,
         StateFilter::Corrupted => state == SessionState::Corrupted,
     }
@@ -476,9 +579,8 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionList>(|inner, _, input| {
         refresh_if_cold(inner);
         let state = inner.state();
-        let filter = input.state.unwrap_or(StateFilter::Active);
         let all = state.sessions.list().map_err(session_error)?;
-        let sessions = all.iter().filter(|s| wants(filter, s.state) && input.repo.as_ref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))).map(|s| view(&state.live, s)).collect();
+        let sessions = all.iter().filter(|s| input.state.map_or(s.state.holds_name(), |filter| wants(filter, s.state)) && input.repo.as_ref().is_none_or(|r| s.repo.eq_ignore_ascii_case(r))).map(|s| view(&state.live, s)).collect();
         Ok(SessionListOut { sessions })
     });
 
@@ -495,7 +597,15 @@ pub fn session_handlers(router: &mut Router) {
         Ok(publish(&mut state, &updated, "session.updated"))
     });
 
-    router.bind_free::<SessionRecycle>(|inner, _, input| recycle(inner, &input.session));
+    router.bind_free::<SessionStop>(|inner, _, input| stop(inner, &input.session));
+
+    router.bind_free::<SessionStart>(|inner, _, input| start(inner, &input.session));
+
+    router.bind_free::<SessionRisk>(|inner, _, input| risk(inner, &input.session));
+
+    router.bind_free::<SessionRecycle>(|inner, _, input| recycle(inner, &input.session, input.force));
+
+    router.bind_free::<SessionDelete>(|inner, _, input| delete(inner, &input.session, input.force));
 
     router.bind_free::<SessionRead>(|inner, _, input| {
         let (session, terminal, address) = target(inner, &input.session, input.terminal.as_deref())?;

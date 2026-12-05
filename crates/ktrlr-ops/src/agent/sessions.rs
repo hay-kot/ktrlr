@@ -3,6 +3,7 @@ use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sessions::Risk;
 use sessions::view::SessionView;
 
 use crate::core::tasks::{is_false, parse_props};
@@ -22,7 +23,7 @@ pub fn valid_terminal_name(name: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionCreateIn {
-    /// The session's name. Unique among active sessions by its slug.
+    /// The session's name. Unique among active and stopped sessions by its slug.
     #[arg(index = 1)]
     pub name: String,
     /// The machine to start it on. Default: local, the daemon's own machine.
@@ -127,6 +128,7 @@ pub enum CloneStrategy {
 #[serde(rename_all = "snake_case")]
 pub enum StateFilter {
     Active,
+    Stopped,
     Recycled,
     Corrupted,
     All,
@@ -134,7 +136,7 @@ pub enum StateFilter {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionListIn {
-    /// Only sessions in this state, or all. Default: active.
+    /// Only sessions in this state, or all. Default: active and stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_enum)]
     pub state: Option<StateFilter>,
@@ -161,7 +163,7 @@ impl Op for SessionList {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "List coding sessions with their terminals and agent status",
-        guidance: "List active sessions by default. Each carries its terminals with the agent's status: \
+        guidance: "List active and stopped sessions by default. Each carries its terminals with the agent's status: \
                    blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, \
                    and the session's status is the most urgent of them.",
     };
@@ -171,7 +173,7 @@ impl Op for SessionList {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionRef {
-    /// The session's id, or an active session's name or slug.
+    /// The session's id, or an active or stopped session's name or slug.
     #[arg(index = 1)]
     pub session: String,
 }
@@ -198,7 +200,7 @@ pub struct SessionUpdateIn {
     /// The session's id.
     #[arg(index = 1)]
     pub id: String,
-    /// The new name. Unique among active sessions by its slug.
+    /// The new name. Unique among active and stopped sessions by its slug.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub name: Option<String>,
@@ -236,6 +238,19 @@ impl Op for SessionUpdate {
     type Out = SessionView;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionForceRef {
+    /// The session's id, or an active or stopped session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// Go on although the checkout has uncommitted or unpushed work, which is lost.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[arg(long)]
+    pub force: bool,
+}
+
+impl Validate for SessionForceRef {}
+
 pub struct SessionRecycle;
 
 impl Op for SessionRecycle {
@@ -245,19 +260,107 @@ impl Op for SessionRecycle {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "End a coding session and keep its clone for the next one",
-        guidance: "End the session's terminals and mark it recycled, which frees its name. \
-                   A clone the daemon made is first reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), \
+        guidance: "Works on an active or stopped session. \
+                   A checkout the daemon made is checked first for uncommitted files (untracked ones too) and commits no remote has: \
+                   with any, and no force, the call fails with kind conflict and error data.detail carries the risk as session.risk answers it. \
+                   Then end the session's terminals and mark it recycled, which frees its name. \
+                   A clone the daemon made is reset to the remote's default branch (fetch, checkout -f, reset --hard, clean -fd), \
                    which drops uncommitted and unpushed work, and the next session of that repository reuses it. \
                    A worktree session is not kept: its worktree and its branch are removed, unpushed commits included. \
-                   A folder given by path is never reset. A clone that fails the git check is marked corrupted and is not recycled.",
+                   A folder given by path is never checked or reset. A clone that fails the git check is marked corrupted and is not recycled.",
+    };
+    type In = SessionForceRef;
+    type Out = SessionView;
+}
+
+pub struct SessionStop;
+
+impl Op for SessionStop {
+    const SPEC: Spec = Spec {
+        name: "session.stop",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Stop a coding session's terminals and keep its checkout",
+        guidance: "End the terminals of an active session (the agent and the shells) and mark it stopped. \
+                   The checkout and the record stay and the session keeps its name; session.start runs it again. \
+                   A session that is not active fails with kind conflict.",
     };
     type In = SessionRef;
     type Out = SessionView;
 }
 
+pub struct SessionStart;
+
+impl Op for SessionStart {
+    const SPEC: Spec = Spec {
+        name: "session.start",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Start a stopped coding session again",
+        guidance: "Start the agent and the shells a stopped session was created with, in the same checkout and with the same labels and environment, and mark it active. \
+                   The agent starts without a prompt. A session that is not stopped fails with kind conflict, \
+                   and so does one whose checkout folder is gone: delete it then.",
+    };
+    type In = SessionRef;
+    type Out = SessionView;
+}
+
+/// The risk of losing work in a session's checkout.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionRiskOut {
+    pub session: String,
+    /// The daemon made the checkout, so recycle and delete act on it. When false the folder is the person's, nothing touches it, and the risk is only information.
+    pub owned: bool,
+    #[serde(flatten)]
+    pub risk: Risk,
+}
+
+pub struct SessionRisk;
+
+impl Op for SessionRisk {
+    const SPEC: Spec = Spec {
+        name: "session.risk",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the work a coding session's checkout would lose on recycle or delete",
+        guidance: "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has). \
+                   Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes.",
+    };
+    type In = SessionRef;
+    type Out = SessionRiskOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionDeleteOut {
+    pub id: String,
+    /// A checkout folder was removed. False for a folder the daemon never made, and for a worktree already gone.
+    pub removed: bool,
+}
+
+pub struct SessionDelete;
+
+impl Op for SessionDelete {
+    const SPEC: Spec = Spec {
+        name: "session.delete",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Delete a coding session and the checkout the daemon made for it",
+        guidance: "Works on a session in any state. A checkout the daemon made is checked first as session.recycle does: \
+                   with uncommitted or unpushed work and no force the call fails with kind conflict and the risk in error data.detail. \
+                   Then end the terminals, remove the clone's folder (or the worktree and its branch), forget the record and free the name. \
+                   A folder given by path is never touched, only forgotten. Answer with the id and whether a folder was removed.",
+    };
+    type In = SessionForceRef;
+    type Out = SessionDeleteOut;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionReadIn {
-    /// The session's id, or an active session's name or slug.
+    /// The session's id, or an active or stopped session's name or slug.
     #[arg(index = 1)]
     pub session: String,
     /// The terminal's name in the session. Default: its agent.
@@ -298,7 +401,7 @@ impl Op for SessionRead {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionSendIn {
-    /// The session's id, or an active session's name or slug.
+    /// The session's id, or an active or stopped session's name or slug.
     #[arg(index = 1)]
     pub session: String,
     /// The text to type, as one argument: quote it. Enter is pressed after it.

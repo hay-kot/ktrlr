@@ -1708,10 +1708,19 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - To drive sessions: `ktrl session list` (each agent's status: blocked,
   working, done, idle), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait]`, `--key escape` to press
-  keys, `ktrl session recycle <session>` (ends the terminals; resets a
-  clone the daemon made to the default branch, dropping local work; removes
-  a worktree session's worktree and branch, unpushed commits included).
-  `ktrl terminal list|read|send|keys` do the same for any core terminal.
+  keys. `ktrl terminal list|read|send|keys` do the same for any core terminal.
+- A session's life: `ktrl session stop <session>` ends its terminals and
+  keeps the checkout and the name (state `stopped`); `ktrl session start
+  <session>` runs its agent (no prompt) and shells again in the same
+  checkout. `ktrl session risk <session>` lists what a recycle or delete
+  would lose: `dirty` (uncommitted and untracked files), `unpushed` (commits
+  no remote has) and `branch`. `ktrl session recycle <session> [--force]`
+  ends the terminals; resets a clone the daemon made to the default branch;
+  removes a worktree session's worktree and branch. `ktrl session delete
+  <session> [--force]` also removes the checkout the daemon made and forgets
+  the session. Both refuse with a `conflict` (the risk is in the error's
+  `detail`) when the checkout has work at risk, unless `--force`. A folder
+  given by `--path` is never reset, removed or risk-checked by them.
 - The new-session dialog (`session.new`) is the person's way to make one. It is
   part of the app, not a mod. A closed select shows the repository (owner/repo,
   from `repo.list`); it opens a searchable list on click or when you type

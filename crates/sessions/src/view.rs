@@ -121,7 +121,7 @@ mod tests {
     }
 
     fn session() -> Session {
-        Session { id: "s-1".into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: "/w".into(), owned: false, state: State::Active, props: Default::default(), created_at: Timestamp(1), updated_at: Timestamp(1) }
+        Session { id: "s-1".into(), name: "n".into(), slug: "n".into(), remote: String::new(), repo: String::new(), path: "/w".into(), owned: false, state: State::Active, launch: Default::default(), props: Default::default(), created_at: Timestamp(1), updated_at: Timestamp(1) }
     }
 
     #[test]
