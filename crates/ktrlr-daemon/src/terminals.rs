@@ -35,6 +35,8 @@ pub trait Terminals: Send + Sync {
     fn send(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult, RpcError>;
     fn keys(&self, terminal: &str, keys: &[&str]) -> Result<KeysResult, RpcError>;
     fn kill(&self, terminal: &str) -> Result<(), RpcError>;
+    /// Sets labels on a terminal; an empty value removes the label.
+    fn label(&self, terminal: &str, labels: &Labels) -> Result<(), RpcError>;
     fn watch(&self) -> Result<Box<dyn ChangeStream>, RpcError>;
 }
 
@@ -128,6 +130,10 @@ impl Terminals for CoreLink {
 
     fn kill(&self, terminal: &str) -> Result<(), RpcError> {
         self.with(|core| core.kill(terminal))
+    }
+
+    fn label(&self, terminal: &str, labels: &Labels) -> Result<(), RpcError> {
+        self.with(|core| core.call("terminal.label", serde_json::json!({ "terminal": terminal, "labels": labels })).map(drop))
     }
 
     fn watch(&self) -> Result<Box<dyn ChangeStream>, RpcError> {

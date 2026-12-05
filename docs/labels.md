@@ -1,9 +1,9 @@
 # Shared state in labels
 
-Ktrlr clients (the desktop app, the phone app, a terminal UI) share two
-things through herdr-core terminal labels: which agents a person has seen,
-and which are pinned. Look at an agent on one client and it stops being
-"done" on all of them; pin it on one and it's pinned everywhere.
+Ktrlr clients (the desktop app, the phone app, a terminal UI) share which
+agents a person has seen through herdr-core terminal labels. Look at an agent
+on one client and it stops being "done" on all of them. Pins are not labels:
+the daemon keeps them (see the end of this file).
 
 Labels live on the terminal, so this state ends with it. Every client
 already gets them: `events.subscribe` snapshots carry `labels` and `turn`,
@@ -51,14 +51,11 @@ blocked to idle without working again keeps its turn.
 How long a done row stays in place while you look at it is up to each
 client.
 
-## `ktrlr.pinned=1`: pinned
+## Pins are not a label
 
-Present and non-empty: pinned. Unpin by writing it empty
-(`ktrlr.pinned=`), which removes it. Pinned agents go first, in the
-client's usual order.
+Pins used to be the label `ktrlr.pinned=1`. The daemon keeps them now (`agent.pin` and `agent.pins`, see `ktrl-protocol.md`), and on its first start it moves any old label into a pin and clears it. Pinned agents go first, in the client's usual order.
 
-In the desktop app, mods pin with `terminal.pin {terminal, pinned}` and
-read `pinned` from `agents()`; they never write the label themselves.
+In the desktop app, mods pin with `terminal.pin {terminal, pinned}` and read `pinned` from `agents()`.
 
 ## Adding more
 

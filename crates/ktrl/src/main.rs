@@ -41,7 +41,7 @@ fn root() -> Command {
                     Arg::new("topic")
                         .long("topic")
                         .action(clap::ArgAction::Append)
-                        .value_parser(["tasks", "sessions", "config", "runs", "machines"])
+                        .value_parser(["tasks", "sessions", "config", "runs", "machines", "pins"])
                         .help("Only this topic; repeat for more (default: every topic)"),
                 ),
         )

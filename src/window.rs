@@ -2696,6 +2696,7 @@ impl AppWindow {
         let view_kinds = crate::features::views();
         let sessions: HashMap<String, crate::sessions::Session> = self.sessions(cx).into_iter().map(|s| (s.id.clone(), s)).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
+        let pins = crate::daemon::with_pins(|p| p.clone());
         let filter = self.code_filter();
         let spaces: Vec<Value> = m
             .spaces
@@ -2778,7 +2779,7 @@ impl AppWindow {
                         "seq": a.map(|a| a.seq).unwrap_or(0),
                         "since": self.live.get(addr).and_then(crate::events::agent_since),
                         "notify": self.agent_notifies(addr),
-                        "pinned": self.live.get(addr).and_then(|r| r.pointer("/labels/ktrlr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
+                        "pinned": pins.is_pinned(addr),
                         "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
                 }
@@ -4783,18 +4784,19 @@ impl AppWindow {
             "terminal.pin" => {
                 let Some(pinned) = a.get("pinned").and_then(Value::as_bool) else { return self.fail("terminal.pin pinned is true or false") };
                 let t = Self::arg(a, "terminal").unwrap_or_default().to_owned();
-                if !self.live.contains_key(&t) {
+                // An unpin always goes through: the pin may outlive its terminal.
+                if pinned && !self.live.contains_key(&t) {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
-                let core = self.core.clone();
-                let params = json!({ "terminal": t, "labels": { "ktrlr.pinned": if pinned { "1" } else { "" } } });
-                cx.background_executor()
-                    .spawn(async move {
-                        if let Err(e) = core.call("terminal.label", params) {
-                            tracing::warn!("pin label: {e:#}");
-                        }
-                    })
-                    .detach();
+                let (machine, terminal) = crate::daemon::pin_key(&t);
+                let params = json!({ "machine": machine, "terminal": terminal, "pinned": pinned });
+                // The daemon's `pins` event redraws the lists.
+                cx.spawn_in(window, async move |this, cx| {
+                    let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call("agent.pin", params) }).await else { return };
+                    let error = format!("{e:#}");
+                    let _ = this.update_in(cx, |this, window, cx| this.command_error("terminal.pin", &error, window, cx));
+                })
+                .detach();
             }
             "terminal.kill" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default();

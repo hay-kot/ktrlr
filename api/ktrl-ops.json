@@ -3,6 +3,150 @@
   "ops": [
     {
       "effect": "write",
+      "guidance": "Answer with every pin after the change. Pinning a pinned terminal, or unpinning one that is not pinned, changes nothing. A pin does not end with its terminal: unpin it when it is no longer wanted.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine the terminal runs on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "pinned": {
+            "description": "True to pin, false to unpin.",
+            "type": "boolean"
+          },
+          "terminal": {
+            "description": "The terminal's address on that machine, without the machine prefix: `t7`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "terminal",
+          "pinned"
+        ],
+        "title": "AgentPinIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.pin",
+      "output_schema": {
+        "$defs": {
+          "Pin": {
+            "description": "A terminal pinned to the top of the agent lists.",
+            "properties": {
+              "machine": {
+                "description": "The machine the terminal runs on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "pinned_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "terminal": {
+                "description": "The terminal's address on that machine, without the machine prefix: `t7`, not `box/t7`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "terminal",
+              "pinned_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pins": {
+            "description": "Oldest pin first.",
+            "items": {
+              "$ref": "#/$defs/Pin"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pins"
+        ],
+        "title": "AgentPinsOut",
+        "type": "object"
+      },
+      "summary": "Pin a terminal to the top of the agent lists, or unpin it",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the pins, oldest first. Each pin names its machine and the terminal's address on it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only the pins of this machine. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "AgentPinsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.pins",
+      "output_schema": {
+        "$defs": {
+          "Pin": {
+            "description": "A terminal pinned to the top of the agent lists.",
+            "properties": {
+              "machine": {
+                "description": "The machine the terminal runs on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "pinned_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "terminal": {
+                "description": "The terminal's address on that machine, without the machine prefix: `t7`, not `box/t7`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "terminal",
+              "pinned_at"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pins": {
+            "description": "Oldest pin first.",
+            "items": {
+              "$ref": "#/$defs/Pin"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pins"
+        ],
+        "title": "AgentPinsOut",
+        "type": "object"
+      },
+      "summary": "List the pinned terminals",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
       "guidance": "Runs `hc machine add` so core knows the machine, copies this daemon's ktrl beside hc on the machine, then opens the link and waits for hello. The work is a run of kind machine.add; follow it with run.show or run.logs. A login, host key or core install that needs an answer fails the run with what to do: run `hc machine add <target>` in a terminal once, then add again. With wait the call holds until the run ends and answers the machine or the error. The install is skipped for a machine whose daemon.json entry sets machines.<name>.argv.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

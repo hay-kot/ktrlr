@@ -159,6 +159,8 @@ Agent ops. A session is a folder on this machine plus the core terminals labeled
 | `session.read` | `terminal.read` on the session's agent, or on `terminal` by name |
 | `repo.list` | Repositories a session can start in: the `repos` entries of `daemon.json`, the direct children of its `workspaces` folders that hold a `.git`, and the checkouts of stored sessions, one per remote (`remote`, `name` as owner/repo, `path`, `source` of `workspace`, `config` or `session`, `last_used`). A repository with no origin has an empty `remote`. Newest `last_used` first, then the rest by name. The folders are scanned on every call |
 | `session.send` | `text` (with the `terminal.send` options) or `key: [...]` to the session's agent, or to `terminal` |
+| `agent.pin` | Pin a terminal to the top of the agent lists (`pinned` true) or unpin it (false). `machine` (default `local`) names the machine and `terminal` is the address on it without the machine prefix (`t7`; `box/t7` is `invalid`). Answers `{ pins }`, every pin after the change. A repeat changes nothing and sends no event. This daemon keeps pins for terminals on any machine: a pin is what the person keeps in view, so it needs no link to that machine. A local pin whose terminal is gone is dropped at the next start. Emits `pins` |
+| `agent.pins` | `{ pins }`: every pin, oldest first, each `{ machine, terminal, pinned_at }`. `machine` narrows the list |
 
 Sessions take an id (`s-` and eight characters) or the name or slug of a session that holds its name (`active`, `stopped`, `creating` or `failed`). A session:
 
@@ -250,7 +252,7 @@ The hub routes the `session.*` ops. Task, run and repo ops still act on this dae
 `events.subscribe` turns a connection into a stream of notifications:
 
 ```jsonc
-// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines
+// params: empty or missing topics means every topic: tasks, sessions, config, runs, machines, pins
 { "topics": ["tasks"] }
 // result: the state now, and the seq it is current at
 { "seq": 41, "snapshot": { "machine": "local", "tasks": [ /* every item, all statuses, oldest first */ ] } }
@@ -258,6 +260,7 @@ The hub routes the `session.*` ops. Task, run and repo ops still act on this dae
 // with "config": "snapshot": { "config": { "file": "daemon.json", "error": null /* or why the last edit was refused */ } }
 // with "runs": "snapshot": { "runs": [ /* every run that has not ended, as run.show has it */ ] }
 // with "machines": "snapshot": { "machines": [ /* every machine but local, as machine.list has it */ ] }
+// with "pins": "snapshot": { "pins": [ /* every pin, as agent.pins has it */ ] }
 ```
 
 Every snapshot and event names its `machine`: `local` is the daemon's own machine, and a daemon that relays another machine's events names that machine. `seq` counts one machine's events, so a client that merges machines keeps a seq per machine.
@@ -279,6 +282,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 {"jsonrpc":"2.0","method":"event","params":{"seq":51,"machine":"local","type":"run.log","data":{ "run_id": "r-k3j9x0ab", "lines": [ /* log lines, each with its id */ ] }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":52,"machine":"local","type":"machine.updated","data":{ /* machine, as machine.list has it */ }}}
 {"jsonrpc":"2.0","method":"event","params":{"seq":53,"machine":"local","type":"machine.removed","data":{ "name": "box" }}}
+{"jsonrpc":"2.0","method":"event","params":{"seq":54,"machine":"local","type":"pins","data":{ "pins": [ /* every pin */ ] }}}
 {"jsonrpc":"2.0","method":"heartbeat","params":{"seq":44}}
 {"jsonrpc":"2.0","method":"missed","params":{"seq":57,"snapshot":{"machine":"local","tasks":[ /* ... */ ]}}}
 ```
@@ -288,6 +292,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 - **Config.** `config.changed` follows an edit of `daemon.json` that the daemon applied. `config.invalid` follows one it refused; it keeps running on the last good config. Read the new values through the ops that use them (`repo.list` for `workspaces` and `repos`).
 - **Other machines' events.** The hub subscribes to each linked machine's `sessions` and `runs` topics and republishes them to its own subscribers with `machine` set to the machine's name, ids qualified (`box/s-1a2b`) and `seq` the remote's own counter. When a link comes up, and for a subscriber that starts while it is up, the hub sends `{"method":"snapshot","params":{"seq":N,"snapshot":{"machine":"box","sessions":[...],"runs":[...]}}}`: replace that machine's sessions and runs with it. A `missed` the remote sends becomes a `missed` for that machine, and a subscriber that fell behind gets one `missed` per connected machine after its own. Only the `sessions` and `runs` topics cross machines; a machine that is offline sends nothing, and its rows come from `session.list` with `stale`.
 - **Machines.** `machine.updated` carries the whole machine and follows a change of its link state, version, id, error or warning (not `last_seen`, which moves with every heartbeat). Its `machine` field is `local`: these events describe this daemon's links. `machine.removed` follows a machine that left core's list.
+- **Pins.** `pins` carries the whole list after each change: replace your list with it. On the first start after an upgrade the daemon moves the old core label `ktrlr.pinned` of this machine's terminals into pins and clears the label. If core is unreachable then, it tries again at the next start.
 - **seq.** It rises by one for each event across all topics. It starts again when the daemon restarts, so take a fresh snapshot after you reconnect.
 - **heartbeat.** It comes every 15 s while nothing else is sent.
 - **missed.** It replaces events a slow subscriber lost. Each subscriber has a queue of 1024 lines. When it fills, the daemon drops the queue and sends `missed` with a fresh snapshot. Replace your state with it, and drop any event whose `seq` is not above the snapshot's.
@@ -306,7 +311,7 @@ After the reply, the connection carries only notifications. Lines you send are r
 
 ## MCP
 
-`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator polls `session_list` and uses `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts (topics `tasks`, `sessions`, `config`, `runs`, `machines`).
+`ktrl mcp [--tools tasks,sessions,core]` serves the catalog as MCP tools on stdio. MCP has no streams: an orchestrator polls `session_list` and uses `session_send` with `wait`. `ktrl events [--topic sessions]` prints the event stream as JSON lines for scripts (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`).
 
 - **Tools.** Each tool is an op with `.` replaced by `_` (`task_create`). It has the op's input schema, and `annotations.readOnlyHint` for read ops. For protocol `2025-06-18` it also has `title`, `outputSchema` and `structuredContent`. Older versions (`2025-03-26`, `2024-11-05`) get the text result only.
 - **Errors.** A daemon error comes back as a tool result with `isError: true` and the text `<kind>: <message>`, so the model can read it and correct its call.

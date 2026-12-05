@@ -4,6 +4,16 @@ use serde_json::{Map, Value};
 
 pub use ktrlr_tasks::Timestamp;
 
+/// A terminal pinned to the top of the agent lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Pin {
+    /// The machine the terminal runs on: `local` for the daemon's own.
+    pub machine: String,
+    /// The terminal's address on that machine, without the machine prefix: `t7`, not `box/t7`.
+    pub terminal: String,
+    pub pinned_at: Timestamp,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum State {

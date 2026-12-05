@@ -7,6 +7,7 @@ pub mod config;
 mod events;
 mod logging;
 mod machines;
+mod pins;
 mod platform;
 mod router;
 mod run_service;
@@ -31,6 +32,7 @@ pub use events::{EventHub, Subscription, snapshot};
 pub use logging::{LogHandle, init_logging};
 pub use router::{Ctx, Router};
 pub use agent_sessions::session_handlers;
+pub use pins::pin_handlers;
 pub use machines::{HcMachines, HcOutput, Installer, MachineCatalog, SshInstaller, machine_handlers};
 pub use run_service::run_handlers;
 pub use tasks::task_handlers;
@@ -43,6 +45,7 @@ pub fn all_handlers(router: &mut Router) {
     session_handlers(router);
     run_handlers(router);
     machine_handlers(router);
+    pin_handlers(router);
 }
 
 pub type ConfigHook = Arc<dyn Fn(&Config) + Send + Sync>;
@@ -193,6 +196,7 @@ impl Daemon {
         if resume {
             agent_sessions::ensure_watching(&inner);
         }
+        pins::start_migration(&inner);
         Ok(Daemon { inner })
     }
 }

@@ -1,6 +1,6 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "ktrlr";
+import { agents, terminals, panes, focused, spaces, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "ktrlr";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -83,7 +83,6 @@ export class AgentList {
     this.idleOpen = localStorage.getItem("idle.open") === "true";
     this.folded = new Set();
     this.pendingPins = new Map();
-    this.writingPins = new Set();
     this.restoringPins = new Set();
     try { this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}"); }
     catch { this.changed = {}; }
@@ -99,14 +98,15 @@ export class AgentList {
     try { pins = JSON.parse(stored); } catch { return; }
     if (!Array.isArray(pins) || !pins.length) return;
 
-    const live = new Map(all.filter(terminal => terminal.state === "live").map(terminal => [terminal.address, terminal]));
-    // The core's label is the confirmation, even if the write was sent earlier.
+    const live = new Set(all.filter(terminal => terminal.state === "live").map(terminal => terminal.address));
+    const pinned = new Set(agents().filter(agent => agent.pinned).map(agent => agent.address));
+    // The daemon's list is the confirmation, even if the request was sent earlier.
     const pending = pins.filter(address => {
       if (typeof address !== "string" || !address) return false;
-      const terminal = live.get(address);
-      if (!terminal || terminal.labels?.["ktrlr.pinned"]) {
+      if (!live.has(address)) return true;
+      if (pinned.has(address)) {
         this.restoringPins.delete(address);
-        return !terminal;
+        return false;
       }
       if (!this.restoringPins.has(address)) {
         this.restoringPins.add(address);
@@ -119,43 +119,20 @@ export class AgentList {
 
   togglePin(agent, cx) {
     const request = this.pendingPins.get(agent.address);
-    this.writePin(agent.address, !(request?.visible ? request.pinned : agent.pinned), cx);
+    this.writePin(agent.address, !(request ? request.pinned : agent.pinned), cx);
   }
 
   writePin(address, pinned, cx) {
-    const request = { pinned, accepted: false, visible: true };
+    const request = { pinned };
     this.pendingPins.set(address, request);
     this.hovered = null;
+    run("terminal.pin", { terminal: address, pinned });
     cx.notify();
-    // The feedback can expire while an older request still holds up this one.
+    // The row shows the request until agents() reports it, or for a few seconds if it never does.
     cx.timer.after(4000, cx => {
       if (this.pendingPins.get(address) !== request) return;
-      request.visible = false;
-      if (request.accepted) this.pendingPins.delete(address);
+      this.pendingPins.delete(address);
       cx.notify();
-    });
-
-    // Use the same core label as terminal.pin, with a result we can check.
-    // Serialize clicks on one row so a slow pin cannot overwrite a newer unpin.
-    if (this.writingPins.has(address)) return;
-    this.writingPins.add(address);
-    cx.spawn(async cx => {
-      try {
-        for (let next = this.pendingPins.get(address); next; next = this.pendingPins.get(address)) {
-          let accepted = false;
-          try {
-            const result = await hc(["label", address, `ktrlr.pinned=${next.pinned ? "1" : ""}`]);
-            accepted = result.code === 0;
-          } catch {}
-          if (this.pendingPins.get(address) !== next) continue;
-          if (accepted && next.visible) next.accepted = true;
-          else this.pendingPins.delete(address);
-          cx.notify();
-          break;
-        }
-      } finally {
-        this.writingPins.delete(address);
-      }
     });
   }
 
@@ -252,8 +229,8 @@ export class AgentList {
     if (this.persist) this.restorePins(all);
     const list = agents().map(agent => {
       const request = this.pendingPins.get(agent.address);
-      if (!request?.visible) return agent;
-      if (request.accepted && agent.pinned === request.pinned) {
+      if (!request) return agent;
+      if (agent.pinned === request.pinned) {
         this.pendingPins.delete(agent.address);
         return agent;
       }

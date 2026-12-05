@@ -954,8 +954,8 @@ The main ones:
   Selection endpoints are inclusive: start is the anchor, end is the moving end, even when reversed.
   Selection is null when absent or when no terminal view is attached.
   `terminal.pin {terminal, pinned}` (pins an agent to the top of the agent lists;
-  kept on the terminal as `ktrlr.pinned`, so every Ktrlr client shows it, and
-  gone when the terminal ends; read it as `agents()` `pinned`). Copy, paste, paste-image and implicit
+  kept by the daemon, so every Ktrlr client of it shows it, and it stays until
+  unpinned; read it as `agents()` `pinned`). Copy, paste, paste-image and implicit
   right-click targeting follow keyboard focus, including peek and floating terminals;
   with no terminal holding keyboard focus, they use the focused pane or block.
   Dragging a text selection past the terminal's top or bottom scrolls while held;

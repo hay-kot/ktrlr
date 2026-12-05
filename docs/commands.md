@@ -33,11 +33,12 @@ Make a space: its name (default: none, so it's called after where its first term
 
 ## `session.new`
 
-Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, or a remote) preselects the repository.
+Open the new-session dialog: pick a repository (or paste a remote), name it, choose an agent and write a prompt; it makes a coding session through the ktrl daemon and shows its space. repo (a name from `ktrl repo list`, owner/repo, or a remote) preselects the repository, and machine the machine (default: this computer). Without them, a Code tab's filter gives its first machine: and repo:.
 
 | Argument | Required |
 |---|---|
 | `repo` | no |
+| `machine` | no |
 
 ## `space.close`
 
@@ -125,6 +126,15 @@ Delete a daemon session (default: the shown one): end its terminals, remove the 
 |---|---|
 | `id` | no |
 | `force` | no |
+
+## `machine.remove`
+
+Remove a machine the daemon links to: it closes the link and herdr-core forgets the machine. Terminals and data on the machine stay there. A person confirms first unless confirmed is true. Other machine changes are the daemon's machine.* ops.
+
+| Argument | Required |
+|---|---|
+| `machine` | yes |
+| `confirmed` | no |
 
 ## `run.open`
 
@@ -318,7 +328,7 @@ Where right-clicks in a terminal (default: the focused one) go when its program 
 
 ## `terminal.pin`
 
-Pin an agent to the top of the agent lists (pinned true) or unpin it (false). Pins are kept with the terminal, so every Ktrlr client shows them, and end with it.
+Pin an agent to the top of the agent lists (pinned true) or unpin it (false). The daemon keeps pins, so every Ktrlr client of it shows them.
 
 | Argument | Required |
 |---|---|

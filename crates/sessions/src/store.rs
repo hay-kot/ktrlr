@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Launch, Session, SessionError, State, Timestamp};
+use crate::model::{Launch, Pin, Session, SessionError, State, Timestamp};
 use crate::name;
 use crate::tags::{self, TagChanges};
 
@@ -63,6 +63,12 @@ ALTER TABLE sessions ADD COLUMN machine TEXT NOT NULL DEFAULT 'local';
 CREATE TABLE machine_snapshots (
   machine TEXT NOT NULL, topic TEXT NOT NULL, as_of INTEGER NOT NULL, payload TEXT NOT NULL,
   PRIMARY KEY (machine, topic));
+",
+// Agent pins: a terminal address on one machine, kept by this daemon for any machine.
+"
+CREATE TABLE pins (
+  machine TEXT NOT NULL, terminal TEXT NOT NULL, pinned_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, terminal));
 "];
 
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags";
@@ -207,6 +213,25 @@ impl SessionStore {
         session.updated_at = now;
         self.save(&session)?;
         Ok(session)
+    }
+
+    /// Every pin, oldest first.
+    pub fn pins(&self) -> Result<Vec<Pin>, SessionError> {
+        let mut stmt = self.conn.prepare("SELECT machine, terminal, pinned_at FROM pins ORDER BY pinned_at ASC, machine ASC, terminal ASC")?;
+        let rows = stmt.query_map([], |row| Ok(Pin { machine: row.get(0)?, terminal: row.get(1)?, pinned_at: Timestamp(row.get(2)?) }))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Pins the terminal, keeping the time of an earlier pin. True when the list changed.
+    pub fn pin(&mut self, machine: &str, terminal: &str, now: Timestamp) -> Result<bool, SessionError> {
+        let added = self.conn.execute("INSERT OR IGNORE INTO pins (machine, terminal, pinned_at) VALUES (?, ?, ?)", params![machine, terminal, now.0])?;
+        Ok(added > 0)
+    }
+
+    /// Unpins the terminal. True when the list changed.
+    pub fn unpin(&mut self, machine: &str, terminal: &str) -> Result<bool, SessionError> {
+        let removed = self.conn.execute("DELETE FROM pins WHERE machine = ? AND terminal = ?", params![machine, terminal])?;
+        Ok(removed > 0)
     }
 
     /// Marks every session still `creating` as `failed`. A create runs on a thread of the

@@ -164,6 +164,42 @@ impl Machines {
     }
 }
 
+/// The daemon's agent pins, as its `pins` topic sends them: the whole list at the snapshot and again with every change.
+#[derive(Clone, Debug, Default)]
+pub struct Pins {
+    pub loaded: bool,
+    pub seq: u64,
+    /// `(machine, terminal address on that machine)` of every pin.
+    keys: std::collections::BTreeSet<(String, String)>,
+}
+
+impl Pins {
+    fn replace(&mut self, seq: u64, pins: &[Value]) {
+        self.loaded = true;
+        self.seq = seq;
+        self.keys = pins.iter().filter_map(|p| Some((p["machine"].as_str()?.to_owned(), p["terminal"].as_str()?.to_owned()))).collect();
+    }
+
+    fn apply(&mut self, seq: u64, data: &Value) {
+        if seq <= self.seq {
+            return;
+        }
+        let pins = data["pins"].as_array().map(Vec::as_slice).unwrap_or_default();
+        self.replace(seq, pins);
+    }
+
+    /// Whether the terminal at `address` (`t7`, or `box/t7` on another machine) is pinned.
+    pub fn is_pinned(&self, address: &str) -> bool {
+        let (machine, terminal) = pin_key(address);
+        self.keys.contains(&(machine.to_owned(), terminal.to_owned()))
+    }
+}
+
+/// The machine and the address on it that a pin names for a core address: `box/t7` is `("box", "t7")`, `t7` is `("local", "t7")`.
+pub fn pin_key(address: &str) -> (&str, &str) {
+    address.split_once('/').unwrap_or((LOCAL_MACHINE, address))
+}
+
 /// The daemon's runs that matter to the window, as its `runs` topic sends them:
 /// the active ones at the snapshot, then every run an event names. A run is
 /// `{run, steps}` as `run.show` answers, and carries its machine.
@@ -296,10 +332,11 @@ struct Shared {
     sessions: Sessions,
     runs: Runs,
     machines: Machines,
+    pins: Pins,
     watchers: Vec<async_channel::Sender<()>>,
 }
 
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), machines: Machines::default(), watchers: Vec::new() }));
+static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| Mutex::new(Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), machines: Machines::default(), pins: Pins::default(), watchers: Vec::new() }));
 
 /// The connection `call` uses; none until the first call.
 static CALLS: Mutex<Option<Client>> = Mutex::new(None);
@@ -343,6 +380,17 @@ pub fn with_sessions_and_runs<T>(f: impl FnOnce(&Sessions, &Runs) -> T) -> T {
 /// Reads the machine state under the lock.
 pub fn with_machines<T>(f: impl FnOnce(&Machines) -> T) -> T {
     f(&shared().machines)
+}
+
+/// Reads the pin state under the lock.
+pub fn with_pins<T>(f: impl FnOnce(&Pins) -> T) -> T {
+    f(&shared().pins)
+}
+
+/// Pins as a running daemon would send them, for window tests.
+#[cfg(test)]
+pub fn set_pins_for_test(pins: Vec<Value>) {
+    change(|s| s.pins.replace(1, &pins));
 }
 
 /// Reads the run state under the lock.
@@ -471,13 +519,14 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         s.tasks.replace(reply.seq, reply.snapshot.tasks.unwrap_or_default());
         s.sessions.replace(reply.seq, reply.snapshot.sessions.unwrap_or_default());
         s.runs.replace(reply.seq, reply.snapshot.runs.unwrap_or_default());
         s.machines.replace(reply.seq, reply.snapshot.machines.unwrap_or_default());
+        s.pins.replace(reply.seq, &reply.snapshot.pins.unwrap_or_default());
     });
     loop {
         match events.next() {
@@ -487,6 +536,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
             Ok(Notice::Missed(missed)) if missed.snapshot.machine != LOCAL_MACHINE => {}
             Ok(Notice::Event(event)) if event.kind.starts_with("session.") => change(|s| s.sessions.apply(event.seq, event.data)),
             Ok(Notice::Event(event)) if event.kind.starts_with("machine.") => change(|s| s.machines.apply(event.seq, &event.kind, event.data)),
+            Ok(Notice::Event(event)) if event.kind == "pins" => change(|s| s.pins.apply(event.seq, &event.data)),
             Ok(Notice::Event(event)) if event.kind.starts_with("run.") => change(|s| s.runs.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Event(event)) => change(|s| s.tasks.apply(event.seq, &event.kind, event.data)),
             Ok(Notice::Missed(missed)) => change(|s| {
@@ -494,6 +544,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
                 s.sessions.replace(missed.seq, missed.snapshot.sessions.unwrap_or_default());
                 s.runs.replace(missed.seq, missed.snapshot.runs.unwrap_or_default());
                 s.machines.replace(missed.seq, missed.snapshot.machines.unwrap_or_default());
+                s.pins.replace(missed.seq, &missed.snapshot.pins.unwrap_or_default());
             }),
             Ok(Notice::Heartbeat) => {}
             Err(e) => {
@@ -548,6 +599,19 @@ mod tests {
         assert_eq!(tasks.seq, 7);
         tasks.apply(8, "task.deleted", json!({"id": "t-2"}));
         assert!(!tasks.items.contains_key("t-2") && !tasks.comment_revs.contains_key("t-2"), "a deleted task leaves the list");
+    }
+
+    #[test]
+    fn pins_follow_the_daemon_by_machine_and_address() {
+        let mut pins = Pins::default();
+        pins.replace(3, &[json!({"machine": "local", "terminal": "t1", "pinned_at": "x"}), json!({"machine": "box", "terminal": "t7", "pinned_at": "x"})]);
+        assert!(pins.is_pinned("t1") && pins.is_pinned("box/t7"));
+        assert!(!pins.is_pinned("box/t1") && !pins.is_pinned("t7"), "the same address on another machine is another terminal");
+        pins.apply(3, &json!({"pins": []}));
+        assert!(pins.is_pinned("t1"), "seq 3 is in the snapshot");
+        pins.apply(4, &json!({"pins": [{"machine": "box", "terminal": "t7", "pinned_at": "x"}]}));
+        assert!(!pins.is_pinned("t1") && pins.is_pinned("box/t7"), "an event carries the whole list");
+        assert_eq!((pin_key("t1"), pin_key("box/t7")), (("local", "t1"), ("box", "t7")));
     }
 
     #[test]

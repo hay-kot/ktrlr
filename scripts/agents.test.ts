@@ -7,18 +7,20 @@ const source = (await readFile(new URL("../defaults/mods/agents/main.js", import
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);
   const writes: unknown[] = [];
+  const pinned = new Set<string>();
   const storage = { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => data.set(k, v), removeItem: (k: string) => data.delete(k) };
-  const Agents = new Function("View", "localStorage", "props", "run", ...Object.keys(globals), `${source}; return Agents;`)(
-    class {}, storage, () => ({}), (...args: unknown[]) => writes.push(args),
+  const agentsNow = () => [...pinned].map((address) => ({ address, pinned: true }));
+  const Agents = new Function("View", "localStorage", "props", "run", "agents", ...Object.keys(globals), `${source}; return Agents;`)(
+    class {}, storage, () => ({}), (...args: unknown[]) => writes.push(args), agentsNow,
     ...Object.values(globals),
   );
   const agents = new Agents();
   agents.init({}, { timer: { every() {} } });
-  return { agents, data, writes };
+  return { agents, data, writes, pinned };
 }
 
-test("legacy pins migrate once listed, retaining offline pins until their labels arrive", () => {
-  const { agents, data, writes } = harness(["t1", "offline/t2"]);
+test("legacy pins migrate once listed, retaining offline pins until the daemon shows them", () => {
+  const { agents, data, writes, pinned } = harness(["t1", "offline/t2"]);
   agents.migratePins([]);
   expect(JSON.parse(data.get("pins")!)).toEqual(["t1", "offline/t2"]);
   const local = { address: "t1", state: "live", labels: {} };
@@ -26,19 +28,22 @@ test("legacy pins migrate once listed, retaining offline pins until their labels
   agents.migratePins([local]);
   expect(writes).toEqual([["terminal.pin", { terminal: "t1", pinned: true }]]);
   expect(JSON.parse(data.get("pins")!)).toEqual(["t1", "offline/t2"]);
-  agents.migratePins([{ ...local, labels: { "ktrlr.pinned": "1" } }]);
+  pinned.add("t1");
+  agents.migratePins([local]);
   expect(JSON.parse(data.get("pins")!)).toEqual(["offline/t2"]);
   const remote = { address: "offline/t2", state: "live", labels: {} };
   agents.migratePins([remote]);
   expect(writes).toHaveLength(2);
-  agents.migratePins([{ ...remote, labels: { "ktrlr.pinned": "1" } }]);
+  pinned.add("offline/t2");
+  agents.migratePins([remote]);
   expect(data.has("pins")).toBe(false);
 });
 
-test("already shared pins need no write and pending writes survive restart", () => {
+test("already pinned terminals need no write and pending writes survive restart", () => {
   expect(harness([]).data.has("pins")).toBe(false);
-  const { agents, data, writes } = harness(["t1"]);
-  agents.migratePins([{ address: "t1", state: "live", labels: { "ktrlr.pinned": "1" } }]);
+  const { agents, data, writes, pinned } = harness(["t1"]);
+  pinned.add("t1");
+  agents.migratePins([{ address: "t1", state: "live", labels: {} }]);
   expect(writes).toHaveLength(0);
   expect(data.has("pins")).toBe(false);
   const retry = harness(["t2"]);

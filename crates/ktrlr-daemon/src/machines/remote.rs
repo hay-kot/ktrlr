@@ -61,7 +61,7 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.runs.iter_mut().flatten() {
         qualify::run_detail(machine, row);
     }
-    Snapshot { machine: machine.to_owned(), tasks: None, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None }
+    Snapshot { machine: machine.to_owned(), tasks: None, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None }
 }
 
 /// `method` is `snapshot` for the one a link sends when it comes up, `missed` for one the remote sent after it fell behind.

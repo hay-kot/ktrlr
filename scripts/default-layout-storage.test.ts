@@ -9,11 +9,8 @@ async function load(mod: string, file: string, name: string, bindings = {}) {
 
 async function harness() {
   const data = new Map<string, string>();
-  const tasks: Promise<void>[] = [];
-  const labels: string[][] = [];
   const actions: unknown[] = [];
   const after = new Map<number, ((context: unknown) => void)[]>();
-  const delay = Promise.withResolvers<void>();
   const globals = {
     View: class {}, checking: () => false, ScrollHandle: { new: () => ({}) },
     localStorage: {
@@ -21,11 +18,10 @@ async function harness() {
       setItem: (key: string, value: string) => data.set(key, value),
     },
     run: (...args: unknown[]) => actions.push(args),
-    hc: async (args: string[]) => { labels.push(args); await delay.promise; return { code: 0 }; },
+    agents: () => [],
   };
   const cx = {
     notify() {},
-    spawn(fn: (context: unknown) => Promise<void>) { tasks.push(fn(cx)); },
     timer: {
       every() {},
       after(ms: number, fn: (context: unknown) => void) { after.set(ms, [...(after.get(ms) ?? []), fn]); },
@@ -34,11 +30,10 @@ async function harness() {
   const AgentList = await load("sheet-side", "agents.js", "AgentList", globals);
   const Tabs = await load("sheet-tabs", "main.js", "Tabs", globals);
   return {
-    data, labels, actions, cx, release: delay.resolve,
+    data, actions, cx,
     agents: () => new AgentList(cx, true),
     tabs() { const view = new Tabs(); view.init(); return view; },
     expire(ms: number) { const callbacks = after.get(ms) ?? []; after.delete(ms); for (const call of callbacks) call(cx); },
-    async settled() { await Promise.all(tasks.splice(0)); },
   };
 }
 
@@ -81,27 +76,33 @@ test("closing a panel that is unavailable in this layout preserves its saved cho
   expect(JSON.parse(h.data.get("panels")!)).toEqual({ s1: "files", s2: "prs" });
 });
 
-test("expiring optimistic feedback cannot drop an unpin queued behind a slow pin", async () => {
+test("a pin click asks the app to pin and the row flips at once", async () => {
+  const h = await harness();
+  const list = h.agents();
+  list.togglePin({ address: "cloud/t1", pinned: false }, h.cx);
+  expect(h.actions).toEqual([["terminal.pin", { terminal: "cloud/t1", pinned: true }]]);
+  expect(list.pendingPins.get("cloud/t1")).toEqual({ pinned: true });
+});
+
+test("a second click follows the state the row shows, not the one the daemon last sent", async () => {
   const h = await harness();
   const list = h.agents();
   const agent = { address: "cloud/t1", pinned: false };
   list.togglePin(agent, h.cx);
   list.togglePin(agent, h.cx);
-  h.expire(4000);
-  expect(h.labels).toEqual([["label", "cloud/t1", "ktrlr.pinned=1"]]);
-  h.release();
-  await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "ktrlr.pinned=1"], ["label", "cloud/t1", "ktrlr.pinned="]]);
+  expect(h.actions).toEqual([
+    ["terminal.pin", { terminal: "cloud/t1", pinned: true }],
+    ["terminal.pin", { terminal: "cloud/t1", pinned: false }],
+  ]);
 });
 
-test("a click after feedback expires follows the pin state shown by the row", async () => {
+test("feedback ends when the request expires, and a click then follows the agent's own state", async () => {
   const h = await harness();
   const list = h.agents();
   const agent = { address: "cloud/t1", pinned: true };
   list.togglePin(agent, h.cx);
   h.expire(4000);
+  expect(list.pendingPins.size).toBe(0);
   list.togglePin(agent, h.cx);
-  h.release();
-  await h.settled();
-  expect(h.labels).toEqual([["label", "cloud/t1", "ktrlr.pinned="], ["label", "cloud/t1", "ktrlr.pinned="]]);
+  expect(h.actions.map(([, args]) => (args as { pinned: boolean }).pinned)).toEqual([false, false]);
 });

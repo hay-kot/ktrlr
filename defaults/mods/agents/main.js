@@ -113,13 +113,13 @@ export default class Agents extends View {
   }
 
   // Keep offline pins until their terminal returns, and keep each pending until
-  // core echoes the label so a failed write doesn't erase the old pin.
+  // the daemon's pins show it so a failed write doesn't erase the old pin.
   migratePins(all) {
-    const listed = new Map(all.filter((t) => t.state === "live").map((t) => [t.address, t]));
+    const listed = new Set(all.filter((t) => t.state === "live").map((t) => t.address));
+    const pinned = new Set(agents().filter((a) => a.pinned).map((a) => a.address));
     const pending = this.pendingPins.filter((address) => {
-      const terminal = listed.get(address);
-      if (!terminal) return true;
-      if (terminal.labels?.["ktrlr.pinned"]) return false;
+      if (!listed.has(address)) return true;
+      if (pinned.has(address)) return false;
       if (!this.migratingPins.has(address)) {
         this.migratingPins.add(address);
         run("terminal.pin", { terminal: address, pinned: true });

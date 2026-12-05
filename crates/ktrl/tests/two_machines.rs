@@ -29,6 +29,8 @@ const PENDING: &[(&str, &str)] = &[
     ("machine.remove", "acts on this hub's machine list; covered in tests/machines.rs"),
     ("machine.rename", "acts on this hub's machine list; covered in tests/machines.rs"),
     ("machine.update", "acts on this hub's machine list and the install on the machine; covered in tests/machines.rs"),
+    ("agent.pin", "hc-jtfeobb8"),
+    ("agent.pins", "hc-jtfeobb8"),
     ("repo.list", "hc-jtfeobb8"),
     ("run.cancel", "hc-jtfeobb8"),
     ("run.exec", "hc-jtfeobb8"),

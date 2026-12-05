@@ -102,6 +102,19 @@ impl Terminals for Fake {
         self.core.lock().unwrap().terminals.remove(terminal).map(drop).ok_or_else(|| missing(terminal))
     }
 
+    fn label(&self, terminal: &str, labels: &Labels) -> Result<(), RpcError> {
+        let mut core = self.core.lock().unwrap();
+        let t = core.terminals.get_mut(terminal).ok_or_else(|| missing(terminal))?;
+        for (key, value) in labels {
+            if value.is_empty() {
+                t.labels.remove(key);
+            } else {
+                t.labels.insert(key.clone(), value.clone());
+            }
+        }
+        Ok(())
+    }
+
     fn watch(&self) -> Result<Box<dyn ChangeStream>, RpcError> {
         match self.stream.lock().unwrap().take() {
             Some(rx) => Ok(Box::new(Stream(rx))),
@@ -125,6 +138,11 @@ impl Harness {
 
     /// Starts a daemon after `prepare` has written session records, as an earlier daemon would have left them.
     fn start_seeded(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore)) -> Self {
+        Self::start_with(prepare, Vec::new())
+    }
+
+    /// Starts a daemon whose core already runs `terminals`.
+    fn start_with(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>) -> Self {
         let dir = tempfile::Builder::new().prefix("ks").tempdir_in("/tmp").unwrap();
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
@@ -133,13 +151,26 @@ impl Harness {
         prepare(&paths, &mut store);
         drop(store);
         let (fake, changes) = Fake::new();
+        fake.core.lock().unwrap().terminals.extend(terminals.into_iter().map(|t| (t.address.clone(), t)));
+        let daemon = Self::serve(&paths, &fake);
+        Harness { dir, paths, daemon, fake, changes }
+    }
+
+    fn serve(paths: &Paths, fake: &Arc<Fake>) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
         options.terminals = Some(fake.clone());
         let daemon = Daemon::open(options).unwrap();
         let listener = UnixListener::bind(&paths.socket).unwrap();
         let serving = daemon.clone();
         std::thread::spawn(move || serving.serve(listener));
-        Harness { dir, paths, daemon, fake, changes }
+        daemon
+    }
+
+    /// Stops the daemon and starts another on the same home and the same core.
+    fn restart(&mut self) {
+        self.daemon.stop();
+        std::fs::remove_file(&self.paths.socket).ok();
+        self.daemon = Self::serve(&self.paths, &self.fake);
     }
 
     fn conn(&self) -> Conn {
@@ -1272,4 +1303,132 @@ fn a_list_create_gives_each_entry_its_own_tags() {
     }
     let listed = conn.call("session.list", json!({"tags": ["batch"]})).unwrap();
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 2);
+}
+
+fn pins_of(conn: &mut Conn, params: Value) -> Vec<(String, String)> {
+    let out = conn.call("agent.pins", params).unwrap();
+    out["pins"].as_array().unwrap().iter().map(|p| (p["machine"].as_str().unwrap().to_owned(), p["terminal"].as_str().unwrap().to_owned())).collect()
+}
+
+fn local(terminal: &str) -> (String, String) {
+    ("local".to_owned(), terminal.to_owned())
+}
+
+#[test]
+fn pinning_lists_unpins_and_tells_subscribers_each_change_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    let reply = sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
+    assert_eq!(reply["snapshot"]["pins"], json!([]));
+    assert!(reply["snapshot"].get("sessions").is_none());
+
+    let pinned = conn.call("agent.pin", json!({"machine": "local", "terminal": "t1", "pinned": true})).unwrap();
+    assert_eq!(pinned["pins"][0]["machine"], "local");
+    assert_eq!(pinned["pins"][0]["terminal"], "t1");
+    assert!(pinned["pins"][0]["pinned_at"].is_string());
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"], pinned["pins"]);
+
+    // The machine defaults to local, and a repeat changes nothing, so it sends nothing and keeps the time.
+    let again = conn.call("agent.pin", json!({"terminal": "t1", "pinned": true})).unwrap();
+    assert_eq!(again, pinned);
+    conn.call("agent.pin", json!({"terminal": "t2", "pinned": true})).unwrap();
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"].as_array().unwrap().len(), 2, "the repeat sent no event: the next one is t2's");
+
+    assert_eq!(pins_of(&mut conn, json!({})), [local("t1"), local("t2")]);
+    assert_eq!(pins_of(&mut conn, json!({"machine": "local"})), [local("t1"), local("t2")]);
+
+    conn.call("agent.pin", json!({"terminal": "t1", "pinned": false})).unwrap();
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"].as_array().unwrap().len(), 1);
+    let unpinned = conn.call("agent.pin", json!({"terminal": "t1", "pinned": false})).unwrap();
+    assert_eq!(unpinned["pins"].as_array().unwrap().len(), 1, "unpinning twice is fine");
+    assert_eq!(pins_of(&mut conn, json!({})), [local("t2")]);
+}
+
+fn live(address: &str) -> Terminal {
+    Terminal { address: address.into(), state: "live".into(), ..Terminal::default() }
+}
+
+#[test]
+fn a_pin_survives_a_restart_and_names_its_machine() {
+    let mut h = Harness::start_with(|_, _| {}, vec![live("t1")]);
+    h.conn().call("agent.pin", json!({"terminal": "t1", "pinned": true})).unwrap();
+    h.restart();
+    let mut conn = h.conn();
+    assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
+    let snapshot = conn.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
+    assert_eq!(snapshot["snapshot"]["pins"][0]["terminal"], "t1");
+}
+
+/// A pin is the person's choice of what to keep in view: it needs no link to the agent's machine.
+#[test]
+fn a_remote_agent_pins_under_its_machine_and_a_bad_address_is_invalid() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    conn.call("agent.pin", json!({"machine": "box", "terminal": "t1", "pinned": true})).unwrap();
+    assert_eq!(pins_of(&mut conn, json!({"machine": "box"})), [("box".to_owned(), "t1".to_owned())]);
+    assert!(pins_of(&mut conn, json!({"machine": "local"})).is_empty());
+    assert_eq!(kind(&conn.call("agent.pin", json!({"terminal": "box/t1", "pinned": true})).unwrap_err()), "invalid");
+}
+
+/// A core label ended with its terminal; a stored pin is dropped at start once its local terminal is gone.
+#[test]
+fn a_local_pin_whose_terminal_is_gone_is_dropped_at_start() {
+    let mut h = Harness::start_with(|_, _| {}, vec![live("t1"), live("t2")]);
+    let mut conn = h.conn();
+    for t in ["t1", "t2"] {
+        conn.call("agent.pin", json!({"terminal": t, "pinned": true})).unwrap();
+    }
+    conn.call("agent.pin", json!({"machine": "box", "terminal": "t9", "pinned": true})).unwrap();
+    h.fake.kill("t2").unwrap();
+    h.restart();
+    let mut conn = h.conn();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let mut pins = pins_of(&mut conn, json!({}));
+        pins.sort();
+        if pins == [("box".to_owned(), "t9".to_owned()), local("t1")] {
+            break;
+        }
+        assert!(Instant::now() < deadline, "t2's pin stays, or another went: {pins:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn pin_label(address: &str, value: &str) -> Terminal {
+    let labels = BTreeMap::from([("ktrlr.pinned".to_owned(), value.to_owned())]);
+    Terminal { address: address.into(), state: "live".into(), labels, ..Terminal::default() }
+}
+
+fn wait_for_pins(conn: &mut Conn, expected: &[(String, String)]) {
+    let deadline = Instant::now() + TIMEOUT;
+    while pins_of(conn, json!({})) != expected {
+        assert!(Instant::now() < deadline, "the pins never became {expected:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn core_labels_move_into_pins_once_and_the_label_is_cleared() {
+    let terminals = vec![pin_label("t1", "1"), pin_label("t2", ""), pin_label("t3", "1"), live("t4")];
+    let mut h = Harness::start_with(|_, _| {}, terminals);
+    let mut conn = h.conn();
+    wait_for_pins(&mut conn, &[local("t1"), local("t3")]);
+    let deadline = Instant::now() + TIMEOUT;
+    while h.fake.terminals().iter().any(|t| t.labels.get("ktrlr.pinned").is_some_and(|v| !v.is_empty())) {
+        assert!(Instant::now() < deadline, "the label stays on core");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let first = conn.call("agent.pins", json!({})).unwrap();
+
+    // A person unpins t3 and the daemon restarts: the label is gone, so nothing comes back.
+    conn.call("agent.pin", json!({"terminal": "t3", "pinned": false})).unwrap();
+    h.restart();
+    let mut conn = h.conn();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
+    assert_eq!(conn.call("agent.pins", json!({})).unwrap()["pins"][0], first["pins"][0], "the pin keeps its time");
 }

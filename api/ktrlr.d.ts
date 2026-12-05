@@ -269,7 +269,7 @@ export interface AgentInfo {
   pane_name: string | null;
   /** Higher = changed more recently. */
   seq: number;
-  /** Pinned with `terminal.pin`, on any Ktrlr client. */
+  /** Pinned with `terminal.pin`. The daemon keeps pins, by machine, for every client of it. */
   pinned: boolean;
   /** OS notifications are on for this agent, by its own flag or its session's (`agent.notify`). */
   notify: boolean;

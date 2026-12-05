@@ -206,10 +206,12 @@ pub enum Topic {
     Runs,
     /// The daemon's links to other machines: `machine.updated` when a link changes state.
     Machines,
+    /// Agent pins: a `pins` event carries the whole list each time it changes.
+    Pins,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -247,6 +249,9 @@ pub struct Snapshot {
     /// The other machines this daemon links to, each as `machine.list` has it. This daemon's own machine is not in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machines: Option<Vec<Value>>,
+    /// The agent pins, each as `agent.pins` has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
