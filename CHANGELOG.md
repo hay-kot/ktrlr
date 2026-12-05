@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.32] - 2026-12-05
+
+- feat: install ktrl on a machine through core, with a release for other platforms
+- feat: share badge, chip, label, button and code roles across views and mods
+- feat: fold the sessions search behind an icon in the Sessions header
+- fix: open the page tab rename field from a command, not in render
+- chore: remove the shipped worktree mod and its space menu items
+- feat: split the session menus into configure and start, scope tasks and runs
+- feat: serve each machine's Drive root through drive.* ops
+- feat: seed a built-in ktrlr config workspace with ktrlr-* skills
+
 ## [0.1.31] - 2026-12-05
 
 - fix: let the daemon lock test wait for a forked child to drop the lock
