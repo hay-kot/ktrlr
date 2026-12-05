@@ -790,7 +790,7 @@ pub struct Snapshot {
     pub focused: Value,
     /// Floating blocks by id: { edge, align, vertical }.
     pub floats: Value,
-    /// { platform, titlebar, buttons, maximized, fullscreen, active, visible }.
+    /// { platform, titlebar, buttons, maximized, fullscreen, active, visible, dev }.
     pub window: Value,
 }
 

@@ -6833,7 +6833,7 @@ impl AppWindow {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
-            Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Ktrlr")),
+            Request::SetWindowTitle(title) => window.set_window_title(&crate::build_info::window_title(title.as_deref())),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SectionEmpty { copy, empty } => self.set_section_empty(copy, empty, window, cx),
             Request::SectionHeight { copy, height } => self.set_section_height(copy, height, cx),
@@ -14518,8 +14518,8 @@ export default class Probe extends View {
             cx.run_until_parked();
             cx.window_title()
         };
-        assert_eq!(title(json!("acorn"), cx).as_deref(), Some("acorn"));
-        assert_eq!(title(json!(null), cx).as_deref(), Some("Ktrlr"));
+        assert_eq!(title(json!("acorn"), cx), Some(crate::build_info::window_title(Some("acorn"))));
+        assert_eq!(title(json!(null), cx), Some(crate::build_info::window_title(None)));
     }
 
     include!("window/pane_size_tests.rs");

@@ -3,6 +3,7 @@
 
 mod badge;
 mod bench;
+mod build_info;
 mod commands;
 mod control;
 mod launchers;
@@ -175,7 +176,12 @@ fn main() {
         None => {}
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
-        Some("-V" | "--version" | "version") => return println!("ktrlr {}", env!("CARGO_PKG_VERSION")),
+        Some("-V" | "--version" | "version") => {
+            return match build_info::dev() {
+                Some(dev) => println!("ktrlr {} ({})", env!("CARGO_PKG_VERSION"), dev.label()),
+                None => println!("ktrlr {}", env!("CARGO_PKG_VERSION")),
+            };
+        }
         Some(other) => {
             eprint!("ktrlr: unknown argument {other:?}\n\n{HELP}");
             std::process::exit(2);
@@ -298,7 +304,7 @@ pub fn open_main(core: std::sync::Arc<core_client::Core>, requests: async_channe
                 // macOS: always see-through, so a layout can draw its own title bar
                 // live; the app drags the window (window/titlebar.rs).
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Ktrlr".into()),
+                    title: Some(build_info::window_title(None).into()),
                     // Windows: hidden for good (it can't change live); the app draws it.
                     appears_transparent: cfg!(any(target_os = "macos", windows)),
                     traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(7.0))),

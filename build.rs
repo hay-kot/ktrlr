@@ -33,8 +33,66 @@ fn embed(base: &Path, folder: &str, name: &str, file: &str) {
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join(file), code).unwrap();
 }
 
+/// A command's trimmed stdout, or None when it fails or runs past `secs`: a build never waits on a
+/// stuck daemon or git.
+fn output(program: &str, args: &[&str], dir: &Path, secs: u64) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program).args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) if status.success() => break,
+            Some(_) => return None,
+            None if std::time::Instant::now() > deadline => {
+                let _ = child.kill();
+                return None;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut text).ok()?;
+    Some(text.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// Names the build for `build_info`: a release build (`scripts/package` sets `KTRLR_APP_RELEASE`) names
+/// nothing; a dev build gets the session that built it and the short commit, so a dev window says
+/// whose work it shows (t-tbho00ml).
+fn stamp(base: &Path) {
+    for key in ["KTRLR_APP_RELEASE", "KTRLR_SESSION", "KTRLR_BUILD_SESSION"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    if std::env::var_os("KTRLR_APP_RELEASE").is_some() {
+        return;
+    }
+    // A commit moves HEAD's ref, not HEAD itself, while a checkout stays on main.
+    for path in ["HEAD", "packed-refs"].into_iter().map(str::to_owned).chain(output("git", &["symbolic-ref", "-q", "HEAD"], base, 5)) {
+        if let Some(file) = output("git", &["rev-parse", "--path-format=absolute", "--git-path", &path], base, 5) {
+            println!("cargo:rerun-if-changed={file}");
+        }
+    }
+    if let Some(commit) = output("git", &["rev-parse", "--short", "HEAD"], base, 5) {
+        println!("cargo:rustc-env=KTRLR_BUILD_COMMIT={commit}");
+    }
+    let session = std::env::var("KTRLR_BUILD_SESSION").ok().filter(|s| !s.is_empty()).or_else(|| {
+        let id = std::env::var("KTRLR_SESSION").ok()?;
+        let id = id.rsplit('/').next()?.to_owned();
+        let shown = output("ktrl", &["session", "show", &id], base, 3);
+        let name = shown.and_then(|json| {
+            let at = json.find("\"name\"")?;
+            let rest = json[at + 6..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+            Some(rest[..rest.find('"')?].to_owned())
+        });
+        Some(name.filter(|n| !n.is_empty()).unwrap_or(id))
+    });
+    if let Some(session) = session {
+        println!("cargo:rustc-env=KTRLR_BUILD_SESSION={session}");
+    }
+}
+
 fn main() {
     let base = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    stamp(&base);
     embed(&base, "defaults/mods", "DEFAULT_MODS", "default_mods.rs");
     embed(&base, "defaults/icons", "DEFAULT_ICONS", "default_icons.rs");
     embed(&base, "defaults/frame", "FRAME_MODS", "frame_mods.rs");

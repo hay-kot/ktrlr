@@ -43,7 +43,7 @@ class FakeInput {
   blur() { if (this.focused) { this.focused = false; this.handlers.blur?.({}, cx); } }
 }
 
-async function pageBar(tabs: Record<string, unknown>[], store: Record<string, unknown> = {}) {
+async function pageBar(tabs: Record<string, unknown>[], store: Record<string, unknown> = {}, win: Record<string, unknown> = { platform: "linux" }) {
   const ran: unknown[] = [];
   const opened: unknown[] = [];
   // nextCommand() as the host delivers "page-bar.<command>": one waiter at a time.
@@ -58,7 +58,7 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
     View: class {}, div: element, svg: element, h_flex: element, Rename,
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
     pages: () => tabs, layout: () => ({ id: "root", children: [] }), shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
-    nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), window: () => ({ platform: "linux" }), settings: () => ({ zoom: 1 }),
+    nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), window: () => win, settings: () => ({ zoom: 1 }),
   };
   const PageBar = new Function(...Object.keys(values), text)(...Object.values(values));
   const bar = new PageBar();
@@ -73,6 +73,15 @@ const tabs = [
   { id: "code", layout: "code", title: "Code", icon: "code", single: true, active: true },
   { id: "tasks-1", layout: "tasks", title: "Tasks", icon: "tasks", single: false, active: false },
 ];
+
+test("a dev build names its session and commit in a chip; a release shows none", async () => {
+  const release = await pageBar(tabs, {}, { platform: "macos", dev: null });
+  expect(release.render().findById("page-dev")).toBeUndefined();
+  const dev = await pageBar(tabs, {}, { platform: "macos", dev: { session: "ktrlr-pages", commit: "93f90b8", label: "dev · ktrlr-pages · 93f90b8" } });
+  const chip = dev.render().findById("page-dev")!;
+  expect(chip.nodes).toContain("dev · ktrlr-pages · 93f90b8");
+  expect(chip.calls.tooltip[0]).toBe("Dev build from ktrlr-pages at 93f90b8");
+});
 
 test("every page tab has an X, shown on the shown tab and on hover, that closes it", async () => {
   const bar = await pageBar(tabs);

@@ -74,7 +74,7 @@ pub struct Setup {
 pub fn open(need: Need, requests: async_channel::Receiver<Request>, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(620.0), px(460.0)), cx))),
-        titlebar: Some(TitlebarOptions { title: Some("Ktrlr".into()), ..Default::default() }),
+        titlebar: Some(TitlebarOptions { title: Some(crate::build_info::window_title(None).into()), ..Default::default() }),
         app_id: Some("ktrlr".into()),
         ..Default::default()
     };

@@ -95,6 +95,7 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            "dev": crate::build_info::dev().map(|d| json!({ "session": d.session, "commit": d.commit, "label": d.label() })),
         })
     }
 

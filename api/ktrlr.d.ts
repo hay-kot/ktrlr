@@ -595,10 +595,13 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  /** A dev build (not a release): the session that built it and the short commit, and `label`
+   *  ("dev · ktrlr-pages · 93f90b8") as the title and the page bar show it. Null in a release. */
+  dev: { session: string | null; commit: string | null; label: string } | null;
 } | null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
- *  call wins, whichever mod made it; null restores "Ktrlr". It doesn't outlive the app, so set it
+ *  call wins, whichever mod made it; null restores "Ktrlr". A dev build adds its stamp after the title. It doesn't outlive the app, so set it
  *  again when your mod starts. Call it when the title changes, not on every render. */
 export function setWindowTitle(title: string | null): null;
 

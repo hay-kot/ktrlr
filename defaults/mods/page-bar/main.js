@@ -144,6 +144,11 @@ export default class PageBar extends View {
       ? button("page-sidebar", "mods/page-bar/sidebar.svg", sidebar.hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" }))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "page-menu", kind: "popup", width: 220, props: { sidebar: true } }); })
       : button("page-sidebar", "mods/page-bar/sidebar.svg", "This page has no sidebar", () => {}, false).opacity(0.4);
+    // A dev build says so, and whose: the installed app and a session's build otherwise look the same.
+    const devChip = d => div().id("page-dev").flex_none().ml(8).h(20).px(7).flex().items_center().rounded(6)
+      .border_1().border_color(t.blocked).text_color(t.blocked).text_size(11.5).max_w(260).truncate()
+      .tooltip(`Dev build${d.session ? ` from ${d.session}` : ""}${d.commit ? ` at ${d.commit}` : ""}`)
+      .child(d.label);
     // Linux and Windows: the system draws no window buttons, so the bar does.
     const caption = (id, name, label, command) => button(id, `mods/tabs/win-${name}.svg`, label, () => run(command));
     return h_flex().id("page-bar-row").size_full().pl(lights).pr(8).gap(1).items_center()
@@ -155,6 +160,7 @@ export default class PageBar extends View {
       .child(h_flex().flex_1().min_w(0).pl(8).gap(GAP).items_center().overflow_hidden()
         .children(tabs.map(tab))
         .child(button("page-add", "mods/page-bar/plus.svg", "Open a page", () => openOverlay({ mod: "page-menu", kind: "popup", width: 280 }))))
+      .when(Boolean(w?.dev), el => el.child(devChip(w.dev)))
       .when(sidebarRight, el => el.child(sidebarButton()))
       .when(Boolean(w?.buttons), el => el.child(h_flex().ml(10).gap(4).flex_none()
         .child(caption("page-minimize", "min", "Minimize", "window.minimize"))
