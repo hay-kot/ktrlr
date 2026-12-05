@@ -4248,13 +4248,22 @@ impl AppWindow {
                 return;
             }
             "tasks.open" => {
+                let mode = Self::owned(a, "view");
+                if mode.as_deref().is_some_and(|m| !matches!(m, "list" | "board")) {
+                    return self.fail(format!("view is list or board, not {:?}", mode.unwrap_or_default()));
+                }
                 let shown = self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view }) if view == crate::tasks_view::VIEW));
                 if !shown {
                     self.run("layout.switch", json!({ "name": "tasks" }), window, cx);
                 }
-                if let Some(id) = Self::owned(a, "id") {
-                    self.shown_tasks_view().update(cx, |view, cx| view.select(id, cx));
-                }
+                let query = Self::owned(a, "query");
+                let id = Self::owned(a, "id");
+                self.shown_tasks_view().update(cx, |view, cx| {
+                    view.show(mode.as_deref(), query, window, cx);
+                    if let Some(id) = id {
+                        view.select(id, cx);
+                    }
+                });
                 return;
             }
             "feature.used" => {

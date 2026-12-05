@@ -167,6 +167,19 @@ impl TasksView {
         cx.notify();
     }
 
+    /// `tasks.open`: the list or board, and a query for the search box.
+    pub fn show(&mut self, mode: Option<&str>, query: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        match mode {
+            Some("board") => self.mode = Mode::Board,
+            Some("list") => self.mode = Mode::List,
+            _ => {}
+        }
+        if let Some(query) = query {
+            self.search.update(cx, |s, cx| s.set_value(query, window, cx));
+        }
+        cx.notify();
+    }
+
     fn deselect(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
         self.detail = None;
