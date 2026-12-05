@@ -1,17 +1,20 @@
 //! The session work that takes time, as runs. `session.create` saves the
 //! session as `creating`, answers, and does the checkout and the terminals on a
 //! thread as steps of a `session.create` run. `session.recycle` is a
-//! `session.recycle` run too, but the call waits for it.
+//! `session.recycle` run too, but the call waits for it. A list create is a
+//! `session.batch` run with a step per session, and each session still has its
+//! own `session.create` run.
 //!
 //! The session record stays the source of truth for a retry: the pipeline reads
 //! the checkout's kind (adopted folder, full clone or worktree) back from it.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
 use core_client::types::Terminal;
-use ktrlr_ops::agent::sessions::{CloneStrategy, SessionCreateIn};
+use ktrlr_ops::agent::sessions::{BatchStatus, CloneStrategy, SessionBatchOut, SessionBatchResult, SessionCreateIn, SessionCreateOut, SessionSpec};
 use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_tasks::Timestamp;
 use runs::{Links, Run, StepStatus};
@@ -24,6 +27,8 @@ use crate::run_service::{ExecError, RunHandle, RunSpec, StepHandle, start};
 use crate::{Inner, lock};
 
 pub(crate) const CREATE_KIND: &str = "session.create";
+/// The run of a list create: one step per session.
+pub(crate) const BATCH_KIND: &str = "session.batch";
 pub(crate) const RECYCLE_KIND: &str = "session.recycle";
 /// The runs a session view points at.
 pub(crate) const SESSION_RUN_KINDS: [&str; 2] = [CREATE_KIND, RECYCLE_KIND];
@@ -94,22 +99,32 @@ struct Create {
     prompt: Option<String>,
 }
 
-pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionView, RpcError> {
-    if let Some(machine) = input.machine.as_deref().filter(|m| *m != sessions::LOCAL_MACHINE) {
+/// What a create decides from its input before it touches any state: the checkout, and where it goes.
+struct Plan {
+    agent: Option<String>,
+    shells: Vec<String>,
+    checkout: Checkout,
+    remote: String,
+    path: PathBuf,
+}
+
+/// Checks everything about one entry that does not depend on the other entries or on a name claim.
+fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
+    if let Some(machine) = spec.machine.as_deref().filter(|m| *m != sessions::LOCAL_MACHINE) {
         return Err(RpcError::new(ErrorKind::Unavailable, format!("machine {machine:?} is not connected")).hint("only local sessions can start until remote daemons land"));
     }
-    let agent = (!input.no_agent).then(|| input.agent.clone().unwrap_or_else(|| DEFAULT_AGENT.into()));
-    let shells = if input.terminals.is_empty() { vec![DEFAULT_SHELL.to_owned()] } else { input.terminals.clone() };
+    let agent = (!spec.no_agent).then(|| spec.agent.clone().unwrap_or_else(|| DEFAULT_AGENT.into()));
+    let shells = if spec.terminals.is_empty() { vec![DEFAULT_SHELL.to_owned()] } else { spec.terminals.clone() };
     if let Some(name) = agent.as_deref().map(agent_name).filter(|n| shells.contains(n)) {
         return Err(RpcError::new(ErrorKind::Invalid, format!("terminal {name:?} is the agent's name; give the shell another")));
     }
 
-    let strategy = match &input.remote {
-        Some(r) => input.clone.or_else(|| lock(&inner.config).repos.iter().find(|e| remote::equivalent(&e.remote, r)).and_then(|e| e.clone)).unwrap_or_default(),
+    let strategy = match &spec.remote {
+        Some(r) => spec.clone.or_else(|| lock(&inner.config).repos.iter().find(|e| remote::equivalent(&e.remote, r)).and_then(|e| e.clone)).unwrap_or_default(),
         None => CloneStrategy::Full,
     };
-    let wanted = input.name.trim();
-    let (mut checkout, remote, mut path) = match (&input.path, &input.remote) {
+    let wanted = spec.name.trim();
+    let (checkout, remote, path) = match (&spec.path, &spec.remote) {
         (Some(path), _) => {
             let path = std::fs::canonicalize(path).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?;
             let origin = git::origin(&SYSTEM, &path).unwrap_or_default();
@@ -124,14 +139,28 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
         (None, Some(remote)) => (Checkout::Clone { reuse: None }, remote.clone(), inner.repos_dir.join(format!("{}-{}", remote::repo_name(remote), sessions::random_chars(6)))),
         (None, None) => unreachable!("validate requires remote or path"),
     };
+    Ok(Plan { agent, shells, checkout, remote, path })
+}
+
+/// A session saved as `creating` with its run started, and the pipeline that finishes it.
+struct Accepted {
+    created: SessionView,
+    pipeline: Create,
+    handle: RunHandle,
+}
+
+/// Claims the name, saves the session as `creating` and starts its `session.create` run. The pipeline has not started.
+fn accept(inner: &Arc<Inner>, spec: SessionSpec, plan: Plan, batch_id: Option<&str>) -> Result<Accepted, RpcError> {
+    let Plan { agent, shells, mut checkout, remote, mut path } = plan;
     let owned = !matches!(checkout, Checkout::Adopt);
+    let remote_wanted = spec.remote.clone();
 
     let id = sessions::new_id();
     let replaced = {
         let mut state = inner.state();
-        let name = state.sessions.claim_name(&input.name, None).map_err(session_error)?;
+        let name = state.sessions.claim_name(&spec.name, None).map_err(session_error)?;
         // The replace shares this lock with the name claim, so two creates cannot take the same recycled clone.
-        let recyclable = match (&checkout, &input.remote) {
+        let recyclable = match (&checkout, &remote_wanted) {
             (Checkout::Clone { .. }, Some(r)) => state.sessions.list().map_err(session_error)?.into_iter().find(|s| {
                 let candidate = Path::new(&s.path);
                 s.state == SessionState::Recycled && s.owned && remote::equivalent(&s.remote, r) && candidate.is_dir() && !worktree::is_worktree(candidate)
@@ -142,7 +171,7 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
             path = PathBuf::from(&old.path);
             checkout = Checkout::Clone { reuse: Some(old.clone()) };
         }
-        let mut session = sessions::new_session(id.clone(), name, path.to_string_lossy().into_owned(), remote, owned, input.props.clone().unwrap_or_default(), Timestamp::now());
+        let mut session = sessions::new_session(id.clone(), name, path.to_string_lossy().into_owned(), remote, owned, spec.props.clone().unwrap_or_default(), Timestamp::now());
         session.state = SessionState::Creating;
         session.launch = Launch { agent: agent.clone(), terminals: shells };
         match &recyclable {
@@ -154,7 +183,8 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
     };
 
     let session = inner.state().sessions.get(&id).map_err(session_error)?;
-    let handle = match start(inner, RunSpec { kind: CREATE_KIND.to_owned(), title: format!("Create session {}", session.name), links: Links { session_id: Some(id.clone()), ..Links::default() } }) {
+    let links = Links { session_id: Some(id.clone()), batch_id: batch_id.map(str::to_owned), ..Links::default() };
+    let handle = match start(inner, RunSpec { kind: CREATE_KIND.to_owned(), title: format!("Create session {}", session.name), links }) {
         Ok(handle) => handle,
         Err(e) => {
             let mut state = inner.state();
@@ -166,16 +196,171 @@ pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<Sessi
         }
     };
     let created = publish(&mut inner.state(), &session, "session.created");
+    let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout, retrying: false, prompt: spec.prompt };
+    Ok(Accepted { created, pipeline, handle })
+}
 
-    let pipeline = Create { inner: Arc::clone(inner), session_id: id, checkout, retrying: false, prompt: input.prompt };
+pub(crate) fn create(inner: &Arc<Inner>, input: SessionCreateIn) -> Result<SessionCreateOut, RpcError> {
+    let wait = input.wait;
+    let (mut specs, is_list) = input.specs()?;
+    if is_list {
+        return create_batch(inner, specs, wait).map(SessionCreateOut::Batch);
+    }
+    let spec = specs.remove(0);
+    let plan = plan(inner, &spec)?;
+    let Accepted { created, pipeline, handle } = accept(inner, spec, plan, None)?;
     let outcome = spawn(pipeline, handle)?;
-    if input.wait {
+    if wait {
         outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
         let state = inner.state();
         let session = state.sessions.get(&created.session.id).map_err(session_error)?;
-        return Ok(agent_sessions::view(&state, &session));
+        return Ok(SessionCreateOut::One(Box::new(agent_sessions::view(&state, &session))));
     }
-    Ok(created)
+    Ok(SessionCreateOut::One(Box::new(created)))
+}
+
+/// What a list entry became: its session and create run, or why none was made.
+struct Entry {
+    name: String,
+    session_id: Option<String>,
+    run_id: Option<String>,
+    accept_error: Option<String>,
+}
+
+/// One entry's turn in the batch thread.
+struct Job {
+    name: String,
+    accepted: Result<(Create, RunHandle), String>,
+}
+
+const MAX_BATCH_FAILURES: usize = 3;
+const SKIPPED: &str = "skipped: the batch stopped after 3 failures";
+
+/// Checks every entry before anything is made: each entry as a single create is checked, its name is free, and no two entries share a slug.
+fn check_entries(inner: &Arc<Inner>, specs: &[SessionSpec]) -> Result<Vec<Plan>, RpcError> {
+    let mut bad: Vec<(usize, String)> = Vec::new();
+    let mut plans = Vec::with_capacity(specs.len());
+    let mut slugs: HashMap<String, usize> = HashMap::new();
+    for (index, spec) in specs.iter().enumerate() {
+        let planned = spec.validate().and_then(|()| plan(inner, spec)).map_err(|e| e.message).and_then(|p| inner.state().sessions.claim_name(&spec.name, None).map(|_| p).map_err(|e| session_error(e).message));
+        match planned {
+            Ok(planned) => plans.push(planned),
+            Err(message) => bad.push((index, message)),
+        }
+        let slug = sessions::name::slugify(spec.name.trim());
+        if let Some(first) = slugs.insert(slug, index) {
+            bad.push((index, format!("{:?} has the same slug as entry {first}", spec.name)));
+        }
+    }
+    if bad.is_empty() { Ok(plans) } else { Err(ktrlr_ops::agent::sessions::invalid_entries(bad, specs.len())) }
+}
+
+fn create_batch(inner: &Arc<Inner>, specs: Vec<SessionSpec>, wait: bool) -> Result<SessionBatchOut, RpcError> {
+    let plans = check_entries(inner, &specs)?;
+    let count = specs.len();
+    let title = if count == 1 { "Create 1 session".to_owned() } else { format!("Create {count} sessions") };
+    let batch = start(inner, RunSpec { kind: BATCH_KIND.to_owned(), title, links: Links::default() })?;
+    let batch_id = batch.run().id.clone();
+
+    let mut entries = Vec::with_capacity(count);
+    let mut jobs = Vec::with_capacity(count);
+    for (spec, plan) in specs.into_iter().zip(plans) {
+        let name = spec.name.trim().to_owned();
+        match accept(inner, spec, plan, Some(&batch_id)) {
+            Ok(Accepted { created, pipeline, handle }) => {
+                entries.push(Entry { name: name.clone(), session_id: Some(created.session.id.clone()), run_id: Some(handle.run().id.clone()), accept_error: None });
+                jobs.push(Job { name, accepted: Ok((pipeline, handle)) });
+            }
+            Err(e) => {
+                entries.push(Entry { name: name.clone(), session_id: None, run_id: None, accept_error: Some(e.message.clone()) });
+                jobs.push(Job { name, accepted: Err(e.message) });
+            }
+        }
+    }
+
+    let session_ids: Vec<String> = entries.iter().filter_map(|e| e.session_id.clone()).collect();
+    let (tx, rx) = channel();
+    let thread_inner = Arc::clone(inner);
+    let spawned = std::thread::Builder::new().name("ktrl-session-batch".into()).spawn(move || {
+        run_batch(&thread_inner, batch, jobs);
+        let _ = tx.send(());
+    });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start a session batch thread");
+        for id in &session_ids {
+            fail_session(inner, id);
+        }
+        return Err(RpcError::new(ErrorKind::Internal, "internal error"));
+    }
+    if wait {
+        rx.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))?;
+    }
+    Ok(SessionBatchOut { batch_id: batch_id.clone(), results: batch_results(inner, &batch_id, &entries) })
+}
+
+/// Runs the creates one after another, one batch step each. After `MAX_BATCH_FAILURES` failures the sessions not started are skipped.
+fn run_batch(inner: &Arc<Inner>, batch: RunHandle, jobs: Vec<Job>) {
+    let total = jobs.len();
+    let mut failures = 0;
+    for job in jobs {
+        let step = batch.step(&format!("Create {}", job.name));
+        match job.accepted {
+            Err(message) => {
+                step.log(&format!("not created: {message}"));
+                step.finish(StepStatus::Failed);
+                failures += 1;
+            }
+            Ok((pipeline, handle)) if failures >= MAX_BATCH_FAILURES => {
+                step.log(&format!("session {}, run {}: {SKIPPED}", pipeline.session_id, handle.run().id));
+                fail_session(inner, &pipeline.session_id);
+                let skipped = handle.step("Skipped");
+                skipped.log(SKIPPED);
+                skipped.finish(StepStatus::Skipped);
+                handle.cancel();
+                step.finish(StepStatus::Skipped);
+            }
+            Ok((pipeline, handle)) => {
+                step.log(&format!("session {}, run {}", pipeline.session_id, handle.run().id));
+                match pipeline.run(handle) {
+                    Ok(()) => step.finish(StepStatus::Succeeded),
+                    Err(e) => {
+                        step.log(&format!("failed: {}", e.message));
+                        step.finish(StepStatus::Failed);
+                        failures += 1;
+                    }
+                }
+            }
+        }
+    }
+    batch.finish(if failures == 0 { Ok(()) } else { Err(format!("{failures} of {total} sessions failed")) });
+}
+
+/// One result per entry, from the sessions and runs as they are now.
+fn batch_results(inner: &Arc<Inner>, batch_id: &str, entries: &[Entry]) -> Vec<SessionBatchResult> {
+    let state = inner.state();
+    let steps = state.runs.steps(batch_id).unwrap_or_default();
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let result = |status, session, error| SessionBatchResult { index, name: entry.name.clone(), status, session, run_id: entry.run_id.clone(), error };
+            if let Some(error) = &entry.accept_error {
+                return result(BatchStatus::Failed, None, Some(error.clone()));
+            }
+            let Some(session) = entry.session_id.as_deref().and_then(|id| state.sessions.get(id).ok()) else {
+                return result(BatchStatus::Failed, None, Some("the session no longer exists".to_owned()));
+            };
+            let view = agent_sessions::view(&state, &session);
+            let skipped = steps.iter().any(|s| s.idx as usize == index && s.status == StepStatus::Skipped);
+            let run_error = || entry.run_id.as_deref().and_then(|id| state.runs.get_run(id).ok()).and_then(|run| run.error);
+            match session.state {
+                _ if skipped => result(BatchStatus::Skipped, Some(view), Some(SKIPPED.to_owned())),
+                SessionState::Creating => result(BatchStatus::Creating, Some(view), None),
+                SessionState::Failed => result(BatchStatus::Failed, Some(view), run_error()),
+                _ => result(BatchStatus::Active, Some(view), None),
+            }
+        })
+        .collect()
 }
 
 /// Runs the pipeline on a thread. The receiver answers once the run has ended.

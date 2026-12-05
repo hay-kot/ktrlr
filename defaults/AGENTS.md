@@ -1732,6 +1732,18 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `--terminal api --terminal ui`, `--no-agent`. Its terminals get
   `KTRLR_SESSION=<id>` and the `ktrlr.space` label, so the window shows
   the session as a space, and the sidebar tree lists it.
+- One call makes one session or many: `ktrl session create --input <file|->`
+  takes a JSON object (one session) or an array of them, each with the same
+  fields as the flags (`name`, `remote` or `path`, `clone`, `agent`,
+  `prompt`, `terminal`, `props`). Every entry is checked before anything is
+  made: a bad one fails the call with `invalid` and lists the bad indexes.
+  Then they are made in order, and after 3 failures the rest are skipped.
+  The answer is `{batch_id, results: [{index, name, status, session,
+  run_id, error}]}`; the batch is a `session.batch` run with one step per
+  session (`ktrl run list --batch <batch_id>`). Example:
+  `ktrl session create --input - <<'EOF'`
+  `[{"name":"api","remote":"<url>"},{"name":"ui","remote":"<url>"}]`
+  `EOF`
 - `session create` answers at once with the session in state `creating`
   and its `run_id`; the clone and the terminals run in the background as
   that run's steps. Follow it with `ktrl run logs <run_id> --follow`, or

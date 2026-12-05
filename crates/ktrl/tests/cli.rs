@@ -100,6 +100,23 @@ fn errors_exit_with_their_kind() {
 }
 
 #[test]
+fn session_create_input_checks_a_list_before_any_daemon_starts() {
+    let s = Scratch::new();
+    let file = s.dir.path().join("sessions.json");
+    std::fs::write(&file, r#"[{"name":"a","remote":"r"},{"name":"b"},{"name":"c","path":"/x","remote":"r"}]"#).unwrap();
+    let out = s.run(&["session", "create", "--input", file.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    let report = common::parse_line(&out.stderr);
+    assert_eq!(report["kind"], json!("invalid"));
+    let indexes: Vec<u64> = report["detail"].as_array().unwrap().iter().map(|d| d["index"].as_u64().unwrap()).collect();
+    assert_eq!(indexes, [1, 2]);
+    assert!(!s.dir.path().join("s.sock").exists(), "a bad input starts no daemon");
+
+    let both = s.run(&["session", "create", "x", "--input", file.to_str().unwrap()]);
+    assert_eq!(common::parse_line(&both.stderr)["kind"], json!("invalid"));
+}
+
+#[test]
 fn daemon_status_and_stop() {
     let s = Scratch::new();
     let absent = s.run(&["daemon", "status"]);

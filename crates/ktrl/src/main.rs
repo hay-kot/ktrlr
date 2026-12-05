@@ -8,6 +8,7 @@ use ktrlr_ops::{Catalog, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
+mod input;
 mod mcp;
 mod stdio;
 
@@ -56,7 +57,9 @@ fn root() -> Command {
                 ),
         );
     // `--follow` is the client's loop over `run.logs`, not part of the op's input.
-    cli::command(&Catalog::all(), root).mut_subcommand("run", |run| {
+    cli::command(&Catalog::all(), root)
+        .mut_subcommand("session", |session| session.mut_subcommand("create", input::add_input_flag))
+        .mut_subcommand("run", |run| {
         run.mut_subcommand("logs", |logs| {
             logs.arg(
                 Arg::new("follow")
@@ -143,6 +146,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         let (_, input) = cli::matched(&catalog, matches).expect("run logs is an op")?;
         return follow_logs(connect(&paths, caller)?, input).map(|()| None);
+    }
+    if let Some(("session", session)) = matches.subcommand()
+        && let Some(("create", create)) = session.subcommand()
+        && let Some(source) = create.get_one::<String>("input")
+    {
+        let input = input::session_create(create, source)?;
+        return connect(&paths, caller)?.call("session.create", input).map(Some);
     }
     let (op, input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;

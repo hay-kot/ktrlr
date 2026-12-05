@@ -133,6 +133,13 @@
           "Links": {
             "description": "What a run is about, for filters and for the views that open it.",
             "properties": {
+              "batch_id": {
+                "description": "The `session.batch` run whose list create started this one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "retry_of": {
                 "description": "The run this one repeats. A retry is always a new run.",
                 "type": [
@@ -297,6 +304,13 @@
           "Links": {
             "description": "What a run is about, for filters and for the views that open it.",
             "properties": {
+              "batch_id": {
+                "description": "The `session.batch` run whose list create started this one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "retry_of": {
                 "description": "The run this one repeats. A retry is always a new run.",
                 "type": [
@@ -415,7 +429,7 @@
     },
     {
       "effect": "read",
-      "guidance": "A run is one piece of background work the daemon does, such as a command or a session checkout. The daemon keeps the newest 200 finished runs. session, kind, status and machine narrow the list.",
+      "guidance": "A run is one piece of background work the daemon does, such as a command or a session checkout. The daemon keeps the newest 200 finished runs. session, batch, kind, status and machine narrow the list.",
       "input_schema": {
         "$defs": {
           "StatusFilter": {
@@ -431,6 +445,13 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "batch": {
+            "description": "Only runs started by this `session.batch` run: the creates of one `session.create` list.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "kind": {
             "description": "Only runs of this kind: `command`, `session.create`, ...",
             "type": [
@@ -482,6 +503,13 @@
           "Links": {
             "description": "What a run is about, for filters and for the views that open it.",
             "properties": {
+              "batch_id": {
+                "description": "The `session.batch` run whose list create started this one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "retry_of": {
                 "description": "The run this one repeats. A retry is always a new run.",
                 "type": [
@@ -751,6 +779,13 @@
           "Links": {
             "description": "What a run is about, for filters and for the views that open it.",
             "properties": {
+              "batch_id": {
+                "description": "The `session.batch` run whose list create started this one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "retry_of": {
                 "description": "The run this one repeats. A retry is always a new run.",
                 "type": [
@@ -891,6 +926,13 @@
           "Links": {
             "description": "What a run is about, for filters and for the views that open it.",
             "properties": {
+              "batch_id": {
+                "description": "The `session.batch` run whose list create started this one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "retry_of": {
                 "description": "The run this one repeats. A retry is always a new run.",
                 "type": [
@@ -1106,7 +1148,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. The input is checked and the name taken before anything else: those errors answer at once. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). Follow it with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create, as a synchronous create did.",
+      "guidance": "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, machine); the top-level session fields must then be absent. From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\"},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\"}]\nEOF`. Flags still work for one session. Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), or use the folder at path, then start the agent and the shell terminals in it. Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. The input is checked and the name taken before anything else: those errors answer at once. For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent or terminal name) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), and session.delete removes it. Cancel a creating session with run.cancel. With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
       "input_schema": {
         "$defs": {
           "CloneStrategy": {
@@ -1123,6 +1165,85 @@
                 "type": "string"
               }
             ]
+          },
+          "SessionSpec": {
+            "additionalProperties": false,
+            "description": "One session to create: every field of a single create. Entries of `sessions` are this.",
+            "properties": {
+              "agent": {
+                "description": "The agent command, run by the login shell in the checkout. Default: claude.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "clone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CloneStrategy"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How to check out remote: `full` or `worktree`. Default: the `clone` of the repository's entry in daemon.json, else full."
+              },
+              "machine": {
+                "description": "The machine to start it on. Default: local, the daemon's own machine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "The session's name. Unique among the sessions that hold a name, by its slug.",
+                "type": "string"
+              },
+              "no_agent": {
+                "description": "Start no agent, only shells.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "An existing folder on this machine to use as it is. The daemon never resets or removes it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "prompt": {
+                "description": "The agent's first message.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority.",
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "remote": {
+                "description": "A git remote to clone. A recycled clone of the same repository is reused when there is one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminal": {
+                "description": "A shell terminal to start, by name. Default: one named shell.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1154,7 +1275,10 @@
           },
           "name": {
             "description": "The session's name. Unique among active and stopped sessions by its slug.",
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "no_agent": {
             "description": "Start no agent, only shells.",
@@ -1189,6 +1313,16 @@
               "null"
             ]
           },
+          "sessions": {
+            "description": "Several sessions in one call, each with the fields above (name, remote or path, ...). Then the fields above must be absent.\nThe answer is a batch_id and one result per entry. From the command line, give them with `--input`.",
+            "items": {
+              "$ref": "#/$defs/SessionSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "terminal": {
             "description": "A shell terminal to start, by name. Repeat for more. Default: one named shell.",
             "items": {
@@ -1197,13 +1331,10 @@
             "type": "array"
           },
           "wait": {
-            "description": "Answer when the create has ended: the active session, or the error that failed it. Default: answer at once with the session still creating.",
+            "description": "Answer when the create has ended: the active session, or the error that failed it. With sessions, answer when the whole batch has ended, with final statuses.\nDefault: answer at once with the sessions still creating.",
             "type": "boolean"
           }
         },
-        "required": [
-          "name"
-        ],
         "title": "SessionCreateIn",
         "type": "object"
       },
@@ -1211,6 +1342,32 @@
       "name": "session.create",
       "output_schema": {
         "$defs": {
+          "BatchStatus": {
+            "description": "What a session of a list is when the answer goes out.",
+            "oneOf": [
+              {
+                "enum": [
+                  "active"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "creating",
+                "description": "Accepted and not finished: its create run is waiting or working.",
+                "type": "string"
+              },
+              {
+                "const": "failed",
+                "description": "Its create failed, or it was accepted and then lost its name; `error` says why.",
+                "type": "string"
+              },
+              {
+                "const": "skipped",
+                "description": "The batch stopped after 3 failures before this one started. The session is `failed` with this as its reason.",
+                "type": "string"
+              }
+            ]
+          },
           "Launch": {
             "description": "What a session was started with, so `session.start` can start it again. The prompt is not kept.",
             "properties": {
@@ -1271,6 +1428,73 @@
             ],
             "type": "string"
           },
+          "SessionBatchOut": {
+            "properties": {
+              "batch_id": {
+                "description": "The id of the `session.batch` run: one step per session, in order. `run.list` with batch lists the creates it started.",
+                "type": "string"
+              },
+              "results": {
+                "description": "One per entry, in order.",
+                "items": {
+                  "$ref": "#/$defs/SessionBatchResult"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "batch_id",
+              "results"
+            ],
+            "type": "object"
+          },
+          "SessionBatchResult": {
+            "properties": {
+              "error": {
+                "description": "Why it failed or was skipped.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "index": {
+                "description": "The entry's position in `sessions`, from 0.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "run_id": {
+                "description": "The session's create run: follow it with run.logs, repeat it with run.retry.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SessionView"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The session, as session.show has it. Absent when none was made."
+              },
+              "status": {
+                "$ref": "#/$defs/BatchStatus"
+              }
+            },
+            "required": [
+              "index",
+              "name",
+              "status"
+            ],
+            "type": "object"
+          },
           "SessionTerminal": {
             "properties": {
               "address": {
@@ -1321,6 +1545,104 @@
             ],
             "type": "object"
           },
+          "SessionView": {
+            "description": "A session's stored record. Its terminals are not part of it: they live in core.",
+            "properties": {
+              "branch": {
+                "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "id": {
+                "type": "string"
+              },
+              "launch": {
+                "$ref": "#/$defs/Launch"
+              },
+              "machine": {
+                "description": "The machine the session runs on.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "owned": {
+                "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The checkout on this machine.",
+                "type": "string"
+              },
+              "props": {
+                "additionalProperties": true,
+                "description": "Client-defined data. The store keeps it as given and never reads it.",
+                "type": "object"
+              },
+              "remote": {
+                "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "owner/repo from the remote, empty when there is none.",
+                "type": "string"
+              },
+              "run_id": {
+                "default": null,
+                "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "slug": {
+                "description": "The name as a slug: unique among active and stopped sessions.",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/$defs/State"
+              },
+              "status": {
+                "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminals": {
+                "description": "Agents first, then by name.",
+                "items": {
+                  "$ref": "#/$defs/SessionTerminal"
+                },
+                "type": "array"
+              },
+              "updated_at": {
+                "$ref": "#/$defs/Timestamp"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "slug",
+              "remote",
+              "repo",
+              "path",
+              "owned",
+              "state",
+              "launch",
+              "props",
+              "created_at",
+              "updated_at",
+              "machine",
+              "terminals"
+            ],
+            "type": "object"
+          },
           "State": {
             "oneOf": [
               {
@@ -1361,105 +1683,19 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "A session's stored record. Its terminals are not part of it: they live in core.",
-        "properties": {
-          "branch": {
-            "description": "The checkout's branch; None for a detached HEAD or a folder outside git.",
-            "type": [
-              "string",
-              "null"
-            ]
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SessionView"
           },
-          "created_at": {
-            "$ref": "#/$defs/Timestamp"
-          },
-          "id": {
-            "type": "string"
-          },
-          "launch": {
-            "$ref": "#/$defs/Launch"
-          },
-          "machine": {
-            "description": "The machine the session runs on.",
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "owned": {
-            "description": "The daemon cloned the folder, so it may reset and reuse it. A folder it adopted is never reset.",
-            "type": "boolean"
-          },
-          "path": {
-            "description": "The checkout on this machine.",
-            "type": "string"
-          },
-          "props": {
-            "additionalProperties": true,
-            "description": "Client-defined data. The store keeps it as given and never reads it.",
-            "type": "object"
-          },
-          "remote": {
-            "description": "The git remote it was cloned from; empty for a folder that is not a clone.",
-            "type": "string"
-          },
-          "repo": {
-            "description": "owner/repo from the remote, empty when there is none.",
-            "type": "string"
-          },
-          "run_id": {
-            "default": null,
-            "description": "The newest run for the session (its create or recycle): the one to open to see what it is doing or why it failed.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "slug": {
-            "description": "The name as a slug: unique among active and stopped sessions.",
-            "type": "string"
-          },
-          "state": {
-            "$ref": "#/$defs/State"
-          },
-          "status": {
-            "description": "What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "terminals": {
-            "description": "Agents first, then by name.",
-            "items": {
-              "$ref": "#/$defs/SessionTerminal"
-            },
-            "type": "array"
-          },
-          "updated_at": {
-            "$ref": "#/$defs/Timestamp"
+          {
+            "$ref": "#/$defs/SessionBatchOut"
           }
-        },
-        "required": [
-          "id",
-          "name",
-          "slug",
-          "remote",
-          "repo",
-          "path",
-          "owned",
-          "state",
-          "launch",
-          "props",
-          "created_at",
-          "updated_at",
-          "machine",
-          "terminals"
         ],
-        "title": "SessionView",
+        "description": "The session for a single create, or the batch (batch_id and results) for sessions.",
+        "title": "SessionCreateOut",
         "type": "object"
       },
-      "summary": "Start a coding session: a checkout with an agent and shells",
+      "summary": "Start one coding session, or many in one call: each a checkout with an agent and shells",
       "toolset": "sessions"
     },
     {

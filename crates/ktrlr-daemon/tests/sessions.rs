@@ -957,3 +957,144 @@ fn two_async_creates_never_take_the_same_recycled_clone() {
     wait_for_state(&mut conn, "one", "active");
     wait_for_state(&mut conn, "two", "active");
 }
+
+fn statuses(answer: &Value) -> Vec<&str> {
+    answer["results"].as_array().unwrap().iter().map(|r| r["status"].as_str().unwrap()).collect()
+}
+
+fn missing_remote(h: &Harness, name: &str) -> String {
+    h.dir.path().join(name).to_string_lossy().into_owned()
+}
+
+#[test]
+fn a_list_create_answers_once_accepted_and_runs_as_one_batch_with_a_step_per_session() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let sessions: Vec<Value> = ["a", "b", "c"].iter().map(|n| json!({"name": n, "path": h.folder(&format!("w-{n}")), "no_agent": true})).collect();
+
+    let answer = conn.call("session.create", json!({"sessions": sessions})).unwrap();
+    let batch_id = answer["batch_id"].as_str().unwrap().to_owned();
+    let results = answer["results"].as_array().unwrap();
+    assert_eq!(results.iter().map(|r| r["index"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 2]);
+    assert_eq!(results.iter().map(|r| r["name"].as_str().unwrap()).collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert!(results.iter().all(|r| r["run_id"].is_string() && r["session"]["id"].is_string()), "{answer}");
+
+    let detail = wait_for_run(&mut conn, &batch_id);
+    assert_eq!((detail["run"]["kind"].as_str(), detail["run"]["status"].as_str(), detail["run"]["title"].as_str()), (Some("session.batch"), Some("succeeded"), Some("Create 3 sessions")));
+    assert_eq!(step_titles(&detail), ["Create a", "Create b", "Create c"]);
+    assert!(detail["steps"].as_array().unwrap().iter().all(|s| s["status"] == "succeeded"));
+    let log = log_lines(&mut conn, &batch_id);
+    assert!(log.iter().any(|l| l.contains(results[1]["session"]["id"].as_str().unwrap()) && l.contains(results[1]["run_id"].as_str().unwrap())), "{log:?}");
+
+    for name in ["a", "b", "c"] {
+        assert_eq!(wait_for_state(&mut conn, name, "active")["state"], "active");
+    }
+    let listed = conn.call("run.list", json!({"batch": batch_id})).unwrap();
+    let mut run_ids: Vec<&str> = listed["runs"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+    run_ids.sort_unstable();
+    let mut expected: Vec<&str> = results.iter().map(|r| r["run_id"].as_str().unwrap()).collect();
+    expected.sort_unstable();
+    assert_eq!(run_ids, expected);
+    assert!(listed["runs"].as_array().unwrap().iter().all(|r| r["kind"] == "session.create" && r["links"]["batch_id"] == batch_id.as_str()));
+    assert_eq!(conn.call("run.list", json!({"batch": "r-nope"})).unwrap()["runs"], json!([]));
+    assert_eq!(conn.call("session.show", json!({"session": "b"})).unwrap()["run_id"], results[1]["run_id"]);
+}
+
+#[test]
+fn a_list_with_a_bad_entry_creates_nothing_and_names_the_bad_indexes() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let taken = create(&mut conn, json!({"name": "Taken", "path": h.folder("t"), "no_agent": true})).unwrap();
+    assert_eq!(taken["state"], "active");
+    let before = conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len();
+    let runs_before = conn.call("run.list", json!({})).unwrap()["runs"].as_array().unwrap().len();
+
+    let bad_lists = [
+        (json!([{"name": "one", "path": h.folder("a")}, {"name": "ONE", "path": h.folder("b")}, {"name": "two", "path": h.folder("c")}]), vec![1]),
+        (json!([{"name": "one", "path": h.folder("d")}, {"name": "two"}, {"name": "three", "path": "/nope/not/here"}, {"name": "taken", "path": h.folder("e")}]), vec![1, 2, 3]),
+    ];
+    for (sessions, indexes) in bad_lists {
+        let error = conn.call("session.create", json!({"sessions": sessions})).unwrap_err();
+        assert_eq!(kind(&error), "invalid", "{error}");
+        let listed: Vec<u64> = error["data"]["detail"].as_array().unwrap().iter().map(|d| d["index"].as_u64().unwrap()).collect();
+        assert_eq!(listed, indexes, "{error}");
+        assert!(error["data"]["detail"][0]["error"].is_string());
+    }
+    assert_eq!(conn.call("session.list", json!({})).unwrap()["sessions"].as_array().unwrap().len(), before, "no session was made");
+    assert_eq!(conn.call("run.list", json!({})).unwrap()["runs"].as_array().unwrap().len(), runs_before, "no run was made");
+    assert_eq!(h.fake.terminals().len(), 1);
+
+    let mixed = conn.call("session.create", json!({"name": "x", "sessions": [{"name": "y", "path": h.folder("f")}]})).unwrap_err();
+    assert_eq!(kind(&mixed), "invalid");
+    assert_eq!(kind(&conn.call("session.create", json!({"sessions": []})).unwrap_err()), "invalid");
+}
+
+#[test]
+fn a_batch_stops_after_three_failures_and_skips_the_rest() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let sessions: Vec<Value> = (0..5).map(|i| json!({"name": format!("s{i}"), "remote": missing_remote(&h, &format!("origin{i}.git")), "no_agent": true})).collect();
+
+    let answer = conn.call("session.create", json!({"sessions": sessions, "wait": true})).unwrap();
+    assert_eq!(statuses(&answer), ["failed", "failed", "failed", "skipped", "skipped"], "{answer}");
+    let results = answer["results"].as_array().unwrap();
+    assert!(results[0]["error"].as_str().unwrap().contains("git clone"), "{answer}");
+    assert_eq!(results[3]["error"], "skipped: the batch stopped after 3 failures");
+
+    let batch_id = answer["batch_id"].as_str().unwrap();
+    let detail = conn.call("run.show", json!({"run": batch_id})).unwrap();
+    assert_eq!(detail["run"]["status"], "failed");
+    let step_statuses: Vec<&str> = detail["steps"].as_array().unwrap().iter().map(|s| s["status"].as_str().unwrap()).collect();
+    assert_eq!(step_statuses, ["failed", "failed", "failed", "skipped", "skipped"]);
+
+    for result in &results[3..] {
+        let shown = conn.call("session.show", json!({"session": result["session"]["id"]})).unwrap();
+        assert_eq!(shown["state"], "failed");
+        let run = conn.call("run.show", json!({"run": result["run_id"]})).unwrap();
+        assert_eq!((run["run"]["status"].as_str(), step_titles(&run), run["steps"][0]["status"].as_str()), (Some("cancelled"), vec!["Skipped"], Some("skipped")));
+    }
+    let failed = conn.call("run.list", json!({"batch": batch_id, "status": "failed"})).unwrap();
+    assert_eq!(failed["runs"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_batch_keeps_going_past_a_failure_and_reports_each_result() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let sessions = json!([
+        {"name": "good1", "path": h.folder("g1"), "no_agent": true},
+        {"name": "bad", "remote": missing_remote(&h, "nowhere.git"), "no_agent": true},
+        {"name": "good2", "path": h.folder("g2"), "no_agent": true},
+    ]);
+
+    let answer = conn.call("session.create", json!({"sessions": sessions, "wait": true})).unwrap();
+    assert_eq!(statuses(&answer), ["active", "failed", "active"], "{answer}");
+    let results = answer["results"].as_array().unwrap();
+    assert!(results[1]["error"].as_str().unwrap().contains("git clone"));
+    assert!(results[0].get("error").is_none());
+    assert_eq!(results[0]["session"]["state"], "active");
+    assert_eq!(results[1]["session"]["state"], "failed");
+    assert_eq!(conn.call("run.show", json!({"run": answer["batch_id"]})).unwrap()["run"]["status"], "failed");
+    assert_eq!(conn.call("session.list", json!({"state": "all"})).unwrap()["sessions"].as_array().unwrap().len(), 3);
+
+    let retried = conn.call("run.retry", json!({"run": results[1]["run_id"]})).unwrap();
+    assert_eq!(retried["run"]["kind"], "session.create");
+}
+
+#[test]
+fn a_list_without_wait_answers_creating_while_the_first_session_is_still_starting() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    h.fake.hold.store(true, Ordering::SeqCst);
+    let sessions = json!([{"name": "p", "path": h.folder("p"), "no_agent": true}, {"name": "q", "path": h.folder("q"), "no_agent": true}]);
+
+    let answer = conn.call("session.create", json!({"sessions": sessions})).unwrap();
+    assert_eq!(statuses(&answer), ["creating", "creating"]);
+    let batch_id = answer["batch_id"].as_str().unwrap();
+    assert_eq!(conn.call("run.show", json!({"run": batch_id})).unwrap()["run"]["status"], "running");
+    assert_eq!(kind(&conn.call("session.create", json!({"sessions": [{"name": "Q", "path": h.folder("r")}]})).unwrap_err()), "invalid", "a name held by a creating session is taken");
+
+    h.fake.hold.store(false, Ordering::SeqCst);
+    wait_for_state(&mut conn, "q", "active");
+    assert_eq!(wait_for_run(&mut conn, batch_id)["run"]["status"], "succeeded");
+}

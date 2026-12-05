@@ -208,6 +208,12 @@ impl RunHandle {
         self.end(outcome);
     }
 
+    /// Ends a run that never started its work as `cancelled`, as `run.cancel` would have.
+    pub(crate) fn cancel(self) {
+        self.control.cancelled.store(true, Ordering::SeqCst);
+        self.end(Ok(()));
+    }
+
     fn end(&self, outcome: Result<(), String>) {
         if self.ended.swap(true, Ordering::SeqCst) {
             return;
@@ -586,7 +592,7 @@ fn retry(inner: &Arc<Inner>, id: &str) -> Result<RunOut, RpcError> {
 
 pub fn run_handlers(router: &mut Router) {
     router.bind::<RunList>(|ctx, input| {
-        let filter = RunFilter { session: input.session, kind: input.kind, status: input.status.map(|s| s.status()), machine: input.machine, limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)) };
+        let filter = RunFilter { session: input.session, batch: input.batch, kind: input.kind, status: input.status.map(|s| s.status()), machine: input.machine, limit: Some(input.limit.unwrap_or(DEFAULT_LIST_LIMIT)) };
         Ok(RunListOut { runs: ctx.state.runs.list(&filter).map_err(run_error)? })
     });
 

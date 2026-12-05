@@ -48,6 +48,10 @@ pub struct RunListIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub session: Option<String>,
+    /// Only runs started by this `session.batch` run: the creates of one `session.create` list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub batch: Option<String>,
     /// Only runs of this kind: `command`, `session.create`, ...
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -94,7 +98,7 @@ impl Op for RunList {
         toolset: TOOLSET,
         summary: "List runs, newest first",
         guidance: "A run is one piece of background work the daemon does, such as a command or a session checkout. \
-                   The daemon keeps the newest 200 finished runs. session, kind, status and machine narrow the list.",
+                   The daemon keeps the newest 200 finished runs. session, batch, kind, status and machine narrow the list.",
     };
     type In = RunListIn;
     type Out = RunListOut;

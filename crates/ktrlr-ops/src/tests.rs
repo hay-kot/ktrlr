@@ -325,7 +325,7 @@ fn run_inputs_are_checked() {
     assert!(exec(&["ls"]).validate().is_ok());
     assert!(exec(&[]).validate().is_err());
     assert!(exec(&[" "]).validate().is_err());
-    let list = |limit| RunListIn { session: None, kind: None, status: None, machine: None, limit };
+    let list = |limit| RunListIn { session: None, batch: None, kind: None, status: None, machine: None, limit };
     assert!(list(Some(500)).validate().is_ok());
     assert!(list(Some(0)).validate().is_err());
     assert!(list(Some(501)).validate().is_err());

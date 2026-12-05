@@ -21,11 +21,83 @@ pub fn valid_terminal_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// One session to create: every field of a single create. Entries of `sessions` are this.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSpec {
+    /// The session's name. Unique among the sessions that hold a name, by its slug.
+    pub name: String,
+    /// The machine to start it on. Default: local, the daemon's own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// A git remote to clone. A recycled clone of the same repository is reused when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+    /// An existing folder on this machine to use as it is. The daemon never resets or removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// How to check out remote: `full` or `worktree`. Default: the `clone` of the repository's entry in daemon.json, else full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<CloneStrategy>,
+    /// The agent command, run by the login shell in the checkout. Default: claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Start no agent, only shells.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_agent: bool,
+    /// The agent's first message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// A shell terminal to start, by name. Default: one named shell.
+    #[serde(rename = "terminal", default, skip_serializing_if = "Vec::is_empty")]
+    pub terminals: Vec<String>,
+    /// Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props: Option<Map<String, Value>>,
+}
+
+impl SessionSpec {
+    pub fn validate(&self) -> Result<(), RpcError> {
+        sessions::name::validate(&self.name).map_err(invalid)?;
+        match (&self.remote, &self.path) {
+            (Some(_), Some(_)) => return Err(invalid("give remote or path, not both")),
+            (None, None) => return Err(invalid("give remote (a repository to clone) or path (a folder to use)")),
+            (Some(r), _) | (_, Some(r)) if r.trim().is_empty() => return Err(invalid("remote and path cannot be empty")),
+            _ => {}
+        }
+        if self.clone.is_some() && self.remote.is_none() {
+            return Err(invalid("clone applies to a remote; a folder at path is used as it is"));
+        }
+        if self.no_agent && (self.agent.is_some() || self.prompt.is_some()) {
+            return Err(invalid("no_agent cannot be combined with agent or prompt"));
+        }
+        if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
+            return Err(invalid("agent cannot be empty"));
+        }
+        if let Some(bad) = self.terminals.iter().find(|t| !valid_terminal_name(t)) {
+            return Err(invalid(format!("terminal name {bad:?}: use letters, digits, - and _, up to 40")));
+        }
+        let mut seen = std::collections::HashSet::new();
+        if let Some(twice) = self.terminals.iter().find(|t| !seen.insert(t.as_str())) {
+            return Err(invalid(format!("terminal {twice:?} is named twice")));
+        }
+        Ok(())
+    }
+}
+
+/// The error of a list create that has bad entries: nothing was created, and `detail` is `[{index, error}]`.
+pub fn invalid_entries(bad: Vec<(usize, String)>, of: usize) -> RpcError {
+    let first = bad.first().map(|(index, error)| format!(": entry {index}: {error}")).unwrap_or_default();
+    let detail: Vec<Value> = bad.iter().map(|(index, error)| serde_json::json!({"index": index, "error": error})).collect();
+    invalid(format!("{} of {of} sessions cannot be created, so none was{first}", bad.len())).detail(Value::Array(detail))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SessionCreateIn {
     /// The session's name. Unique among active and stopped sessions by its slug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(index = 1)]
-    pub name: String,
+    pub name: Option<String>,
     /// The machine to start it on. Default: local, the daemon's own machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -63,38 +135,134 @@ pub struct SessionCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_props)]
     pub props: Option<Map<String, Value>>,
-    /// Answer when the create has ended: the active session, or the error that failed it. Default: answer at once with the session still creating.
+    /// Several sessions in one call, each with the fields above (name, remote or path, ...). Then the fields above must be absent.
+    /// The answer is a batch_id and one result per entry. From the command line, give them with `--input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(skip)]
+    pub sessions: Option<Vec<SessionSpec>>,
+    /// Answer when the create has ended: the active session, or the error that failed it. With sessions, answer when the whole batch has ended, with final statuses.
+    /// Default: answer at once with the sessions still creating.
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
     pub wait: bool,
 }
 
+impl SessionCreateIn {
+    /// The sessions to create, in order, and whether the input was a list (it answers a batch, not a session).
+    pub fn specs(&self) -> Result<(Vec<SessionSpec>, bool), RpcError> {
+        match &self.sessions {
+            Some(list) => Ok((list.clone(), true)),
+            None => {
+                let name = self.name.clone().ok_or_else(|| invalid("give the session's name, or sessions to create several"))?;
+                let single = SessionSpec { name, machine: self.machine.clone(), remote: self.remote.clone(), path: self.path.clone(), clone: self.clone, agent: self.agent.clone(), no_agent: self.no_agent, prompt: self.prompt.clone(), terminals: self.terminals.clone(), props: self.props.clone() };
+                Ok((vec![single], false))
+            }
+        }
+    }
+
+    fn single_fields_given(&self) -> Vec<&'static str> {
+        [
+            ("name", self.name.is_some()),
+            ("machine", self.machine.is_some()),
+            ("remote", self.remote.is_some()),
+            ("path", self.path.is_some()),
+            ("clone", self.clone.is_some()),
+            ("agent", self.agent.is_some()),
+            ("no_agent", self.no_agent),
+            ("prompt", self.prompt.is_some()),
+            ("terminal", !self.terminals.is_empty()),
+            ("props", self.props.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(field, given)| given.then_some(field))
+        .collect()
+    }
+}
+
 impl Validate for SessionCreateIn {
     fn validate(&self) -> Result<(), RpcError> {
-        sessions::name::validate(&self.name).map_err(invalid)?;
-        match (&self.remote, &self.path) {
-            (Some(_), Some(_)) => return Err(invalid("give remote or path, not both")),
-            (None, None) => return Err(invalid("give remote (a repository to clone) or path (a folder to use)")),
-            (Some(r), _) | (_, Some(r)) if r.trim().is_empty() => return Err(invalid("remote and path cannot be empty")),
-            _ => {}
+        let (specs, is_list) = self.specs()?;
+        if !is_list {
+            return specs[0].validate();
         }
-        if self.clone.is_some() && self.remote.is_none() {
-            return Err(invalid("clone applies to a remote; a folder at path is used as it is"));
+        let given = self.single_fields_given();
+        if !given.is_empty() {
+            return Err(invalid(format!("with sessions, put {} in each entry, not at the top", given.join(", "))));
         }
-        if self.no_agent && (self.agent.is_some() || self.prompt.is_some()) {
-            return Err(invalid("no_agent cannot be combined with agent or prompt"));
+        if specs.is_empty() {
+            return Err(invalid("sessions is empty: give at least one session"));
         }
-        if self.agent.as_deref().is_some_and(|a| a.trim().is_empty()) {
-            return Err(invalid("agent cannot be empty"));
-        }
-        if let Some(bad) = self.terminals.iter().find(|t| !valid_terminal_name(t)) {
-            return Err(invalid(format!("terminal name {bad:?}: use letters, digits, - and _, up to 40")));
-        }
-        let mut seen = std::collections::HashSet::new();
-        if let Some(twice) = self.terminals.iter().find(|t| !seen.insert(t.as_str())) {
-            return Err(invalid(format!("terminal {twice:?} is named twice")));
-        }
+        // The entries are checked together with the daemon's own checks, so one error names every bad entry.
         Ok(())
+    }
+}
+
+/// Checks each entry of a list as a single create is checked and names every bad one.
+pub fn validate_entries(specs: &[SessionSpec]) -> Result<(), RpcError> {
+    let bad: Vec<(usize, String)> = specs.iter().enumerate().filter_map(|(i, spec)| spec.validate().err().map(|e| (i, e.message))).collect();
+    if bad.is_empty() { Ok(()) } else { Err(invalid_entries(bad, specs.len())) }
+}
+
+/// What a session of a list is when the answer goes out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchStatus {
+    /// Accepted and not finished: its create run is waiting or working.
+    Creating,
+    Active,
+    /// Its create failed, or it was accepted and then lost its name; `error` says why.
+    Failed,
+    /// The batch stopped after 3 failures before this one started. The session is `failed` with this as its reason.
+    Skipped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionBatchResult {
+    /// The entry's position in `sessions`, from 0.
+    pub index: usize,
+    pub name: String,
+    pub status: BatchStatus,
+    /// The session, as session.show has it. Absent when none was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionView>,
+    /// The session's create run: follow it with run.logs, repeat it with run.retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    /// Why it failed or was skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionBatchOut {
+    /// The id of the `session.batch` run: one step per session, in order. `run.list` with batch lists the creates it started.
+    pub batch_id: String,
+    /// One per entry, in order.
+    pub results: Vec<SessionBatchResult>,
+}
+
+/// One session for a single create, or a batch for a list.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SessionCreateOut {
+    Batch(SessionBatchOut),
+    One(Box<SessionView>),
+}
+
+impl JsonSchema for SessionCreateOut {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "SessionCreateOut".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        // The root stays an object schema: MCP output schemas must be objects.
+        let one = generator.subschema_for::<SessionView>();
+        let batch = generator.subschema_for::<SessionBatchOut>();
+        schemars::json_schema!({
+            "type": "object",
+            "description": "The session for a single create, or the batch (batch_id and results) for sessions.",
+            "anyOf": [one, batch]
+        })
     }
 }
 
@@ -106,19 +274,27 @@ impl Op for SessionCreate {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Start a coding session: a checkout with an agent and shells",
-        guidance: "Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
+        summary: "Start one coding session, or many in one call: each a checkout with an agent and shells",
+        guidance: "Agents are the main callers, so there is one op for one session or many: never loop over a single create for a list. \
+                   For one session give name and remote or path. For several give sessions, a list of entries with the same fields (name, remote or path, clone, agent, no_agent, prompt, terminal, props, machine); the top-level session fields must then be absent. \
+                   From the command line, give a JSON object or array on a file or stdin: `ktrl session create --input - <<'EOF'\n[{\"name\":\"a\",\"remote\":\"git@host:org/repo.git\"},{\"name\":\"b\",\"remote\":\"git@host:org/repo.git\",\"prompt\":\"fix the flaky test\"}]\nEOF`. \
+                   Flags still work for one session. \
+                   Clone remote (or reuse a recycled clone of it), or add a git worktree on a new branch off a shared clone of it (clone: worktree), \
                    or use the folder at path, then start the agent and the shell terminals in it. \
                    Every terminal gets KTRLR_SESSION set to the session id, so ktrl calls from inside act for the session. \
                    The input is checked and the name taken before anything else: those errors answer at once. \
+                   For a list, every entry is checked first: one bad entry (a name that is taken or repeats another entry's slug, no remote or path, a path that is not a folder, a bad agent or terminal name) is an invalid error, nothing is created, and detail lists {index, error} for each bad entry. \
                    Then the call answers with the session in state creating and its run_id, and the checkout and the terminals follow in a run (kind session.create). \
-                   Follow it with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. \
+                   For a list the answer is {batch_id, results}: one result per entry with index, name, status (creating, active, failed or skipped), session, run_id and error. \
+                   The batch is one run (kind session.batch, id batch_id) with a step per session; each session also has its own session.create run, and `run.list --batch <batch_id>` lists them. \
+                   The sessions are created one after another in order. After 3 failures the rest are skipped: they end failed with the error \"skipped: the batch stopped after 3 failures\", and their runs are cancelled. \
+                   Follow a run with `ktrl run logs <run_id> --follow`, or watch the sessions topic for session.updated: the session becomes active, or failed with the run holding the error. \
                    A failed session keeps its name and any partial checkout: `ktrl run retry <run_id>` repeats the create on it (the first message is not sent again), \
                    and session.delete removes it. Cancel a creating session with run.cancel. \
-                   With wait the call holds until the run ends and answers the active session, or the error that failed the create, as a synchronous create did.",
+                   With wait the call holds until the run ends and answers the active session, or the error that failed the create; for a list it holds until the batch run ends and answers every result with its final status.",
     };
     type In = SessionCreateIn;
-    type Out = SessionView;
+    type Out = SessionCreateOut;
 }
 
 /// How a session checks out its remote.

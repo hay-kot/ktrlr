@@ -40,9 +40,12 @@ CREATE TABLE log_lines (
   stream TEXT NOT NULL CHECK (stream IN ('stdout','stderr','system')),
   text TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX log_lines_run ON log_lines(run_id, id);
+", "
+ALTER TABLE runs ADD COLUMN batch_id TEXT;
+CREATE INDEX runs_batch ON runs(batch_id);
 "];
 
-const RUN_COLUMNS: &str = "id, machine, kind, title, status, session_id, task_id, retry_of, error, created_at, started_at, ended_at";
+const RUN_COLUMNS: &str = "id, machine, kind, title, status, session_id, task_id, retry_of, batch_id, error, created_at, started_at, ended_at";
 const STEP_COLUMNS: &str = "run_id, idx, title, command, cwd, env, status, exit_code, started_at, ended_at";
 const LINE_COLUMNS: &str = "id, run_id, step, stream, text, at";
 
@@ -58,6 +61,7 @@ pub struct NewLine {
 #[derive(Clone, Debug, Default)]
 pub struct RunFilter {
     pub session: Option<String>,
+    pub batch: Option<String>,
     pub kind: Option<String>,
     pub status: Option<Status>,
     pub machine: Option<String>,
@@ -111,8 +115,8 @@ impl RunStore {
 
     pub fn insert_run(&mut self, run: &Run) -> Result<(), RunError> {
         self.conn.execute(
-            &format!("INSERT INTO runs ({RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![run.id, run.machine, run.kind, run.title, run.status.as_str(), run.links.session_id, run.links.task_id, run.links.retry_of, run.error, run.created_at.0, run.started_at.map(|t| t.0), run.ended_at.map(|t| t.0)],
+            &format!("INSERT INTO runs ({RUN_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+            params![run.id, run.machine, run.kind, run.title, run.status.as_str(), run.links.session_id, run.links.task_id, run.links.retry_of, run.links.batch_id, run.error, run.created_at.0, run.started_at.map(|t| t.0), run.ended_at.map(|t| t.0)],
         )?;
         Ok(())
     }
@@ -140,7 +144,7 @@ impl RunStore {
     pub fn list(&self, filter: &RunFilter) -> Result<Vec<Run>, RunError> {
         let mut clauses = Vec::new();
         let mut args: Vec<String> = Vec::new();
-        for (column, value) in [("session_id", &filter.session), ("kind", &filter.kind), ("machine", &filter.machine)] {
+        for (column, value) in [("session_id", &filter.session), ("batch_id", &filter.batch), ("kind", &filter.kind), ("machine", &filter.machine)] {
             if let Some(value) = value {
                 clauses.push(format!("{column} = ?"));
                 args.push(value.clone());
@@ -309,11 +313,11 @@ fn row_to_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
         kind: row.get(2)?,
         title: row.get(3)?,
         status: Status::parse(&status).ok_or_else(|| bad(4, format!("unknown status {status:?}")))?,
-        links: Links { session_id: row.get(5)?, task_id: row.get(6)?, retry_of: row.get(7)? },
-        error: row.get(8)?,
-        created_at: Timestamp(row.get(9)?),
-        started_at: row.get::<_, Option<i64>>(10)?.map(Timestamp),
-        ended_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
+        links: Links { session_id: row.get(5)?, task_id: row.get(6)?, retry_of: row.get(7)?, batch_id: row.get(8)? },
+        error: row.get(9)?,
+        created_at: Timestamp(row.get(10)?),
+        started_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
+        ended_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
     })
 }
 
@@ -367,7 +371,7 @@ mod tests {
     fn a_run_and_its_steps_round_trip() {
         let mut store = RunStore::open_in_memory().unwrap();
         let mut r = run("r-a", Status::Running, 5);
-        r.links = Links { session_id: Some("s-1".into()), task_id: Some("t-1".into()), retry_of: Some("r-0".into()) };
+        r.links = Links { session_id: Some("s-1".into()), task_id: Some("t-1".into()), retry_of: Some("r-0".into()), batch_id: Some("r-b".into()) };
         r.started_at = Some(Timestamp(6));
         store.insert_run(&r).unwrap();
         assert_eq!(store.get_run("r-a").unwrap(), r);
@@ -446,6 +450,7 @@ mod tests {
         b.links.session_id = Some("s-1".into());
         let mut c = run("r-c", Status::Running, 3);
         c.machine = "box".into();
+        c.links.batch_id = Some("r-batch".into());
         for r in [&a, &b, &c] {
             store.insert_run(r).unwrap();
         }
@@ -455,6 +460,7 @@ mod tests {
         assert_eq!(ids(RunFilter { kind: Some("session.create".into()), ..Default::default() }), ["r-b"]);
         assert_eq!(ids(RunFilter { status: Some(Status::Running), ..Default::default() }), ["r-c"]);
         assert_eq!(ids(RunFilter { machine: Some("box".into()), ..Default::default() }), ["r-c"]);
+        assert_eq!(ids(RunFilter { batch: Some("r-batch".into()), ..Default::default() }), ["r-c"]);
         assert_eq!(ids(RunFilter { limit: Some(2), ..Default::default() }), ["r-c", "r-b"]);
         assert_eq!(store.active().unwrap().len(), 1);
     }
