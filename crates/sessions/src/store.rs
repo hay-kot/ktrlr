@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Kind, Launch, Pin, ScheduleState, Session, SessionError, State, Timestamp};
+use crate::model::{Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, Timestamp};
 use crate::name;
 use crate::tags::{self, TagChanges};
 
@@ -85,6 +85,20 @@ CREATE TABLE schedule_state (
   paused INTEGER NOT NULL DEFAULT 0, last_due INTEGER NOT NULL,
   last_at INTEGER, last_status TEXT, last_session TEXT, last_run TEXT, last_error TEXT,
   PRIMARY KEY (machine, workspace, schedule_id));
+",
+// Pins of any terminal or session, in list order. Old agent pins come first by age, then this machine's chats that were shown in Code; `in_code` stays as it is.
+"
+CREATE TABLE pins_next (
+  machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('terminal','session')), target TEXT NOT NULL,
+  position INTEGER NOT NULL, pinned_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, kind, target));
+INSERT INTO pins_next (machine, kind, target, position, pinned_at)
+  SELECT machine, 'terminal', terminal, ROW_NUMBER() OVER (ORDER BY pinned_at, machine, terminal) - 1, pinned_at FROM pins;
+INSERT INTO pins_next (machine, kind, target, position, pinned_at)
+  SELECT machine, 'session', id, (SELECT COUNT(*) FROM pins) + ROW_NUMBER() OVER (ORDER BY created_at, id) - 1, created_at
+  FROM sessions WHERE kind = 'chat' AND in_code = 1 AND machine = 'local';
+DROP TABLE pins;
+ALTER TABLE pins_next RENAME TO pins;
 "];
 
 const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags, kind, workspace, agent_session_id, in_code, token_hash";
@@ -231,23 +245,59 @@ impl SessionStore {
         Ok(session)
     }
 
-    /// Every pin, oldest first.
+    /// Every pin, in list order.
     pub fn pins(&self) -> Result<Vec<Pin>, SessionError> {
-        let mut stmt = self.conn.prepare("SELECT machine, terminal, pinned_at FROM pins ORDER BY pinned_at ASC, machine ASC, terminal ASC")?;
-        let rows = stmt.query_map([], |row| Ok(Pin { machine: row.get(0)?, terminal: row.get(1)?, pinned_at: Timestamp(row.get(2)?) }))?;
+        let mut stmt = self.conn.prepare("SELECT machine, kind, target, pinned_at FROM pins ORDER BY position ASC")?;
+        let rows = stmt.query_map([], |row| {
+            let kind: String = row.get(1)?;
+            let kind = PinKind::parse(&kind).ok_or_else(|| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, format!("unknown pin kind {kind:?}").into()))?;
+            Ok(Pin { machine: row.get(0)?, kind, target: row.get(2)?, pinned_at: Timestamp(row.get(3)?) })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Pins the terminal, keeping the time of an earlier pin. True when the list changed.
-    pub fn pin(&mut self, machine: &str, terminal: &str, now: Timestamp) -> Result<bool, SessionError> {
-        let added = self.conn.execute("INSERT OR IGNORE INTO pins (machine, terminal, pinned_at) VALUES (?, ?, ?)", params![machine, terminal, now.0])?;
-        Ok(added > 0)
+    /// Pins the target before another pin, or at the end. A target that is pinned already stays where it is with its time.
+    /// NotFound when `before` is not pinned. True when the list changed.
+    pub fn pin(&mut self, key: PinKey<'_>, before: Option<PinKey<'_>>, now: Timestamp) -> Result<bool, SessionError> {
+        let tx = self.conn.transaction()?;
+        let mut order = pin_order(&tx)?;
+        if order.iter().any(|k| k.as_key() == key) {
+            return Ok(false);
+        }
+        let at = insertion_point(&order, before)?;
+        tx.execute("INSERT INTO pins (machine, kind, target, position, pinned_at) VALUES (?, ?, ?, ?, ?)", params![key.0, key.1.as_str(), key.2, at as i64, now.0])?;
+        order.insert(at, OwnedPinKey::from(key));
+        renumber(&tx, &order)?;
+        tx.commit()?;
+        Ok(true)
     }
 
-    /// Unpins the terminal. True when the list changed.
-    pub fn unpin(&mut self, machine: &str, terminal: &str) -> Result<bool, SessionError> {
-        let removed = self.conn.execute("DELETE FROM pins WHERE machine = ? AND terminal = ?", params![machine, terminal])?;
+    /// Unpins the target. True when the list changed.
+    pub fn unpin(&mut self, key: PinKey<'_>) -> Result<bool, SessionError> {
+        let tx = self.conn.transaction()?;
+        let removed = tx.execute("DELETE FROM pins WHERE machine = ? AND kind = ? AND target = ?", params![key.0, key.1.as_str(), key.2])?;
+        if removed > 0 {
+            renumber(&tx, &pin_order(&tx)?)?;
+        }
+        tx.commit()?;
         Ok(removed > 0)
+    }
+
+    /// Moves a pin before another pin, or to the end. The positions are renumbered 0..n in one transaction.
+    /// NotFound when the target or `before` is not pinned. True when the order changed.
+    pub fn move_pin(&mut self, key: PinKey<'_>, before: Option<PinKey<'_>>) -> Result<bool, SessionError> {
+        let tx = self.conn.transaction()?;
+        let mut order = pin_order(&tx)?;
+        let from = order.iter().position(|k| k.as_key() == key).ok_or_else(|| SessionError::NotFound(format!("{} {} on {} is not pinned", key.1.as_str(), key.2, key.0)))?;
+        let moved = order.remove(from);
+        let at = insertion_point(&order, before)?;
+        order.insert(at, moved);
+        if at == from {
+            return Ok(false);
+        }
+        renumber(&tx, &order)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// The state of one schedule, or None when the scheduler has not seen it yet.
@@ -392,6 +442,46 @@ fn encode_tags(tags: &[String]) -> String {
 
 fn encode_launch(launch: &Launch) -> String {
     serde_json::to_string(launch).expect("a launch serializes")
+}
+
+/// A pin's identity: machine, kind and target on that machine.
+pub type PinKey<'a> = (&'a str, PinKind, &'a str);
+
+struct OwnedPinKey(String, PinKind, String);
+
+impl OwnedPinKey {
+    fn as_key(&self) -> PinKey<'_> {
+        (&self.0, self.1, &self.2)
+    }
+}
+
+impl From<PinKey<'_>> for OwnedPinKey {
+    fn from((machine, kind, target): PinKey<'_>) -> Self {
+        OwnedPinKey(machine.to_owned(), kind, target.to_owned())
+    }
+}
+
+fn pin_order(conn: &Connection) -> Result<Vec<OwnedPinKey>, SessionError> {
+    let mut stmt = conn.prepare("SELECT machine, kind, target FROM pins ORDER BY position ASC")?;
+    let rows = stmt.query_map([], |row| {
+        let kind: String = row.get(1)?;
+        let kind = PinKind::parse(&kind).ok_or_else(|| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, format!("unknown pin kind {kind:?}").into()))?;
+        Ok(OwnedPinKey(row.get(0)?, kind, row.get(2)?))
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn insertion_point(order: &[OwnedPinKey], before: Option<PinKey<'_>>) -> Result<usize, SessionError> {
+    let Some(before) = before else { return Ok(order.len()) };
+    order.iter().position(|k| k.as_key() == before).ok_or_else(|| SessionError::NotFound(format!("{} {} on {} is not pinned", before.1.as_str(), before.2, before.0)))
+}
+
+fn renumber(conn: &Connection, order: &[OwnedPinKey]) -> Result<(), SessionError> {
+    let mut stmt = conn.prepare("UPDATE pins SET position = ? WHERE machine = ? AND kind = ? AND target = ?")?;
+    for (position, key) in order.iter().enumerate() {
+        stmt.execute(params![position as i64, key.0, key.1.as_str(), key.2])?;
+    }
+    Ok(())
 }
 
 fn row_to_schedule_state(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleState> {
@@ -731,6 +821,82 @@ mod tests {
         chat.token_hash = Some("abc".into());
         store.save(&chat).unwrap();
         assert_eq!(store.get("s-chat").unwrap(), chat);
+    }
+
+    fn keys(store: &SessionStore) -> Vec<(String, PinKind, String)> {
+        store.pins().unwrap().into_iter().map(|p| (p.machine, p.kind, p.target)).collect()
+    }
+
+    fn key(machine: &str, kind: PinKind, target: &str) -> (String, PinKind, String) {
+        (machine.into(), kind, target.into())
+    }
+
+    #[test]
+    fn pins_keep_their_order_and_a_move_renumbers() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let (t1, t2, s1, b7) = (("local", PinKind::Terminal, "t1"), ("local", PinKind::Terminal, "t2"), ("local", PinKind::Session, "s-1"), ("box", PinKind::Terminal, "t7"));
+        for (at, k) in [t1, t2, s1].into_iter().enumerate() {
+            assert!(store.pin(k, None, Timestamp(at as i64 + 1)).unwrap());
+        }
+        assert!(!store.pin(t1, None, Timestamp(9)).unwrap(), "a repeat changes nothing");
+        assert!(!store.pin(t1, Some(s1), Timestamp(9)).unwrap(), "a repeat does not move the pin");
+        assert!(store.pin(b7, Some(t2), Timestamp(4)).unwrap());
+        assert_eq!(keys(&store), [key("local", PinKind::Terminal, "t1"), key("box", PinKind::Terminal, "t7"), key("local", PinKind::Terminal, "t2"), key("local", PinKind::Session, "s-1")]);
+        assert_eq!(store.pins().unwrap()[0].pinned_at, Timestamp(1), "a pin keeps its time");
+
+        assert!(store.move_pin(s1, Some(t1)).unwrap());
+        assert_eq!(keys(&store)[0], key("local", PinKind::Session, "s-1"));
+        assert!(!store.move_pin(s1, Some(t1)).unwrap(), "already there");
+        assert!(store.move_pin(s1, None).unwrap());
+        assert_eq!(keys(&store)[3], key("local", PinKind::Session, "s-1"));
+        assert!(!store.move_pin(s1, None).unwrap(), "already last");
+        assert!(matches!(store.move_pin(("local", PinKind::Session, "s-9"), None), Err(SessionError::NotFound(_))));
+        assert!(matches!(store.move_pin(s1, Some(("local", PinKind::Session, "s-9"))), Err(SessionError::NotFound(_))));
+        assert!(matches!(store.pin(("local", PinKind::Session, "s-2"), Some(("local", PinKind::Session, "s-9")), Timestamp(5)), Err(SessionError::NotFound(_))));
+        assert_eq!(keys(&store).len(), 4, "a refused add leaves the list alone");
+
+        assert!(store.unpin(t2).unwrap());
+        assert!(!store.unpin(t2).unwrap());
+        let positions: Vec<i64> = store.conn.prepare("SELECT position FROM pins ORDER BY position").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(positions, [0, 1, 2], "positions stay 0..n");
+    }
+
+    #[test]
+    fn the_pin_migration_keeps_terminal_pins_in_age_order_and_pins_in_code_chats_after_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..9] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 9).unwrap();
+            conn.execute_batch(
+                "INSERT INTO pins (machine, terminal, pinned_at) VALUES ('local', 't2', 20), ('box', 't7', 10), ('local', 't1', 20);
+                 INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, kind, in_code, machine) VALUES
+                   ('s-late', 'Late', 'late', '/w/1', 'active', 50, 50, 'chat', 1, 'local'),
+                   ('s-early', 'Early', 'early', '/w/2', 'active', 30, 30, 'chat', 1, 'local'),
+                   ('s-hidden', 'Hidden', 'hidden', '/w/3', 'active', 31, 31, 'chat', 0, 'local'),
+                   ('s-remote', 'Remote', 'remote', '/w/4', 'active', 32, 32, 'chat', 1, 'box'),
+                   ('s-code', 'Code', 'code', '/w/5', 'active', 33, 33, 'code', 1, 'local');",
+            )
+            .unwrap();
+        }
+        let store = SessionStore::open(&path).unwrap();
+        assert_eq!(
+            keys(&store),
+            [
+                key("box", PinKind::Terminal, "t7"),
+                key("local", PinKind::Terminal, "t1"),
+                key("local", PinKind::Terminal, "t2"),
+                key("local", PinKind::Session, "s-early"),
+                key("local", PinKind::Session, "s-late"),
+            ]
+        );
+        let in_code: i64 = store.conn.query_row("SELECT COUNT(*) FROM sessions WHERE in_code = 1", [], |r| r.get(0)).unwrap();
+        assert_eq!(in_code, 4, "in_code stays as it was");
+        let version: u32 = store.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
     }
 
     #[test]

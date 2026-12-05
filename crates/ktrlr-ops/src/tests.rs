@@ -215,10 +215,10 @@ fn select_accepts_layer_names() {
             .unwrap()
             .iter()
             .count(),
-        29
+        31
     );
     assert_eq!(catalog.layer(Layer::Core).iter().count(), 26);
-    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 29);
+    assert_eq!(catalog.layer(Layer::Agent).iter().count(), 31);
 }
 
 #[test]
@@ -351,4 +351,18 @@ fn session_tag_flags_build_the_tag_fields() {
     assert_eq!(input(&["session", "list", "--tag", "a"]).unwrap(), json!({ "tags": ["a"] }));
     assert!(input(&["session", "update", "s-1", "--add-tag", "a,b"]).is_err());
     assert!(input(&["session", "update", "s-1"]).is_err());
+}
+
+#[test]
+fn pin_commands_take_a_kind_a_target_and_a_machine() {
+    assert_eq!(
+        input(&["pin", "add", "session", "s-1a2b", "--machine", "box"]).unwrap(),
+        json!({ "machine": "box", "kind": "session", "target": "s-1a2b" })
+    );
+    assert_eq!(
+        input(&["pin", "move", "terminal", "t7", "--before", "session:s-1a2b"]).unwrap(),
+        json!({ "machine": "local", "kind": "terminal", "target": "t7", "before": "session:s-1a2b" })
+    );
+    assert!(input(&["pin", "add", "terminal", "box/t7"]).is_err());
+    assert!(input(&["pin", "add", "terminal", "t7", "--before", "terminal:t7"]).is_err());
 }

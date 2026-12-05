@@ -970,9 +970,9 @@ The main ones:
   so output doesn't move an existing position unless history is pruned or reflowed.
   Selection endpoints are inclusive: start is the anchor, end is the moving end, even when reversed.
   Selection is null when absent or when no terminal view is attached.
-  `terminal.pin {terminal, pinned}` (pins an agent to the top of the agent lists;
-  kept by the daemon, so every Ktrlr client of it shows it, and it stays until
-  unpinned; read it as `agents()` `pinned`). Copy, paste, paste-image and implicit
+  `terminal.pin {terminal, pinned}` (pins a terminal through the daemon's
+  `pin.add` and `pin.remove`; kept by the daemon, so every Ktrlr client of it
+  shows it, and it stays until unpinned; read it as `agents()` `pinned`). Copy, paste, paste-image and implicit
   right-click targeting follow keyboard focus, including peek and floating terminals;
   with no terminal holding keyboard focus, they use the focused pane or block.
   Dragging a text selection past the terminal's top or bottom scrolls while held;
@@ -1957,6 +1957,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   never touches the workspace folder. `ktrl session update <id> --in-code true`
   shows a chat in the Code tree too. Session rows carry `kind`, `workspace`
   and `in_code`, and `workspace list` counts a workspace's `chats`.
+- `ktrl pin add <terminal|session> <target> [--machine box] [--before kind:target]`
+  pins a terminal (`t7`) or a session or chat (`s-1a2b`) on any machine; `pin
+  remove`, `pin move` (same arguments) and `pin list [--machine box]` follow. The
+  list order is the pin order, and every answer is `{pins}` in that order. The
+  daemon keeps pins and sends the whole list on the `pins` topic. `--before`
+  names another pin as `kind:target`, with the machine prefix for another
+  machine (`terminal:box/t7`).
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
   fields as the flags (`name`, `remote` or `path`, `clone`, `agent`,

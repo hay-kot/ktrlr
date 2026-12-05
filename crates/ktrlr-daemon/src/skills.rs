@@ -103,7 +103,7 @@ const CONFIG_SKILLS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "ktrlr-daemon",
-        "Configure the ktrl daemon: daemon.json (repo roots, per-repo rules and agent profiles, agent workspaces), machines, coding sessions and chats, tasks, runs, agent pins and the ktrl command line.",
+        "Configure the ktrl daemon: daemon.json (repo roots, per-repo rules and agent profiles, agent workspaces), machines, coding sessions and chats, tasks, runs, pins (`ktrl pin add|remove|move|list`) and the ktrl command line.",
         &["The ktrl daemon (`ktrl`)"],
     ),
 ];

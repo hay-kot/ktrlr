@@ -294,20 +294,47 @@ impl Machines {
     }
 }
 
-/// The daemon's agent pins, as its `pins` topic sends them: the whole list at the snapshot and again with every change.
+/// What a pin points at, as the daemon names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinKind {
+    Terminal,
+    Session,
+}
+
+impl PinKind {
+    fn parse(text: &str) -> Option<PinKind> {
+        match text {
+            "terminal" => Some(PinKind::Terminal),
+            "session" => Some(PinKind::Session),
+            _ => None,
+        }
+    }
+}
+
+/// One pin: what it is, and the machine and the address or id on that machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinEntry {
+    pub kind: PinKind,
+    pub machine: String,
+    pub target: String,
+}
+
+/// The daemon's pins, as its `pins` topic sends them: the whole list in order at the snapshot and again with every change.
 #[derive(Clone, Debug, Default)]
 pub struct Pins {
     pub loaded: bool,
     pub seq: u64,
-    /// `(machine, terminal address on that machine)` of every pin.
-    keys: std::collections::BTreeSet<(String, String)>,
+    entries: Vec<PinEntry>,
 }
 
 impl Pins {
     fn replace(&mut self, seq: u64, pins: &[Value]) {
         self.loaded = true;
         self.seq = seq;
-        self.keys = pins.iter().filter_map(|p| Some((p["machine"].as_str()?.to_owned(), p["terminal"].as_str()?.to_owned()))).collect();
+        self.entries = pins
+            .iter()
+            .filter_map(|p| Some(PinEntry { kind: PinKind::parse(p["kind"].as_str()?)?, machine: p["machine"].as_str()?.to_owned(), target: p["target"].as_str()?.to_owned() }))
+            .collect();
     }
 
     fn apply(&mut self, seq: u64, data: &Value) {
@@ -318,14 +345,19 @@ impl Pins {
         self.replace(seq, pins);
     }
 
-    /// Whether the terminal at `address` (`t7`, or `box/t7` on another machine) is pinned.
-    pub fn is_pinned(&self, address: &str) -> bool {
-        let (machine, terminal) = pin_key(address);
-        self.keys.contains(&(machine.to_owned(), terminal.to_owned()))
+    /// Every pin, in the order the person keeps them.
+    pub fn ordered(&self) -> &[PinEntry] {
+        &self.entries
+    }
+
+    /// Whether the terminal or session with this app id (`t7` or `s-1`, `box/t7` or `box/s-1` on another machine) is pinned.
+    pub fn is_pinned(&self, kind: PinKind, id: &str) -> bool {
+        let (machine, target) = pin_key(id);
+        self.ordered().iter().any(|p| p.kind == kind && p.machine == machine && p.target == target)
     }
 }
 
-/// The machine and the address on it that a pin names for a core address: `box/t7` is `("box", "t7")`, `t7` is `("local", "t7")`.
+/// The machine and the address or id on it that a pin names for an app id: `box/t7` is `("box", "t7")`, `t7` is `("local", "t7")`.
 pub fn pin_key(address: &str) -> (&str, &str) {
     address.split_once('/').unwrap_or((LOCAL_MACHINE, address))
 }
@@ -974,13 +1006,18 @@ mod tests {
     #[test]
     fn pins_follow_the_daemon_by_machine_and_address() {
         let mut pins = Pins::default();
-        pins.replace(3, &[json!({"machine": "local", "terminal": "t1", "pinned_at": "x"}), json!({"machine": "box", "terminal": "t7", "pinned_at": "x"})]);
-        assert!(pins.is_pinned("t1") && pins.is_pinned("box/t7"));
-        assert!(!pins.is_pinned("box/t1") && !pins.is_pinned("t7"), "the same address on another machine is another terminal");
+        let pin = |machine: &str, kind: &str, target: &str| json!({"machine": machine, "kind": kind, "target": target, "pinned_at": "x"});
+        pins.replace(3, &[pin("local", "terminal", "t1"), pin("box", "session", "s-9"), pin("box", "terminal", "t7"), pin("local", "folder", "x")]);
+        let (terminal, session) = (PinKind::Terminal, PinKind::Session);
+        assert!(pins.is_pinned(terminal, "t1") && pins.is_pinned(terminal, "box/t7") && pins.is_pinned(session, "box/s-9"));
+        assert!(!pins.is_pinned(terminal, "box/t1") && !pins.is_pinned(terminal, "t7"), "the same address on another machine is another terminal");
+        assert!(!pins.is_pinned(session, "t1") && !pins.is_pinned(terminal, "box/s-9"), "a terminal and a session are different pins");
+        let order: Vec<&str> = pins.ordered().iter().map(|p| p.target.as_str()).collect();
+        assert_eq!(order, ["t1", "s-9", "t7"], "the list keeps its order and drops a kind it does not know");
         pins.apply(3, &json!({"pins": []}));
-        assert!(pins.is_pinned("t1"), "seq 3 is in the snapshot");
-        pins.apply(4, &json!({"pins": [{"machine": "box", "terminal": "t7", "pinned_at": "x"}]}));
-        assert!(!pins.is_pinned("t1") && pins.is_pinned("box/t7"), "an event carries the whole list");
+        assert!(pins.is_pinned(terminal, "t1"), "seq 3 is in the snapshot");
+        pins.apply(4, &json!({"pins": [pin("box", "terminal", "t7")]}));
+        assert!(!pins.is_pinned(terminal, "t1") && pins.is_pinned(terminal, "box/t7"), "an event carries the whole list");
         assert_eq!((pin_key("t1"), pin_key("box/t7")), (("local", "t1"), ("box", "t7")));
     }
 

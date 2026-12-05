@@ -1386,8 +1386,8 @@ fn a_list_create_gives_each_entry_its_own_tags() {
 }
 
 fn pins_of(conn: &mut Conn, params: Value) -> Vec<(String, String)> {
-    let out = conn.call("agent.pins", params).unwrap();
-    out["pins"].as_array().unwrap().iter().map(|p| (p["machine"].as_str().unwrap().to_owned(), p["terminal"].as_str().unwrap().to_owned())).collect()
+    let out = conn.call("pin.list", params).unwrap();
+    out["pins"].as_array().unwrap().iter().map(|p| (p["machine"].as_str().unwrap().to_owned(), p["target"].as_str().unwrap().to_owned())).collect()
 }
 
 fn local(terminal: &str) -> (String, String) {
@@ -1403,29 +1403,58 @@ fn pinning_lists_unpins_and_tells_subscribers_each_change_once() {
     assert_eq!(reply["snapshot"]["pins"], json!([]));
     assert!(reply["snapshot"].get("sessions").is_none());
 
-    let pinned = conn.call("agent.pin", json!({"machine": "local", "terminal": "t1", "pinned": true})).unwrap();
+    let pinned = conn.call("pin.add", json!({"machine": "local", "kind": "terminal", "target": "t1"})).unwrap();
     assert_eq!(pinned["pins"][0]["machine"], "local");
-    assert_eq!(pinned["pins"][0]["terminal"], "t1");
+    assert_eq!(pinned["pins"][0]["kind"], "terminal");
+    assert_eq!(pinned["pins"][0]["target"], "t1");
     assert!(pinned["pins"][0]["pinned_at"].is_string());
     let event = sub.event_until(|kind, _| kind == "pins");
     assert_eq!(event["pins"], pinned["pins"]);
 
     // The machine defaults to local, and a repeat changes nothing, so it sends nothing and keeps the time.
-    let again = conn.call("agent.pin", json!({"terminal": "t1", "pinned": true})).unwrap();
+    let again = conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
     assert_eq!(again, pinned);
-    conn.call("agent.pin", json!({"terminal": "t2", "pinned": true})).unwrap();
+    conn.call("pin.add", json!({"kind": "terminal", "target": "t2"})).unwrap();
     let event = sub.event_until(|kind, _| kind == "pins");
     assert_eq!(event["pins"].as_array().unwrap().len(), 2, "the repeat sent no event: the next one is t2's");
 
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1"), local("t2")]);
     assert_eq!(pins_of(&mut conn, json!({"machine": "local"})), [local("t1"), local("t2")]);
 
-    conn.call("agent.pin", json!({"terminal": "t1", "pinned": false})).unwrap();
+    conn.call("pin.remove", json!({"kind": "terminal", "target": "t1"})).unwrap();
     let event = sub.event_until(|kind, _| kind == "pins");
     assert_eq!(event["pins"].as_array().unwrap().len(), 1);
-    let unpinned = conn.call("agent.pin", json!({"terminal": "t1", "pinned": false})).unwrap();
+    let unpinned = conn.call("pin.remove", json!({"kind": "terminal", "target": "t1"})).unwrap();
     assert_eq!(unpinned["pins"].as_array().unwrap().len(), 1, "unpinning twice is fine");
     assert_eq!(pins_of(&mut conn, json!({})), [local("t2")]);
+}
+
+#[test]
+fn pin_move_reorders_and_sends_one_pins_event() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
+    conn.call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
+    conn.call("pin.add", json!({"kind": "session", "target": "s-1"})).unwrap();
+    conn.call("pin.add", json!({"machine": "box", "kind": "terminal", "target": "t7", "before": "terminal:t1"})).unwrap();
+    for _ in 0..3 {
+        sub.event_until(|kind, _| kind == "pins");
+    }
+    let order = |out: &Value| -> Vec<String> { out["pins"].as_array().unwrap().iter().map(|p| p["target"].as_str().unwrap().to_owned()).collect() };
+    assert_eq!(pins_of(&mut conn, json!({})).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["t7", "t1", "s-1"]);
+
+    let moved = conn.call("pin.move", json!({"kind": "session", "target": "s-1", "before": "terminal:box/t7"})).unwrap();
+    assert_eq!(order(&moved), ["s-1", "t7", "t1"]);
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"], moved["pins"]);
+
+    let same = conn.call("pin.move", json!({"kind": "session", "target": "s-1", "before": "terminal:box/t7"})).unwrap();
+    assert_eq!(same, moved, "a move to where the pin is changes nothing and sends nothing");
+    let end = conn.call("pin.move", json!({"kind": "session", "target": "s-1"})).unwrap();
+    assert_eq!(order(&end), ["t7", "t1", "s-1"]);
+    let event = sub.event_until(|kind, _| kind == "pins");
+    assert_eq!(event["pins"], end["pins"], "the no-op move sent no event: the next one is the move to the end");
 }
 
 fn live(address: &str) -> Terminal {
@@ -1435,34 +1464,35 @@ fn live(address: &str) -> Terminal {
 #[test]
 fn a_pin_survives_a_restart_and_names_its_machine() {
     let mut h = Harness::start_with(|_, _| {}, vec![live("t1")]);
-    h.conn().call("agent.pin", json!({"terminal": "t1", "pinned": true})).unwrap();
+    h.conn().call("pin.add", json!({"kind": "terminal", "target": "t1"})).unwrap();
     h.restart();
     let mut conn = h.conn();
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
     let snapshot = conn.call("events.subscribe", json!({"topics": ["pins"]})).unwrap();
-    assert_eq!(snapshot["snapshot"]["pins"][0]["terminal"], "t1");
+    assert_eq!(snapshot["snapshot"]["pins"][0]["target"], "t1");
 }
 
 /// A pin is the person's choice of what to keep in view: it needs no link to the agent's machine.
 #[test]
-fn a_remote_agent_pins_under_its_machine_and_a_bad_address_is_invalid() {
+fn a_session_pin_names_its_machine_and_a_prefixed_target_is_invalid() {
     let h = Harness::start();
     let mut conn = h.conn();
-    conn.call("agent.pin", json!({"machine": "box", "terminal": "t1", "pinned": true})).unwrap();
+    conn.call("pin.add", json!({"machine": "box", "kind": "terminal", "target": "t1"})).unwrap();
     assert_eq!(pins_of(&mut conn, json!({"machine": "box"})), [("box".to_owned(), "t1".to_owned())]);
     assert!(pins_of(&mut conn, json!({"machine": "local"})).is_empty());
-    assert_eq!(kind(&conn.call("agent.pin", json!({"terminal": "box/t1", "pinned": true})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("pin.add", json!({"kind": "terminal", "target": "box/t1"})).unwrap_err()), "invalid");
 }
 
-/// A core label ended with its terminal; a stored pin is dropped at start once its local terminal is gone.
+/// A core label ended with its terminal; a stored terminal pin is dropped at start once its local terminal is gone. A session pin is not a terminal and stays.
 #[test]
 fn a_local_pin_whose_terminal_is_gone_is_dropped_at_start() {
     let mut h = Harness::start_with(|_, _| {}, vec![live("t1"), live("t2")]);
     let mut conn = h.conn();
     for t in ["t1", "t2"] {
-        conn.call("agent.pin", json!({"terminal": t, "pinned": true})).unwrap();
+        conn.call("pin.add", json!({"kind": "terminal", "target": t})).unwrap();
     }
-    conn.call("agent.pin", json!({"machine": "box", "terminal": "t9", "pinned": true})).unwrap();
+    conn.call("pin.add", json!({"machine": "box", "kind": "terminal", "target": "t9"})).unwrap();
+    conn.call("pin.add", json!({"kind": "session", "target": "s-1"})).unwrap();
     h.fake.kill("t2").unwrap();
     h.restart();
     let mut conn = h.conn();
@@ -1470,7 +1500,7 @@ fn a_local_pin_whose_terminal_is_gone_is_dropped_at_start() {
     loop {
         let mut pins = pins_of(&mut conn, json!({}));
         pins.sort();
-        if pins == [("box".to_owned(), "t9".to_owned()), local("t1")] {
+        if pins == [("box".to_owned(), "t9".to_owned()), local("s-1"), local("t1")] {
             break;
         }
         assert!(Instant::now() < deadline, "t2's pin stays, or another went: {pins:?}");
@@ -1502,15 +1532,15 @@ fn core_labels_move_into_pins_once_and_the_label_is_cleared() {
         assert!(Instant::now() < deadline, "the label stays on core");
         std::thread::sleep(Duration::from_millis(20));
     }
-    let first = conn.call("agent.pins", json!({})).unwrap();
+    let first = conn.call("pin.list", json!({})).unwrap();
 
     // A person unpins t3 and the daemon restarts: the label is gone, so nothing comes back.
-    conn.call("agent.pin", json!({"terminal": "t3", "pinned": false})).unwrap();
+    conn.call("pin.remove", json!({"kind": "terminal", "target": "t3"})).unwrap();
     h.restart();
     let mut conn = h.conn();
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})), [local("t1")]);
-    assert_eq!(conn.call("agent.pins", json!({})).unwrap()["pins"][0], first["pins"][0], "the pin keeps its time");
+    assert_eq!(conn.call("pin.list", json!({})).unwrap()["pins"][0], first["pins"][0], "the pin keeps its time");
 }
 
 fn workspace_folder(root: &Path, dir: &str, name: &str) {

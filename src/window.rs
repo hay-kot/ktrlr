@@ -3041,7 +3041,7 @@ impl AppWindow {
                         "seq": a.map(|a| a.seq).unwrap_or(0),
                         "since": self.live.get(addr).and_then(crate::events::agent_since),
                         "notify": self.agent_notifies(addr),
-                        "pinned": pins.is_pinned(addr),
+                        "pinned": pins.is_pinned(crate::daemon::PinKind::Terminal, addr),
                         "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
                 }
@@ -5149,10 +5149,11 @@ impl AppWindow {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
                 let (machine, terminal) = crate::daemon::pin_key(&t);
-                let params = json!({ "machine": machine, "terminal": terminal, "pinned": pinned });
+                let op = if pinned { "pin.add" } else { "pin.remove" };
+                let params = json!({ "machine": machine, "kind": "terminal", "target": terminal });
                 // The daemon's `pins` event redraws the lists.
                 cx.spawn_in(window, async move |this, cx| {
-                    let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call("agent.pin", params) }).await else { return };
+                    let Err(e) = cx.background_executor().spawn(async move { crate::daemon::call(op, params) }).await else { return };
                     let error = format!("{e:#}");
                     let _ = this.update_in(cx, |this, window, cx| this.command_error("terminal.pin", &error, window, cx));
                 })
@@ -10471,7 +10472,7 @@ mod tests {
         assert_eq!(view.update(cx, |this, _| this.sessions_published), unchanged, "an old seq changes nothing, so nothing publishes");
 
         let pins = view.update(cx, |this, _| this.sessions_published.1);
-        crate::daemon::apply_event_for_test(json!({"seq": pins + 1, "machine": "local", "type": "pins", "data": {"pins": [{"machine": "local", "terminal": "t7", "pinned_at": "2026-12-05T10:00:00Z"}]}}));
+        crate::daemon::apply_event_for_test(json!({"seq": pins + 1, "machine": "local", "type": "pins", "data": {"pins": [{"machine": "local", "kind": "terminal", "target": "t7", "pinned_at": "2026-12-05T10:00:00Z"}]}}));
         cx.run_until_parked();
         assert_eq!(view.update(cx, |this, _| this.sessions_published.1), pins + 1, "a pin publishes again too");
     }

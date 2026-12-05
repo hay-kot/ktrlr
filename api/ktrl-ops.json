@@ -2,150 +2,6 @@
   "generation": 1,
   "ops": [
     {
-      "effect": "write",
-      "guidance": "Answer with every pin after the change. Pinning a pinned terminal, or unpinning one that is not pinned, changes nothing. A pin does not end with its terminal: unpin it when it is no longer wanted.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "machine": {
-            "default": "local",
-            "description": "The machine the terminal runs on. Default: local, the daemon's own machine.",
-            "type": "string"
-          },
-          "pinned": {
-            "description": "True to pin, false to unpin.",
-            "type": "boolean"
-          },
-          "terminal": {
-            "description": "The terminal's address on that machine, without the machine prefix: `t7`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "terminal",
-          "pinned"
-        ],
-        "title": "AgentPinIn",
-        "type": "object"
-      },
-      "layer": "agent",
-      "name": "agent.pin",
-      "output_schema": {
-        "$defs": {
-          "Pin": {
-            "description": "A terminal pinned to the top of the agent lists.",
-            "properties": {
-              "machine": {
-                "description": "The machine the terminal runs on: `local` for the daemon's own.",
-                "type": "string"
-              },
-              "pinned_at": {
-                "$ref": "#/$defs/Timestamp"
-              },
-              "terminal": {
-                "description": "The terminal's address on that machine, without the machine prefix: `t7`, not `box/t7`.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "machine",
-              "terminal",
-              "pinned_at"
-            ],
-            "type": "object"
-          },
-          "Timestamp": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "pins": {
-            "description": "Oldest pin first.",
-            "items": {
-              "$ref": "#/$defs/Pin"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "pins"
-        ],
-        "title": "AgentPinsOut",
-        "type": "object"
-      },
-      "summary": "Pin a terminal to the top of the agent lists, or unpin it",
-      "toolset": "sessions"
-    },
-    {
-      "effect": "read",
-      "guidance": "Answer with the pins, oldest first. Each pin names its machine and the terminal's address on it.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "machine": {
-            "description": "Only the pins of this machine. Default: every machine.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "title": "AgentPinsIn",
-        "type": "object"
-      },
-      "layer": "agent",
-      "name": "agent.pins",
-      "output_schema": {
-        "$defs": {
-          "Pin": {
-            "description": "A terminal pinned to the top of the agent lists.",
-            "properties": {
-              "machine": {
-                "description": "The machine the terminal runs on: `local` for the daemon's own.",
-                "type": "string"
-              },
-              "pinned_at": {
-                "$ref": "#/$defs/Timestamp"
-              },
-              "terminal": {
-                "description": "The terminal's address on that machine, without the machine prefix: `t7`, not `box/t7`.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "machine",
-              "terminal",
-              "pinned_at"
-            ],
-            "type": "object"
-          },
-          "Timestamp": {
-            "format": "date-time",
-            "type": "string"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "pins": {
-            "description": "Oldest pin first.",
-            "items": {
-              "$ref": "#/$defs/Pin"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "pins"
-        ],
-        "title": "AgentPinsOut",
-        "type": "object"
-      },
-      "summary": "List the pinned terminals",
-      "toolset": "sessions"
-    },
-    {
       "effect": "read",
       "guidance": "Answer with every folder and file under the project, at any depth, with paths relative to the project. Folders that start with a dot, node_modules and symlinks are left out. kind is dir, markdown, html or other; title is set for Markdown and HTML. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
@@ -1270,6 +1126,420 @@
       },
       "summary": "Update herdr-core and ktrl on a machine to this daemon's versions",
       "toolset": "machines"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answer with every pin after the change. Pinning a pinned target changes nothing and does not move it; use pin.move for that. A terminal pin ends with its terminal. A session pin stays until the session is deleted or recycled.",
+      "input_schema": {
+        "$defs": {
+          "PinKind": {
+            "description": "What a pin points at.",
+            "oneOf": [
+              {
+                "const": "terminal",
+                "description": "A terminal, by its address on its machine: `t7`.",
+                "type": "string"
+              },
+              {
+                "const": "session",
+                "description": "A session or chat, by its id on its machine: `s-1a2b`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One pin: a terminal or session on a machine.",
+        "properties": {
+          "before": {
+            "description": "Put the pin before this one, as `kind:target` (`terminal:box/t7`). Default: at the end.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/PinKind",
+            "description": "Whether the target is a terminal or a session (a chat is a session)."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine the target is on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "target": {
+            "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target"
+        ],
+        "title": "PinAddIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "pin.add",
+      "output_schema": {
+        "$defs": {
+          "Pin": {
+            "description": "A terminal or session kept in the Pinned list. The list order is the pin order.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/PinKind"
+              },
+              "machine": {
+                "description": "The machine the target is on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "pinned_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "target": {
+                "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`, not `box/t7`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "kind",
+              "target",
+              "pinned_at"
+            ],
+            "type": "object"
+          },
+          "PinKind": {
+            "description": "What a pin points at.",
+            "enum": [
+              "terminal",
+              "session"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pins": {
+            "description": "Every pin, in list order.",
+            "items": {
+              "$ref": "#/$defs/Pin"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pins"
+        ],
+        "title": "PinsOut",
+        "type": "object"
+      },
+      "summary": "Pin a terminal or session to the Pinned list",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the pins in list order. Each pin names its machine, its kind and the target's address or id on that machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only the pins of this machine. Default: every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "PinListIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "pin.list",
+      "output_schema": {
+        "$defs": {
+          "Pin": {
+            "description": "A terminal or session kept in the Pinned list. The list order is the pin order.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/PinKind"
+              },
+              "machine": {
+                "description": "The machine the target is on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "pinned_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "target": {
+                "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`, not `box/t7`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "kind",
+              "target",
+              "pinned_at"
+            ],
+            "type": "object"
+          },
+          "PinKind": {
+            "description": "What a pin points at.",
+            "enum": [
+              "terminal",
+              "session"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pins": {
+            "description": "Every pin, in list order.",
+            "items": {
+              "$ref": "#/$defs/Pin"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pins"
+        ],
+        "title": "PinsOut",
+        "type": "object"
+      },
+      "summary": "List the pinned terminals and sessions",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answer with every pin after the change. A pin that is not pinned, or a before that is not pinned, is not found.",
+      "input_schema": {
+        "$defs": {
+          "PinKind": {
+            "description": "What a pin points at.",
+            "oneOf": [
+              {
+                "const": "terminal",
+                "description": "A terminal, by its address on its machine: `t7`.",
+                "type": "string"
+              },
+              {
+                "const": "session",
+                "description": "A session or chat, by its id on its machine: `s-1a2b`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One pin: a terminal or session on a machine.",
+        "properties": {
+          "before": {
+            "description": "Put the pin before this one, as `kind:target` (`terminal:box/t7`). Default: at the end.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/$defs/PinKind",
+            "description": "Whether the target is a terminal or a session (a chat is a session)."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine the target is on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "target": {
+            "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target"
+        ],
+        "title": "PinMoveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "pin.move",
+      "output_schema": {
+        "$defs": {
+          "Pin": {
+            "description": "A terminal or session kept in the Pinned list. The list order is the pin order.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/PinKind"
+              },
+              "machine": {
+                "description": "The machine the target is on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "pinned_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "target": {
+                "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`, not `box/t7`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "kind",
+              "target",
+              "pinned_at"
+            ],
+            "type": "object"
+          },
+          "PinKind": {
+            "description": "What a pin points at.",
+            "enum": [
+              "terminal",
+              "session"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pins": {
+            "description": "Every pin, in list order.",
+            "items": {
+              "$ref": "#/$defs/Pin"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pins"
+        ],
+        "title": "PinsOut",
+        "type": "object"
+      },
+      "summary": "Move a pin in the Pinned list",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Answer with every pin after the change. Unpinning a target that is not pinned changes nothing.",
+      "input_schema": {
+        "$defs": {
+          "PinKind": {
+            "description": "What a pin points at.",
+            "oneOf": [
+              {
+                "const": "terminal",
+                "description": "A terminal, by its address on its machine: `t7`.",
+                "type": "string"
+              },
+              {
+                "const": "session",
+                "description": "A session or chat, by its id on its machine: `s-1a2b`.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "One pin: a terminal or session on a machine.",
+        "properties": {
+          "kind": {
+            "$ref": "#/$defs/PinKind",
+            "description": "Whether the target is a terminal or a session (a chat is a session)."
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine the target is on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "target": {
+            "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target"
+        ],
+        "title": "PinRemoveIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "pin.remove",
+      "output_schema": {
+        "$defs": {
+          "Pin": {
+            "description": "A terminal or session kept in the Pinned list. The list order is the pin order.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/PinKind"
+              },
+              "machine": {
+                "description": "The machine the target is on: `local` for the daemon's own.",
+                "type": "string"
+              },
+              "pinned_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "target": {
+                "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`, not `box/t7`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "machine",
+              "kind",
+              "target",
+              "pinned_at"
+            ],
+            "type": "object"
+          },
+          "PinKind": {
+            "description": "What a pin points at.",
+            "enum": [
+              "terminal",
+              "session"
+            ],
+            "type": "string"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "pins": {
+            "description": "Every pin, in list order.",
+            "items": {
+              "$ref": "#/$defs/Pin"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pins"
+        ],
+        "title": "PinsOut",
+        "type": "object"
+      },
+      "summary": "Unpin a terminal or session",
+      "toolset": "sessions"
     },
     {
       "effect": "read",

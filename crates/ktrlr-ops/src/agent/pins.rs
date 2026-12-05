@@ -1,8 +1,8 @@
-//! Agent pins: the terminals a person keeps at the top of the agent lists.
-//! The daemon of the terminal's machine keeps them, so every client of that
-//! daemon shows the same pins.
+//! Pins: the terminals and sessions a person keeps in the Pinned list, in the order they chose.
+//! The daemon the client talks to keeps them for targets on any machine, so every
+//! client of that daemon shows the same list.
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,75 +16,214 @@ fn local() -> String {
     sessions::LOCAL_MACHINE.to_owned()
 }
 
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// What a pin points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum PinKind {
+    /// A terminal, by its address on its machine: `t7`.
+    Terminal,
+    /// A session or chat, by its id on its machine: `s-1a2b`.
+    Session,
+}
+
+impl From<PinKind> for sessions::PinKind {
+    fn from(kind: PinKind) -> Self {
+        match kind {
+            PinKind::Terminal => sessions::PinKind::Terminal,
+            PinKind::Session => sessions::PinKind::Session,
+        }
+    }
+}
+
+/// One pin: a terminal or session on a machine.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
-pub struct AgentPinIn {
-    /// The machine the terminal runs on. Default: local, the daemon's own machine.
+pub struct PinTarget {
+    /// The machine the target is on. Default: local, the daemon's own machine.
     #[serde(default = "local")]
     #[arg(long, default_value = sessions::LOCAL_MACHINE)]
     pub machine: String,
-    /// The terminal's address on that machine, without the machine prefix: `t7`.
-    #[arg(index = 1)]
-    pub terminal: String,
-    /// True to pin, false to unpin.
-    #[arg(index = 2, action = clap::ArgAction::Set)]
-    pub pinned: bool,
+    /// Whether the target is a terminal or a session (a chat is a session).
+    #[arg(index = 1, value_enum)]
+    pub kind: PinKind,
+    /// The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.
+    #[arg(index = 2)]
+    pub target: String,
 }
 
-impl Validate for AgentPinIn {
+impl PinTarget {
+    pub fn key(&self) -> sessions::PinKey<'_> {
+        (&self.machine, self.kind.into(), &self.target)
+    }
+
     fn validate(&self) -> Result<(), RpcError> {
         if self.machine.trim().is_empty() {
-            return Err(RpcError::new(ErrorKind::Invalid, "give the machine's name"));
+            return Err(invalid("give the machine's name"));
         }
-        if self.terminal.trim().is_empty() || self.terminal.contains('/') {
-            return Err(RpcError::new(ErrorKind::Invalid, "terminal is an address on the machine, such as t7; the machine goes in machine"));
+        if self.target.trim().is_empty() || self.target.contains('/') {
+            return Err(invalid("target is an address or id on the machine, such as t7 or s-1a2b; the machine goes in machine"));
         }
         Ok(())
     }
 }
 
+/// The pin that another pin goes in front of, as `kind:target` with the machine prefix of a target on another machine: `terminal:box/t7`, `session:s-1a2b`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinRef {
+    pub machine: String,
+    pub kind: PinKind,
+    pub target: String,
+}
+
+impl PinRef {
+    pub fn parse(text: &str) -> Result<PinRef, RpcError> {
+        let bad = || invalid(format!("before is `kind:target`, such as terminal:box/t7 or session:s-1a2b; got {text:?}"));
+        let (kind, address) = text.split_once(':').ok_or_else(bad)?;
+        let kind = PinKind::from_str(kind, true).map_err(|_| bad())?;
+        let (machine, target) = address.split_once('/').unwrap_or((sessions::LOCAL_MACHINE, address));
+        if machine.is_empty() || target.is_empty() || target.contains('/') {
+            return Err(bad());
+        }
+        Ok(PinRef { machine: machine.to_owned(), kind, target: target.to_owned() })
+    }
+
+    pub fn key(&self) -> sessions::PinKey<'_> {
+        (&self.machine, self.kind.into(), &self.target)
+    }
+}
+
+fn validate_before(target: &PinTarget, before: &Option<String>) -> Result<(), RpcError> {
+    target.validate()?;
+    let Some(before) = before else { return Ok(()) };
+    if PinRef::parse(before)?.key() == target.key() {
+        return Err(invalid("a pin cannot go before itself"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct AgentPinsOut {
-    /// Oldest pin first.
+pub struct PinsOut {
+    /// Every pin, in list order.
     pub pins: Vec<Pin>,
 }
 
-pub struct AgentPin;
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PinAddIn {
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub target: PinTarget,
+    /// Put the pin before this one, as `kind:target` (`terminal:box/t7`). Default: at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub before: Option<String>,
+}
 
-impl Op for AgentPin {
+impl Validate for PinAddIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        validate_before(&self.target, &self.before)
+    }
+}
+
+pub struct PinAdd;
+
+impl Op for PinAdd {
     const SPEC: Spec = Spec {
-        name: "agent.pin",
+        name: "pin.add",
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Pin a terminal to the top of the agent lists, or unpin it",
-        guidance: "Answer with every pin after the change. Pinning a pinned terminal, or unpinning one that is not pinned, changes nothing. \
-                   A pin does not end with its terminal: unpin it when it is no longer wanted.",
+        summary: "Pin a terminal or session to the Pinned list",
+        guidance: "Answer with every pin after the change. Pinning a pinned target changes nothing and does not move it; use pin.move for that. \
+                   A terminal pin ends with its terminal. A session pin stays until the session is deleted or recycled.",
     };
-    type In = AgentPinIn;
-    type Out = AgentPinsOut;
+    type In = PinAddIn;
+    type Out = PinsOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
-pub struct AgentPinsIn {
+pub struct PinRemoveIn {
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub target: PinTarget,
+}
+
+impl Validate for PinRemoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.target.validate()
+    }
+}
+
+pub struct PinRemove;
+
+impl Op for PinRemove {
+    const SPEC: Spec = Spec {
+        name: "pin.remove",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Unpin a terminal or session",
+        guidance: "Answer with every pin after the change. Unpinning a target that is not pinned changes nothing.",
+    };
+    type In = PinRemoveIn;
+    type Out = PinsOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PinMoveIn {
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub target: PinTarget,
+    /// Put the pin before this one, as `kind:target` (`terminal:box/t7`). Default: at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub before: Option<String>,
+}
+
+impl Validate for PinMoveIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        validate_before(&self.target, &self.before)
+    }
+}
+
+pub struct PinMove;
+
+impl Op for PinMove {
+    const SPEC: Spec = Spec {
+        name: "pin.move",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Move a pin in the Pinned list",
+        guidance: "Answer with every pin after the change. A pin that is not pinned, or a before that is not pinned, is not found.",
+    };
+    type In = PinMoveIn;
+    type Out = PinsOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct PinListIn {
     /// Only the pins of this machine. Default: every machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
 }
 
-impl Validate for AgentPinsIn {}
+impl Validate for PinListIn {}
 
-pub struct AgentPins;
+pub struct PinList;
 
-impl Op for AgentPins {
+impl Op for PinList {
     const SPEC: Spec = Spec {
-        name: "agent.pins",
+        name: "pin.list",
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List the pinned terminals",
-        guidance: "Answer with the pins, oldest first. Each pin names its machine and the terminal's address on it.",
+        summary: "List the pinned terminals and sessions",
+        guidance: "Answer with the pins in list order. Each pin names its machine, its kind and the target's address or id on that machine.",
     };
-    type In = AgentPinsIn;
-    type Out = AgentPinsOut;
+    type In = PinListIn;
+    type Out = PinsOut;
 }

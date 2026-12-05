@@ -53,7 +53,7 @@ client.
 
 ## Pins are not a label
 
-Pins used to be the label `ktrlr.pinned=1`. The daemon keeps them now (`agent.pin` and `agent.pins`, see `ktrl-protocol.md`), and on its first start it moves any old label into a pin and clears it. Pinned agents go first, in the client's usual order.
+Pins used to be the label `ktrlr.pinned=1`. The daemon keeps them now (`pin.add`, `pin.remove`, `pin.move` and `pin.list`, see `ktrl-protocol.md`), and on its first start it moves any old label into a pin and clears it. Pinned agents go first, in the client's usual order.
 
 In the desktop app, mods pin with `terminal.pin {terminal, pinned}` and read `pinned` from `agents()`.
 
