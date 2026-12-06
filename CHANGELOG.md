@@ -5,6 +5,8 @@
 ### Fixes
 
 - You can type a space in the Code sidebar filter again, so a second term such as `kind:chat kind:inbox` works. The Tasks and Inbox search fields keep a typed space too.
+- An inbox tab's filter takes clicks and typing again. The tab drops its header row (the inbox's name, item count and Refresh button): the filter row sits at the top, with Refresh beside Sort, and `r` still refreshes.
+- Row separators in the inbox list stop at the list's edge, and the drag line of every resizable side panel (the inbox and runs lists, Drive's tree and comments, the diff file tree, the task detail, the flow drawer) shows over the panel's rows instead of under them.
 
 ### Improvements
 

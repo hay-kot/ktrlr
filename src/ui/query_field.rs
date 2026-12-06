@@ -607,8 +607,10 @@ impl QueryField {
 /// icon spec. The Code tabs' scope bar draws it through `QueryField::sidebar`; a plain search such as Drive's uses it
 /// directly, so both read as one field (t-vs8xubmq).
 pub fn sidebar_search(id: SharedString, input: &Entity<InputState>, clear: impl IntoElement) -> Stateful<Div> {
+    let selector = id.to_string();
     div()
         .id(id)
+        .debug_selector(move || selector.clone())
         .relative()
         .flex_1()
         .min_w_0()

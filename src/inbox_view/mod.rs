@@ -770,6 +770,7 @@ impl InboxView {
             .id("inbox-list")
             .flex_1()
             .min_h_0()
+            .overflow_x_hidden()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .when(self.error.is_some() && !self.items.is_empty(), |d| d.opacity(0.55))
@@ -777,35 +778,7 @@ impl InboxView {
             .when_some(empty, |d, text| d.child(ui::empty_hint(text).debug_selector(|| "inbox-list-empty".into())))
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
-        let title = self.title.clone().unwrap_or_else(|| self.inbox.rsplit('/').next().unwrap_or_default().to_owned());
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(8.0))
-            .h(z(ui::shell::BAR))
-            .px(z(14.0))
-            .border_b_1()
-            .border_color(c("border"))
-            .child(div().min_w_0().truncate().text_size(z(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().flex_1())
-            .child(div().debug_selector(|| "inbox-count".into()).flex_none().whitespace_nowrap().text_size(z(11.5)).text_color(c("dim")).child(self.count_text()))
-            .child(
-                ui::control("inbox-refresh", false)
-                    .debug_selector(|| "inbox-refresh".into())
-                    .child(ui::icon(Icon::Retry, 12.0, c("muted")))
-                    .child("Refresh")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(InboxViewEvent::Refresh))),
-            )
-    }
-
-    fn count_text(&self) -> String {
-        let shown: usize = self.open_layout().iter().map(|(_, items)| items.len()).sum();
-        if self.query.is_empty() { format!("{} items", self.items.len()) } else { format!("{shown} of {} items", self.items.len()) }
-    }
-
-    /// The row under the header that is always there: the search box with its Filter dropdown, and the sort control.
+    /// The list's top row: the search box with its Filter dropdown, the sort control and Refresh. The tab names the inbox.
     fn search_row(&self, cx: &mut Context<Self>) -> Div {
         let sort = self.sort;
         div()
@@ -818,12 +791,24 @@ impl InboxView {
             .border_color(c("border"))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .child(
-                div().flex_none().pr(z(8.0)).child(
-                    sidebar_icons::header_button("inbox-sort", Icon::List)
-                        .debug_selector(|| "inbox-sort".into())
-                        .tooltip(move |_, cx| cx.new(|_| ui::Tip(format!("Sort: {}", sort.label()).into())).into())
-                        .on_click(cx.listener(|this, _, _, cx| this.set_sort(this.sort.next(), cx))),
-                ),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(z(2.0))
+                    .pr(z(8.0))
+                    .child(
+                        sidebar_icons::header_button("inbox-sort", Icon::List)
+                            .debug_selector(|| "inbox-sort".into())
+                            .tooltip(move |_, cx| cx.new(|_| ui::Tip(format!("Sort: {}", sort.label()).into())).into())
+                            .on_click(cx.listener(|this, _, _, cx| this.set_sort(this.sort.next(), cx))),
+                    )
+                    .child(
+                        sidebar_icons::header_button("inbox-refresh", Icon::Retry)
+                            .debug_selector(|| "inbox-refresh".into())
+                            .tooltip(|_, cx| cx.new(|_| ui::Tip("Refresh (r)".into())).into())
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(InboxViewEvent::Refresh))),
+                    ),
             )
     }
 
@@ -996,13 +981,21 @@ impl Render for InboxView {
             .id("inbox-view")
             .track_focus(&self.focus)
             .when(!typing, |d| d.key_context(keys))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
+            // Bubbles up from the search field after the field took the keyboard: taking it back would leave the field unclickable.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        this.focus.focus(window, cx);
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(self.header(cx)).child(self.search_row(cx)).children(error).child(self.list(scroll_to, cx)))
+            .child(self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(self.search_row(cx)).children(error).child(self.list(scroll_to, cx)))
             .child(div().flex_1().min_w_0().h_full().child(self.detail(cx)))
             .when(self.list_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.list_width, cx)))
     }
@@ -1184,7 +1177,7 @@ mod tests {
         act(&view, visual, "inbox.search", json!({"query": "author:octo"})).unwrap();
         assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a", "c"]);
         assert_eq!(act(&view, visual, "inbox.next", json!({})).unwrap()["selected"], "c", "j skips what the search hides");
-        view.read_with(visual, |v, _| assert_eq!((v.kept_query.as_str(), v.count_text().as_str()), ("author:octo", "2 of 3 items")));
+        view.read_with(visual, |v, _| assert_eq!(v.kept_query.as_str(), "author:octo"));
 
         act(&view, visual, "inbox.search", json!({"query": "is:unread nobody"})).unwrap();
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1200,6 +1193,23 @@ mod tests {
         assert!(act(&view, visual, "inbox.sort", json!({"order": "sideways"})).is_err());
         assert_eq!(act(&view, visual, "inbox.sort", json!({})).unwrap()["order"], "newest", "no order goes to the next");
         assert!(act(&view, visual, "inbox.open_url", json!({})).is_err(), "nothing is selected, and an item with no link has nothing to open");
+    }
+
+    /// Hayden: the filter could not be clicked or typed into. The view's own mouse-down took the keyboard back from the field.
+    #[gpui::test]
+    fn a_click_puts_the_keyboard_in_the_filter_and_typing_searches(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
+        let item = |id: &str, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", "octo"), item("b", "mona")] }), cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("inbox-refresh").is_some(), "Refresh sits with the filter row's icons");
+        let field = visual.debug_bounds("inbox-search-field").expect("the filter is drawn");
+        visual.simulate_click(field.center(), gpui::Modifiers::none());
+        view.update_in(visual, |v, window, cx| assert!(v.typing(window, cx), "the click leaves the keyboard in the filter"));
+        visual.simulate_keystrokes("a u t h o r : o c t o");
+        view.read_with(visual, |v, cx| assert_eq!(v.search.read(cx).text(cx), "author:octo"));
+        assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a"], "the typed query filters the list");
     }
 
     #[gpui::test]

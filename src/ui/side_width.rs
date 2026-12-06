@@ -170,7 +170,10 @@ impl SideWidth {
             .border_color(c("border"))
             // The canvas fills the box inside the border; a drag starts from the whole width.
             .child(canvas(move |bounds, _, _| measured.set(bounds.size.width + px(BORDER)), |_, _, _, _| {}).absolute().size_full())
-            .child(edge)
+            // The caller adds the panel's content after this, and the view beside it paints later
+            // still: painted in place, the rows' separators and hover fills cover the drag line and
+            // the outer half of the grab area. Deferred, the edge paints and takes the pointer on top.
+            .child(deferred(edge))
     }
 
     /// Follows the pointer while the edge is held, from the window's capture phase, so a pointer
