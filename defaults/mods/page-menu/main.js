@@ -5,7 +5,10 @@
 // `props.sidebar`, the sidebar button's menu instead: hide it, move it.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { pageKinds, views, run, theme, closeOverlay, props, layout } from "ktrlr";
+import { pageKinds, views, run, theme, closeOverlay, props, layout, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // pageKinds() names a shipped icon or "page" (features::page_icon).
 const icon = name => `mods/page-bar/${name}.svg`;
@@ -35,7 +38,7 @@ export default class PageMenu extends View {
   groupLabel(name) {
     const t = theme();
     return h_flex().id(`page-menu-group-${name}`).h(GROUP_H).px(9).items_end().pb(3).flex_none()
-      .text_size(11).text_color(t.dim).child(name);
+      .text_size(TEXT.caption).text_color(t.dim).child(name);
   }
   // A saved view hangs from its page on a tree guide in the icon column, as terminals do from
   // their session in the sidebar; its name lines up with the page names. The query is its tooltip.
@@ -65,7 +68,7 @@ export default class PageMenu extends View {
     const page = (layout()?.children ?? []).find(c => c.id === "page")?.children ?? [];
     const right = page.length > 1 && page[page.length - 1]?.id === "sidebar";
     const hidden = page.find(c => c.id === "sidebar")?.hidden;
-    return this.keys(v_flex().w_full().h(10 + 2 * 31).bg(t.popover).p(5).text_size(12.8)
+    return this.keys(v_flex().w_full().h(10 + 2 * 31).bg(t.popover).p(5).text_size(TEXT.field)
       .id("page-menu").track_focus(this.handle), cx)
       .child(this.row("page-menu-sidebar-toggle", "mods/page-bar/sidebar.svg", hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" })))
       .child(this.row("page-menu-sidebar-flip", "mods/page-bar/sidebar.svg", right ? "Move sidebar to the left" : "Move sidebar to the right", () => run("layout.flip", { id: "sidebar" })));
@@ -79,7 +82,7 @@ export default class PageMenu extends View {
     const viewsOf = k => saved[k.layout] ?? [];
     const rows = kinds.reduce((n, k) => n + 1 + viewsOf(k).length, 0) + 2;
     const groups = kinds.filter((k, i) => i === 0 || kinds[i - 1].group !== k.group).length;
-    return this.keys(v_flex().w_full().h(10 + rows * 31 + groups * GROUP_H + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(12.8)
+    return this.keys(v_flex().w_full().h(10 + rows * 31 + groups * GROUP_H + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(TEXT.field)
       .id("page-menu").track_focus(this.handle), cx)
       .children(kinds.flatMap((k, i) => [
         ...(i === 0 || kinds[i - 1].group !== k.group ? [this.groupLabel(k.group)] : []),

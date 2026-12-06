@@ -4,7 +4,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, pages, views } from "ktrlr";
+import { run, props, closeOverlay, theme, keys, window, terminals, spaces, panes, viewKinds, setShared, pages, views, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // The space a pane is in.
 function spaceOf(pane) {
@@ -197,7 +200,7 @@ export default class Menu extends View {
       .min_h(0)
       .p(5)
       .bg(t.popover)
-      .text_size(12.8)
+      .text_size(TEXT.field)
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
@@ -225,7 +228,7 @@ export default class Menu extends View {
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().min_w(0).truncate().child(it[0]))
             .when(it[3] === true, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(13).flex_none().text_color(t.accent)))
-            .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            .child(div().text_size(TEXT.caption).text_color(t.dim).child(shortcut(it[1], it[2])))),
         ),
       );
   }

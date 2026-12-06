@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
@@ -99,7 +100,7 @@ test("a failed agent check keeps cached launchable agents and shows an error ins
   for (const agents of [[], cached]) {
     const writes: unknown[] = [];
     const globals = {
-      View: class {}, modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
+      View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({ "": agents }), setShared: (...args: unknown[]) => writes.push(args),
       knownAgents: async () => { throw Error("shell failed"); },
       theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
       div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -127,7 +128,7 @@ test("the agent menu lists only installed agents", async () => {
     { key: "opencode", name: "OpenCode", run: ["opencode"], installed: false },
   ];
   const globals = {
-    View: class {}, modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({}), setShared: () => {},
+    View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [], viewKinds: () => [], commands: () => [], shared: () => ({}), setShared: () => {},
     knownAgents: async () => checked,
     theme: () => ({}), props: () => ({}), keys: () => [], window: () => ({ platform: "macos" }), panes: () => [],
     div: element, svg: element, image: element, h_flex: element, v_flex: element,
@@ -350,7 +351,7 @@ async function newMenu(menuProps: Record<string, unknown>, plain = false) {
   const asked: unknown[] = [];
   const space = { id: "s1", active: true, plain, session: !plain, tabs: [{ id: "tab1" }] };
   const globals = {
-    View: class {}, modEnabled: () => true, spaces: () => [space], shared: () => ({}), setShared: () => {},
+    View: class {}, shell: () => shellStub(), modEnabled: () => true, spaces: () => [space], shared: () => ({}), setShared: () => {},
     // The app's gate: Tasks opens only in a session.
     viewKinds: (id?: string) => { asked.push(id); return id === "s1" && space.session ? [{ kind: "tasks", title: "Tasks", icon: "tasks", where: ["sessions"] }] : []; },
     commands: () => [{ name: "tab.new", args: [], about: "" }, { name: "launcher.open", args: [{ name: "id", required: true }], about: "" }, { name: "launcher.lazygit", title: "Lazygit", args: [], about: "" }],

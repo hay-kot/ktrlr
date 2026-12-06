@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { shellStub } from "./shell-stub";
 
 // Exercise the shipped palette's handler with the pixel deltas from GPUI.
 class Element {
@@ -36,6 +37,7 @@ const stored: Record<string, string> = {};
 (globalThis as any).localStorage ??= { getItem: (k: string) => stored[k] ?? null, setItem: (k: string, v: string) => { stored[k] = v; } };
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
 const values = {
+  shell: () => shellStub(),
   inkOn: () => "#ffffff", View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
   commands: () => [
     { name: "app.theme", args: [{ name: "name", required: true }], about: "Use a theme." },

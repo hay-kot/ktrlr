@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 
 // Renders the shipped page bar without a window: every page tab closes like a session tab.
@@ -58,7 +59,7 @@ async function pageBar(tabs: Record<string, unknown>[], store: Record<string, un
     View: class {}, div: element, svg: element, h_flex: element, Rename,
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } held() { return false; } down() {} move() {} up() {} },
     pages: () => tabs, layout: () => ({ id: "root", children: [] }), shared: (k: string) => store[k] ?? null, setShared: (k: string, v: unknown) => { store[k] = v; },
-    nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => ({ bar: 40, tab: { height: 28, radius: 8 } }), window: () => win, settings: () => ({ zoom: 1 }),
+    nextCommand, run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(), window: () => win, settings: () => ({ zoom: 1 }),
     notifications: () => ({ unread: 0, changed: 0 }), BarButton: { new: element },
   };
   const PageBar = new Function(...Object.keys(values), text)(...Object.values(values));

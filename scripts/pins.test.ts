@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 
 type Item = { label: string; icon?: string; action?: () => void };
@@ -13,7 +14,7 @@ async function sessionMenu(options: Record<string, unknown>, spaces: unknown[] =
   const ran: unknown[] = [];
   const text = (await source("sheet-side/menus.js")).replace(/^export /gm, "");
   const bindings: Record<string, unknown> = {
-    div: () => ({}), svg: () => ({}), h_flex: () => ({}), v_flex: () => ({}), ScrollHandle: {},
+    div: () => ({}), svg: () => ({}), shell: () => shellStub(), h_flex: () => ({}), v_flex: () => ({}), ScrollHandle: {},
     agents: () => [], closeOverlay() {}, keys: () => [], machines: () => [], props: () => ({}),
     run: (...args: unknown[]) => ran.push(args), spaces: () => spaces, window: () => ({ platform: "linux" }),
     coreMachines: async () => [], PALETTE: [], markFill: () => "",
@@ -55,7 +56,7 @@ test("a menu opened from the spaces list reads the pin from the space", async ()
 async function menuItems(target: { tab: string; target: Record<string, unknown> }, panes: Pane[]) {
   const text = (await source("menu/main.js")).replace("export default class Menu extends View", "class Menu extends View");
   const bindings: Record<string, unknown> = {
-    View: class {}, div: () => ({}), svg: () => ({}), v_flex: () => ({}), h_flex: () => ({}),
+    View: class {}, div: () => ({}), svg: () => ({}), shell: () => shellStub(), v_flex: () => ({}), h_flex: () => ({}),
     run() {}, props: () => target, closeOverlay() {}, theme: () => ({}), keys: () => [], window: () => null,
     terminals: () => [{ address: "t1", labels: {} }, { address: "t2", labels: {} }], spaces: () => [{ id: "terminals", tabs: [{ id: "tab1" }, { id: "tab2" }] }],
     panes: () => panes, viewKinds: () => [], setShared() {},

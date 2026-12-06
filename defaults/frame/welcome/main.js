@@ -2,7 +2,10 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { inkOn, spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features } from "ktrlr";
+import { inkOn, spaces, run, theme, props, closeOverlay, setShared, appHome, readTextFile, writeTextFile, settings, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand, features, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -524,13 +527,13 @@ export default class Welcome extends View {
   // Pieces -------------------------------------------------------------
 
   para(t, text) {
-    return div().w_full().text_size(13).line_height("20px").text_color(t.muted).child(text);
+    return div().w_full().text_size(TEXT.field).line_height("20px").text_color(t.muted).child(text);
   }
 
   title(t, text, sub) {
     return v_flex()
       .gap(6)
-      .child(div().text_size(18).font_semibold().text_color(t.foreground).child(text))
+      .child(div().text_size(TEXT.heading).font_semibold().text_color(t.foreground).child(text))
       .when(Boolean(sub), (el) => el.child(this.para(t, sub)));
   }
 
@@ -545,7 +548,7 @@ export default class Welcome extends View {
       .items_center()
       .rounded(9)
       .cursor_pointer()
-      .text_size(13)
+      .text_size(TEXT.field)
       .font_medium()
       .when(primary && enabled, (el) => el.bg(t.blocked).text_color(inkOn(t.blocked)).hover((s) => s.opacity(0.88)))
       .when(primary && !enabled, (el) => el.bg(t.raised).border_1().border_color(t.border).text_color(t.dim))
@@ -572,7 +575,7 @@ export default class Welcome extends View {
             .px(11)
             .py(4)
             .rounded(6)
-            .text_size(12.5)
+            .text_size(TEXT.body)
             .cursor_pointer()
             .when(now === value, (el) => el.bg(t.popover).text_color(t.foreground).border_1().border_color(t.border).shadow_sm())
             .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
@@ -593,7 +596,7 @@ export default class Welcome extends View {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(14)
+        .text_size(TEXT.title)
         .text_color(t.muted)
         .cursor_pointer()
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -609,7 +612,7 @@ export default class Welcome extends View {
       .border_color(t.border)
       .bg(t.chrome)
       .child(step("w-zoom-out", "\u2212", "app.zoom_out"))
-      .child(div().w(44).text_size(12.5).text_color(t.foreground).flex().justify_center().child(`${Math.round((settings().zoom ?? 1) * 100)}%`))
+      .child(div().w(44).text_size(TEXT.body).text_color(t.foreground).flex().justify_center().child(`${Math.round((settings().zoom ?? 1) * 100)}%`))
       .child(step("w-zoom-in", "+", "app.zoom_in"));
   }
 
@@ -622,7 +625,7 @@ export default class Welcome extends View {
       .bg(t.background)
       .border_1()
       .border_color(t.input)
-      .child(div().text_size(13).line_height("20px").text_color(t.foreground).child(text))
+      .child(div().text_size(TEXT.field).line_height("20px").text_color(t.foreground).child(text))
       .child(
         h_flex().child(
           div()
@@ -631,7 +634,7 @@ export default class Welcome extends View {
             .py(5)
             .rounded(7)
             .cursor_pointer()
-            .text_size(12.5)
+            .text_size(TEXT.body)
             .font_medium()
             .bg(copied ? t.ansi2 + "22" : t.raised)
             .text_color(copied ? t.ansi2 : t.foreground)
@@ -676,10 +679,10 @@ export default class Welcome extends View {
         v_flex()
           .gap(4)
           .opacity(!found || state?.loading ? 0.5 : 1)
-          .when(!inv, (el) => el.child(div().h(28).text_size(13).text_color(t.muted).child(waiting ? "Waiting for the ktrl daemon..." : "Reading Hive's config...")))
+          .when(!inv, (el) => el.child(div().h(28).text_size(TEXT.field).text_color(t.muted).child(waiting ? "Waiting for the ktrl daemon..." : "Reading Hive's config...")))
           .children((inv?.groups ?? []).map((g) => this.hiveRow(t, machine, state, g, found))),
       )
-      .child(div().min_h(17).text_size(12).line_height("17px").text_color(t.dim).opacity(found ? 1 : 0.5).child(inv?.not_imported?.length ? `Not imported: ${inv.not_imported.join(", ")}.` : ""))
+      .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.dim).opacity(found ? 1 : 0.5).child(inv?.not_imported?.length ? `Not imported: ${inv.not_imported.join(", ")}.` : ""))
       .child(
         h_flex()
           .gap(12)
@@ -691,7 +694,7 @@ export default class Welcome extends View {
               .min_w(0)
               .h(17)
               .truncate()
-              .text_size(12)
+              .text_size(TEXT.body)
               .line_height("17px")
               .text_color(state?.error ? t.blocked : t.muted)
               .when(Boolean(state?.error ?? state?.result), (el) => el.tooltip(state.error ?? state.result))
@@ -716,8 +719,8 @@ export default class Welcome extends View {
         else state.picked.add(g.key);
         cx.notify();
       }))
-      .child(div().flex_none().w(150).text_size(13).text_color(usable ? t.foreground : t.muted).opacity(usable ? 1 : 0.6).child(g.title))
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).opacity(usable ? 1 : 0.6).child(here ? g.preview : "Only for this computer"));
+      .child(div().flex_none().w(150).text_size(TEXT.field).text_color(usable ? t.foreground : t.muted).opacity(usable ? 1 : 0.6).child(g.title))
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.dim).opacity(usable ? 1 : 0.6).child(here ? g.preview : "Only for this computer"));
   }
 
   checkbox(t, id, on, enabled, onToggle) {
@@ -785,14 +788,14 @@ export default class Welcome extends View {
           .flex_1()
           .min_w(0)
           .gap(3)
-          .child(div().h(20).text_size(13.5).font_semibold().text_color(t.foreground).opacity(r.use ? 1 : 0.6).child(r.name))
-          .child(div().min_h(17).text_size(12).line_height("17px").text_color(r.error ? t.blocked : t.dim).child(detail)),
+          .child(div().h(20).text_size(TEXT.field).font_semibold().text_color(t.foreground).opacity(r.use ? 1 : 0.6).child(r.name))
+          .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(r.error ? t.blocked : t.dim).child(detail)),
       )
       .child(
         div()
           .flex_none()
           .when(!levels, (el) => el.tooltip(`No permission levels for ${r.name}`))
-          .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(8).border_1().border_color(t.border).text_size(12.5).text_color(t.dim).child("No levels")),
+          .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(8).border_1().border_color(t.border).text_size(TEXT.body).text_color(t.dim).child("No levels")),
       );
   }
 
@@ -809,18 +812,18 @@ export default class Welcome extends View {
           r.wireError = null;
           cx.notify();
         }))
-        .child(div().text_size(13).text_color(t.foreground).child(label));
+        .child(div().text_size(TEXT.field).text_color(t.foreground).child(label));
     return v_flex()
       .gap(4)
       .child(
         h_flex()
           .gap(16)
           .items_center()
-          .child(div().w(110).flex_none().text_size(13.5).font_semibold().text_color(t.foreground).child(r.name))
+          .child(div().w(110).flex_none().text_size(TEXT.field).font_semibold().text_color(t.foreground).child(r.name))
           .child(div().w(120).flex_none().child(box("mcp", "wireMcp", "ktrl tools", r.wiring.mcp, `${r.name} takes MCP servers only from its own config`)))
           .child(div().child(box("skills", "wireSkills", "Skills", r.wiring.skills, `${r.name} takes skills only from files in the checkout`))),
       )
-      .when(Boolean(r.wireError), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.blocked).child(r.wireError)));
+      .when(Boolean(r.wireError), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(r.wireError)));
   }
 
   pageConnect(t) {
@@ -835,7 +838,7 @@ export default class Welcome extends View {
         v_flex()
           .gap(14)
           .opacity(state?.applying ? 0.5 : 1)
-          .when(rows.length === 0, (el) => el.child(div().h(40).text_size(13).text_color(t.muted).child("No agents picked. Go back to pick one, or skip this.")))
+          .when(rows.length === 0, (el) => el.child(div().h(40).text_size(TEXT.field).text_color(t.muted).child("No agents picked. Go back to pick one, or skip this.")))
           .children(rows.map((r) => this.wireRow(t, state, r))),
       )
       .child(this.para(t, "That means sessions from the new-session dialog, ktrl session create and tasks. Agents started from the new-tab menu in a plain terminal, and rule terminals, do not get it."))
@@ -855,8 +858,8 @@ export default class Welcome extends View {
         state.error = null;
         cx.notify();
       }))
-      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(usable ? t.foreground : t.muted).opacity(usable ? 1 : 0.6).child(f.path))
-      .child(div().flex_none().text_size(12).text_color(!broken ? t.dim : f.configured ? t.ansi3 : t.muted).opacity(usable ? 1 : 0.6).child(broken ? f.problem : `${f.repos} ${f.repos === 1 ? "repo" : "repos"}`));
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(usable ? t.foreground : t.muted).opacity(usable ? 1 : 0.6).child(f.path))
+      .child(div().flex_none().text_size(TEXT.body).text_color(!broken ? t.dim : f.configured ? t.ansi3 : t.muted).opacity(usable ? 1 : 0.6).child(broken ? f.problem : `${f.repos} ${f.repos === 1 ? "repo" : "repos"}`));
   }
 
   pageRepos(t) {
@@ -886,9 +889,9 @@ export default class Welcome extends View {
         v_flex()
           .gap(4)
           .opacity(loading ? 0.5 : 1)
-          .when(waiting, (el) => el.child(div().h(28).text_size(13).text_color(t.muted).child("Waiting for the ktrl daemon...")))
-          .when(!waiting && !state?.folders, (el) => el.child(div().h(28).text_size(13).text_color(t.muted).child("Looking for repo folders...")))
-          .when(!waiting && state?.folders && folders.length === 0, (el) => el.child(div().h(28).text_size(13).text_color(t.muted).child("No folders with repos found in the usual places. Add one below.")))
+          .when(waiting, (el) => el.child(div().h(28).text_size(TEXT.field).text_color(t.muted).child("Waiting for the ktrl daemon...")))
+          .when(!waiting && !state?.folders, (el) => el.child(div().h(28).text_size(TEXT.field).text_color(t.muted).child("Looking for repo folders...")))
+          .when(!waiting && state?.folders && folders.length === 0, (el) => el.child(div().h(28).text_size(TEXT.field).text_color(t.muted).child("No folders with repos found in the usual places. Add one below.")))
           .children(folders.map((f) => this.repoRow(t, state, f))),
       )
       .child(
@@ -905,18 +908,18 @@ export default class Welcome extends View {
               .border_1()
               .border_color(this.repoInputFocused ? t.accent : t.input)
               .bg(t.background)
-              .text_size(13)
+              .text_size(TEXT.field)
               .text_color(t.foreground),
           )
           .child(this.button(t, "w-repo-add", "Add", false, (_e, cx) => this.addRepoFolder(cx), undefined, typed && !waiting)),
       )
-      .child(div().min_h(17).text_size(12).line_height("17px").text_color(t.blocked).child(state?.addError ?? state?.error ?? ""))
-      .child(div().min_h(17).text_size(12).line_height("17px").text_color(t.dim).opacity(shown.length ? 1 : 0.5).child(shown.length ? `Found: ${shown.join(", ")}${total > shown.length ? `, +${total - shown.length}` : ""}` : "No repos in the ticked folders"));
+      .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state?.addError ?? state?.error ?? ""))
+      .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.dim).opacity(shown.length ? 1 : 0.5).child(shown.length ? `Found: ${shown.join(", ")}${total > shown.length ? `, +${total - shown.length}` : ""}` : "No repos in the ticked folders"));
   }
 
   pageFeatures(t) {
     const list = features();
-    const label = (text) => div().w(84).text_size(13).text_color(t.muted).child(text);
+    const label = (text) => div().w(84).text_size(TEXT.field).text_color(t.muted).child(text);
     return v_flex()
       .gap(16)
       .child(this.title(t, "What do you want to see?", "Turn off what you won't use. Nothing is deleted, and you can turn it back on any time."))
@@ -937,7 +940,7 @@ export default class Welcome extends View {
           .child(h_flex().gap(10).items_center().child(label("Appearance")).child(this.segment(t, APPEARANCES, this.appearance, (v, cx) => this.setAppearance(v, cx))))
           .child(h_flex().gap(10).items_center().child(label("Size")).child(this.sizeControl(t))),
       )
-      .child(div().text_size(12).text_color(t.dim).child("More in Settings > Features and Settings > Look."));
+      .child(div().text_size(TEXT.body).text_color(t.dim).child("More in Settings > Features and Settings > Look."));
   }
 
   featureRow(t, f, last) {
@@ -954,8 +957,8 @@ export default class Welcome extends View {
           .min_w(0)
           .gap(2)
           .tooltip(f.about)
-          .child(div().text_size(13.5).text_color(t.foreground).child(f.title))
-          .child(div().truncate().text_size(12).text_color(t.muted).child(f.about)),
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child(f.title))
+          .child(div().truncate().text_size(TEXT.body).text_color(t.muted).child(f.about)),
       )
       .child(this.toggle(t, `w-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled })));
   }
@@ -1008,7 +1011,7 @@ export default class Welcome extends View {
           .border_1()
           .border_color(t.border)
           .bg(t.raised)
-          .child(div().flex_1().min_w(0).text_size(13).text_color(this.hiveFound && !waiting ? t.foreground : t.dim).child(this.hiveFound === null || waiting ? "Looking for a Hive setup..." : this.hiveFound ? "Found a Hive setup -- import it first?" : "No Hive setup on this machine"))
+          .child(div().flex_1().min_w(0).text_size(TEXT.field).text_color(this.hiveFound && !waiting ? t.foreground : t.dim).child(this.hiveFound === null || waiting ? "Looking for a Hive setup..." : this.hiveFound ? "Found a Hive setup -- import it first?" : "No Hive setup on this machine"))
           .child(this.button(t, "w-hive-banner", "Import", false, (_e, cx) => this.go(PAGE_HIVE, cx), undefined, Boolean(this.hiveFound))),
       )
       .child(
@@ -1019,15 +1022,15 @@ export default class Welcome extends View {
             el.child(
               h_flex().h(40).gap(8).items_center()
                 .when(daemon?.state !== "failed", (row) => row.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)))
-                .child(div().text_size(13).text_color(t.muted).child(daemon?.state === "failed" ? `The ktrl daemon did not start${daemon.error ? `: ${daemon.error}` : "."}` : "Waiting for the ktrl daemon...")),
+                .child(div().text_size(TEXT.field).text_color(t.muted).child(daemon?.state === "failed" ? `The ktrl daemon did not start${daemon.error ? `: ${daemon.error}` : "."}` : "Waiting for the ktrl daemon...")),
             ),
           )
-          .when(!waiting && !rows, (el) => el.child(div().h(40).text_size(13).text_color(t.muted).child("Looking for agents...")))
-          .when(!waiting && Boolean(rows) && rows.length === 0, (el) => el.child(div().text_size(13).text_color(t.muted).child(`No supported agents found on ${machine === "local" ? "this computer" : machine}.`)))
+          .when(!waiting && !rows, (el) => el.child(div().h(40).text_size(TEXT.field).text_color(t.muted).child("Looking for agents...")))
+          .when(!waiting && Boolean(rows) && rows.length === 0, (el) => el.child(div().text_size(TEXT.field).text_color(t.muted).child(`No supported agents found on ${machine === "local" ? "this computer" : machine}.`)))
           .children(waiting ? [] : (rows ?? []).map((r) => this.agentRow(t, machine, state, r))),
       )
-      .when(!waiting && Boolean(state?.error), (el) => el.child(div().text_size(12.5).line_height("17px").text_color(t.blocked).child(state.error)))
-      .child(div().text_size(12).text_color(t.dim).child("The filled circle is the default for new sessions. Only agents found on the machine show."));
+      .when(!waiting && Boolean(state?.error), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state.error)))
+      .child(div().text_size(TEXT.body).text_color(t.dim).child("The filled circle is the default for new sessions. Only agents found on the machine show."));
   }
 
   checkRow(t, machine, c, loading) {
@@ -1041,14 +1044,14 @@ export default class Welcome extends View {
       .items_center()
       .opacity(loading ? 0.5 : 1)
       .child(div().w(7).h(7).flex_none().rounded(4).bg(colors[c.state] ?? t.dim))
-      .child(div().flex_none().w(150).truncate().text_size(13).text_color(t.foreground).child(c.title))
-      .child(div().id(`w-check-detail-${machine}-${c.key}`).flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).when(Boolean(c.detail), (el) => el.tooltip(c.detail)).child(c.detail ?? ""))
+      .child(div().flex_none().w(150).truncate().text_size(TEXT.field).text_color(t.foreground).child(c.title))
+      .child(div().id(`w-check-detail-${machine}-${c.key}`).flex_1().min_w(0).truncate().text_size(TEXT.body).text_color(t.muted).when(Boolean(c.detail), (el) => el.tooltip(c.detail)).child(c.detail ?? ""))
       .when(Boolean(c.fix), (el) =>
         el.child(
           div()
             .id(`w-check-fix-${machine}-${c.key}`)
             .flex_none()
-            .text_size(12)
+            .text_size(TEXT.body)
             .font_medium()
             .text_color(t.accent)
             .opacity(loading ? 0.4 : 1)
@@ -1071,7 +1074,7 @@ export default class Welcome extends View {
           .gap(8)
           .items_center()
           .h(22)
-          .text_size(12)
+          .text_size(TEXT.body)
           .font_semibold()
           .text_color(t.muted)
           .child(machine === "local" ? "This computer" : machine)
@@ -1080,8 +1083,8 @@ export default class Welcome extends View {
       )
       // Two columns, so a dozen checks and the start hints fit without a scroll.
       .child(h_flex().flex_wrap().children(rows.map((c) => this.checkRow(t, machine, c, loading))))
-      .when(!state?.rows, (el) => el.child(h_flex().h(26).text_size(12.5).text_color(t.muted).child("Checking...")))
-      .when(Boolean(state?.error), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.blocked).child(state.error)));
+      .when(!state?.rows, (el) => el.child(h_flex().h(26).text_size(TEXT.body).text_color(t.muted).child("Checking...")))
+      .when(Boolean(state?.error), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state.error)));
   }
 
   // The one check the app makes itself: does it run with the daemon of its own version?
@@ -1105,7 +1108,7 @@ export default class Welcome extends View {
         h_flex()
           .gap(6)
           .items_center()
-          .text_size(13)
+          .text_size(TEXT.field)
           .child(div().text_color(t.muted).child(others.length ? `Other machines: ${others.join(", ")}.` : "Your other machines can run sessions too."))
           .child(div().id("w-add-machine").text_color(t.accent).cursor_pointer().hover((s) => s.underline()).on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("mod.open", { name: "machine-add" })).child("Add a machine"))
           .child(div().flex_1())
@@ -1151,10 +1154,10 @@ export default class Welcome extends View {
           .border_b(1)
           .border_color(t.border)
           .child(image("frame/welcome/ktrlr.png").w(24).h(24).rounded(6).flex_none())
-          .child(div().text_size(14).font_semibold().text_color(t.foreground).child("Welcome to Ktrlr"))
-          .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(10.5).font_semibold().child("BETA"))
+          .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Welcome to Ktrlr"))
+          .child(div().px(6).py(0.5).rounded(5).border_1().border_color(t.input).text_color(t.muted).text_size(TEXT.caption).font_semibold().child("BETA"))
           .child(div().flex_1())
-          .child(div().text_size(11.5).text_color(t.dim).child("Drag to move"))
+          .child(div().text_size(TEXT.detail).text_color(t.dim).child("Drag to move"))
           .child(
             div()
               .id("w-close")

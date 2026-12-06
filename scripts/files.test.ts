@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { shellStub } from "./shell-stub";
 import { readFile, mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,8 +19,8 @@ const directory = loadDirectory(
 
 test("Files previews guest files under / without constructing a UNC path", async () => {
   const reads: string[] = [];
-  const Files = new Function("View", "readTextFile", `${source.replace(/^import .*;$/gm, "").replace("export default class", "class")}; return Files;`)(
-    class {}, async (path: string) => { reads.push(path); return null; },
+  const Files = new Function("View", "readTextFile", "shell", `${source.replace(/^import .*;$/gm, "").replace("export default class", "class")}; return Files;`)(
+    class {}, async (path: string) => { reads.push(path); return null; }, () => shellStub(),
   );
   const files = new Files();
   files.root = "/";

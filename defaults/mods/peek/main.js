@@ -6,7 +6,10 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, run, theme, props, closeOverlay } from "ktrlr";
+import { agents, terminals, panes, spaces, run, theme, props, closeOverlay, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 // The icon from the app's program table: a one-color glyph or a picture.
@@ -81,7 +84,7 @@ export default class Peek extends View {
       .bg(t.surface)
       .border_b(1)
       .border_color(t.border)
-      .text_size(12)
+      .text_size(TEXT.body)
       .child(div().w(12).flex_none().text_color(t[st] ?? t.dim).when(st === "working", (el) => el.frames(SPIN, 90)).child(glyph))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().truncate().font_semibold().text_color(t.foreground).child(k?.name || k?.template || k?.program?.name || terminal || ""))

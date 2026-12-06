@@ -6,6 +6,9 @@ import { spaces, panes, run, openOverlay, theme, shell } from "ktrlr";
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
+
 const STATUS = shell().status.agent;
 
 const GAP = 2;
@@ -59,7 +62,7 @@ export default class SessionTabs extends View {
       // A tab that is one view pane (Tasks) goes by the view, as the + menu names it.
       const name = c.view && !c.named ? c.view.title : label(c, lead);
       return this.reorder.tab(h_flex().id(`stab-${c.id}`), c.id, plan)
-        .h(shell().tab.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(shell().tab.radius).text_size(12.5)
+        .h(shell().tab.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(shell().tab.radius).text_size(TEXT.body)
         .text_color(ink).when(shown, el => el.bg(t.tab_selected))
         .when(!shown, el => el.hover(s => s.bg(t.tab_hover).text_color(t.foreground)))
         .on_hover(hover(c.id))

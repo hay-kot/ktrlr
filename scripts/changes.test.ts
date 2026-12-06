@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 
 const source = await readFile(new URL("../defaults/mods/changes/main.js", import.meta.url), "utf8");
@@ -28,7 +29,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "daemonCall", "watchFolder", "window", "globalThis", "Date",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "daemonCall", "watchFolder", "window", "globalThis", "Date", "shell",
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
@@ -71,7 +72,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });
       return Object.assign(promise, { cancel() { watches.delete(deliver); deliver([]); } });
     },
-    () => ({ active: at.active }), vm, { now: () => now },
+    () => ({ active: at.active }), vm, { now: () => now }, () => shellStub(),
   );
   const Changes = define(source), view = new Changes();
   const ticks: ((cx: unknown) => void)[] = [];

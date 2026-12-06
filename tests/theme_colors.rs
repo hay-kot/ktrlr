@@ -288,6 +288,35 @@ fn scale_strays(file: &str, source: &str) -> Vec<String> {
         .collect()
 }
 
+/// A shipped mod's text sizes come from `shell().text`. The legacy mods, `confirm` (both deleted in
+/// Phase 7 of the consolidation) and the win98 look are left as they are.
+fn mod_text_strays(file: &str, source: &str) -> Vec<String> {
+    let skipped = LEGACY_MODS.iter().chain(&["confirm", "win98"]).any(|m| file.starts_with(&format!("defaults/mods/{m}/")));
+    if skipped || !file.ends_with(".js") {
+        return Vec::new();
+    }
+    let re = Regex::new(r"\.text_size\([0-9]+(?:\.[0-9]+)?\)").unwrap();
+    source.lines().enumerate().filter(|(_, line)| re.is_match(line)).map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim())).collect()
+}
+
+#[test]
+fn shipped_mods_take_text_sizes_from_the_shell() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    files(&root.join("defaults/mods"), "js", &mut paths);
+    files(&root.join("defaults/frame"), "js", &mut paths);
+    let found: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            mod_text_strays(&file, &std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    assert!(found.is_empty(), "a mod names a step from shell().text (text_size(TEXT.body)), not a number. Found:\n{}", found.join("\n"));
+    assert_eq!(mod_text_strays("defaults/mods/x/main.js", "div().text_size(12)").len(), 1, "the guard catches a planted size");
+    assert!(mod_text_strays("defaults/mods/x/main.js", "div().text_size(TEXT.body)").is_empty());
+}
+
 #[test]
 fn text_sizes_radii_and_fades_name_a_step() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

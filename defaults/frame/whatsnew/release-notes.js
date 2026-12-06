@@ -4,7 +4,10 @@
 // [UI coming]) as a quiet chip in front of the item, never as brackets.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { settings, Chip, SectionLabel } from "ktrlr";
+import { settings, Chip, SectionLabel, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 export function versionHeader(t, note) {
   const [year, month, day] = note.date.split("-");
@@ -12,8 +15,8 @@ export function versionHeader(t, note) {
   const date = year && months[Number(month) - 1] && Number(day)
     ? `${months[Number(month) - 1]} ${Number(day)}` : note.date;
   return h_flex().gap(10).items_center()
-    .child(div().text_size(15).font_semibold().text_color(t.foreground).child(`Ktrlr ${note.version}`))
-    .child(div().text_size(12).text_color(t.dim).child(date));
+    .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child(`Ktrlr ${note.version}`))
+    .child(div().text_size(TEXT.body).text_color(t.dim).child(date));
 }
 
 /** The items in their sections, in the order the notes give the sections. */
@@ -31,9 +34,9 @@ function sections(items) {
 function item(t, note, it, index, mediaWidth) {
   const id = `rn-${note.version}-${index}`;
   const line = h_flex().items_start().gap(8)
-    .child(div().flex_none().mt(1).text_size(13).text_color(t.dim).child("•"));
+    .child(div().flex_none().mt(1).text_size(TEXT.field).text_color(t.dim).child("•"));
   if (it.marker) line.child(div().flex_none().mt(1).child(Chip.new(`${id}-marker`, { label: it.marker, tone: "outline" })));
-  line.child(div().flex_1().min_w(0).text_size(13).text_color(t.foreground).child(TextView.markdown(id, it.markdown)));
+  line.child(div().flex_1().min_w(0).text_size(TEXT.field).text_color(t.foreground).child(TextView.markdown(id, it.markdown)));
   const block = v_flex().gap(8).child(line);
   for (const media of it.media) {
     block.child(image(media.path).ml(16).rounded(8).w_full().h(Math.max(1, mediaWidth - 16) * media.height / media.width).flex_none());

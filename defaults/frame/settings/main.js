@@ -2,7 +2,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
-import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput } from "ktrlr";
+import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // The Alerts page's control column: as wide as the widest control there (an option picker, 256).
 const CONTROL_COLUMN = 260;
@@ -250,13 +253,13 @@ export default class Settings extends View {
   // Pieces ---------------------------------------------------------------
 
   heading(t, text, count) {
-    return h_flex().items_center().gap(6).px(2).pb(8).text_size(13).font_semibold().text_color(t.foreground)
+    return h_flex().items_center().gap(6).px(2).pb(8).text_size(TEXT.field).font_semibold().text_color(t.foreground)
       .child(text)
       .when(count !== undefined, (el) => el.child(div().text_color(t.muted).font_medium().child(String(count))));
   }
 
   caption(t, text) {
-    return div().px(2).pt(8).text_size(12).line_height("17px").text_color(t.muted).child(text);
+    return div().px(2).pt(8).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(text);
   }
 
   rows(t, rows) {
@@ -280,8 +283,8 @@ export default class Settings extends View {
   row(t, title, about, control, { column = false, below = false } = {}) {
     if (below) {
       return v_flex().w_full().px(16).py(12).gap(3)
-        .child(div().text_size(13.5).text_color(t.foreground).child(title))
-        .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about)))
+        .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
+        .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about)))
         .child(div().pt(8).child(control));
     }
     return h_flex()
@@ -298,8 +301,8 @@ export default class Settings extends View {
           .flex_basis(130)
           .min_w(0)
           .gap(3)
-          .child(div().text_size(13.5).text_color(t.foreground).child(title))
-          .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about))),
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
+          .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about))),
       )
       .child(div().flex_none().max_w_full().when(column, (el) => el.w(CONTROL_COLUMN)).child(control));
   }
@@ -316,7 +319,7 @@ export default class Settings extends View {
       .rounded(7)
       .border_1()
       .border_color(t.ring)
-      .text_size(13)
+      .text_size(TEXT.field)
       .text_color(disabled ? t.dim : t.foreground)
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(label);
@@ -333,7 +336,7 @@ export default class Settings extends View {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(15)
+        .text_size(TEXT.title)
         .text_color(t.muted)
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click(f)
@@ -346,7 +349,7 @@ export default class Settings extends View {
       .bg(t.raised)
       .overflow_hidden()
       .child(b("minus", "\u2212", onMinus))
-      .child(div().w(54).text_size(13).text_color(t.foreground).flex().justify_center().child(value))
+      .child(div().w(54).text_size(TEXT.field).text_color(t.foreground).flex().justify_center().child(value))
       .child(b("plus", "+", onPlus));
   }
 
@@ -409,8 +412,8 @@ export default class Settings extends View {
     return v_flex()
       .w_full()
       .child(h_flex().px(16).pt(10).gap(8).flex_wrap().items_center()
-        .child(div().text_size(12).font_medium().text_color(t.muted).child(`${title} options`))
-        .child(div().text_size(12).text_color(t.muted).child(pages().some((p) => p.layout === name) ? "Only affects this page." : "Only affects this layout.")))
+        .child(div().text_size(TEXT.body).font_medium().text_color(t.muted).child(`${title} options`))
+        .child(div().text_size(TEXT.body).text_color(t.muted).child(pages().some((p) => p.layout === name) ? "Only affects this page." : "Only affects this layout.")))
       .child(this.rows(t, entries.map(([key, option]) => {
         const id = `st-opt-${key}`;
         const value = Object.hasOwn(active, key) ? active[key] : option.default;
@@ -451,7 +454,7 @@ export default class Settings extends View {
             .px(12)
             .py(4)
             .rounded(6)
-            .text_size(13)
+            .text_size(TEXT.field)
             .when(selected === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
             .when(selected !== value, (el) => el.text_color(enabled ? t.muted : t.dim))
             .when(enabled, (el) => el.cursor_pointer()
@@ -478,7 +481,7 @@ export default class Settings extends View {
             .px(12)
             .py(4)
             .rounded(6)
-            .text_size(13)
+            .text_size(TEXT.field)
             .cursor_pointer()
             .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
             .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
@@ -534,7 +537,7 @@ export default class Settings extends View {
                 .child(h_flex().gap(4).child(dot(c.accent)).child(dot(c.ansi1)).child(dot(c.ansi2)).child(dot(c.ansi3)).child(dot(c.ansi5))),
             )
             .child(
-              div().w_full().truncate().text_center().text_size(11).text_color(on ? t.foreground : t.muted).child(label),
+              div().w_full().truncate().text_center().text_size(TEXT.caption).text_color(on ? t.foreground : t.muted).child(label),
             );
         }),
       );
@@ -563,7 +566,7 @@ export default class Settings extends View {
         else this.handle.focus();
         cx.notify();
       })
-      .child(div().font_family(family).text_size(13.5).text_color(t.foreground).child(family));
+      .child(div().font_family(family).text_size(TEXT.field).text_color(t.foreground).child(family));
     return Popup.new(`st-fp-${which}`, trigger)
       .when(open, (el) => el.content(this.fontList(t, which, def)));
   }
@@ -589,7 +592,7 @@ export default class Settings extends View {
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click(onClick)
-        .child(div().font_family(family).text_size(13.5).text_color(t.foreground).child(label));
+        .child(div().font_family(family).text_size(TEXT.field).text_color(t.foreground).child(label));
     return v_flex()
       .id(`st-font-list-${which}`)
       .w(360)
@@ -610,7 +613,7 @@ export default class Settings extends View {
           .py(8)
           .border_b(1)
           .border_color(t.border)
-          .text_size(13)
+          .text_size(TEXT.field)
           .child(Input.new(this.fontInput).h(28).text_color(t.foreground)),
       )
       .child(
@@ -745,7 +748,7 @@ export default class Settings extends View {
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.change((p) => { p.option_as_alt = value; }, cx))
         .child(div().text_color(on ? t.accent : t.muted).child(on ? "◉" : "○"))
-        .child(div().text_size(13.5).text_color(t.foreground).child(label));
+        .child(div().text_size(TEXT.field).text_color(t.foreground).child(label));
     });
     return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
   }
@@ -790,15 +793,15 @@ export default class Settings extends View {
     return h_flex().id(id).w_full().min_h(52).px(16).py(12).gap(10).items_center().flex_wrap()
       .child(div().w(7).h(7).flex_none().rounded(4).bg(marker))
       .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
-        .child(div().text_size(13.5).text_color(t.foreground).child(title))
-        .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about))))
+        .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
+        .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about))))
       .when(Boolean(control), (el) => el.child(div().flex_none().max_w_full().child(control)));
   }
 
   setupGroup(t, machine, cx) {
     const m = daemonMachines().find((x) => x.name === machine);
     const title = machine === "local" ? "This computer" : machine;
-    const heading = h_flex().items_center().gap(8).px(2).pb(8).text_size(13).font_semibold().text_color(t.foreground)
+    const heading = h_flex().items_center().gap(8).px(2).pb(8).text_size(TEXT.field).font_semibold().text_color(t.foreground)
       .child(title);
     if (machine !== "local" && m?.link !== "connected") {
       const label = LINK_LABELS[m?.link] ?? m?.link ?? "not linked";
@@ -821,7 +824,7 @@ export default class Settings extends View {
       : [this.setupRow(t, `st-setup-${machine}-first`, "Checking...", null, t.dim).opacity(0.5)];
     return v_flex().w_full().child(heading)
       .child(this.card(t, rows))
-      .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(12.5).line_height("17px").text_color(t.blocked).child(state.error)));
+      .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state.error)));
   }
 
   setupSection(t, cx) {
@@ -831,7 +834,7 @@ export default class Settings extends View {
       .child(this.button(t, "st-setup-welcome", "Run onboarding again", () => { run("app.welcome"); this.close(); }));
     return v_flex().w_full().gap(20)
       .child(v_flex().w_full().gap(10)
-        .child(div().px(2).text_size(12).line_height("17px").text_color(t.muted).child("Whether each machine has what ktrlr needs. Pick a fix to apply it, then the checks run again."))
+        .child(div().px(2).text_size(TEXT.body).line_height("17px").text_color(t.muted).child("Whether each machine has what ktrlr needs. Pick a fix to apply it, then the checks run again."))
         .child(actions))
       .children(this.setupMachines().concat(daemonMachines().filter((m) => m.link !== "connected").map((m) => m.name)).map((name) => this.setupGroup(t, name, cx)));
   }
@@ -984,19 +987,19 @@ export default class Settings extends View {
       .child(h_flex().gap(10).items_center().flex_wrap()
         .child(div().w(7).h(7).flex_none().rounded(4).bg(color))
         .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
-          .child(div().text_size(13.5).text_color(t.foreground).child(m.name))
-          .child(div().text_size(12).line_height("17px").text_color(t.muted).child(facts)))
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child(m.name))
+          .child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(facts)))
         .when(this.linger[m.name] !== undefined, el => el.child(div().id(`st-m-logout-${m.name}`)
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
-    if (m.link !== "connected" && m.error) row.child(div().text_size(12.5).line_height("17px").text_color(t.blocked).child(m.error));
-    if (m.warning) row.child(div().text_size(12.5).line_height("17px").text_color(t.dim).child(m.warning));
+    if (m.link !== "connected" && m.error) row.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(m.error));
+    if (m.warning) row.child(div().text_size(TEXT.body).line_height("17px").text_color(t.dim).child(m.warning));
     if (fix) {
       row.child(v_flex().gap(5)
-        .child(div().text_size(12.5).text_color(t.blocked).child(fix.note))
+        .child(div().text_size(TEXT.body).text_color(t.blocked).child(fix.note))
         .child(h_flex().gap(8).items_center()
-          .child(div().flex_1().min_w(0).text_size(12.5).text_color(t.foreground).child(fix.command))
+          .child(div().flex_1().min_w(0).text_size(TEXT.body).text_color(t.foreground).child(fix.command))
           .child(this.button(t, `st-m-fix-copy-${m.name}`, this.copiedLogin === fix.command ? "Copied" : "Copy", (_e, cx) => {
             cx.write_to_clipboard(fix.command);
             this.copiedLogin = fix.command;
@@ -1005,17 +1008,17 @@ export default class Settings extends View {
     }
     if (progress) row.child(h_flex().gap(8).items_center()
       .child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))
-      .child(div().text_size(12.5).text_color(t.dim).child(busy === "update" ? `Updating: ${progress}` : `${progress}...`)));
+      .child(div().text_size(TEXT.body).text_color(t.dim).child(busy === "update" ? `Updating: ${progress}` : `${progress}...`)));
     if (edit && !busy) {
       const cancel = this.button(t, `st-m-cancel-${m.name}`, "Cancel", (_e, cx) => { this.machineEdit = null; this.handle.focus(); cx.notify(); });
       row.child(v_flex().gap(6)
-        .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
+        .child(div().text_size(TEXT.body).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
+          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(h_flex().gap(8).items_center()
-      .child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message))
+      .child(div().text_size(TEXT.body).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message))
       .when(Boolean(result.run), (el) => el.child(this.button(t, `st-m-log-${m.name}`, "Open log", () => run("run.open", { id: result.run })))));
     return row;
   }
@@ -1052,7 +1055,7 @@ export default class Settings extends View {
       .bg(t.raised)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .child(div().text_size(13).text_color(t.foreground).child(label))
+      .child(div().text_size(TEXT.field).text_color(t.foreground).child(label))
       .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).text_color(t.muted));
     trigger.on_click((_e, cx) => {
       this.picking = open ? null : "wsl";
@@ -1092,7 +1095,7 @@ export default class Settings extends View {
             .cursor_pointer()
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
-            .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
+            .child(div().text_size(TEXT.field).text_color(on ? t.foreground : t.muted).child(label))
             .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
         }),
       );
@@ -1115,7 +1118,7 @@ export default class Settings extends View {
       .cursor_pointer()
       .bg(t.accent)
       .text_color(t.accent_foreground)
-      .text_size(13)
+      .text_size(TEXT.field)
       .font_semibold()
       .hover((s) => s.opacity(0.9))
       .on_click(() => run("app.restart"))
@@ -1147,9 +1150,9 @@ export default class Settings extends View {
     ];
     const daemonState = updates().daemon?.state;
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()
-      .when(Boolean(daemonState) && daemonState !== "connected", (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(12).text_color(t.muted).child("Waiting for the ktrl daemon..."))))
-      .when(machines.length === 0 && (!daemonState || daemonState === "connected"), (el) => el.child(div().text_size(12).text_color(t.muted).child("No other machines yet.")))
-      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(12).text_color(t.ansi2).child(this.machineNotice)))
+      .when(Boolean(daemonState) && daemonState !== "connected", (el) => el.child(h_flex().gap(8).items_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900)).child(div().text_size(TEXT.body).text_color(t.muted).child("Waiting for the ktrl daemon..."))))
+      .when(machines.length === 0 && (!daemonState || daemonState === "connected"), (el) => el.child(div().text_size(TEXT.body).text_color(t.muted).child("No other machines yet.")))
+      .when(Boolean(this.machineNotice), (el) => el.child(div().text_size(TEXT.body).text_color(t.ansi2).child(this.machineNotice)))
       .child(h_flex().child(this.button(t, "st-m-add", "Add a machine", () => run("mod.open", { name: "machine-add" }))));
     return this.group(t, "Machines", [...rows, footer], "Your computers, reached over ssh. Their terminals keep running when you disconnect.");
   }
@@ -1180,14 +1183,14 @@ export default class Settings extends View {
         return h_flex().id(`${id}-${value}`).gap(7).items_center().cursor_pointer().on_click((_e, cx) => toggle(value, !on, cx))
           .child(div().w(16).h(16).rounded(4).border_1().border_color(on ? t.accent : t.border).bg(on ? t.accent : t.background).flex().items_center().justify_center()
             .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.accent_foreground))))
-          .child(div().text_size(13).text_color(t.foreground).child(label));
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child(label));
       }),
     );
   }
 
   clockField(t, state, faded) {
     return Input.new(state).w(64).h(28).px(8).rounded(7).border_1().border_color(this.quietFocused === state ? t.accent : t.input).bg(t.background)
-      .text_size(13).text_color(t.foreground).when(faded, (el) => el.opacity(0.4));
+      .text_size(TEXT.field).text_color(t.foreground).when(faded, (el) => el.opacity(0.4));
   }
 
   notifications(t, cx) {
@@ -1217,7 +1220,7 @@ export default class Settings extends View {
       this.row(t, "Quiet hours", "The same as Do not disturb between these times on this computer.",
         h_flex().gap(8).items_center()
           .child(this.clockField(t, this.quietFrom, !quiet))
-          .child(div().text_size(12).text_color(t.muted).opacity(quiet ? 1 : 0.4).child("to"))
+          .child(div().text_size(TEXT.body).text_color(t.muted).opacity(quiet ? 1 : 0.4).child("to"))
           .child(this.clockField(t, this.quietTo, !quiet))
           .child(this.toggle(t, "st-n-quiet", Boolean(quiet), (_e, cx) => {
             const [from, to] = [this.quietFrom.value(), this.quietTo.value()];
@@ -1296,16 +1299,16 @@ export default class Settings extends View {
       !u.checks
         ? null
         : u.checking && this.asked
-          ? div().px(12).py(5).text_size(13).text_color(t.dim).child("Checking\u2026")
+          ? div().px(12).py(5).text_size(TEXT.field).text_color(t.dim).child("Checking\u2026")
           : asked && u.checked && !u.checking
-            ? div().px(12).py(5).text_size(13).text_color(t.ansi2).child("\u2713 Up to date")
+            ? div().px(12).py(5).text_size(TEXT.field).text_color(t.ansi2).child("\u2713 Up to date")
             : this.button(t, id, "Check now", (_e, cx) => {
                 this.asked = Date.now();
                 run("app.check_updates");
                 cx.notify();
               });
     const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(TEXT.field).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const app = !u.app.updates
       ? ["A build from source: it updates with git, not here.", null]
       : u.app.ready
@@ -1358,8 +1361,8 @@ export default class Settings extends View {
       .px(16)
       .py(12)
       .gap(4)
-      .child(div().text_size(13.5).text_color(t.foreground).child(title))
-      .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about)))
+      .child(div().text_size(TEXT.field).text_color(t.foreground).child(title))
+      .when(Boolean(about), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.muted).child(about)))
       .child(
         v_flex()
           .id(id)
@@ -1371,7 +1374,7 @@ export default class Settings extends View {
           .border_1()
           .border_color(t.border)
           .bg(t.background)
-          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(12).line_height("17px").text_color(t.muted).child(l || " "))),
+          .children(lines.map((l) => div().font_family(DEFAULT_FONT).text_size(TEXT.body).line_height("17px").text_color(t.muted).child(l || " "))),
       );
   }
 
@@ -1395,7 +1398,7 @@ export default class Settings extends View {
                 .rounded(6)
                 .border_1()
                 .border_color(t.border)
-                .text_size(11.5)
+                .text_size(TEXT.detail)
                 .text_color(t.muted)
                 .child("Experimental"),
             );
@@ -1453,7 +1456,7 @@ export default class Settings extends View {
       .min_h_full()
       .py(10)
       .gap(2)
-      .child(div().px(20).pt(6).pb(12).text_size(16).font_semibold().text_color(t.foreground).child("Settings"))
+      .child(div().px(20).pt(6).pb(12).text_size(TEXT.heading).font_semibold().text_color(t.foreground).child("Settings"))
       .children(
         shownSections().map((s) => {
           const on = s.id === this.section;
@@ -1478,7 +1481,7 @@ export default class Settings extends View {
               cx.notify();
             })
             .child(svg(I(s.icon)).size(15).text_color(on ? t.focus : t.dim))
-            .child(div().flex_1().text_size(13.5).text_color(on ? t.focus : t.muted).child(s.title))
+            .child(div().flex_1().text_size(TEXT.field).text_color(on ? t.focus : t.muted).child(s.title))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
         }),
       );

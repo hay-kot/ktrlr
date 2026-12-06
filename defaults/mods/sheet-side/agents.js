@@ -5,6 +5,9 @@ import { scopeOf } from "./menus.js";
 import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
+
 /** The agents on the machines the shown Code tab is scoped to: every agent with no scope. */
 export function agents() {
   const scope = scopeOf();
@@ -72,7 +75,7 @@ export function appIcon(program, size, t) {
 export function mark(t, status, compact = false) {
   const s = STATUS[status];
   if (status === "blocked") return h_flex().h(18).px(compact ? 4 : 6).flex_none().items_center().justify_center().rounded(5)
-    .bg(tint(s.token, "fill")).text_color(t[s.token]).text_size(10.5).font_semibold().child(compact ? "!" : s.label);
+    .bg(tint(s.token, "fill")).text_color(t[s.token]).text_size(TEXT.caption).font_semibold().child(compact ? "!" : s.label);
   const slot = h_flex().w(ROW_ICON).flex_none().items_center().justify_center();
   if (status === "working") return slot.child(svg("mods/workspace-chrome/spinner.svg").size(ROW_ICON).text_color(t[s.token]).spin(shell().motion.spin));
   const dot = div().size(7).rounded_full();
@@ -163,9 +166,9 @@ export class AgentList {
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
         .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.focused ? t.focus : a.status === "idle" ? t.muted : t.foreground).child(title))
         .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
-      .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
+      .when(Boolean(machine), el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
-        .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
+        .text_size(TEXT.detail).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
         .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
@@ -174,7 +177,7 @@ export class AgentList {
       // The duration gives its place to the pin on hover; both stay laid out, so the label never
       // re-truncates (Rust's ui::hidden_on_hover, done with the row's hover state here).
       .child(div().relative().flex_none().h(ROW_BUTTON).flex().items_center()
-        .child(div().text_size(11.5).text_color(t.dim).opacity(hovered ? 0 : 1).child(duration))
+        .child(div().text_size(TEXT.detail).text_color(t.dim).opacity(hovered ? 0 : 1).child(duration))
         .child(h_flex().id(`pin-${a.address}`).absolute().right(0).top(0).size(ROW_BUTTON).items_center().justify_center().rounded(5).text_color(t.dim)
           .opacity(hovered ? 1 : 0)
           .when(hovered, btn => btn.cursor_pointer()
@@ -258,7 +261,7 @@ export class AgentList {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
       const top = members.reduce((top, { agent }) => urgency(agent.status) > urgency(top) ? agent.status : top, null);
-      const header = h_flex().id(`agent-section-${id}`).mt(ROW_GAP).h(GROUP_HEIGHT).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center().text_size(11.5)
+      const header = h_flex().id(`agent-section-${id}`).mt(ROW_GAP).h(GROUP_HEIGHT).pl(ROW_INSET).pr(ROW_RIGHT).gap(7).flex_none().items_center().text_size(TEXT.detail)
         .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_medium().truncate().child(label))
         .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
         .hover(s => s.bg(t.row_step)).cursor_pointer()

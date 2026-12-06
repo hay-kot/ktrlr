@@ -2,7 +2,10 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, theme, home, openOverlay, window as win } from "ktrlr";
+import { spaces, panes, run, theme, home, openOverlay, window as win, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // The bar's roles, read from the theme on each use, so it follows the theme (the
 // Terminals layout's own colors block gives it its dark look there).
@@ -118,7 +121,7 @@ export default class TerminalsBar extends View {
         .rounded(13)
         .border_1()
         .cursor_pointer()
-        .text_size(13)
+        .text_size(TEXT.field)
         .when(c.active, (el) => el.bg(C.tab).border_color(C.tabEdge))
         .when(!c.active, (el) => el.border_color("#00000000").hover((s) => s.bg(C.hover)))
         .on_click(() => run("tab.select", { id: c.id }))
@@ -154,7 +157,7 @@ export default class TerminalsBar extends View {
           .rounded_full()
           .bg(C.chip)
           .cursor_pointer()
-          .text_size(13)
+          .text_size(TEXT.field)
           .text_color(C.dim)
           .hover((s) => s.text_color(C.text))
           .on_click(() => run("app.palette", { scope: "goto" }))

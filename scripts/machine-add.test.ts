@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { shellStub } from "./shell-stub";
 
 const source = await readFile(new URL("../defaults/mods/machine-add/main.js", import.meta.url), "utf8");
 
@@ -18,6 +19,7 @@ function setup(result: any) {
   let task: Promise<void>;
   const tasks: Promise<void>[] = [];
   const values = {
+    shell: () => shellStub(),
     View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {},
     InputState: { new: () => ({ on() {}, focus() {}, set_value() {} }) }, Input: {},
     home: () => "/home/test", readTextFile: async () => null,
@@ -183,6 +185,7 @@ async function hostsUnder(prefix: string) {
     await writeFile(join(home, ".ssh", "config.d", "a-work"), "Host work\n  HostName 10.0.0.1\n");
     await writeFile(join(home, ".ssh", "config.d", "b-lab"), "Host lab\n");
     const values = {
+      shell: () => shellStub(),
       View: class {}, div() {}, svg() {}, TextView: {}, v_flex() {}, h_flex() {}, InputState: {}, Input: {},
       hc() {}, run() {}, daemonMachines: () => [], daemonCall() {}, theme() {}, props: () => ({}), closeOverlay() {}, openOverlay() {},
       home: () => home,

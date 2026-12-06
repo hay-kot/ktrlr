@@ -2,7 +2,10 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, spaces, props, run, home, openOverlay, theme } from "ktrlr";
+import { panes, spaces, props, run, home, openOverlay, theme, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // Only a session's pane offers a chooser (agents, Tasks): anywhere else the
 // split icons make a terminal at once, as in any terminal app.
@@ -64,7 +67,7 @@ export default class TerminalsPane extends View {
       .pr(8)
       .gap(8)
       .items_center()
-      .text_size(14)
+      .text_size(TEXT.title)
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(g?.icon), (el) =>
         el.child(g.tint ? svg(g.icon).size(16).flex_none().text_color(theme().foreground) : image(g.icon).w(15).h(15).flex_none()),

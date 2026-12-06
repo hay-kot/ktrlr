@@ -3,7 +3,10 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { keys, props, closeOverlay, theme, window } from "ktrlr";
+import { keys, props, closeOverlay, theme, window, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 const GROUPS = [
   ["sessions", /^space\./],
@@ -100,16 +103,16 @@ export default class Help extends View {
       .p(18)
       .gap(14)
       .bg(t.popover)
-      .text_size(12)
+      .text_size(TEXT.body)
       .child(
         h_flex()
           .h(22)
           .items_center()
           .justify_between()
-          .child(div().text_size(15).font_semibold().text_color(t.foreground).child("Keybinds"))
-          .child(div().id("help-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(props().overlay)).child("Esc")),
+          .child(div().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Keybinds"))
+          .child(div().id("help-esc").px(6).py(2).rounded(5).text_size(TEXT.caption).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => closeOverlay(props().overlay)).child("Esc")),
       )
-      .child(Input.new(this.input).h(36).flex_none().px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+      .child(Input.new(this.input).h(36).flex_none().px(10).rounded(9).border_1().border_color(t.accent).bg(t.background).text_size(TEXT.field).text_color(t.foreground))
       .child(
         v_flex()
           .flex_1()
@@ -121,7 +124,7 @@ export default class Help extends View {
             groups.map(([name, rows]) =>
               v_flex()
                 .gap(2)
-                .child(div().text_size(11.5).font_medium().text_color(t.dim).child(name))
+                .child(div().text_size(TEXT.detail).font_medium().text_color(t.dim).child(name))
                 .children(
                   rows.map((k) =>
                     h_flex()

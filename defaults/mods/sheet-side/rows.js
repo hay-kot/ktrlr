@@ -1,4 +1,8 @@
 import { div } from "gpui-kit";
+import { shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // One row shape for every sidebar section, the Rust tree's (`session_row` in
 // src/window/session_tree.rs): square, full bleed, 4 px above each row, text
@@ -15,7 +19,7 @@ export const GROUP_HEIGHT = 30;
 // the wrap. The padding around one 18 px line makes the row's 30 px. `ui::empty_hint` in
 // src/ui/mod.rs draws the Rust sections' copy; keep the two in step.
 export const emptyHint = (t, id, text) => div().id(id).mt(ROW_GAP).py(6).pl(ROW_INSET).pr(ROW_RIGHT)
-  .text_size(12).line_height("18px").text_color(t.dim).child(text);
+  .text_size(TEXT.body).line_height("18px").text_color(t.dim).child(text);
 
 // `ui::quiet_selection`: a 2 px focus bar on the left edge, the row_step surface and focus text.
 export const quietSelection = (el, t) => el.relative().bg(t.row_step).text_color(t.focus)

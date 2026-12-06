@@ -1,11 +1,14 @@
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { openOverlay, panes, spaces, run, theme } from "ktrlr";
+import { openOverlay, panes, spaces, run, theme, shell } from "ktrlr";
 import { appIcon, mark } from "./agents.js";
 import { Rename } from "./rename.js";
 import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 import { ROW_BUTTON, ROW_ICON } from "./icons.js";
 import { scopeOf } from "./menus.js";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // Terminals no session owns: the panes of every space that is not a daemon session's
 // that the shown page tab's filter lists (`listed` on the space and the pane), in tab
@@ -149,8 +152,8 @@ export class TerminalRows {
       return row.pl(ROW_INSET).pr(ROW_RIGHT).gap(7).child(pic)
         .child(div().min_w(0).truncate().text_color(p.focused ? t.focus : p.status === "idle" ? t.muted : t.foreground)
           .child(editing ? this.rename.field(t) : label(p)))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(10.5).text_color(t.dim).child(p.detail ?? ""))
-        .when(Boolean(p.machine), el => el.child(div().text_size(10).text_color(t.dim).child(p.machine)))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(TEXT.caption).text_color(t.dim).child(p.detail ?? ""))
+        .when(Boolean(p.machine), el => el.child(div().text_size(TEXT.caption).text_color(t.dim).child(p.machine)))
         .when(Boolean(p.status), el => el.child(mark(t, p.status, true)))
         .child(this.close(t, p, p.focused || this.hovered === p.pane));
     });

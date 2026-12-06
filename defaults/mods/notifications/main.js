@@ -5,7 +5,10 @@
 // and again whenever notifications().changed moves.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared } from "ktrlr";
+import { notifications, terminals, daemonCall, run, theme, closeOverlay, props, shared, setShared, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 const LIMIT = 200;
 // The tab and the Unread switch outlive the popup: shared() keeps them across opens and restarts.
@@ -123,7 +126,7 @@ export default class Notifications extends View {
   pill(t, f, count) {
     const on = this.filter === f.key;
     const usable = count > 0 || on;
-    return h_flex().id(`notif-pill-${f.key}`).h(24).px(6).gap(4).items_center().flex_none().rounded(12).text_size(11.5)
+    return h_flex().id(`notif-pill-${f.key}`).h(24).px(6).gap(4).items_center().flex_none().rounded(12).text_size(TEXT.detail)
       .bg(on ? t.accent : "#00000000").text_color(on ? t.accent_foreground : t.muted)
       .opacity(usable ? 1 : 0.4)
       .when(usable, el => el.cursor_pointer().when(!on, el => el.hover(s => s.bg(t.hover))).on_click((_e, cx) => {
@@ -176,14 +179,14 @@ export default class Notifications extends View {
       .child(div().mt(1).child(this.icon(t, n, program)))
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(h_flex().gap(6).items_center()
-          .child(div().flex_1().min_w(0).truncate().text_size(12.8).text_color(titleColor).when(unread, el => el.font_medium()).child(n.title))
-          .when(count > 1, el => el.child(div().flex_none().px(5).rounded(7).bg(t.hover).text_size(10.5).text_color(t.muted).child(`×${count}`)))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(relativeTime(parse(n.at), now)))
+          .child(div().flex_1().min_w(0).truncate().text_size(TEXT.field).text_color(titleColor).when(unread, el => el.font_medium()).child(n.title))
+          .when(count > 1, el => el.child(div().flex_none().px(5).rounded(7).bg(t.hover).text_size(TEXT.caption).text_color(t.muted).child(`×${count}`)))
+          .child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(relativeTime(parse(n.at), now)))
           .child(dismiss))
-        .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(detail))));
+        .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(TEXT.detail).text_color(t.dim).child(detail))));
   }
   dayHeader(t, label) {
-    return div().id(`notif-day-${label}`).h(24).px(12).pt(8).flex_none().text_size(11).text_color(t.dim).child(label);
+    return div().id(`notif-day-${label}`).h(24).px(12).pt(8).flex_none().text_size(TEXT.caption).text_color(t.dim).child(label);
   }
   render(cx) {
     const t = theme();
@@ -211,14 +214,14 @@ export default class Notifications extends View {
     }
 
     const canMark = state.unread > 0;
-    const markAll = h_flex().id("notif-mark-all").h(24).px(6).items_center().rounded(6).flex_none().text_size(11.5)
+    const markAll = h_flex().id("notif-mark-all").h(24).px(6).items_center().rounded(6).flex_none().text_size(TEXT.detail)
       .text_color(t.dim).opacity(canMark ? 1 : 0.4)
       .when(canMark, el => el.cursor_pointer().hover(s => s.text_color(t.foreground)).on_click((_e, cx) => {
         daemonCall("notification.read", { all: true });
         this.load(cx);
       }))
       .child("Mark all read");
-    const unreadSwitch = h_flex().gap(6).items_center().flex_none().ml_auto().text_size(11.5).text_color(t.muted)
+    const unreadSwitch = h_flex().gap(6).items_center().flex_none().ml_auto().text_size(TEXT.detail).text_color(t.muted)
       .child("Unread")
       .child(this.toggle(t, "notif-unread-only", this.unreadOnly, (_e, cx) => {
         this.unreadOnly = !this.unreadOnly;
@@ -226,11 +229,11 @@ export default class Notifications extends View {
         cx.notify();
       }));
 
-    const empty = text => div().id("notif-empty").flex_1().flex().items_center().justify_center().text_size(12.5).text_color(t.dim).child(text);
+    const empty = text => div().id("notif-empty").flex_1().flex().items_center().justify_center().text_size(TEXT.body).text_color(t.dim).child(text);
     return v_flex().id("notifications").size_full().bg(t.popover).text_color(t.foreground)
       .child(h_flex().h(40).px(12).gap(8).items_center().flex_none()
-        .child(div().text_size(14).font_semibold().child("Notifications"))
-        .child(div().flex_1().text_size(12).text_color(t.dim).child(state.unread > 0 ? `${state.unread} unread` : ""))
+        .child(div().text_size(TEXT.title).font_semibold().child("Notifications"))
+        .child(div().flex_1().text_size(TEXT.body).text_color(t.dim).child(state.unread > 0 ? `${state.unread} unread` : ""))
         .child(markAll))
       .child(h_flex().px(8).pb(6).gap(1).items_center().flex_none()
         .children(FILTERS.map(f => this.pill(t, f, rows.filter(f.test).length)))
@@ -239,7 +242,7 @@ export default class Notifications extends View {
       .child(div().px(12).pb(8).flex_none()
         .child(h_flex().h(28).px(9).gap(6).items_center().rounded(7).border_1().border_color(t.border).bg(t.canvas)
           .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
-          .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground))))
+          .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(TEXT.body).text_color(t.foreground))))
       .child(div().h(1).bg(t.border).flex_none())
       .child(rows.length === 0 && this.rows !== null
         ? empty("No notifications yet")
@@ -248,7 +251,7 @@ export default class Notifications extends View {
           : v_flex().id("notif-list").flex_1().min_h(0).overflow_y_scrollbar().pb(6).children(list))
       .when(rows.length >= LIMIT, el => el
         .child(div().h(1).bg(t.border).flex_none())
-        .child(h_flex().h(28).px(12).items_center().flex_none().text_size(11).text_color(t.dim)
+        .child(h_flex().h(28).px(12).items_center().flex_none().text_size(TEXT.caption).text_color(t.dim)
           .child(`Showing ${shown.length} of the newest ${LIMIT}`)));
   }
 }

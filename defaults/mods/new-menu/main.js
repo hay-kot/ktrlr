@@ -1,6 +1,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, spaces, panes, knownAgents, viewKinds, run, closeOverlay, props, window, keys, shared, setShared } from "ktrlr";
+import { theme, spaces, panes, knownAgents, viewKinds, run, closeOverlay, props, window, keys, shared, setShared, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // The last agents each machine reported, shown at once while knownAgents() checks again.
 const KNOWN = "new-menu.agents";
@@ -88,7 +91,7 @@ export default class NewMenu extends View {
       .when(i === this.at, el => el.bg(t.selected))
       .when(i !== this.at, el => el.hover(s => s.bg(t.hover)))
       .on_click(() => { closeOverlay(props().overlay); action(); })
-      .child(icon).child(div().flex_1().child(name)).child(div().text_size(11).text_color(t.dim).child(hint));
+      .child(icon).child(div().flex_1().child(name)).child(div().text_size(TEXT.caption).text_color(t.dim).child(hint));
   }
   render(cx) {
     const t = theme();
@@ -123,8 +126,8 @@ export default class NewMenu extends View {
     this.at = Math.min(this.at, choices.length - 1);
     const rows = (from, list) => list.map((_, i) => { const c = choices[from + i]; return this.row(from + i, c.id, c.icon, c.name, c.pick, c.hint); });
     const agentsHeight = plain ? 0 : 30 + Math.max(1, starters.length + (this.failed ? 1 : 0)) * 31;
-    const section = title => div().px(9).pt(8).pb(4).text_size(11).text_color(t.dim).child(title);
-    return v_flex().min_h(0).w_full().h(Math.min(491, 10 + 31 + agentsHeight + (views.length ? 30 + views.length * 31 : 0))).bg(t.popover).p(5).text_size(12.8)
+    const section = title => div().px(9).pt(8).pb(4).text_size(TEXT.caption).text_color(t.dim).child(title);
+    return v_flex().min_h(0).w_full().h(Math.min(491, 10 + 31 + agentsHeight + (views.length ? 30 + views.length * 31 : 0))).bg(t.popover).p(5).text_size(TEXT.field)
       .id("new-menu").track_focus(this.handle)
       .on_key_down((e) => {
         if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;

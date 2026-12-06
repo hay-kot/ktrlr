@@ -12,6 +12,9 @@ import { pages, layout, notifications, shared, setShared, run, openOverlay, them
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
+
 // pageKinds() names a shipped icon or "page" (features::page_icon).
 const icon = name => `mods/page-bar/${name}.svg`;
 const HISTORY = "page-bar.history";
@@ -114,7 +117,7 @@ export default class PageBar extends View {
       // The pane tabs' shape and fill (session-tabs), from the one shell spec.
       const { tab: size } = shell();
       return this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(size.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(size.radius)
-        .border_1().border_color(this.reorder.held(p.id) ? t.drag : "#00000000").text_size(13)
+        .border_1().border_color(this.reorder.held(p.id) ? t.drag : "#00000000").text_size(TEXT.field)
         .text_color(p.active ? t.foreground : t.muted)
         .when(p.active, el => el.bg(t.tab_selected))
         .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.tab_hover).text_color(t.foreground)))
@@ -149,7 +152,7 @@ export default class PageBar extends View {
       : button("page-sidebar", "mods/page-bar/sidebar.svg", "This page has no sidebar", () => {}, false).opacity(0.4);
     // A dev build says so, and whose: the installed app and a session's build otherwise look the same.
     const devChip = d => div().id("page-dev").flex_none().ml(8).h(20).px(7).flex().items_center().rounded(6)
-      .border_1().border_color(t.blocked).text_color(t.blocked).text_size(11.5).max_w(260).truncate()
+      .border_1().border_color(t.blocked).text_color(t.blocked).text_size(TEXT.detail).max_w(260).truncate()
       .tooltip(`Dev build${d.session ? ` from ${d.session}` : ""}${d.commit ? ` at ${d.commit}` : ""}`)
       .child(d.label);
     // The bar's one counted button (BarButton): a mod's counted button in the status slot looks the same.

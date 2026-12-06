@@ -12,7 +12,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { inkOn, appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win } from "ktrlr";
+import { inkOn, appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -527,8 +530,8 @@ export default class Palette extends View {
 
   // A session's tile and name, with its repo and branch dim, over its tabs.
   sessionHead(t, w) {
-    return h_flex().gap(8).items_center().text_size(11.5).font_semibold().text_color(t.muted)
-      .child(h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, w)).items_center().justify_center().text_size(9.5).font_bold().text_color(inkOn(spaceColor(t, w))).child(avatar(spaceTitle(w))))
+    return h_flex().gap(8).items_center().text_size(TEXT.detail).font_semibold().text_color(t.muted)
+      .child(h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, w)).items_center().justify_center().text_size(TEXT.caption).font_bold().text_color(inkOn(spaceColor(t, w))).child(avatar(spaceTitle(w))))
       .child(div().flex_none().child(spaceTitle(w)))
       .when(Boolean(w.repo || w.branch), (el) => el.child(div().min_w(0).truncate().font_normal().text_color(t.dim).child([w.repo, w.branch].filter(Boolean).join(" · "))));
   }
@@ -588,7 +591,7 @@ export default class Palette extends View {
       const { head, title, row } = tops[i];
       if (head && visible(title, row)) {
         const heading = place(h_flex(), title, row).px(20).pb(7).items_end();
-        list.push(r.session ? heading.child(this.sessionHead(t, r.session)) : heading.text_size(11.5).text_color(t.label).child(r.head.replace(/^./, (c) => c.toUpperCase())));
+        list.push(r.session ? heading.child(this.sessionHead(t, r.session)) : heading.text_size(TEXT.detail).text_color(t.label).child(r.head.replace(/^./, (c) => c.toUpperCase())));
       }
       if (!visible(row, row + ROW_H)) return;
       const on = i === this.at;
@@ -602,7 +605,7 @@ export default class Palette extends View {
           .items_center()
           .rounded(8)
           .cursor_pointer()
-          .text_size(13)
+          .text_size(TEXT.field)
           .when(on, (el) => el.bg(t.selected))
           .when(!on, (el) => el.hover((s) => s.bg(t.hover)))
           .on_click(() => this.go(r.e))
@@ -611,12 +614,12 @@ export default class Palette extends View {
             // Under its own group's heading a row needs no category, as in Hive.
             .when(Boolean(this.query) || r.head === "Recent", (el) => el.child(div().flex_none().text_color(t.dim).child(`${r.e.group} ›`)))
             .child(div().min_w(0).truncate().child(this.title(t, r.e.title, r.hits, true)))
-            .when(Boolean(r.e.place?.who), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(r.e.place.who))))
+            .when(Boolean(r.e.place?.who), (el) => el.child(div().flex_none().text_size(TEXT.detail).text_color(t.dim).child(r.e.place.who))))
           .when(Boolean(r.e.place && this.status(t, r.e.place.tab.status)), (el) => el.child(this.status(t, r.e.place.tab.status)))
-          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(formatShortcut(k, mac))))
+          .when(Boolean(k), (el) => el.child(div().flex_none().text_size(TEXT.detail).text_color(t.dim).child(formatShortcut(k, mac))))
           // The Enter chip keeps its place on every row, so moving the selection shifts nothing.
           .child(h_flex().w(30).h(20).flex_none().rounded(5).items_center().justify_center().bg(t.accent).text_color(t.accent_foreground)
-            .text_size(12).font_semibold().opacity(on ? 1 : 0).child("↵")),
+            .text_size(TEXT.body).font_semibold().opacity(on ? 1 : 0).child("↵")),
       );
     });
     const hint = (k, what) => h_flex().gap(6).items_center().child(div().text_color(t.muted).child(k)).child(what);
@@ -650,7 +653,7 @@ export default class Palette extends View {
             const on = c.id === this.scope;
             return v_flex().id(`scope-${c.id}`).h_full().px(10).justify_end().cursor_pointer()
               .on_click((_e, cx) => { this.scope = c.id; this.at = 0; this.scroll = 0; this.input.focus(); cx.notify(); })
-              .child(h_flex().flex_1().gap(6).items_center().text_size(13).text_color(on ? t.foreground : t.dim)
+              .child(h_flex().flex_1().gap(6).items_center().text_size(TEXT.field).text_color(on ? t.foreground : t.dim)
                 .when(!on, (el) => el.hover((s) => s.text_color(t.muted)))
                 .when(Boolean(c.prefix), (el) => el.child(div().text_color(t.dim).child(c.prefix)))
                 .child(c.label))
@@ -668,8 +671,8 @@ export default class Palette extends View {
           .border_b_1()
           .border_color(t.border)
           .child(svg("mods/workspace-chrome/search.svg").size(17).text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(15).text_color(t.foreground))
-          .child(div().id("palette-esc").flex_none().px(6).py(1).rounded(5).border_1().border_color(t.border).text_size(11).text_color(t.dim)
+          .child(Input.new(this.input).flex_1().h_full().text_size(TEXT.title).text_color(t.foreground))
+          .child(div().id("palette-esc").flex_none().px(6).py(1).rounded(5).border_1().border_color(t.border).text_size(TEXT.caption).text_color(t.dim)
             .cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click(() => this.close()).child("esc")),
       )
       .child(
@@ -689,11 +692,11 @@ export default class Palette extends View {
                 cx.notify();
               })
               .children(fixed ? list : [v_flex().children(list)])
-          : div().px(20).py(16).text_size(13).text_color(t.dim).child(this.query ? `Nothing matches "${this.query}".` : "Nothing here yet."),
+          : div().px(20).py(16).text_size(TEXT.field).text_color(t.dim).child(this.query ? `Nothing matches "${this.query}".` : "Nothing here yet."),
       )
       .child(
         h_flex().h(36).flex_none().px(20).gap(18).items_center().border_t_1().border_color(t.border).bg(t.chrome)
-          .text_size(11.5).text_color(t.dim)
+          .text_size(TEXT.detail).text_color(t.dim)
           .child(hint("↑↓", "navigate"))
           .child(hint("↵", "run"))
           .child(hint("⇥", "scope")),

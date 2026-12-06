@@ -10,6 +10,9 @@ import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from ".
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
 import { CHEVRON, CHROME_BUTTON, CHROME_ICON, HEADER_BUTTON, HEADER_ICON } from "./icons.js";
 
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
+
 // `ui::section_header`'s band (`tokens::size::SECTION_HEADER`), so both sidebars' headers are one height.
 const HEADER_HEIGHT = shell().row.sectionHeader;
 
@@ -52,8 +55,8 @@ export default class SheetSide extends View {
       .bg(t.hover).text_color(t.dim).hover(s => s.bg(t.selected).text_color(t.foreground)).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
       .child(image("frame/welcome/ktrlr.png").size(16).rounded(4).flex_none())
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
-      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(11).child(hint)));
+      .child(div().flex_1().min_w(0).truncate().text_size(TEXT.body).child("Search or run"))
+      .when(Boolean(hint) && width >= 210, el => el.child(div().flex_none().text_size(TEXT.caption).child(hint)));
   }
 
   top(t, narrow, mac, width) {
@@ -92,7 +95,7 @@ export default class SheetSide extends View {
     const folded = section ? isCollapsed(section) : false;
     // Same band as the Rust sections' `tree_heading`: keep HEADER_HEIGHT equal to `SECTION_HEADER` in src/window/section_size.rs.
     return h_flex().id(id).h(HEADER_HEIGHT).flex_none().px(16).items_center().justify_between()
-      .bg(t.section_header).border_b(1).border_color(t.border).text_size(12.5).text_color(t.foreground)
+      .bg(t.section_header).border_b(1).border_color(t.border).text_size(TEXT.body).text_color(t.foreground)
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openSectionsMenu(section); })
       .when(Boolean(section), el => el.cursor_pointer().on_click(() => toggleCollapsed(section)))
       .child(h_flex().flex_1().min_w(0).child(title))
@@ -117,7 +120,7 @@ export default class SheetSide extends View {
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
       .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
-        .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
+        .text_size(TEXT.body).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(scopeIcon, CHROME_ICON))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", CHEVRON)))
       .child(h_flex().gap(2).items_center()
@@ -146,7 +149,7 @@ export default class SheetSide extends View {
       this.narrow = narrow;
       this.revealSpace();
     }
-    return v_flex().size_full().min_h(0).text_size(13)
+    return v_flex().size_full().min_h(0).text_size(TEXT.field)
       .on_window_mouse_move((e, cx) => {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
@@ -168,7 +171,7 @@ export default class SheetSide extends View {
   terminalList(t, narrow) {
     const count = plainTerminals().length;
     const title = "Terminals";
-    return v_flex().size_full().min_h(0).text_size(13)
+    return v_flex().size_full().min_h(0).text_size(TEXT.field)
       .child(v_flex().id("sheet-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
         .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals", count,
           this.headerButton(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
@@ -193,7 +196,7 @@ export default class SheetSide extends View {
       `Sort agents: ${grouped ? "Grouped by session" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     const rows = this.agents.rows(t, narrow);
-    return v_flex().size_full().min_h(0).text_size(13)
+    return v_flex().size_full().min_h(0).text_size(TEXT.field)
       .child(v_flex().id("sheet-agents-head").flex_none().on_size_change(size => this.height.setHead(size))
         .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t), "sheet-agents-heading", "agents", this.agentCount(), sort)))
         .when(!narrow && !this.agents.filter && agents().length === 0, el => el.child(emptyHint(t, "sheet-agents-empty", "Agents show up here once they report their status.")

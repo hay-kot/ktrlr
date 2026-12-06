@@ -8,7 +8,10 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { daemonMachines, daemonCall, updates, appHome, readTextFile, writeTextFile, notify, theme, props, closeOverlay } from "ktrlr";
+import { daemonMachines, daemonCall, updates, appHome, readTextFile, writeTextFile, notify, theme, props, closeOverlay, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 const LINK_LABELS = { connected: "connected", incompatible: "needs an update", not_installed: "ktrl not installed" };
 const ENDED = ["succeeded", "failed", "cancelled"];
@@ -119,10 +122,10 @@ export default class MachineUpdate extends View {
     return v_flex().id(`mu-row-${name}`).w_full().min_h(52).px(16).py(10).gap(4).border_b_1().border_color(t.border)
       .child(h_flex().items_center().gap(10)
         .child(v_flex().flex_1().min_w(0).gap(3)
-          .child(div().text_size(13.5).text_color(t.foreground).child(name))
-          .child(div().text_size(11).text_color(t.dim).child(facts)))
+          .child(div().text_size(TEXT.field).text_color(t.foreground).child(name))
+          .child(div().text_size(TEXT.caption).text_color(t.dim).child(facts)))
         .child(this.button(t, `mu-update-${name}`, "Update", false, Boolean(m?.outdated) && !run, (_e, cx) => this.update(name, cx))))
-      .child(div().id(`mu-note-${name}`).min_h(14).text_size(11).text_color(color).child(note));
+      .child(div().id(`mu-note-${name}`).min_h(14).text_size(TEXT.caption).text_color(color).child(note));
   }
 
   render(cx) {
@@ -138,14 +141,14 @@ export default class MachineUpdate extends View {
         else return;
         cx.stop_propagation();
       })
-      .size_full().min_h(0).p(18).gap(12).rounded(8).bg(t.popover).text_size(13)
+      .size_full().min_h(0).p(18).gap(12).rounded(8).bg(t.popover).text_size(TEXT.field)
       .child(h_flex().items_center()
-        .child(div().flex_1().text_size(15).font_semibold().text_color(t.foreground).child("Update your machines"))
-        .child(div().text_size(11).text_color(t.dim).child("Esc")))
+        .child(div().flex_1().text_size(TEXT.title).font_semibold().text_color(t.foreground).child("Update your machines"))
+        .child(div().text_size(TEXT.caption).text_color(t.dim).child("Esc")))
       .child(div().text_color(t.muted).child(`These machines run another ktrl than this one (${hub}). Updating replaces their daemon; their terminals keep running.`))
       .child(v_flex().id("mu-rows").flex_1().min_h(0).overflow_y_scroll().border_t_1().border_color(t.border)
         .children(this.names.map((name) => this.row(t, name, hub, cx))))
-      .child(h_flex().items_center().gap(8).text_size(12)
+      .child(h_flex().items_center().gap(8).text_size(TEXT.body)
         .child(div().id("mu-dont-ask").flex_1().text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => this.dontAsk(cx)).child("Don't ask again"))
         .child(this.button(t, "mu-later", "Later", false, true, () => this.close()))
         .child(this.button(t, "mu-update-all", "Update all", true, pending.length > 0, (_e, cx) => this.updateAll(cx))));

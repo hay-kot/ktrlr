@@ -1,6 +1,9 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings } from "ktrlr";
+import { spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings, shell } from "ktrlr";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 // The shown session's status bar under its panes, ported from Hive's
 // TerminalPaneColumn footer and SessionStatusChips.vue: the host for a session
@@ -26,7 +29,7 @@ const rule = (t) => div().mx(8).h(14).w(1).flex_none().bg(t.border);
 function hostBadge(t, machine) {
   const hue = hostHue(t, machine);
   return h_flex().id("status-host").flex_none().mx(4).h(18).px(6).gap(4).items_center().rounded(4)
-    .bg(hue + "24").text_color(hue).font_family(mono()).text_size(10.5).font_medium()
+    .bg(hue + "24").text_color(hue).font_family(mono()).text_size(TEXT.caption).font_medium()
     .tooltip(machine)
     .child(svg(icon("server")).size(12).flex_none())
     .child(machine);
@@ -134,7 +137,7 @@ export default class SessionStatus extends View {
     const gitGroup = Boolean(space.branch || showDiff || git?.dirty || git?.ahead);
     const tags = space.tags ?? [];
     return h_flex().id("session-status").size_full().min_w(0).px(6).pb(2).gap(4).items_center().overflow_hidden()
-      .bg(t.background).border_t(1).border_color(t.border).text_size(12)
+      .bg(t.background).border_t(1).border_color(t.border).text_size(TEXT.body)
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
         .when(Boolean(space.machine), (el) => el.child(hostBadge(t, space.machine)))
         .when(gitGroup, (el) => el.child(h_flex().id("status-git").min_w(0).gap(4).items_center().rounded(4).cursor_pointer()

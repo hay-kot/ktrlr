@@ -1,8 +1,11 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, closeOverlay, keys, machines, pages, props, run, spaces, window } from "ktrlr";
+import { agents, closeOverlay, keys, machines, pages, props, run, spaces, window, shell } from "ktrlr";
 import { coreMachines, PALETTE, markFill } from "./spaces.js";
 import { canAuto, isAuto, moveSection, moveTarget, sidebarSections, toggleAuto, toggleSection } from "./sections.js";
+
+// The app's text scale (src/ui/tokens.rs): name a step, not a size.
+const TEXT = shell().text;
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -217,7 +220,7 @@ export class SidebarMenu {
       : this.options.menu === "items" ? this.commandItems()
       : this.options.menu === "sections" ? this.sectionItems() : this.machines();
     const selected = spaces().find(s => s.id === this.options.space)?.color ?? null;
-    return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+    return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(TEXT.field)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
@@ -252,7 +255,7 @@ export class SidebarMenu {
           })
           .child(icon(item.icon, 14).text_color(t.muted))
           .child(div().flex_1().truncate().child(item.label))
-          .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(item.hint)))
+          .when(Boolean(item.hint), el => el.child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(item.hint)))
           .when(item.checked, el => el.child(icon("check", 14)))
           .when(color, el => el.child(icon(`chevron-${this.colors ? "down" : "right"}`, 11).text_color(t.dim)))
           .when(notify, el => el.child(icon(`chevron-${this.notifyOpen ? "down" : "right"}`, 11).text_color(t.dim)));

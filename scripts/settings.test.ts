@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { shellStub } from "./shell-stub";
 
 // What a click in the Settings window writes to settings.json, without a window or a core.
 const source = await readFile(new URL("../defaults/frame/settings/main.js", import.meta.url), "utf8");
@@ -89,6 +90,7 @@ let daemonList: any[] = [];
 const daemonCalls: [string, any][] = [];
 let daemonAnswers: Record<string, any> = {};
 const values: Record<string, any> = {
+  shell: () => shellStub(),
   View: class {},
   div: makeElement,
   h_flex: makeElement,
