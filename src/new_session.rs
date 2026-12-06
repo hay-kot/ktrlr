@@ -133,6 +133,22 @@ pub enum Mode {
     Chat,
 }
 
+impl Mode {
+    fn name_placeholder(self) -> &'static str {
+        match self {
+            Mode::Code => "Name the session",
+            Mode::Chat => "Name the chat",
+        }
+    }
+
+    fn prompt_placeholder(self) -> &'static str {
+        match self {
+            Mode::Code => "Describe the task for the agent...",
+            Mode::Chat => "What do you want to ask?",
+        }
+    }
+}
+
 /// An active or stopped session, for the duplicate-name check.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRef {
@@ -531,8 +547,8 @@ impl NewSession {
             select.set_empty_text("No installed agents found: the session gets only shells.", cx);
             select
         });
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name the session"));
-        let prompt = cx.new(|cx| TextareaState::new(window, cx).placeholder("Describe the task for the agent...").rows(6));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(Mode::Code.name_placeholder()));
+        let prompt = cx.new(|cx| TextareaState::new(window, cx).placeholder(Mode::Code.prompt_placeholder()).rows(6));
         let mut subscriptions = vec![
             cx.subscribe_in(&repo, window, |this, _, SelectEvent::Change(item), window, cx| this.repo_picked(item, window, cx)),
             cx.subscribe_in(&workspace, window, |this, _, SelectEvent::Change(item), window, cx| this.workspace_picked(item, window, cx)),
@@ -876,8 +892,10 @@ impl NewSession {
 
     fn refresh_name_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.default_name(cx);
-        let text = if text.is_empty() { "Name the session".to_owned() } else { text };
+        let text = if text.is_empty() { self.mode.name_placeholder().to_owned() } else { text };
         self.name.update(cx, |s, cx| s.set_placeholder(text, window, cx));
+        let prompt = self.mode.prompt_placeholder();
+        self.prompt.update(cx, |s, cx| s.set_placeholder(prompt, window, cx));
         cx.notify();
     }
 
@@ -1044,8 +1062,9 @@ impl NewSession {
 
 impl NewSession {
     /// "Pin": the chat is also pinned to the top of the Code sidebar.
+    /// Labelled like the Agent field it replaces, so the panel keeps one height in both modes.
     fn pin_row(&self, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let row = div()
             .id("ns-in-code")
             .track_focus(&self.pin_focus)
             .flex()
@@ -1063,8 +1082,8 @@ impl NewSession {
                 cx.notify();
             }))
             .child(ui::filter::checkbox(self.pin))
-            .child(div().text_size(z(13.0)).text_color(c("foreground")).child("Pin"))
-            .child(div().text_size(z(11.0)).text_color(c("dim")).child("Keep this chat in the Pinned list"))
+            .child(div().text_size(z(13.0)).text_color(c("foreground")).child("Keep this chat in the Pinned list"));
+        form_field("Pin", false, row)
     }
 }
 
@@ -1100,7 +1119,7 @@ impl Render for NewSession {
         let keys = if cfg!(target_os = "macos") { "⌘↵" } else { "Ctrl↵" };
         let many_machines = self.many_machines();
         div().id("new-session").absolute().inset_0().track_focus(&self.focus).child(
-            Dialog::new("new-session-panel", "New session", Icon::Play)
+            Dialog::new("new-session-panel", if chat { "New chat" } else { "New session" }, if chat { Icon::Chat } else { Icon::Play })
                 .trailing(
                     ui::segmented()
                         .child(ui::icon_segment("ns-code", Icon::Code, "Code", !chat, false).on_click(cx.listener(|this, _, window, cx| this.set_mode(Mode::Code, window, cx))))
