@@ -279,7 +279,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
         "schedule.changed" => {
             schedule_row(machine, data);
         }
-        "drive.changed" => {
+        "drive.changed" | "drive.comments_changed" => {
             drive_project_id(machine, data, "project");
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
@@ -388,7 +388,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     // An inbox is addressed `<sheet>/<node>` beside its row's `machine`, so only an item's id gets the machine in front.
     "inbox.list", "inbox.refresh", "inbox.seen", "inbox_item.list", "inbox_item.show",
     "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.seen", "review.send", "review.state", "review.uncomment", "review.viewed",
-    "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.projects", "drive.search", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
+    "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.comment", "drive.comments", "drive.comments_sent", "drive.projects", "drive.search", "drive.send_comments", "drive.show", "drive.uncomment", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
     "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.archive", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
@@ -480,11 +480,26 @@ fn review_view(machine: &str, review: &mut Value) {
         set_machine(slot, machine);
     }
     qualify_field(machine, review, "id");
-    qualify_field(machine, review, "session");
+    // A document's review has no session.
+    qualify_id_field(machine, review, "session");
     for comment in review.get_mut("comments").and_then(Value::as_array_mut).into_iter().flatten() {
         qualify_field(machine, comment, "id");
         qualify_field(machine, comment, "review");
         qualify_id_field(machine, comment, "parent");
+    }
+}
+
+/// A document's reviews as `drive.comment` answers them. The reviews' `doc.project` stays the bare folder: `machine` names the machine.
+fn doc_state(machine: &str, state: &mut Value) {
+    if let Some(slot) = state.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    drive_project_id(machine, state, "project");
+    if let Some(draft) = state.get_mut("draft").filter(|d| !d.is_null()) {
+        review_view(machine, draft);
+    }
+    for row in state.get_mut("sent").and_then(Value::as_array_mut).into_iter().flatten() {
+        review_view(machine, row);
     }
 }
 
@@ -524,10 +539,20 @@ pub(crate) fn review_summary(machine: &str, row: &mut Value) {
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
         "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" => drive_project_id(machine, reply, "project"),
-        "drive.show" => {
+        "drive.show" | "drive.send_comments" => {
             qualify_field(machine, reply, "session");
             drive_project_id(machine, reply, "project");
         }
+        "drive.comments" => {
+            drive_project_id(machine, reply, "project");
+            if let Some(draft) = reply.get_mut("draft").filter(|d| !d.is_null()) {
+                review_view(machine, draft);
+            }
+            for row in reply.get_mut("reviews").and_then(Value::as_array_mut).into_iter().flatten() {
+                review_view(machine, row);
+            }
+        }
+        "drive.comment" | "drive.uncomment" | "drive.comments_sent" => doc_state(machine, reply),
         "drive.projects" => {
             if let Some(Value::Array(rows)) = reply.get_mut("projects") {
                 rows.iter_mut().for_each(|row| drive_project(machine, row));

@@ -1208,6 +1208,1483 @@
     },
     {
       "effect": "write",
+      "guidance": "Add a comment to the person's draft review of a Markdown document, or change a draft comment's text with id. quote is the text the comment is on, from the document's Markdown source as drive.read gives its body; it must be in the document now, else the call is invalid: the text changed since it was selected. Without quote the comment is on the whole document. Lines count in the body, as drive.read gives it, and default to the quote's first occurrence; the stored comment counts them in the file, front matter included. The first comment makes the draft; drive.send_comments sends it to a session's agent. An HTML document or another file cannot be commented on. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "end_line": {
+            "description": "The last line the quote covers, counted as start_line is. Default: start_line plus the quote's line breaks.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "A draft comment's id: change its text instead of adding one. quote and lines are then ignored.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The document's path relative to the project. Markdown only.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "quote": {
+            "description": "The text the comment is on, as it reads in the document's Markdown source. Default: none, a comment on the whole document.",
+            "type": "string"
+          },
+          "start_line": {
+            "description": "The first line the quote covers, 1-based in the body as drive.read gives it (after any front matter). Default: the line of the quote's first occurrence.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "The comment.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "text"
+        ],
+        "title": "DriveCommentIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.comment",
+      "output_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Comment": {
+            "description": "One comment of a review.",
+            "properties": {
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommentKind": {
+            "description": "What a comment is about.",
+            "oneOf": [
+              {
+                "const": "lines",
+                "description": "A run of rows in one file.",
+                "type": "string"
+              },
+              {
+                "const": "file",
+                "description": "One file as a whole: no rows.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "The changes as a whole: no file.",
+                "type": "string"
+              }
+            ]
+          },
+          "CommentStatus": {
+            "enum": [
+              "open",
+              "sent",
+              "accepted",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "description": "A review of a session's diff or of a document, with its comments.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
+                "type": "string"
+              },
+              "author": {
+                "description": "A free label: `claude`, `codex`, a person's name.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "author_session": {
+                "description": "The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "comments": {
+                "items": {
+                  "$ref": "#/$defs/Comment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
+              },
+              "head": {
+                "description": "The session's HEAD commit when the review was written.",
+                "type": "string"
+              },
+              "id": {
+                "description": "`rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose session this reviews.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
+                "type": "string"
+              },
+              "sent_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "repo",
+              "author_kind",
+              "author",
+              "agent",
+              "head",
+              "target",
+              "summary",
+              "status",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "ReviewStatus": {
+            "description": "Where a review stands. A person has at most one `draft` per session.",
+            "oneOf": [
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that still waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              },
+              {
+                "const": "dismissed",
+                "description": "The person dismissed it, or `review.clear` did.",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "description": "How much an agent's comment matters.",
+            "oneOf": [
+              {
+                "enum": [
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "issue",
+                "description": "Wrong behavior or a gap that hides a bug.",
+                "type": "string"
+              },
+              {
+                "const": "note",
+                "description": "An observation that needs no change.",
+                "type": "string"
+              }
+            ]
+          },
+          "Side": {
+            "description": "The side of a diff a line number counts on.",
+            "enum": [
+              "additions",
+              "deletions"
+            ],
+            "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a document's comment column needs.",
+        "properties": {
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's unsent comments."
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "sent": {
+            "description": "Reviews already sent, newest first, at most 20.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "sent"
+        ],
+        "title": "DocState",
+        "type": "object"
+      },
+      "summary": "Comment on a Drive document",
+      "toolset": "drive"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answer with the comments a person wrote on a Drive document, kept as reviews: the unsent draft and the reviews already sent. Each review's doc names its project and path; each comment has the quoted text, the 1-based lines of the file it covers, front matter included (start_line, end_line; 0 for a comment on the whole document) and the person's text. A comment whose quote is no longer in the document is outdated: the document changed after it was written. Without path, every document review of the project, newest first: also those of documents that moved outside Drive or were deleted. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+      "input_schema": {
+        "$defs": {
+          "StatusFilter": {
+            "description": "A review's status, as `review.list` filters by it.",
+            "oneOf": [
+              {
+                "enum": [
+                  "dismissed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "One document's path relative to the project. Default: every document of the project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "status": {
+            "description": "Only reviews with these statuses: draft, sent, dismissed. Repeat for more. Default: every status.",
+            "items": {
+              "$ref": "#/$defs/StatusFilter"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "DriveCommentsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.comments",
+      "output_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Comment": {
+            "description": "One comment of a review.",
+            "properties": {
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommentKind": {
+            "description": "What a comment is about.",
+            "oneOf": [
+              {
+                "const": "lines",
+                "description": "A run of rows in one file.",
+                "type": "string"
+              },
+              {
+                "const": "file",
+                "description": "One file as a whole: no rows.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "The changes as a whole: no file.",
+                "type": "string"
+              }
+            ]
+          },
+          "CommentStatus": {
+            "enum": [
+              "open",
+              "sent",
+              "accepted",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "description": "A review of a session's diff or of a document, with its comments.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
+                "type": "string"
+              },
+              "author": {
+                "description": "A free label: `claude`, `codex`, a person's name.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "author_session": {
+                "description": "The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "comments": {
+                "items": {
+                  "$ref": "#/$defs/Comment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
+              },
+              "head": {
+                "description": "The session's HEAD commit when the review was written.",
+                "type": "string"
+              },
+              "id": {
+                "description": "`rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose session this reviews.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
+                "type": "string"
+              },
+              "sent_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "repo",
+              "author_kind",
+              "author",
+              "agent",
+              "head",
+              "target",
+              "summary",
+              "status",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "ReviewStatus": {
+            "description": "Where a review stands. A person has at most one `draft` per session.",
+            "oneOf": [
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that still waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              },
+              {
+                "const": "dismissed",
+                "description": "The person dismissed it, or `review.clear` did.",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "description": "How much an agent's comment matters.",
+            "oneOf": [
+              {
+                "enum": [
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "issue",
+                "description": "Wrong behavior or a gap that hides a bug.",
+                "type": "string"
+              },
+              {
+                "const": "note",
+                "description": "An observation that needs no change.",
+                "type": "string"
+              }
+            ]
+          },
+          "Side": {
+            "description": "The side of a diff a line number counts on.",
+            "enum": [
+              "additions",
+              "deletions"
+            ],
+            "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With path: the person's unsent comments on that document."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": "string"
+          },
+          "reviews": {
+            "description": "Newest first. With path: that document's reviews other than the draft. Without: every document review of the project, the drafts included.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "project",
+          "reviews"
+        ],
+        "title": "DriveCommentsOut",
+        "type": "object"
+      },
+      "summary": "Read the comments on Drive documents",
+      "toolset": "drive"
+    },
+    {
+      "effect": "write",
+      "guidance": "Mark the person's draft review of the document sent without typing it anywhere: for a caller that delivered the text itself, for example by pasting it. drive.send_comments does this after it types the text. review must be the document's current draft, else the call is a conflict. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The document's path relative to the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "review": {
+            "description": "The draft review's id, from drive.comments.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "review"
+        ],
+        "title": "DriveCommentsSentIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.comments_sent",
+      "output_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Comment": {
+            "description": "One comment of a review.",
+            "properties": {
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommentKind": {
+            "description": "What a comment is about.",
+            "oneOf": [
+              {
+                "const": "lines",
+                "description": "A run of rows in one file.",
+                "type": "string"
+              },
+              {
+                "const": "file",
+                "description": "One file as a whole: no rows.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "The changes as a whole: no file.",
+                "type": "string"
+              }
+            ]
+          },
+          "CommentStatus": {
+            "enum": [
+              "open",
+              "sent",
+              "accepted",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "description": "A review of a session's diff or of a document, with its comments.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
+                "type": "string"
+              },
+              "author": {
+                "description": "A free label: `claude`, `codex`, a person's name.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "author_session": {
+                "description": "The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "comments": {
+                "items": {
+                  "$ref": "#/$defs/Comment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
+              },
+              "head": {
+                "description": "The session's HEAD commit when the review was written.",
+                "type": "string"
+              },
+              "id": {
+                "description": "`rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose session this reviews.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
+                "type": "string"
+              },
+              "sent_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "repo",
+              "author_kind",
+              "author",
+              "agent",
+              "head",
+              "target",
+              "summary",
+              "status",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "ReviewStatus": {
+            "description": "Where a review stands. A person has at most one `draft` per session.",
+            "oneOf": [
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that still waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              },
+              {
+                "const": "dismissed",
+                "description": "The person dismissed it, or `review.clear` did.",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "description": "How much an agent's comment matters.",
+            "oneOf": [
+              {
+                "enum": [
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "issue",
+                "description": "Wrong behavior or a gap that hides a bug.",
+                "type": "string"
+              },
+              {
+                "const": "note",
+                "description": "An observation that needs no change.",
+                "type": "string"
+              }
+            ]
+          },
+          "Side": {
+            "description": "The side of a diff a line number counts on.",
+            "enum": [
+              "additions",
+              "deletions"
+            ],
+            "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a document's comment column needs.",
+        "properties": {
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's unsent comments."
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "sent": {
+            "description": "Reviews already sent, newest first, at most 20.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "sent"
+        ],
+        "title": "DocState",
+        "type": "object"
+      },
+      "summary": "Mark a Drive document's draft comments sent",
+      "toolset": "drive"
+    },
+    {
+      "effect": "write",
       "guidance": "Destructive: the delete is permanent, with no trash and no undo. A document is removed. A folder must be empty, and a lone .DS_Store counts as empty; a folder that holds a file, a symlink or another hidden entry is invalid, so move or delete what is in it first. The project folder cannot be deleted. A missing item is not_found. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.changed.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2064,6 +3541,79 @@
     },
     {
       "effect": "write",
+      "guidance": "Type the person's draft comments on the document into the session's agent as a \"# Document Feedback\" message, then mark the draft sent. The text names the document by project and path, and by its absolute path when the session runs on the document's machine; each comment carries its quote and lines, so an agent on another machine can act on the text and read the document with drive.read. The session may run on any machine. An empty draft is invalid. An agent that is blocked gets nothing: it waits on a person. When the text cannot be typed, nothing is marked and the error's detail.text holds the text. When it was typed but marking failed, the error says so and the draft stays, so a second send repeats it. It sends drive.comments_changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "note": {
+            "description": "A comment on the document as a whole, sent first. It is not kept in the draft.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "The document's path relative to the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session whose agent gets the comments: an id from session.list (`box/s-1` names another machine), a name or a slug. Any machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "session"
+        ],
+        "title": "DriveSendCommentsIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.send_comments",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "sent": {
+            "description": "The comments sent.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The session, as session.list names it.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The text typed into the agent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "session",
+          "sent",
+          "text"
+        ],
+        "title": "DriveSendCommentsOut",
+        "type": "object"
+      },
+      "summary": "Send a Drive document's draft comments to a session's agent",
+      "toolset": "drive"
+    },
+    {
+      "effect": "write",
       "guidance": "Check that the document exists in the session's machine's Drive, then ask the ktrlr apps to open it beside the session. session defaults to the calling session (KTRLR_SESSION); from another machine's session, name one with session. project defaults to the session's own: owner/repo for a session of a repo, workspaces/<name> for a chat in a workspace folder of the Drive. A session with no repo or no workspace needs project, and the project must be on the session's machine. Every running ktrlr app connected to that machine adds the document as a background tab in the session, marked unseen, when it shows that session. An app that is not running, or that has no tab of that session, never shows it: nothing is queued. An app with the drive feature off ignores the request. A document that the session's Drive pane already shows is marked unseen again instead of opening twice. Any session state works, active or stopped. An HTML document opens with the reader's note that it needs a web view. The path errors are those of drive.read: invalid, not found, or a folder. The call answers when the request is sent, not when an app shows it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2125,6 +3675,479 @@
         "type": "object"
       },
       "summary": "Open a Drive document beside a session",
+      "toolset": "drive"
+    },
+    {
+      "effect": "write",
+      "guidance": "Delete one comment of the person's draft review of the document. The draft goes with its last comment. A sent comment cannot be deleted. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.comments_changed.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "comment": {
+            "description": "The draft comment's id.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The document's path relative to the project.",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "comment"
+        ],
+        "title": "DriveUncommentIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "drive.uncomment",
+      "output_schema": {
+        "$defs": {
+          "AuthorKind": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "Base": {
+            "description": "What a diff compares.",
+            "oneOf": [
+              {
+                "const": "branch",
+                "description": "The working tree against the merge base with the default branch (or `against`).",
+                "type": "string"
+              },
+              {
+                "const": "uncommitted",
+                "description": "The working tree against HEAD, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "staged",
+                "description": "The index against HEAD.",
+                "type": "string"
+              },
+              {
+                "const": "unstaged",
+                "description": "The working tree against the index, with untracked files.",
+                "type": "string"
+              },
+              {
+                "const": "last_commit",
+                "description": "HEAD's own commit against its first parent.",
+                "type": "string"
+              },
+              {
+                "const": "commit",
+                "description": "One commit (`commit`) against its first parent.",
+                "type": "string"
+              }
+            ]
+          },
+          "Comment": {
+            "description": "One comment of a review.",
+            "properties": {
+              "end_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "end_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "`rc-xxxxxxxx`; `box/rc-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/CommentKind"
+              },
+              "parent": {
+                "description": "The comment this one replies to.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "path": {
+                "description": "The file, for `lines` and `file` comments.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "quote": {
+                "description": "The rows as they read when the comment was written, as patch text. A view compares it with the rows now to see that the lines moved.",
+                "type": "string"
+              },
+              "review": {
+                "description": "The review it belongs to.",
+                "type": "string"
+              },
+              "severity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Severity"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Set on an agent's comment."
+              },
+              "start_line": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start_side": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Side"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Which side the first line counts on; only for `lines`."
+              },
+              "status": {
+                "$ref": "#/$defs/CommentStatus"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Target"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The diff a person's comment was written in: its lines count in this diff. An agent's comment is on its review's `target`."
+              },
+              "text": {
+                "type": "string"
+              },
+              "version": {
+                "description": "The `version` of the file's diff the comment was written against.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "review",
+              "kind",
+              "start_line",
+              "end_line",
+              "quote",
+              "version",
+              "text",
+              "status"
+            ],
+            "type": "object"
+          },
+          "CommentKind": {
+            "description": "What a comment is about.",
+            "oneOf": [
+              {
+                "const": "lines",
+                "description": "A run of rows in one file.",
+                "type": "string"
+              },
+              {
+                "const": "file",
+                "description": "One file as a whole: no rows.",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "description": "The changes as a whole: no file.",
+                "type": "string"
+              }
+            ]
+          },
+          "CommentStatus": {
+            "enum": [
+              "open",
+              "sent",
+              "accepted",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
+          "Review": {
+            "description": "A review of a session's diff or of a document, with its comments.",
+            "properties": {
+              "agent": {
+                "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
+                "type": "string"
+              },
+              "author": {
+                "description": "A free label: `claude`, `codex`, a person's name.",
+                "type": "string"
+              },
+              "author_kind": {
+                "$ref": "#/$defs/AuthorKind"
+              },
+              "author_session": {
+                "description": "The session that wrote it, set only when the daemon proved the caller by its `KTRLR_TOKEN`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "comments": {
+                "items": {
+                  "$ref": "#/$defs/Comment"
+                },
+                "type": "array"
+              },
+              "created_at": {
+                "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
+              },
+              "head": {
+                "description": "The session's HEAD commit when the review was written.",
+                "type": "string"
+              },
+              "id": {
+                "description": "`rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine whose session this reviews.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The session's `owner/repo` when the review was written. It stays after the session goes, so a history query by repository finds it.",
+                "type": "string"
+              },
+              "sent_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "session": {
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "session",
+              "repo",
+              "author_kind",
+              "author",
+              "agent",
+              "head",
+              "target",
+              "summary",
+              "status",
+              "created_at",
+              "comments"
+            ],
+            "type": "object"
+          },
+          "ReviewStatus": {
+            "description": "Where a review stands. A person has at most one `draft` per session.",
+            "oneOf": [
+              {
+                "const": "draft",
+                "description": "A person's unsent comments.",
+                "type": "string"
+              },
+              {
+                "const": "open",
+                "description": "An agent's review that still waits for the person.",
+                "type": "string"
+              },
+              {
+                "const": "sent",
+                "description": "Its comments went to the agent.",
+                "type": "string"
+              },
+              {
+                "const": "dismissed",
+                "description": "The person dismissed it, or `review.clear` did.",
+                "type": "string"
+              }
+            ]
+          },
+          "Severity": {
+            "description": "How much an agent's comment matters.",
+            "oneOf": [
+              {
+                "enum": [
+                  "suggestion"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "issue",
+                "description": "Wrong behavior or a gap that hides a bug.",
+                "type": "string"
+              },
+              {
+                "const": "note",
+                "description": "An observation that needs no change.",
+                "type": "string"
+              }
+            ]
+          },
+          "Side": {
+            "description": "The side of a diff a line number counts on.",
+            "enum": [
+              "additions",
+              "deletions"
+            ],
+            "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
+          },
+          "Target": {
+            "description": "A diff to read: a base plus the optional ref or commit it needs.",
+            "properties": {
+              "against": {
+                "description": "For `branch`: the full ref to compare with, `refs/heads/*` or `refs/remotes/*`. Anything else means the default branch.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "$ref": "#/$defs/Base",
+                "default": "branch",
+                "description": "What to compare. Defaults to `branch`."
+              },
+              "commit": {
+                "description": "For `commit`: the commit to show. A commit that no longer exists reads as HEAD.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What a document's comment column needs.",
+        "properties": {
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Review"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The person's unsent comments."
+          },
+          "machine": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "sent": {
+            "description": "Reviews already sent, newest first, at most 20.",
+            "items": {
+              "$ref": "#/$defs/Review"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "project",
+          "path",
+          "sent"
+        ],
+        "title": "DocState",
+        "type": "object"
+      },
+      "summary": "Delete a comment from a Drive document's draft",
       "toolset": "drive"
     },
     {

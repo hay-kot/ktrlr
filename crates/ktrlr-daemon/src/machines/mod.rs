@@ -45,6 +45,7 @@ use conn::Conn;
 use link::{Progress, Wake};
 pub(crate) use remote::remote_snapshots;
 pub(crate) use route::{Routed, route};
+pub(crate) use drive_route::send_comments as drive_send_comments;
 pub(crate) use session_wait::wait as session_wait;
 
 use crate::config::Config;

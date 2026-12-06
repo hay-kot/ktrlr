@@ -94,6 +94,8 @@ pub struct Document {
     pub front_matter: Option<serde_json::Value>,
     /// The text after the front matter, or all of it when there is none.
     pub body: String,
+    /// How many lines of the file come before `body`: the front matter's. A line of the body is this many more in the file.
+    pub body_offset: u32,
     pub modified: String,
 }
 
@@ -310,7 +312,8 @@ fn document(full: &Path, shown: &str, meta: &fs::Metadata) -> Result<Document, D
         EntryKind::Html => Some(html_title(&text).unwrap_or_else(|| file_stem(full))),
         _ => None,
     };
-    Ok(Document { kind, title, front_matter, body: body.to_owned(), modified: modified_of(meta) })
+    let body_offset = text[..text.len() - body.len()].matches('\n').count() as u32;
+    Ok(Document { kind, title, front_matter, body: body.to_owned(), body_offset, modified: modified_of(meta) })
 }
 
 /// Where a changed path, relative to the root, belongs.

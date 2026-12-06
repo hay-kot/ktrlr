@@ -1914,7 +1914,13 @@ fn drive_doc(scratch: &Scratch, rel: &str, text: &str) {
 }
 
 fn drive_machines() -> Machines {
+    drive_machines_with(|_| {})
+}
+
+/// `drive_machines` with `seed` run on the daemons before they link.
+fn drive_machines_with(seed: impl FnOnce(&Machines)) -> Machines {
     let machines = Machines::new();
+    seed(&machines);
     drive_doc(&machines.local, "shared/notes.md", "# Here\n");
     drive_doc(&machines.remote, "shared/notes.md", "# There\n");
     drive_doc(&machines.remote, "hay-kot/ktrlr/plans/drive.md", "---\ntitle: Drive plan\n---\nOn the box.\n");
@@ -2096,6 +2102,100 @@ fn two_machines_drive_delete() {
     assert!(!stderr(&gone).contains("local/drive"), "an error never names the remote's own local: {}", stderr(&gone));
     let unknown = local.run(&["drive", "delete", "nowhere/drive/shared", "notes.md"]);
     assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+const BOX_PLAN: &str = "box/drive/hay-kot/ktrlr";
+
+/// A comment from the hub on the box's `plans/drive.md`; answers the document's state.
+fn comment_on_box(local: &Scratch, text: &str) -> Value {
+    local.json(&["drive", "comment", BOX_PLAN, "plans/drive.md", text, "--quote", "On the box."])
+}
+
+#[test]
+fn two_machines_drive_comment() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let state = comment_on_box(local, "say more");
+    assert_eq!((state["machine"].as_str(), state["project"].as_str(), state["path"].as_str()), (Some(REMOTE), Some(BOX_PLAN), Some("plans/drive.md")), "{state}");
+    let draft = &state["draft"];
+    assert!(draft["id"].as_str().unwrap().starts_with("box/rv-"), "{state}");
+    let comment = &draft["comments"][0];
+    assert!(comment["id"].as_str().unwrap().starts_with("box/rc-"), "{state}");
+    assert_eq!((comment["start_line"].as_u64(), comment["quote"].as_str()), (Some(4), Some("On the box.")), "lines count in the file, front matter included: {state}");
+
+    let edited = local.json(&["drive", "comment", BOX_PLAN, "plans/drive.md", "say even more", "--id", comment["id"].as_str().unwrap()]);
+    assert_eq!(edited["draft"]["comments"][0]["text"], "say even more", "the box takes its own id from the hub's: {edited}");
+    let own = machines.remote.json(&["drive", "comments", "local/drive/hay-kot/ktrlr", "plans/drive.md"]);
+    assert_eq!(own["draft"]["comments"][0]["text"], "say even more", "the comment is in the box's store: {own}");
+    let here = local.json(&["drive", "comments", "local/drive/shared"]);
+    assert_eq!(here["reviews"], json!([]), "nothing lands on the hub: {here}");
+
+    let changed = local.run(&["drive", "comment", BOX_PLAN, "plans/drive.md", "x", "--quote", "not there"]);
+    assert_eq!(changed.status.code(), Some(2), "{}", stderr(&changed));
+    assert!(stderr(&changed).contains("changed since you selected it"), "{}", stderr(&changed));
+}
+
+#[test]
+fn two_machines_drive_comments() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    comment_on_box(local, "say more");
+    let one = local.json(&["drive", "comments", BOX_PLAN, "plans/drive.md"]);
+    assert_eq!((one["project"].as_str(), one["path"].as_str()), (Some(BOX_PLAN), Some("plans/drive.md")), "{one}");
+    assert_eq!((one["draft"]["machine"].as_str(), one["draft"]["doc"]["path"].as_str(), one["draft"]["session"].as_str()), (Some(REMOTE), Some("plans/drive.md"), Some("")), "{one}");
+
+    local.json(&["drive", "move", BOX_PLAN, "plans/drive.md", "archive/drive.md"]);
+    let moved = local.json(&["drive", "comments", BOX_PLAN, "archive/drive.md"]);
+    assert_eq!(moved["draft"]["comments"][0]["text"], "say more", "the comments follow a move: {moved}");
+    let all = local.json(&["drive", "comments", BOX_PLAN]);
+    let paths: Vec<&str> = all["reviews"].as_array().unwrap().iter().map(|r| r["doc"]["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["archive/drive.md"], "{all}");
+}
+
+#[test]
+fn two_machines_drive_uncomment() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let state = comment_on_box(local, "say more");
+    let id = state["draft"]["comments"][0]["id"].as_str().unwrap().to_owned();
+    let after = local.json(&["drive", "uncomment", BOX_PLAN, "plans/drive.md", &id]);
+    assert!(after.get("draft").is_none_or(Value::is_null), "the draft goes with its last comment: {after}");
+    let own = machines.remote.json(&["drive", "comments", "local/drive/hay-kot/ktrlr", "plans/drive.md"]);
+    assert!(own.get("draft").is_none_or(Value::is_null), "{own}");
+}
+
+#[test]
+fn two_machines_drive_comments_sent() {
+    let machines = drive_machines();
+    let local = &machines.local;
+    let state = comment_on_box(local, "say more");
+    let review = state["draft"]["id"].as_str().unwrap().to_owned();
+    let after = local.json(&["drive", "comments_sent", BOX_PLAN, "plans/drive.md", &review]);
+    assert!(after.get("draft").is_none_or(Value::is_null), "{after}");
+    assert_eq!((after["sent"][0]["id"].as_str(), after["sent"][0]["status"].as_str()), (Some(review.as_str()), Some("sent")), "{after}");
+}
+
+#[test]
+fn two_machines_drive_send_comments() {
+    let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();
+    let path = folder.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let machines = drive_machines_with(|m| m.local.seed_session(SAME_ID, SAME_NAME, &path, State::Stopped));
+    let local = &machines.local;
+    let mut events = subscribe_to(local, &["drive"]).0;
+    comment_on_box(local, "say more");
+    events.next_line(Duration::from_secs(10), |line| line["params"]["type"] == "drive.comments_changed").expect("drive.comments_changed from box");
+
+    // The hub's session has no terminal in this fixture: the text is built from the box's draft and cannot be typed.
+    let mut hub = Relay::spawn(&local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+    let failed = hub.call("drive.send_comments", json!({"project": BOX_PLAN, "path": "plans/drive.md", "session": format!("local/{SAME_ID}")}));
+    let text = failed["error"]["data"]["detail"]["text"].as_str().unwrap_or_else(|| panic!("{failed}"));
+    assert!(text.starts_with("# Document Feedback") && text.contains("plans/drive.md in Drive project box/drive/hay-kot/ktrlr") && text.contains("On the box.") && text.contains("> say more"), "{text}");
+    let own = machines.remote.json(&["drive", "comments", "local/drive/hay-kot/ktrlr", "plans/drive.md"]);
+    assert_eq!(own["draft"]["comments"][0]["status"], "open", "nothing is marked when nothing was typed: {own}");
+
+    let empty = hub.call("drive.send_comments", json!({"project": "box/drive/shared", "path": "notes.md", "session": format!("local/{SAME_ID}")}));
+    assert_eq!(empty["error"]["data"]["kind"], "invalid", "{empty}");
 }
 
 #[test]

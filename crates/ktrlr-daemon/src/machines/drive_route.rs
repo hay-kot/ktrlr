@@ -7,8 +7,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ktrlr_ops::agent::drive::{DriveCommentsOut, DriveSendCommentsIn, DriveSendCommentsOut};
 use ktrlr_ops::core::drive::{DriveProjectsIn, DriveSearchIn};
 use ktrlr_ops::core::machines::LOCAL;
+use ktrlr_proto::{ErrorKind, RpcError};
+use reviews::{CommentStatus, FeedbackComment, doc_feedback};
 use serde_json::{Value, json};
 
 use super::qualify;
@@ -19,7 +22,7 @@ pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
     match method {
         "drive.projects" => projects(inner, caller, params),
         "drive.search" => search(inner, caller, params),
-        "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" => by_project(inner, method, params),
+        "drive.list" | "drive.read" | "drive.file" | "drive.mkdir" | "drive.move" | "drive.delete" | "drive.comments" | "drive.comment" | "drive.uncomment" | "drive.comments_sent" => by_project(inner, method, params),
         _ => Routed::Here(params),
     }
 }
@@ -70,12 +73,78 @@ fn by_project(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
         return Routed::Done(Err(not_linked(machine)));
     }
     params["project"] = json!(format!("{LOCAL}/drive/{project}"));
+    // A comment or review id from a reply names the machine (`box/rc-1`); the machine knows it bare.
+    for key in ["id", "comment", "review"] {
+        if let Some(bare) = params.get(key).and_then(Value::as_str).and_then(|id| id.strip_prefix(&format!("{machine}/"))).map(str::to_owned) {
+            params[key] = json!(bare);
+        }
+    }
     // The remote names its projects as its own `local`; the caller knows them by the machine's name.
     let prefix = format!("{LOCAL}/drive/");
     Routed::Done(forward(inner, machine, method, params, Duration::ZERO).map_err(|mut e| {
         e.message = e.message.replace(&prefix, &format!("{machine}/drive/"));
         e
     }))
+}
+
+/// `drive.send_comments`, run by whichever daemon was asked: it reads the draft on the document's machine, types the text into
+/// the session's agent on the session's machine, then marks the draft sent on the document's machine. Each step is an ordinary
+/// call, so either machine may be this one or a linked one, and no lock is held across a forward.
+pub(crate) fn send_comments(inner: &Arc<Inner>, caller: Option<&Caller>, input: &DriveSendCommentsIn) -> Result<DriveSendCommentsOut, RpcError> {
+    let read = crate::call(inner, caller, "drive.comments", json!({ "project": input.project, "path": input.path }))?;
+    let read: DriveCommentsOut = serde_json::from_value(read).map_err(|e| RpcError::new(ErrorKind::Internal, format!("drive.comments answered an unexpected shape: {e}")))?;
+    let path = read.path.unwrap_or_else(|| input.path.clone());
+    let draft = read.draft.filter(|d| d.comments.iter().any(|c| c.status == CommentStatus::Open));
+    let note = input.note.as_deref().unwrap_or("").trim();
+    if draft.is_none() && note.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("there is nothing to send: {path} has no draft comments")));
+    }
+    let comments: Vec<FeedbackComment> = draft
+        .iter()
+        .flat_map(|d| &d.comments)
+        .filter(|c| c.status == CommentStatus::Open)
+        .map(|c| FeedbackComment { kind: c.kind, path: path.clone(), start_line: c.start_line, end_line: c.end_line, quote: c.quote.clone(), text: c.text.trim().to_owned(), ..FeedbackComment::default() })
+        .collect();
+    let session = crate::call(inner, caller, "session.show", json!({ "session": input.session }))?;
+    let session_id = session["id"].as_str().unwrap_or(&input.session).to_owned();
+    let session_machine = session["machine"].as_str().unwrap_or(LOCAL).to_owned();
+    let document = document_name(inner, caller, &input.project, &path, &session_machine);
+    let text = doc_feedback(&document, note, &comments);
+    let undelivered = |e: RpcError| e.detail(json!({ "text": text }));
+    crate::call(inner, caller, "session.send", json!({ "session": session_id, "text": text })).map_err(undelivered)?;
+    if let Some(draft) = &draft {
+        // The draft's id names its machine (`box/rv-1`); the document's machine knows it bare.
+        let review = draft.id.rsplit('/').next().unwrap_or(&draft.id);
+        if let Err(e) = crate::call(inner, caller, "drive.comments_sent", json!({ "project": input.project, "path": path, "review": review })) {
+            tracing::error!(error = %e.message, "sent document comments were not marked sent");
+            return Err(RpcError::new(ErrorKind::Internal, format!("the comments were typed into the session, but marking them sent failed ({}); the draft is kept, so a second send repeats it", e.message)));
+        }
+    }
+    Ok(DriveSendCommentsOut { project: input.project.clone(), path, session: session_id, sent: comments.len() as u32, text })
+}
+
+/// How the sent text names the document: its project id and path, and its absolute path too when the session runs on the
+/// document's machine and can open it.
+fn document_name(inner: &Arc<Inner>, caller: Option<&Caller>, project: &str, path: &str, session_machine: &str) -> String {
+    let named = format!("{path} in Drive project {project}");
+    let Some((machine, folder)) = split(project) else { return named };
+    if machine != session_machine {
+        return named;
+    }
+    let root = if machine == LOCAL {
+        Some(crate::drive::root_path(inner).join(folder).to_string_lossy().into_owned())
+    } else {
+        crate::call(inner, caller, "drive.projects", json!({ "machine": machine })).ok().and_then(|out| {
+            out["projects"].as_array()?.iter().find(|p| p["id"].as_str() == Some(project))?["root"].as_str().map(str::to_owned)
+        })
+    };
+    match root {
+        Some(root) => {
+            let separator = if root.contains('\\') && !root.contains('/') { '\\' } else { '/' };
+            format!("{}{separator}{} ({named})", root.trim_end_matches(['/', '\\']), path.replace('/', &separator.to_string()))
+        }
+        None => named,
+    }
 }
 
 #[cfg(test)]

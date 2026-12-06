@@ -2857,6 +2857,25 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   is saved: an app that is not running, or has no tab of that session, never
   shows it. The `drive` topic sends it as `drive.show` with `machine`,
   `session`, `project`, `path` and `title`.
+  `ktrl drive comments <id> [path]` reads the comments a person wrote on
+  Markdown documents, kept as reviews on the document's machine: with a path,
+  that document's unsent `draft` and its sent `reviews`; without, every
+  document review of the project, newest first. Each comment has the `quote`
+  it is on, `start_line`/`end_line` counted in the file (front matter
+  included; 0 for the whole document) and `text`; a comment whose quote is no
+  longer in the document is outdated. `ktrl drive comment <id> <path> <text>
+  [--quote <text>] [--start-line N --end-line N]` adds to the draft (the quote
+  must be in the document now; lines count in the body as `drive read` gives
+  it and default to the quote's first occurrence), `--id <comment>` changes a
+  draft comment's text, and `ktrl drive uncomment <id> <path> <comment>`
+  deletes one. `ktrl drive send_comments <id> <path> <session> [--note <text>]`
+  types the draft into a session's agent on any machine as a `# Document
+  Feedback` message and marks it sent; when it cannot be typed nothing is
+  marked and the error's `detail.text` holds the text. `ktrl drive
+  comments_sent <id> <path> <review>` marks the draft sent without typing it,
+  for text you delivered yourself. Comments follow `drive move`; a deleted
+  document's draft is dismissed. Each write sends `drive.comments_changed`
+  with `machine`, `project` and `path` on the `drive` topic.
 - `ktrl file read <path> [--machine box]` prints any text file of a machine by
   its absolute path, outside Drive too, with the fields of `drive read` and its
   `machine`; symlinks are followed. A relative path, a folder, a file over 2 MiB

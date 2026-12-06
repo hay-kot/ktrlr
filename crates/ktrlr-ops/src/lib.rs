@@ -234,6 +234,11 @@ impl Catalog {
                 info::<agent::schedules::ScheduleRun>(),
                 info::<agent::schedules::ScheduleOwn>(),
                 info::<agent::drive::DriveShow>(),
+                info::<agent::drive::DriveComments>(),
+                info::<agent::drive::DriveComment>(),
+                info::<agent::drive::DriveUncomment>(),
+                info::<agent::drive::DriveSendComments>(),
+                info::<agent::drive::DriveCommentsSent>(),
             ],
         }
     }

@@ -249,11 +249,11 @@ pub(crate) fn root_path(inner: &Inner) -> PathBuf {
     }
 }
 
-fn root(inner: &Inner) -> Root {
+pub(crate) fn root(inner: &Inner) -> Root {
     Root::new(root_path(inner))
 }
 
-fn error(error: DriveError) -> RpcError {
+pub(crate) fn error(error: DriveError) -> RpcError {
     match error {
         DriveError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("drive.list shows the documents of a project"),
         DriveError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
@@ -283,7 +283,7 @@ fn only_local(machine: &str) -> Result<(), RpcError> {
 
 /// `<machine>/drive/<project>` to its project folder. A bare project has no machine and is invalid:
 /// a missing machine is never read as local.
-fn local_project(id: &str) -> Result<&str, RpcError> {
+pub(crate) fn local_project(id: &str) -> Result<&str, RpcError> {
     let (machine, rest) = id.split_once('/').unwrap_or((id, ""));
     let Some(project) = rest.strip_prefix("drive/").filter(|p| !p.is_empty()) else {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{id:?} is not a project id")).hint("use the id drive.projects gives: <machine>/drive/<project>"));
@@ -300,7 +300,7 @@ fn show_project(id: &str) -> Result<&str, RpcError> {
     })
 }
 
-fn project_id(project: &str) -> String {
+pub(crate) fn project_id(project: &str) -> String {
     format!("{LOCAL}/drive/{project}")
 }
 
@@ -519,6 +519,7 @@ pub fn drive_handlers(router: &mut Router) {
         let project = local_project(&input.project)?;
         let moved = root(inner).move_to(project, &input.path, &input.to, input.rename).map_err(error)?;
         if moved.moved {
+            crate::drive_comments::follow_move(inner, project, &moved.from, &moved.to);
             publish_with(inner, Some(project_id(project)), vec![moved.from.clone(), moved.to.clone()], &[(moved.from.clone(), moved.to.clone())]);
         }
         Ok(DriveMoveOut { project: input.project, from: moved.from, to: moved.to, kind: entry_kind(moved.kind), moved: moved.moved })
@@ -527,6 +528,9 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveDelete>(|inner, _, input| {
         let project = local_project(&input.project)?;
         let deleted = root(inner).delete(project, &input.path).map_err(error)?;
+        if deleted.kind == ktrlr_drive::EntryKind::Markdown {
+            crate::drive_comments::follow_delete(inner, project, &deleted.path);
+        }
         publish_with(inner, Some(project_id(project)), vec![deleted.path.clone()], &[]);
         Ok(DriveDeleteOut { project: input.project, path: deleted.path, kind: entry_kind(deleted.kind) })
     });

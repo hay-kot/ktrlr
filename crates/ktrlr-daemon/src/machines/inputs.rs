@@ -25,7 +25,7 @@ fn strip(value: &mut Value) {
 /// Makes `params` name this machine's records by their bare id. Ids of another machine (`box/s-1a2b`) stay for the router.
 pub(crate) fn normalize(method: &str, params: &mut Value) {
     let Some(object) = params.as_object_mut() else { return };
-    if ["session.", "run.", "task.", "review.", "inbox_item."].iter().any(|family| method.starts_with(family)) {
+    if ["session.", "run.", "task.", "review.", "inbox_item.", "drive."].iter().any(|family| method.starts_with(family)) {
         for field in ID_FIELDS {
             if let Some(value) = object.get_mut(*field) {
                 strip(value);

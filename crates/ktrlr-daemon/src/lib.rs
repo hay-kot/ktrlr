@@ -12,6 +12,7 @@ mod diff;
 mod claude_trust;
 pub mod config;
 mod drive;
+mod drive_comments;
 mod events;
 mod file_watch;
 mod forge;
@@ -94,6 +95,7 @@ pub fn all_handlers(router: &mut Router) {
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);
+    drive_comments::drive_comment_handlers(router);
     file_watch::handlers(router);
     agents::agent_handlers(router);
     repo_folders::repo_folder_handlers(router);
