@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.64] - 2026-12-06
+
+### Features
+- Drive rows have a menu, from a right click, a hover button or the reader's More actions: New folder, Rename, Delete, Copy path and Reveal. An action that cannot run stays in the menu, faded, with the reason.
+- The workspace editor adds, edits and removes schedules, so you no longer edit agent-workspace.yaml by hand.
+- [CLI only] Archive finished tasks instead of deleting them: archived items leave the lists but stay in the store, and restore brings them back. Try it: `ktrl task archive <id>`, then `ktrl task list --archived`.
+- [CLI only] Create an epic with its ordered children, refs and blockers in one call, all of it or none. Try it: `ktrl task create --input <file>`.
+
+### Fixes
+- A new workspace's first Claude chat, and a scheduled chat, no longer wait behind Claude Code's "trust this folder" question.
+
 ## [0.1.63] - 2026-12-06
 
 ### Features
