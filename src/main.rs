@@ -20,6 +20,7 @@ mod history;
 mod keys;
 mod layout;
 mod layout_sync;
+mod file_link;
 mod links;
 mod model;
 mod new_session;
@@ -252,10 +253,12 @@ fn main() {
         eprintln!("ktrlr: cannot write {}: {e}", mods::app_dir().display());
     }
 
-    gpui_platform::application()
+    let app = gpui_platform::application()
         // Mods run programs already; the user's own links (dotfiles, Nix) may point out.
-        .with_assets(ktrlr_shell::AppAssets::new(mods::app_dir()).following_links())
-        .run(move |cx| {
+        .with_assets(ktrlr_shell::AppAssets::new(mods::app_dir()).following_links());
+    // Registered before run: a link that launches the app arrives during launch, before any window.
+    app.on_open_urls(file_link::deliver);
+    app.run(move |cx| {
             let fonts = settings::BUNDLED_FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect();
             if let Err(e) = cx.text_system().add_fonts(fonts) {
                 tracing::warn!("bundled fonts not loaded: {e:#}");

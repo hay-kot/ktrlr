@@ -84,6 +84,8 @@ enum Load<T> {
 }
 
 pub struct DriveView {
+    /// Set for a linked file outside Drive (`machine`, absolute `path`): the view reads only that file, with no tree and no Drive actions.
+    file: Option<(String, String)>,
     backend: Arc<dyn Backend>,
     projects: Load<Projects>,
     project: Option<String>,
@@ -221,7 +223,7 @@ struct WebSlot {
 }
 
 impl DriveView {
-    /// `props` is the pane's: `project` and `path` to open, both optional.
+    /// `props` is the pane's: `project` and `path` to open, both optional, or `machine` and `file` for a file outside Drive.
     pub fn new(backend: Arc<dyn Backend>, props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let picker = cx.new(|cx| {
             let mut select = Select::new("drive-project", window, cx);
@@ -266,7 +268,9 @@ impl DriveView {
                 }
             })
         };
+        let file = props["file"].as_str().map(|path| (props["machine"].as_str().unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(), path.to_owned()));
         let mut view = DriveView {
+            file,
             backend,
             projects: Load::Loading,
             // `open` below sets it: set here, `open` would see no change and never load the tree.
@@ -305,6 +309,10 @@ impl DriveView {
             _subscriptions: subscriptions,
             _watch: watch,
         };
+        if view.file.is_some() {
+            view.read_file(window, cx);
+            return view;
+        }
         view.load_projects(window, cx);
         if let Some(project) = props["project"].as_str() {
             view.open(Some(project.to_owned()), props["path"].as_str().map(str::to_owned), window, cx);
@@ -433,33 +441,7 @@ impl DriveView {
             }
             match result {
                 Err(None) => return this.document_gone(asked_project, asked_path, window, cx),
-                Ok(doc) if doc.kind == Kind::Html => {
-                    this.show_html(&doc, window, cx);
-                    this.document = Some(Load::Ready(doc));
-                }
-                Ok(doc) if doc.kind == Kind::Other => {
-                    this.web = None;
-                    match &this.code {
-                        Some((path, state)) if *path == asked_path => state.update(cx, |s, cx| s.set_value(doc.body.clone(), window, cx)),
-                        _ => this.code = Some((asked_path.clone(), reader::code_state(&doc.body, &asked_path, window, cx))),
-                    }
-                    this.document = Some(Load::Ready(doc));
-                }
-                Ok(doc) => {
-                    this.web = None;
-                    let text = reader::with_header(&header(&doc), &doc.body);
-                    match &this.markdown {
-                        Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
-                        None => {
-                            let state = reader::state(&text, cx);
-                            this.markdown_watch = Some(cx.observe(&state, |this, _, cx| this.apply_find(cx)));
-                            this.markdown = Some(state);
-                        }
-                    }
-                    this.ask_for_diagrams(&doc.body, cx);
-                    this.document = Some(Load::Ready(doc));
-                    this.apply_find(cx);
-                }
+                Ok(doc) => this.show_document(doc, window, cx),
                 Err(Some(e)) => this.document = Some(Load::Failed(e.message().to_owned())),
             }
             cx.emit(DriveEvent::Opened { project: asked_project, path: Some(asked_path), title: this.title() });
@@ -982,6 +964,54 @@ impl DriveView {
 
     /// Shows an HTML document in a web view, a new one when it is another document than the view's.
     /// Without one (no embedding on this platform, or the view failed) its source shows in the code view.
+    fn show_document(&mut self, doc: Document, window: &mut Window, cx: &mut Context<Self>) {
+        match doc.kind {
+            Kind::Html => self.show_html(&doc, window, cx),
+            Kind::Other => {
+                self.web = None;
+                match &self.code {
+                    Some((path, state)) if *path == doc.path => state.update(cx, |s, cx| s.set_value(doc.body.clone(), window, cx)),
+                    _ => self.code = Some((doc.path.clone(), reader::code_state(&doc.body, &doc.path, window, cx))),
+                }
+            }
+            _ => {
+                self.web = None;
+                let text = reader::with_header(&header(&doc), &doc.body);
+                match &self.markdown {
+                    Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
+                    None => {
+                        let state = reader::state(&text, cx);
+                        self.markdown_watch = Some(cx.observe(&state, |this, _, cx| this.apply_find(cx)));
+                        self.markdown = Some(state);
+                    }
+                }
+                self.ask_for_diagrams(&doc.body, cx);
+            }
+        }
+        let markdown = doc.kind == Kind::Markdown;
+        self.document = Some(Load::Ready(doc));
+        if markdown {
+            self.apply_find(cx);
+        }
+    }
+
+    /// Reads the linked file of a file view again.
+    fn read_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((machine, path)) = self.file.clone() else { return };
+        self.connects = crate::daemon::connects();
+        if !matches!(self.document, Some(Load::Ready(_))) {
+            self.document = Some(Load::Loading);
+        }
+        self.load(window, cx, move |b| b.read_file(&machine, &path), |this, result, window, cx| {
+            match result {
+                Ok(doc) => this.show_document(doc, window, cx),
+                Err(e) => this.document = Some(Load::Failed(e.message().to_owned())),
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     fn show_html(&mut self, doc: &Document, window: &mut Window, cx: &mut Context<Self>) {
         match self.web.as_mut().filter(|web| web.project == doc.project && web.path == doc.path) {
             // Only the document's own change reloads it: this read also runs for an asset's change.
@@ -1136,6 +1166,9 @@ impl DriveView {
 
     /// Reads the projects, the tree and the open document again: after a reconnect, and for Retry.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file.is_some() {
+            return self.read_file(window, cx);
+        }
         self.connects = crate::daemon::connects();
         self.load_projects(window, cx);
         if self.project.is_some() {
@@ -1149,6 +1182,13 @@ impl DriveView {
 
     /// A `drive.changed` (or any daemon change) came in: read again what it touched.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A linked file has no Drive events: it is read again when the daemon comes back or an earlier read failed.
+        if self.file.is_some() {
+            if crate::daemon::connects() != self.connects || matches!(self.document, Some(Load::Failed(_))) {
+                self.read_file(window, cx);
+            }
+            return;
+        }
         let (cursor, moves) = crate::daemon::drive_moves_since(self.moves_cursor);
         self.moves_cursor = cursor;
         let mine: Vec<Move> = moves.into_iter().filter(|(project, _)| self.project.as_ref() == Some(project)).map(|(_, mv)| mv).collect();
@@ -1385,6 +1425,10 @@ impl DriveView {
         .into_any_element()
     }
 
+    fn tree_toggle(&self, toggle: Stateful<Div>) -> Option<Stateful<Div>> {
+        self.file.is_none().then_some(toggle)
+    }
+
     fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
         let toggle = ui::icon_button("drive-tree-toggle", Icon::Sidebar, false)
             .tooltip(|_, cx| cx.new(|_| ui::Tip("Show or hide files".into())).into())
@@ -1397,7 +1441,7 @@ impl DriveView {
                     Some(Load::Failed(e)) => failed_note(e.clone(), "drive-reader-retry", cx),
                     _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
-                return div().flex().flex_col().size_full().child(top_bar(toggle, None, None)).child(body).into_any_element();
+                return div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), None, None, None)).child(body).into_any_element();
             }
         };
         let target = Target::Document(doc.path.clone());
@@ -1434,15 +1478,21 @@ impl DriveView {
             }
             _ => div().into_any_element(),
         };
-        div().flex().flex_col().size_full().child(top_bar(toggle, Some(doc), Some(more))).child(div().flex_1().min_h_0().child(body)).into_any_element()
+        // A linked file is not a Drive document: no tree to show and none of Drive's actions.
+        let (more, shown) = match &self.file {
+            Some((machine, path)) => (None, Some(if machine == crate::daemon::LOCAL_MACHINE { path.clone() } else { format!("{machine}:{path}") })),
+            None => (Some(more), None),
+        };
+        div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), more)).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
 }
 
 /// The document's name, its folder and how long ago it changed, in a row that stays put.
 /// The toggle for the tree, then the document's name, folder and age, and at the end its More actions button
 /// while a document is open, in a row that stays put.
-fn top_bar(toggle: Stateful<Div>, doc: Option<&Document>, more: Option<Stateful<Div>>) -> Div {
-    let path = doc.map_or("", |d| d.path.as_str());
+/// `shown` replaces the document's project path: a linked file shows its machine and absolute path.
+fn top_bar(toggle: Option<Stateful<Div>>, doc: Option<&Document>, shown: Option<&str>, more: Option<Stateful<Div>>) -> Div {
+    let path = shown.unwrap_or_else(|| doc.map_or("", |d| d.path.as_str()));
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mono = crate::settings::get().font_family.clone();
     let age = doc.map(|d| crate::ui::time::ago(&d.modified)).unwrap_or_default();
@@ -1457,7 +1507,7 @@ fn top_bar(toggle: Stateful<Div>, doc: Option<&Document>, more: Option<Stateful<
         .pr(z(20.0))
         .border_b_1()
         .border_color(c("border"))
-        .child(toggle)
+        .children(toggle)
         .child(div().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
         .when(!folder.is_empty(), |d| d.child(quiet(folder.to_owned())))
         .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
@@ -1700,7 +1750,7 @@ impl Render for DriveView {
                     this.open_rename(path, window, cx);
                 }
             }))
-            .when(!self.tree.hidden, |d| d.child(side))
+            .when(!self.tree.hidden && self.file.is_none(), |d| d.child(side))
             .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
             .when(self.tree.resizing.is_some(), |d| d.child(self.resize_listener(cx)))
             .children(menu)
@@ -1752,6 +1802,11 @@ mod tests {
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
             Err(FileError::NotFound(path.into()))
+        }
+
+        fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {
+            let reply = json!({ "machine": machine, "path": path, "kind": if path.ends_with(".md") { "markdown" } else { "other" }, "body": self.body.lock().unwrap().clone(), "modified": "" });
+            Ok(Document::from_file_json(&reply))
         }
 
         fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
@@ -1881,6 +1936,24 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
         cx.run_until_parked();
         (flaky, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_linked_file_opens_alone_through_its_machine(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new("# Plan\n".into()), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let props = json!({ "machine": "box", "file": "/srv/notes/plan.md" });
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            let Some(super::Load::Ready(doc)) = &v.document else { panic!("the file is read") };
+            assert_eq!((doc.project.as_str(), doc.path.as_str()), ("file::box::/srv/notes", "plan.md"), "the file sits in its folder, so a page loads the files beside it");
+            assert!(v.markdown.is_some(), "Markdown shows in the reader");
+            assert!(v.project.is_none() && matches!(v.projects, super::Load::Loading), "a linked file loads no Drive projects");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("drive-more-actions").is_none(), "Drive's actions do not apply to a linked file");
     }
 
     #[gpui::test]

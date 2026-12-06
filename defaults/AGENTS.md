@@ -1110,6 +1110,8 @@ The main ones:
   skip settled tabs). With no space open, `tab.new` goes to the plain
   terminals space (id `terminals`): it holds terminals no session owns, is
   made with its first tab, and is not shown as a session.
+- `link.open {url}` opens a `ktrlr://file/<machine>/<path>` link in a Drive
+  reader tab of the active session, or shows the tab that has the file.
 - New spaces and tabs are shown at once. `focus: false` on `space.new` or
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
@@ -2856,6 +2858,14 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   its absolute path, outside Drive too, with the fields of `drive read` and its
   `machine`; symlinks are followed. A relative path, a folder, a file over 2 MiB
   or one that is not UTF-8 is refused.
+- A file link, `ktrlr://file/<machine>/<absolute path>` (each segment
+  %-encoded, `local` for the computer that opens it, e.g.
+  `ktrlr://file/box/home/me/notes/plan.md`), opens that file in a Drive reader
+  tab of the active session: Markdown and HTML as in Drive, other text
+  read-only. The app reads it through that machine's daemon (`file read`). A
+  click on one in a terminal opens it, macOS opens the app for one clicked in a
+  browser or another app, and `ktrlr do link.open --url <link>` opens one. A
+  tab that shows the file already comes forward instead.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;

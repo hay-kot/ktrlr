@@ -95,6 +95,11 @@ else
     <key>NSMicrophoneUsageDescription</key><string>Terminal programs running in Ktrlr can use the microphone, for example for voice input.</string>
     <key>NSCameraUsageDescription</key><string>Terminal programs running in Ktrlr can use the camera.</string>
     <key>NSAppleEventsUsageDescription</key><string>Terminal programs running in Ktrlr can use AppleScript to control other apps.</string>
+    <!-- ktrlr://file/<machine>/<path> links open in the app (src/file_link.rs). -->
+    <key>CFBundleURLTypes</key><array><dict>
+        <key>CFBundleURLName</key><string>dev.ktrlr.link</string>
+        <key>CFBundleURLSchemes</key><array><string>ktrlr</string></array>
+    </dict></array>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSEnvironment</key><dict/></dict></plist>

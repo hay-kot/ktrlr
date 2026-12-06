@@ -130,6 +130,16 @@ pub struct Document {
 }
 
 impl Document {
+    /// A `file.read` answer, placed in its folder (`file_folder`) under its own name.
+    pub fn from_file_json(v: &Value) -> Document {
+        let mut doc = Document::from_json(v);
+        let full = v["path"].as_str().unwrap_or_default();
+        let (dir, name) = full.rsplit_once('/').unwrap_or(("", full));
+        doc.project = file_folder(v["machine"].as_str().unwrap_or_default(), if dir.is_empty() { "/" } else { dir });
+        doc.path = name.to_owned();
+        doc
+    }
+
     fn from_json(v: &Value) -> Document {
         let text = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
         Document { project: text("project"), path: text("path"), kind: Kind::parse(v["kind"].as_str().unwrap_or_default()), title: v["title"].as_str().map(str::to_owned), front_matter: v.get("front_matter").filter(|f| !f.is_null()).cloned(), body: text("body"), modified: text("modified") }
@@ -260,6 +270,45 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (project, query);
         Err(ReadError::Other(no_daemon().message))
     }
+    /// The file at the absolute `path` of `machine`, outside Drive (`file.read`). Its `project` is the
+    /// file's folder as a `file_folder` id and its `path` the file's name, so a page loads the files beside it.
+    fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {
+        let _ = (machine, path);
+        Err(ReadError::Other(no_daemon().message))
+    }
+}
+
+const FILE_FOLDER: &str = "file::";
+
+/// A folder of a machine outside Drive, standing in for a project so the reader and its web view
+/// read a linked file and the files beside it through `file.read`.
+pub fn file_folder(machine: &str, dir: &str) -> String {
+    format!("{FILE_FOLDER}{machine}::{dir}")
+}
+
+/// The machine and folder of a `file_folder` id; None for a Drive project.
+pub fn parse_file_folder(project: &str) -> Option<(&str, &str)> {
+    project.strip_prefix(FILE_FOLDER)?.split_once("::")
+}
+
+/// `file.read` answers text only, so a page beside a linked file gets its scripts and styles but not its images.
+fn text_mime(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("json") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("md" | "markdown") => "text/markdown; charset=utf-8",
+        _ => "text/plain; charset=utf-8",
+    }
+}
+
+fn read_error(e: ktrlr_proto::RpcError) -> ReadError {
+    match e.data.kind {
+        ktrlr_proto::ErrorKind::NotFound => ReadError::NotFound(e.message),
+        _ => ReadError::Other(e.message),
+    }
 }
 
 pub struct DaemonBackend;
@@ -326,8 +375,23 @@ impl Backend for DaemonBackend {
         Ok(Found { hits: reply["hits"].as_array().into_iter().flatten().filter_map(Hit::from_json).collect(), indexing: reply["indexing"].as_bool().unwrap_or(false) })
     }
 
+    fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {
+        let reply = crate::daemon::call("file.read", json!({ "machine": machine, "path": path })).map_err(read_error)?;
+        Ok(Document::from_file_json(&reply))
+    }
+
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
         use ktrlr_proto::ErrorKind;
+        if let Some((machine, dir)) = parse_file_folder(project) {
+            let full = format!("{}/{path}", dir.trim_end_matches('/'));
+            let reply = crate::daemon::call("file.read", json!({ "machine": machine, "path": full })).map_err(|e| match e.data.kind {
+                ErrorKind::NotFound => FileError::NotFound(e.message),
+                ErrorKind::Invalid | ErrorKind::InvalidParams => FileError::Invalid(e.message),
+                _ => FileError::Unavailable(e.message),
+            })?;
+            let body = reply["body"].as_str().unwrap_or_default().as_bytes().to_vec();
+            return Ok(FileBytes { bytes: body, mime: text_mime(path).to_owned(), modified: reply["modified"].as_str().unwrap_or_default().to_owned() });
+        }
         let reply = crate::daemon::call("drive.file", json!({ "project": project, "path": path })).map_err(|e| match e.data.kind {
             ErrorKind::NotFound => FileError::NotFound(e.message),
             ErrorKind::Invalid | ErrorKind::InvalidParams => FileError::Invalid(e.message),

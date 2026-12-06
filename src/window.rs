@@ -1079,6 +1079,15 @@ impl AppWindow {
                 cx.background_executor().timer(Duration::from_millis(400)).await;
             }
         }));
+        // ktrlr:// links the system handed the app, from a browser or another app.
+        let links = crate::file_link::incoming();
+        w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(url) = links.recv().await {
+                if this.update_in(cx, |this, window, cx| this.open_link_from_system(&url, window, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
         // The sessions tree draws the daemon's sessions: redraw when they move.
         let daemon_changes = crate::daemon::watch();
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -5032,6 +5041,43 @@ impl AppWindow {
         }
     }
 
+    /// Opens a `ktrlr://file/<machine>/<path>` link in the Drive reader, in a new tab of the active session.
+    /// A tab that shows the file already is shown instead.
+    fn open_link(&mut self, url: &str) -> Result<Value, String> {
+        let link = crate::file_link::FileLink::parse(url)?;
+        let props = json!({ "machine": link.machine, "file": link.path });
+        let open = self.model.spaces.iter().find_map(|space| {
+            space.tabs.iter().find_map(|t| {
+                let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props: p }) if view == crate::drive_view::VIEW && p["file"] == props["file"] && p["machine"] == props["machine"]))?;
+                Some((space.id.clone(), t.id.clone(), pane.id.clone()))
+            })
+        });
+        match open {
+            Some((space, tab, pane)) => {
+                self.model.active = Some(space.clone());
+                self.model.select_tab(&tab);
+                self.model.focus_pane(&pane);
+                Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+            }
+            None => self.new_view_tab(None, link.name(), crate::drive_view::VIEW, props, true),
+        }
+    }
+
+    /// A link a browser or another app opened: the window comes forward with it, and a bad link says why in a toast.
+    fn open_link_from_system(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.open_link(url) {
+            Ok(_) => {
+                self.sync_pane_views(window, cx);
+                window.activate_window();
+            }
+            Err(e) => {
+                let notification = json!({ "title": "Cannot open the link", "body": e, "level": "error" });
+                self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn new_view_tab(&mut self, space: Option<String>, name: &str, view: &str, props: Value, focus: bool) -> Result<Value, String> {
         let space = self.tab_target(space)?;
         let content = self.view_content(&space, view, props)?;
@@ -6171,6 +6217,12 @@ impl AppWindow {
                     (None, Some(v)) => self.new_view_tab(space, name, &v, props, focus),
                     (None, None) => self.new_tab(space, name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "launcher"), Self::arg(a, "task"), focus, window),
                 };
+                self.answer(r);
+                self.sync_pane_views(window, cx);
+            }
+            "link.open" => {
+                let Some(url) = Self::owned(a, "url") else { return self.fail("link.open needs url") };
+                let r = self.open_link(&url);
                 self.answer(r);
                 self.sync_pane_views(window, cx);
             }
@@ -12220,6 +12272,40 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             this.sync(window, cx);
             assert!(!this.model.tab(&tab).unwrap().unseen, "the tab clears once it is shown");
+        });
+    }
+
+    #[test]
+    fn a_ktrlr_file_link_opens_one_reader_tab_per_file() {
+        in_own_process("file_link_tab");
+    }
+
+    #[gpui::test]
+    fn file_link_tab(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("file_link_tab") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        view.update_in(cx, |this, _, _| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.active = Some("s-1".into());
+            this.documents.entry(String::new()).or_default().available = true;
+            let url = "ktrlr://file/box/srv/notes/plan%20v2.md";
+            let first = this.open_link(url).unwrap();
+            let (tab, pane) = (first["tab"].as_str().unwrap().to_owned(), first["pane"].as_str().unwrap().to_owned());
+            assert_eq!(this.model.tab(&tab).unwrap().name, "plan v2.md");
+            let content = this.model.tab_of(&pane).and_then(|t| t.root.find(&pane)).and_then(|n| n.content().cloned());
+            let Some(crate::layout::Content::View { view, props }) = content else { panic!("a view pane") };
+            assert_eq!((view.as_str(), props["machine"].as_str(), props["file"].as_str()), (crate::drive_view::VIEW, Some("box"), Some("/srv/notes/plan v2.md")));
+
+            this.model.select_tab("a");
+            let again = this.open_link(url).unwrap();
+            assert_eq!((again["tab"].as_str(), this.model.active_tab().map(|t| t.id.as_str())), (Some(tab.as_str()), Some(tab.as_str())), "the open tab comes forward");
+            assert!(this.open_link("ktrlr://file/box").is_err(), "a link with no path opens nothing");
         });
     }
 

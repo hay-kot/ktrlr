@@ -10,9 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 /// Ghostty's default link pattern (`src/config/url.zig`), plus the editor
-/// remote schemes (`cursor://vscode-remote/...`, `vscode://vscode-remote/...`).
+/// remote schemes (`cursor://vscode-remote/...`, `vscode://vscode-remote/...`)
+/// and ktrlr's own file links.
 static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    let schemes = r"https?://|mailto:|ftp://|file:|ssh:|git://|ssh://|tel:|magnet:|ipfs://|ipns://|gemini://|gopher://|news:|cursor://|vscode://";
+    let schemes = r"https?://|mailto:|ftp://|file:|ssh:|git://|ssh://|tel:|magnet:|ipfs://|ipns://|gemini://|gopher://|news:|cursor://|vscode://|ktrlr://";
     let ipv6 = r"(?:\[[:0-9a-fA-F]+(?:[:0-9a-fA-F]*)+\](?::[0-9]+)?)";
     let scheme_chars = r"[\w\-.~:/?#@!$&*+,;=%]";
     let path_chars = r"[\w\-.~:\/?#@!$&*+;=%]";
@@ -506,6 +507,12 @@ impl Loopback {
 
 /// Hands the target to the system's default handler.
 pub fn open(target: &Target) {
+    // The app's own link opens here, not through the system: a dev build has no registered scheme.
+    if let Target::Url(u) = target
+        && u.starts_with(crate::file_link::SCHEME)
+    {
+        return crate::file_link::deliver(vec![u.clone()]);
+    }
     let arg = match target {
         Target::Url(u) => std::ffi::OsStr::new(u),
         Target::File(p) => p.as_os_str(),
@@ -1140,6 +1147,15 @@ mod tests {
             assert_eq!(&text[range.clone()], url);
             assert_eq!(native_target(&text[range], None), Some(Target::Url(url.into())));
         }
+    }
+
+    #[test]
+    fn ktrlr_file_links_keep_their_whole_uri() {
+        let url = "ktrlr://file/box/home/me/notes/plan%20v2.md";
+        let text = format!("Wrote {url}, have a look.");
+        let range = find(&text, text.find(url).unwrap()).unwrap();
+        assert_eq!(&text[range.clone()], url);
+        assert_eq!(native_target(&text[range], None), Some(Target::Url(url.into())));
     }
 
     #[test]
