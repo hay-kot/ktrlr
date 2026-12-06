@@ -222,6 +222,20 @@ fn feature_refusal(name: &str, args: &Value) -> Option<String> {
 
 /// Whether a page of `page_kind` (its tab `page_tab`) may show `space`. Each page shows its own
 /// content, so one page's session or form never turns up in another.
+/// The workspace's chats that can show a space (active or stopped), active
+/// ones first, newest first within each.
+fn workspace_chats(workspace: &str) -> Vec<String> {
+    let mut chats: Vec<(bool, String, String)> = crate::daemon::with_sessions(|d| {
+        d.items
+            .iter()
+            .filter(|(_, s)| s["kind"] == "chat" && s["workspace"] == workspace && matches!(s["state"].as_str(), Some("active" | "stopped")))
+            .map(|(id, s)| (s["state"] == "active", s["created_at"].as_str().unwrap_or_default().to_owned(), id.clone()))
+            .collect()
+    });
+    chats.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    chats.into_iter().map(|(_, _, id)| id).collect()
+}
+
 fn page_fits(page_kind: &str, page_tab: &str, space: &str) -> bool {
     if model::is_page_space(space) {
         return space == model::page_space(page_tab);
@@ -1839,15 +1853,39 @@ impl AppWindow {
             None if props["existing"] == true => crate::workspace_view::strings::add_title(),
             None => crate::workspace_view::strings::new_item(),
         };
-        let space = self.tab_target(None)?;
+        let space = self.workspace_target(workspace)?;
         let machine = self.machine_of(&space);
         self.require_document(machine.as_deref())?;
         let (tab, pane) = (self.model.fresh_id_on("tb", machine.as_deref()), self.model.fresh_id_on("p", machine.as_deref()));
         let content = Content::View { view: kind.to_owned(), props };
         let folder = self.folder_for(&space);
-        self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true);
+        if !self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true) {
+            return Err(format!("cannot open the editor in {space:?}"));
+        }
         self.sync_pane_views(window, cx);
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
+    /// Where a workspace's editor goes: the shown space when it is one of the
+    /// workspace's chats, else the space of the workspace's newest chat that
+    /// has one (active first), else a space that is no session (the shown
+    /// page's own, or the plain terminals). Never another session's space:
+    /// Hayden found the editor of a workspace whose chat had stopped inside
+    /// another chat's tabs (t-rcj6xe8u). A stopped chat has no space (it has no
+    /// terminals), and the editor does not need one.
+    fn workspace_target(&self, workspace: Option<&str>) -> Result<String, String> {
+        let shown = self.tab_target(None)?;
+        let chats = workspace.map(workspace_chats).unwrap_or_default();
+        if chats.contains(&shown) {
+            return Ok(shown);
+        }
+        if let Some(chat) = chats.into_iter().find(|chat| self.model.space(chat).is_some()) {
+            return Ok(chat);
+        }
+        if self.session_item(&shown).is_none() {
+            return Ok(shown);
+        }
+        Ok(model::terminals_space(None))
     }
 
     /// Asks before `workspace.delete`; a confirmed call deletes through the daemon and closes the workspace's editor panes.
@@ -11305,6 +11343,44 @@ mod tests {
             let question = this.question.as_ref().map(|(d, _)| (d.read(cx).title().to_owned(), d.read(cx).detail().to_owned()));
             assert_eq!(question, Some(("Delete workspace?".to_owned(), "homelab: its folder moves to the Trash on This computer and 3 chats are deleted.".to_owned())));
         });
+    }
+
+    #[test]
+    fn a_workspace_editor_opens_by_its_own_chat_and_never_in_another_session() {
+        in_own_process("workspace_editor_target");
+    }
+
+    /// t-rcj6xe8u: with another chat shown, Edit on a workspace whose chats
+    /// are stopped (no space) or that has no chat opens the editor outside
+    /// every session, never in the shown chat.
+    #[gpui::test]
+    fn workspace_editor_target(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("workspace_editor_target") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"chats"}},{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        view.update(cx, |this, _| this.documents.entry(String::new()).or_default().available = true);
+        let ws = |key: &str| json!({"id": format!("local/workspace/{key}"), "machine": "local", "name": key, "key": key, "external": false, "chats": 1});
+        crate::daemon::set_workspaces_for_test(vec![ws("homelab"), ws("notes"), ws("empty")]);
+        let chat = |id: &str, workspace: &str, state: &str, created: &str| json!({"id": id, "machine": "local", "name": id, "kind": "chat", "workspace": format!("local/workspace/{workspace}"), "state": state, "created_at": created, "path": "/ws", "terminals": [], "refuses": []});
+        crate::daemon::set_sessions_for_test(vec![
+            chat("c-old", "homelab", "stopped", "2026-12-01T00:00:00Z"),
+            chat("c-new", "homelab", "stopped", "2026-12-02T00:00:00Z"),
+            chat("c-other", "notes", "active", "2026-12-03T00:00:00Z"),
+        ]);
+        view.update(cx, |this, _| {
+            let tab = crate::model::Tab::with_pane("tb-other", "notes", crate::layout::Node::block("p-other".to_owned(), crate::layout::Content::View { view: "tasks".into(), props: serde_json::Value::Null }));
+            this.model.add_space("c-other", "c-other", "/ws", tab);
+            assert_eq!(this.model.active.as_deref(), Some("c-other"), "another workspace's chat is shown");
+        });
+        let opened = view.update_in(cx, |this, window, cx| this.run_as("workspace.open", json!({ "id": "local/workspace/homelab" }), false, window, cx));
+        assert_eq!(opened["space"], crate::model::terminals_space(None), "a stopped chat has no space, and the shown chat is another workspace's: {opened}");
+        view.update(cx, |this, _| assert_eq!(this.model.active.as_deref(), Some(crate::model::terminals_space(None).as_str()), "the editor is what shows"));
+        let none = view.update_in(cx, |this, window, cx| this.run_as("workspace.open", json!({ "id": "local/workspace/empty" }), false, window, cx));
+        assert_eq!(none["space"], crate::model::terminals_space(None), "no session's space: {none}");
+        view.update_in(cx, |this, window, cx| { this.run_as("space.select", json!({ "id": "c-other" }), false, window, cx); });
+        let own = view.update_in(cx, |this, window, cx| this.run_as("workspace.open", json!({ "id": "local/workspace/notes" }), false, window, cx));
+        assert_eq!(own["space"], "c-other", "the shown chat is the workspace's own: {own}");
     }
 
     #[test]
