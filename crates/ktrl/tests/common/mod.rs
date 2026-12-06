@@ -264,7 +264,15 @@ pub fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
 
 impl Machines {
     /// Links the local daemon to the remote as machine [`REMOTE`] and waits until it is connected.
-    pub fn link(&self, link: serde_json::Value) {
+    ///
+    /// A list waits `list_ms` for a live machine before it answers from the cache as stale.
+    /// The production 3 s is too short for a debug remote on a loaded machine, and these
+    /// tests check what a list merges, not how fast: they wait up to 15 s unless `link`
+    /// sets its own deadline. An offline machine still answers at once.
+    pub fn link(&self, mut link: serde_json::Value) {
+        if link.get("list_ms").is_none() {
+            link["list_ms"] = serde_json::json!(15_000);
+        }
         self.local.link_to(REMOTE, &self.remote.stdio_argv(), link);
         self.local.wait_for_link(REMOTE, "connected");
     }

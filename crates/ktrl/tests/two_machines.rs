@@ -2026,6 +2026,15 @@ fn an_agent_on_a_remote_machine_starts_with_that_machines_shell() {
 // Both machines hold a workspace with the same key and a schedule with the same id,
 // with different names, so every call shows which machine it reached.
 
+/// Waits, when the current minute has less than `room` left, until the next one starts.
+fn wait_for_minute_room(room: Duration) {
+    let into = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() % 60.0;
+    let left = Duration::from_secs_f64(60.0 - into);
+    if left < room {
+        std::thread::sleep(left + Duration::from_millis(200));
+    }
+}
+
 struct Scheduled {
     machines: Machines,
 }
@@ -2113,6 +2122,9 @@ fn two_machines_schedule_own() {
 #[test]
 fn two_machines_schedule_run() {
     let f = Scheduled::new();
+    // A manual run claims its minute, so the conflict below needs both runs in one minute.
+    // The daemons read the same system clock as this test.
+    wait_for_minute_room(Duration::from_secs(30));
     let (local, remote) = (&f.machines.local, &f.machines.remote);
     let there = local.json(&["schedule", "run", "--workspace", "box/workspace/same", "--schedule", "daily"]);
     assert!(there["session"].as_str().is_some_and(|id| id.starts_with("box/")) && there["run_id"].as_str().is_some_and(|id| id.starts_with("box/")), "ids name the machine: {there}");
