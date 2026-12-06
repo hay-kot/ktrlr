@@ -1156,7 +1156,8 @@ What's about the user, never a look:
 - `sounds`: `{ "enabled": true, "done": "<file>", "blocked": "<file>" }`.
   When an agent needs the person, or finishes while they aren't looking at
   it, Ktrlr plays a sound and (unless they're looking) posts a toast that
-  goes there when clicked. `done` / `blocked` replace the bundled MP3s
+  goes there when clicked. The alerts come from the daemon's notification
+  history, not from the window. `done` / `blocked` replace the bundled MP3s
   (path absolute or relative to `~/.config/ktrlr`). Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `notify_on`: `["blocked", "done"]` (the default; either one, or `[]`). Which
@@ -2009,10 +2010,15 @@ All of it is in `ktrlr.d.ts`. In short:
   with its own view like a pane in a tab. A dialog or popup layout with no
   terminal closes on Esc like a mod dialog. One with a terminal keeps Esc for
   the terminal (agents use it), so give it a way to close.
-  `notify({ title, body, detail, level, icon, timeout })` posts a notification,
-  drawn by the layout-chosen mod (default: `toast`); `detail` is a quiet line
-  under the body. An agent that finished or needs you posts one named after
-  its session, with its task or what it waits on, and its repo in `detail`.
+  `notify({ title, body, level })` raises a notification in the daemon's
+  history (`notification.raise`, kind `mod`, source the mod's name; `level`
+  is `info` or `needs`) and answers `null`. Ktrlr then shows it like every
+  alert: drawn by the layout-chosen mod (default: `toast`), and sent to the
+  desktop while Ktrlr is in the back. An agent that finished or needs you
+  comes the same way: the daemon adds a row to the history whether or not the
+  window is open, and the window shows it, named after its session, with its
+  task or what it waits on, and its repo in `detail`. A row for an agent you
+  are looking at makes no toast and is marked read at once.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
@@ -2079,7 +2085,7 @@ All of it is in `ktrlr.d.ts`. In short:
 - App icon badge: `setBadge(text)` puts `text` on the app's Dock icon (macOS; other platforms
   ignore it), e.g. `setBadge(blocked ? String(blocked) : null)`. The last call wins; `null` or `""`
   clears it.
-- `notify({ ..., action: { name, args } })`: the toast runs the command when clicked.
+- A toast's `action: { name, args }` runs the command when clicked. `notify()` has none: a row raised for a terminal goes to that terminal, one for a session to that session.
 - This copy: `props()`, `shared(key)` / `setShared(key, value)` (every mod
   sees it; setting re-renders all), `nextCommand()` (key commands for this
   mod: `cx.spawn(async (cx) => { for (;;) { const c = await nextCommand(); …; cx.notify(); } })`).
@@ -2265,7 +2271,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   exactly one of `--ids 1,2`, a target (`--session`, `--terminal` or `--task`,
   with `--machine`) or `--all`, and answers `{changed}`. The daemon keeps the
   newest 1000 rows and sends `notification {machine, op: appended|read, ids}`
-  on the `notifications` topic; read the list again when it arrives.
+  on the `notifications` topic; read the list again when it arrives. The
+  daemon adds a row for every agent that needs the person (`needs_you`),
+  finishes or stops, and the Ktrlr window delivers each new row: sound, toast,
+  desktop notification and Dock bounce. It marks a row read when the person
+  looks at its terminal or clicks its toast.
 - One call makes one session or many: `ktrl session create --input <file|->`
   takes a JSON object (one session) or an array of them, each with the same
   fields as the flags (`name`, `remote` or `path`, `clone`, `agent`,

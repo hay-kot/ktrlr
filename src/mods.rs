@@ -594,6 +594,8 @@ fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BT
 pub enum Request {
     Run { name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
+    /// A mod's `notify`: the window sends it to the daemon's history as `notification.raise` params, and the row comes back as a toast.
+    RaiseNotification { params: Value },
     CloseOverlay { id: String },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
@@ -1547,6 +1549,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         copies.insert(copy, Rc::downgrade(&reads));
     });
     let props = inst.props.clone();
+    let mod_id = inst.name.clone();
     // The copy's programs end when its functions go: with the copy, or on a reload.
     let procs = Rc::new(RefCell::new(spawned::Procs::default()));
     let settings_frame = inst.name == "frame-settings";
@@ -1879,11 +1882,13 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
             Ok(HostValue::Null)
         })
-        .function("notify", |a| {
-            let id = new_overlay_id();
+        .function("notify", move |a| {
             let n = from_host(a.value(0)?);
-            request(Request::OpenOverlay { id: id.clone(), spec: json!({ "kind": "toast", "notification": n }) });
-            Ok(id.into())
+            let title = n["title"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| HostError::new("notify needs a title"))?;
+            let level = if n["level"] == "needs" { "needs" } else { "info" };
+            let params = json!({ "title": title, "body": n["body"].as_str().filter(|b| !b.is_empty()), "level": level, "source": mod_id, "kind": "mod" });
+            request(Request::RaiseNotification { params });
+            Ok(HostValue::Null)
         })
         .function("placement", {
             let float = props.get("float").and_then(Value::as_str).map(str::to_owned);

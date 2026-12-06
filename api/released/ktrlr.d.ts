@@ -7,17 +7,96 @@ export interface ExecResult {
   stderr: string;
 }
 
-/** Runs a program with the user's real environment (HOME, PATH, auth). 8 MiB output.
+/** Runs a program with the user's real environment (HOME, PATH, auth): locally, the one
+ *  their interactive shell sets up (a login shell on macOS), asked once per start. 8 MiB output.
  *  `timeout`: milliseconds, defaults to 30,000, capped at 600,000 (10 minutes).
  *  `on`: on that machine (a space's `machine`) through herdr-core, its home by default.
- *  Rejects when it can't start (not installed, no such folder, the machine is unreachable). */
-export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number }): Promise<ExecResult>;
+ *  `stdin`: written to the program, then closed. `env`: set on top of the environment;
+ *  with `on`, the values show in that machine's process list, so never pass secrets.
+ *  Rejects when it can't start (not installed, no such folder, the machine is unreachable),
+ *  and for `stdin` or `env` under WSL. */
+export function exec(command: string, args?: string[], options?: { cwd?: string; on?: string | null; timeout?: number; stdin?: string; env?: Record<string, string> }): Promise<ExecResult>;
+
+/** Starts a long-running program on this computer (a log tail, `docker events`) and
+ *  returns its id. It gets the same environment as `exec` and runs until it ends,
+ *  `spawnKill(id)`, or this copy goes (closed or reloaded), which end everything it
+ *  started. Throws when it can't start, with `on` (not supported yet), and under WSL. */
+export function spawn(command: string, args?: string[], options?: { cwd?: string; env?: Record<string, string>; on?: string | null }): string;
+
+/** What the program wrote since the last call, in lines, waiting until there is some;
+ *  then, after its last line, `{ exit }`; then null (also for an unknown id). Past
+ *  10,000 unread lines the rest are only counted in `dropped`. */
+export function spawnNext(id: string): Promise<{ stdout: string[]; stderr: string[]; dropped?: number; exit?: number } | null>;
+
+/** Writes to the program's stdin. Throws once it is killed or its input is closed. */
+export function spawnWrite(id: string, text: string): null;
+
+/** Ends the program and everything it started. Its last output and exit (-1) can still be read. */
+export function spawnKill(id: string): null;
 
 /** Runs `hc` (herdr-core) with the given arguments. Add "--json" for machine output. */
 export function hc(args: string[]): Promise<ExecResult>;
 
+/** The machines the ktrl daemon links to, by name (this computer is not in it), live as the daemon
+ *  sends them. `link` is the state of the daemon's link to that machine's daemon: connecting,
+ *  connected, offline, incompatible (another protocol generation: update it), identity_changed
+ *  (the name now reaches another daemon: connect with `accept`), needs_login, host_key or
+ *  not_installed. `core_state`, `target` and `core_version` are herdr-core's facts; `version` is
+ *  the machine's ktrl. `error` says why a link is not connected. */
+export function daemonMachines(): {
+  name: string;
+  target?: string;
+  link: "connecting" | "connected" | "offline" | "incompatible" | "identity_changed" | "needs_login" | "host_key" | "not_installed";
+  core_state?: string;
+  version?: string;
+  core_version?: string;
+  machine_id?: string;
+  last_seen?: string;
+  error?: string;
+  warning?: string;
+}[];
+
+/** The agent workspaces a chat can start in now, on every machine, live from the daemon's
+ *  `workspaces` topic. `id` is what `chat.new { workspace }` takes; `machine` is "local" for this
+ *  computer. A workspace with problems, or on a machine whose link is down, is not listed. */
+export function workspaces(): { id: string; machine: string; name: string }[];
+
+/** Calls one op of the ktrl daemon (`machine.add`, `run.show`, ...) and answers its result. It
+ *  never rejects: a refusal comes back as `{ ok: false, error }` with the daemon's error `kind`
+ *  (`invalid`, `not_found`, `conflict`, `unavailable`, ...), its `hint`, and `reason`, core's own
+ *  word for a machine failure (`host_key`, `login_needed`, `auth_failed`, `hc_missing`, ...) when
+ *  there is one. */
+export function daemonCall(method: string, input?: object): Promise<
+  | { ok: true; result: any }
+  | { ok: false; error: { kind: string; message: string; hint: string; reason: string | null } }
+>;
+
 /** The user's home directory. */
 export function home(): string;
+
+/** A command palette row, as in mod.json's `palette`. */
+export interface PaletteEntry {
+  title: string;
+  command: string;
+  args?: Record<string, unknown>;
+  words?: string;
+  group?: string;
+}
+
+/** Replaces this copy's palette rows: they show each time the palette opens, beside
+ *  mod.json's, and go when the copy does. At most 200; an empty list clears them. */
+export function setPaletteEntries(entries: PaletteEntry[]): null;
+
+/** Every shown copy's palette rows, each with the `mod` that added it (for the palette). */
+export function paletteEntries(): (PaletteEntry & { mod: string })[];
+
+/** This mod's own folder: `mods/<name>` in the app home. */
+export function modDir(): string;
+
+/** Opens an existing file or folder on this computer with its default app. An app,
+ *  script or installer is shown in its folder instead of run. Throws for a relative
+ *  or missing path. Open web links with `cx.open_url(url)`. */
+export function openPath(path: string): null;
 /** The app's folder (`~/.config/ktrlr`, or `$KTRLR_APP_HOME`): settings.json, keys.json, layouts/. */
 export function appHome(): string;
 /** True while `ktrlr check` loads this mod: `init()` runs for real there
@@ -112,7 +191,7 @@ export interface TabInfo {
   index: number;
   /** Its name, or its position ("2") when nobody named it. */
   name: string;
-  /** Someone named it (tab.rename, tab.new {name}). */
+  /** Someone named it (tab.rename, tab.new {name}). The default name "shell" is not a name: show the lead pane's `display` instead. */
   named: boolean;
   /** The one its space shows. */
   active: boolean;
@@ -125,6 +204,8 @@ export interface TabInfo {
   settled: boolean;
   /** ms since the epoch, or null. */
   settled_at: number | null;
+  /** An agent opened something in it that this screen has not shown yet (drive.show). Clears when the tab is shown. */
+  unseen: boolean;
   /** When something in it last changed state (null: nothing since the app started). */
   changed_at: number | null;
   /** Since when an agent in it has been working, or null. */
@@ -142,6 +223,11 @@ export interface SpaceInfo {
   name: string;
   /** Someone named it (space.rename, space.new {name}). */
   named: boolean;
+  /** What people call it: a session's name for a session's space, else `name`.
+   *  Show this, not `id` or `name`, wherever a person reads it. */
+  title: string;
+  /** The session's repo (`owner/repo`, or the checkout's repo folder), null outside git or for a plain space. */
+  repo: string | null;
   /** Where its new terminals start (on its machine; empty: that machine's home). */
   folder: string;
   /** The machine it lives on (`hc machine ls`), null for this one. */
@@ -153,7 +239,11 @@ export interface SpaceInfo {
    *  tree lists it. The sidebar lists the terminals of every other space,
    *  plain or not, under Terminals. */
   session: boolean;
-  /** The git branch of the terminal it shows first, if any. */
+  /** The shown page tab's filter (`page.filter`) can list its terminals (its machine and
+   *  `kind:`); each pane's `listed` says which it does. Always true for a session's space,
+   *  whose rows the sessions tree filters. */
+  listed: boolean;
+  /** The git branch of the terminal it shows first, else the session's, if any. */
   branch: string | null;
   /** The shown space. */
   active: boolean;
@@ -164,8 +254,14 @@ export interface SpaceInfo {
   color: string | null;
   /** OS notifications are on for the session (`session.notify`). */
   notify: boolean;
+  /** The session or chat is in the Pinned list (`pin.add`, `pin.remove`). */
+  pinned: boolean;
   /** A ktrl daemon session's state: "active", or "stopped" (`session.stop`); null for a plain space. */
   sessionState: "active" | "stopped" | null;
+  /** Commands this session's kind does not support, such as "session.recycle" on a chat
+   *  ("command:arg" where an argument decides, as "session.open:agent"). The app and the
+   *  daemon refuse them; menus leave them out. Empty for a plain space. */
+  refuses: string[];
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */
@@ -174,13 +270,15 @@ export interface ViewKind {
   kind: string;
   title: string;
   icon: string;
-  /** The spaces it opens in: "sessions", "terminals" (the plain terminals
-   *  space). Empty: both. Menus offer it only there, and the app refuses it elsewhere. */
+  /** The spaces it opens in: "sessions" (a coding session), "terminals" (any
+   *  other space). Empty: both. "commands": none; only its own commands open it.
+   *  Menus offer it only there, and the app refuses it elsewhere. */
   where: string[];
 }
 
-/** The kinds of view the + menu offers a space, in registry order. */
-export function viewKinds(): ViewKind[];
+/** The kinds of view the features add, in registry order. With a space id,
+ *  only those that open there: the same check `tab.new` and `pane.split` make. */
+export function viewKinds(space?: string): ViewKind[];
 
 /** Machines' layout documents on this connection. Null names this computer.
  * Loading ends after the first read, including failures; unavailable includes offline cores. */
@@ -209,6 +307,7 @@ export interface Program {
 
 export interface AgentInfo {
   address: string;
+  /** Empty (as is `tab`) for an agent of a daemon session or chat this window has no pane for: `pane.focus {terminal}` shows its session. */
   pane: string;
   space: string;
   space_name: string;
@@ -231,7 +330,7 @@ export interface AgentInfo {
   pane_name: string | null;
   /** Higher = changed more recently. */
   seq: number;
-  /** Pinned with `terminal.pin`, on any Ktrlr client. */
+  /** Pinned with `pin.add {terminal}`. The daemon keeps pins, by machine, for every client of it. */
   pinned: boolean;
   /** OS notifications are on for this agent, by its own flag or its session's (`agent.notify`). */
   notify: boolean;
@@ -255,15 +354,30 @@ export interface PaneScroll {
 
 export interface PaneInfo {
   pane: string;
-  /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+  /** null for a mod pane (`pane.split {mod}`) or a view pane: then `mod` or
+   *  `view` names it, and only those, pane, tab, title, name, focused, zoomed,
+   *  movable and pinned are set (and `icon` for a view). A mod pane of a kind its
+   *  mod.json declares has both `mod` and `view`, and the kind's title and icon. */
   terminal: string | null;
   mod?: string;
+  /** A view pane's kind (`viewKinds()`), such as `tasks`; its title is the kind's. */
+  view?: string;
+  /** A view pane's icon name, as `viewKinds()` gives it. */
+  icon?: string | null;
   tab: string;
   /** The terminal's title (what the program set), or the mod's name. */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;
+  /** A terminal's name in the sidebar: a rename, else its program when not the shell, else its folder (`~` for home). */
+  display?: string;
+  /** A quiet second label when another terminal's `display` reads the same: its parent folder or machine. */
+  detail?: string | null;
+  /** A terminal's tags (`tag.edit terminal <address>`), in order. */
+  tags?: string[];
+  /** The shown page tab's filter lists this terminal: always true in a session's space,
+   *  whose rows the sessions tree filters. */
+  listed?: boolean;
   /** Its live folder, and the git branch there. */
   cwd: string | null;
   branch: string | null;
@@ -275,6 +389,8 @@ export interface PaneInfo {
   zoomed: boolean;
   /** The app's top-center grip can rearrange this pane. False when zoomed or alone. */
   movable: boolean;
+  /** The terminal is in the Pinned list (`pin.add {terminal}`); false for a mod or view pane. */
+  pinned: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
   /** Solid program background as #rrggbb under an opted-in header, including
@@ -291,6 +407,17 @@ export function panes(): PaneInfo[];
  *  Missing agents drop out of the order. Unlisted agents follow in model order.
  *  Without a supplied order, navigation uses model order. */
 export function setAgentOrder(addresses: string[]): null;
+
+/** Says whether this block has nothing to show. When the layout node has `"hide_when_empty": true`,
+ *  the whole block (header and body) goes away while `empty` is true and returns when it is false.
+ *  The mod keeps rendering while hidden, so call it on every render. */
+export function setSectionEmpty(empty: boolean): null;
+
+/** Says how tall this block is with every row shown, in window px (what `on_size_change` reports),
+ *  so a layout node with `"auto": true` can grow to fit it. Measure the part above the rows and the
+ *  rows at their own size, never the scroll box they sit in, or the height feeds back into itself.
+ *  Call it when either changes. */
+export function setSectionHeight(height: number): null;
 
 /** Every core terminal as `hc ls --json` describes it (address, argv, name, template, parent,
  *  labels, state, ...), with `status` as a plain word, the agent's report in `report`, and
@@ -389,7 +516,34 @@ export interface Page extends PageKind {
   id: string;
   /** The tab shown now. */
   active: boolean;
+  /** The name someone gave it (`page.rename`), not the kind's title. */
+  named: boolean;
+  /** What it lists: a Code tab's sidebar filter, a Tasks tab's search (`page.filter`). */
+  query: string | null;
+  /** The machines a Code tab's `machine:` terms name (`local`: this computer).
+   *  Empty: every machine. `page.scope` sets them. */
+  machines: string[];
+  /** A Tasks tab's "board"; null: the list. */
+  mode: "board" | null;
+  /** The saved view it opened from (settings.json `views`), if it still exists: `edited`
+   *  when the tab's query or board differs from the view's. */
+  view: { id: string; name: string; edited: boolean } | null;
 }
+
+/** A saved view (settings.json `views`): a name for a Code or Tasks tab's query. */
+export interface SavedView {
+  id: string;
+  name: string;
+  /** The page's filter text: the sessions filter on Code, the tasks search on Tasks. */
+  query: string;
+  /** Tasks only. */
+  mode?: "board";
+  /** Code only: the sidebar sections it shows (ids of the titled blocks in `sidebar-lists`). */
+  sections?: string[];
+}
+
+/** The saved views by page kind; `view.open {kind, id}` opens one as a tab. */
+export function views(): { code: SavedView[]; tasks: SavedView[] };
 
 /** The kinds of page there are now: each enabled feature's in registry order,
  *  then the layouts whose root has `"page": { title, icon, single? }` (Chats,
@@ -449,10 +603,13 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  /** A dev build (not a release): the session that built it and the short commit, and `label`
+   *  ("dev · ktrlr-pages · 93f90b8") as the title and the page bar show it. Null in a release. */
+  dev: { session: string | null; commit: string | null; label: string } | null;
 } | null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
- *  call wins, whichever mod made it; null restores "Ktrlr". It doesn't outlive the app, so set it
+ *  call wins, whichever mod made it; null restores "Ktrlr". A dev build adds its stamp after the title. It doesn't outlive the app, so set it
  *  again when your mod starts. Call it when the title changes, not on every render. */
 export function setWindowTitle(title: string | null): null;
 
@@ -478,8 +635,30 @@ export function placement(): {
  *  muted, dim, accent, accent_foreground, solid and solid_foreground (a primary button: ink on
  *  paper, paper on ink), drag (every drag affordance: edges, grips, a dragged tab, drop lines;
  *  the accent unless a theme sets it), selection, working, blocked, done, idle, unknown, ansi0..ansi15.
+ *  The shared components' roles, each from a base color unless the theme sets it: badge and
+ *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
+ *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
+ *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
+ *  (the bar on the row the keys act on, and what is selected) and info (a plain notice, from ansi4). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
+
+/** The app's own components, drawn by Ktrlr in the theme's tokens, so a mod looks like the
+ *  views around it. Each is a leaf: wrap it in a div for clicks or layout.
+ *    Badge.new("pending", { count: 3 })      a filled count (badge, badge_foreground)
+ *    Chip.new("lane", { label: "ktrlr" })   a quiet label (chip, chip_foreground)
+ *    Chip.new("rec", { label: "Recommended", tone: "success" })   a toned label: success (green,
+ *      the theme's working), accent (warm), danger (red) or outline; neutral by default
+ *    SectionLabel.new("pick", { text: "Pick one" })   a sentence-case section heading (label)
+ *    TagInput.new("tags", { tags: ["bug"], shared: "my-mod.tags" })   tags as chips with a field:
+ *      Enter, a comma or Tab adds what is typed, Backspace on an empty field picks and then removes
+ *      the last chip, a paste of "a, b c" adds three, and suggestions come from the tags on
+ *      sessions, chats and tasks. `tags` is read once, when the field first shows; every change
+ *      after that is the list in shared(`shared`). */
+export const Badge: { new: (id: string, props: { count: number }) => import("gpui-kit").NativeElement };
+export const Chip: { new: (id: string, props: { label: string; tone?: "neutral" | "success" | "accent" | "danger" | "outline" }) => import("gpui-kit").NativeElement };
+export const SectionLabel: { new: (id: string, props: { text: string }) => import("gpui-kit").NativeElement };
+export const TagInput: { new: (id: string, props: { tags?: string[]; placeholder?: string; shared?: string }) => import("gpui-kit").NativeElement };
 
 /** Every theme `app.theme` can use (presets, then `themes/*.json`), each with its colors and
  *  whether it's light. */
@@ -540,9 +719,10 @@ export interface OverlaySpec {
   /** One mod, or `layout`. */
   mod?: string;
   props?: Record<string, unknown>;
-  /** Blocks as in layouts/*.json (`{ terminal: "t7" }` blocks too), instead of `mod`. Its mods get
-   *  `props().overlay`. Esc goes to its terminals (agents use it), so give it a way to close.
-   *  Closes itself when its terminal ends. */
+  /** Blocks as in layouts/*.json (`{ terminal: "t7" }` and `{ view: "tasks" }` blocks too), instead
+   *  of `mod`. Its mods get `props().overlay`; each view block has its own view, as a pane in a tab
+   *  does. A dialog or popup with no terminal closes on Esc. With a terminal, Esc goes to the
+   *  terminal (agents use it), so give it a way to close. Closes itself when its terminal ends. */
   layout?: unknown;
   /** dialog: centered, dims the window. popup: at `at`; without it, a popup a click on a button
    *  opens hangs from that button (below it, left edges aligned, above it when there is no room
@@ -577,16 +757,17 @@ export function openOverlay(spec: OverlaySpec): string;
  *  dialog or popup. A kept window closed this way stays closed. */
 export function closeOverlay(id: string): null;
 
-/** Posts a notification. Shown by the `toast` mod (replaceable), which runs `action` when clicked.
- *  Ktrlr posts one itself when an agent needs you or finished while you weren't looking. Returns its id. */
+/** Posts a notification to the daemon's history (`notification.raise`, kind `mod`, source this mod's
+ *  name). It reaches the person the way every notification does: the `toast` mod (replaceable) shows
+ *  it, and the desktop is told when Ktrlr is in the back. Only title, body and level are kept: use
+ *  `level: "needs"` when the person has to act. Ktrlr's own alerts for agents come from the daemon the
+ *  same way: the title names its session ("ktrlr-gate finished"), the body what it did or waits on.
+ *  Returns null. */
 export function notify(n: {
   title: string;
   body?: string;
-  level?: "info" | "success" | "warning" | "error";
-  timeout?: number;
-  icon?: string;
-  action?: { name: string; args?: Record<string, unknown> };
-}): string;
+  level?: "info" | "needs";
+}): null;
 
 /** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */
 export interface LinkClick {

@@ -1,6 +1,6 @@
 // How notifications look. Anything can post one with notify({ title, body,
-// detail, level, icon, action }); replace this mod to restyle them all. Click to
-// run its action (e.g. go to the agent) and dismiss it. A notification with
+// level }), which goes through the daemon's history; replace this mod to restyle
+// them all. Click to run its action (e.g. go to the agent) and dismiss it. A notification with
 // `actions` ([{ label, name, args }]) shows them as buttons instead: each runs
 // its command and dismisses (no `name`: just dismisses), and a click on the
 // body does nothing. With `sticky` it stays until dismissed. An `error` one

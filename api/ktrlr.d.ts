@@ -762,20 +762,17 @@ export function openOverlay(spec: OverlaySpec): string;
  *  dialog or popup. A kept window closed this way stays closed. */
 export function closeOverlay(id: string): null;
 
-/** Posts a notification. Shown by the `toast` mod (replaceable), which runs `action` when clicked.
- *  Ktrlr posts one itself when an agent needs you or finished while you weren't looking: the title
- *  names its session ("ktrlr-gate finished"), the body what it did or waits on, and `detail` its
- *  repo, agent and (off this computer) machine. Returns its id. */
+/** Posts a notification to the daemon's history (`notification.raise`, kind `mod`, source this mod's
+ *  name). It reaches the person the way every notification does: the `toast` mod (replaceable) shows
+ *  it, and the desktop is told when Ktrlr is in the back. Only title, body and level are kept: use
+ *  `level: "needs"` when the person has to act. Ktrlr's own alerts for agents come from the daemon the
+ *  same way: the title names its session ("ktrlr-gate finished"), the body what it did or waits on.
+ *  Returns null. */
 export function notify(n: {
   title: string;
   body?: string;
-  /** A quiet third line under the body, such as where it comes from. */
-  detail?: string;
-  level?: "info" | "success" | "warning" | "error";
-  timeout?: number;
-  icon?: string;
-  action?: { name: string; args?: Record<string, unknown> };
-}): string;
+  level?: "info" | "needs";
+}): null;
 
 /** A Ctrl/Cmd-click on a terminal link, passed to the mod's link.js. */
 export interface LinkClick {

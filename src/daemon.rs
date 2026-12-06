@@ -599,6 +599,8 @@ struct Shared {
     drive_changes: HashMap<Option<String>, u64>,
     /// `drive.show` events until `take_drive_shows` hands them out.
     drive_shows: Vec<DriveShow>,
+    /// Notification rows the daemon appended, oldest first, until `take_notifications` hands them out.
+    notification_news: Vec<Value>,
     /// This machine's daemon.json error as the daemon last said it; None while the file is good.
     config_error: Option<String>,
     /// A new daemon.json error that no toast has shown yet.
@@ -608,7 +610,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), notification_news: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -813,6 +815,21 @@ pub fn take_config_error() -> Option<String> {
 pub fn take_drive_shows() -> Vec<DriveShow> {
     std::mem::take(&mut shared().drive_shows)
 }
+
+/// The notification rows appended since the last call, oldest first. Rows already in the history when the app connected are never in it.
+pub fn take_notifications() -> Vec<Value> {
+    std::mem::take(&mut shared().notification_news)
+}
+
+/// Queues a notification row without waking the watchers, which belong to windows in other tests on other threads.
+#[cfg(test)]
+pub fn push_notification_for_test(row: Value) {
+    shared().notification_news.push(row);
+}
+
+/// The `notification.read` calls a window made, for window tests: they never reach a daemon.
+#[cfg(test)]
+pub static READ_CALLS_FOR_TEST: Mutex<Vec<Value>> = Mutex::new(Vec::new());
 
 /// Queues a `drive.show` request without waking the watchers, which belong to windows in other tests on other threads.
 #[cfg(test)]
@@ -1022,6 +1039,9 @@ pub fn start() {
     if let Err(e) = std::thread::Builder::new().name("ktrl-stale".into()).spawn(refresh_stale_loop) {
         tracing::warn!("cannot start the offline sessions thread: {e}");
     }
+    if let Err(e) = std::thread::Builder::new().name("ktrl-notifications".into()).spawn(notification_loop) {
+        tracing::warn!("cannot start the notifications thread: {e}");
+    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-daemon".into()).spawn(supervise) {
         change(|s| s.status = failed(&RpcError::new(ErrorKind::Internal, format!("cannot start the daemon thread: {e}"))));
     }
@@ -1061,7 +1081,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Config])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Config, Topic::Notifications])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
@@ -1072,9 +1092,14 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         s.apply_snapshot(reply.seq, reply.snapshot);
     });
     request_stale_refresh();
+    // Rows appended while the stream was down count as news; the first connect only learns where the history ends.
+    request_notification_fetch();
     loop {
         match events.next() {
             Ok(Notice::Event(event)) => {
+                if event.kind == "notification" && event.data["op"] == "appended" {
+                    request_notification_fetch();
+                }
                 let mut left = false;
                 change(|s| left = s.apply_event(event));
                 if left {
@@ -1097,6 +1122,54 @@ static STALE_REFRESH: LazyLock<(async_channel::Sender<()>, async_channel::Receiv
 
 fn request_stale_refresh() {
     let _ = STALE_REFRESH.0.try_send(());
+}
+
+/// Wakes the thread that reads new notification rows.
+static NOTIFICATION_FETCH: LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> = LazyLock::new(|| async_channel::bounded(1));
+
+fn request_notification_fetch() {
+    let _ = NOTIFICATION_FETCH.0.try_send(());
+}
+
+/// The most rows one fetch takes. A longer gap (the daemon was away) delivers only the newest.
+const NOTIFICATION_BATCH: u32 = 50;
+
+/// Turns the daemon's `appended` events into rows for the window. The event only carries ids, so this reads
+/// `notification.list`. `delivered` is the highest row id already handed out: the first read only sets it, so
+/// history from before the app started is never delivered, and a reconnect resumes from it.
+fn notification_loop() {
+    let mut delivered: Option<i64> = None;
+    while NOTIFICATION_FETCH.1.recv_blocking().is_ok() {
+        let limit = if delivered.is_some() { NOTIFICATION_BATCH } else { 1 };
+        let reply = match call("notification.list", json!({ "limit": limit })) {
+            Ok(reply) => reply,
+            Err(e) => {
+                tracing::info!("notification.list: {}", e.message);
+                continue;
+            }
+        };
+        let rows = reply["notifications"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let fresh = take_fresh(&mut delivered, rows);
+        if !fresh.is_empty() {
+            change(|s| s.notification_news.extend(fresh));
+        }
+    }
+}
+
+/// The rows above `delivered`, oldest first, and the new mark. With no mark yet (the first read since the app
+/// started) it only sets one, so the history from before is not news.
+fn take_fresh(delivered: &mut Option<i64>, rows: &[Value]) -> Vec<Value> {
+    let newest = rows.iter().filter_map(|r| r["id"].as_i64()).max();
+    let Some(mark) = *delivered else {
+        *delivered = Some(newest.unwrap_or(0));
+        return Vec::new();
+    };
+    let mut fresh: Vec<Value> = rows.iter().filter(|r| r["id"].as_i64().is_some_and(|id| id > mark)).cloned().collect();
+    fresh.sort_by_key(|r| r["id"].as_i64());
+    if let Some(newest) = newest.filter(|n| *n > mark) {
+        *delivered = Some(newest);
+    }
+    fresh
 }
 
 /// Offline machines send no events, so their rows come only from `session.list` and `task.list`, which the hub answers from its copy. It runs on its own connection so a slow machine (3 s) never holds up `call`.
@@ -1193,6 +1266,21 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_from_before_the_app_started_is_not_news() {
+        let row = |id: i64| json!({ "id": id, "kind": "agent" });
+        let mut delivered = None;
+        assert!(take_fresh(&mut delivered, &[row(9), row(8), row(7)]).is_empty(), "the first read only marks the end of the history");
+        assert_eq!(delivered, Some(9));
+        assert!(take_fresh(&mut delivered, &[row(9), row(8)]).is_empty(), "nothing above the mark");
+        let ids = |rows: Vec<Value>| rows.iter().map(|r| r["id"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids(take_fresh(&mut delivered, &[row(11), row(10), row(9)])), [10, 11], "oldest first");
+        assert_eq!(ids(take_fresh(&mut delivered, &[row(12), row(11)])), [12], "a row is delivered once");
+        let mut empty = None;
+        take_fresh(&mut empty, &[]);
+        assert_eq!(ids(take_fresh(&mut empty, &[row(1)])), [1], "an empty history marks 0, so its first row is news");
+    }
 
     #[test]
     fn this_machines_qualified_ids_come_in_bare_and_the_rest_stay() {

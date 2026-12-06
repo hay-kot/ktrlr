@@ -129,7 +129,7 @@ export default class Settings extends View {
   change(edit, cx) {
     cx.spawn(async (cx) => {
       const failed = await this.save(edit);
-      if (failed) notify({ ...failed, level: "error" });
+      if (failed) notify({ ...failed, level: "needs" });
       cx.notify();
     });
   }

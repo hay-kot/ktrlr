@@ -191,6 +191,23 @@ const LAYOUTS: &[(&str, &str)] = &[
 /// Pictures shipped layouts name as their `preview`, written beside them.
 const LAYOUT_PREVIEWS: &[(&str, &str)] = &[("win98.svg", include_str!("../defaults/layouts/win98.svg"))];
 
+/// A toast from a history row alone: the daemon's title and body, for a terminal the window no longer holds and for rows no agent raised.
+fn row_notification(row: &Value, level: &str) -> Value {
+    json!({ "title": row["title"], "body": row["body"], "level": level })
+}
+
+/// Marks history rows read (`notification.read` params) off the UI thread. A failure leaves them unread, which the history shows.
+fn read_notifications(params: Value) {
+    #[cfg(test)]
+    crate::daemon::READ_CALLS_FOR_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(params);
+    #[cfg(not(test))]
+    std::thread::spawn(move || {
+        if let Err(e) = crate::daemon::call("notification.read", params) {
+            tracing::info!("notification.read: {}", e.message);
+        }
+    });
+}
+
 pub fn shipped_layouts() -> Vec<&'static str> {
     LAYOUTS.iter().map(|(n, _)| *n).collect()
 }
@@ -660,15 +677,13 @@ pub struct AppWindow {
     written_seen: HashMap<String, u64>,
     /// Agents the person is looking at, and the turn they were shared as seen at.
     looked: HashMap<String, u64>,
-    /// Each terminal's process at the last listing: a new one (a core restart
-    /// resumed it) starts without a status, which is not its agent ending.
-    agent_pids: HashMap<String, u64>,
-    /// Terminals with a desktop notification up, taken back once seen.
+    /// Terminals with a desktop notification up (or a per-row key for one without a terminal), taken back once seen.
     notified: HashSet<String>,
+    /// Terminals with delivered notification rows the daemon still holds unread: seeing the terminal reads them.
+    unread_terminals: HashSet<String>,
     watched: Watched,
     /// Core's terminal records by address.
     live: HashMap<String, Value>,
-    listed_once: bool,
     /// Live folders by address (from the shell process).
     cwds: HashMap<String, String>,
     /// When each terminal's repo and branch were last read, and what it was doing.
@@ -896,11 +911,10 @@ impl AppWindow {
             written_where: HashMap::new(),
             written_seen: HashMap::new(),
             looked: HashMap::new(),
-            agent_pids: HashMap::new(),
             notified: HashSet::new(),
+            unread_terminals: HashSet::new(),
             watched: Watched::default(),
             live: HashMap::new(),
-            listed_once: false,
             cwds: HashMap::new(),
             folders_checked: HashMap::new(),
             born: RefCell::new(HashMap::new()),
@@ -1052,6 +1066,7 @@ impl AppWindow {
                     this.toast_failed_creates(window, cx);
                     this.toast_config_error(window, cx);
                     this.open_drive_shows(window, cx);
+                    this.deliver_notifications(window, cx);
                     cx.notify();
                 }).is_err() {
                     break;
@@ -3065,6 +3080,10 @@ impl AppWindow {
             let visible = self.visible_addresses();
             let seen: Vec<String> = visible.iter().filter(|a| self.notified.remove(*a)).cloned().collect();
             crate::desktop_notify::clear(&seen);
+            for addr in visible.iter().filter(|a| self.unread_terminals.remove(*a)) {
+                let (machine, terminal) = addr.split_once('/').unwrap_or((crate::daemon::LOCAL_MACHINE, addr));
+                read_notifications(json!({ "machine": machine, "terminal": terminal }));
+            }
             self.model.mark_seen(&visible);
             let visible_tabs = self.visible_tab_ids();
             self.model.mark_tabs_seen(&visible_tabs);
@@ -3839,37 +3858,22 @@ impl AppWindow {
     /// finished agent you're looking at is no longer news), their folders, their
     /// streams. `listed`: the list itself changed.
     fn tend_terminals(&mut self, listed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Place newly labeled terminals first: one that is blocked on its first
-        // listing is ours, and must ring.
+        // Place newly labeled terminals first, so a delivered alert finds its pane.
         let mut changed = self.reconcile(window, cx);
         let visible: HashSet<String> = self.visible_addresses().into_iter().collect();
-        let mut alerts = Vec::new();
         for (addr, rec) in &self.live {
             let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
-            let pid = rec.get("pid").and_then(Value::as_u64);
-            let same_process = pid.is_some() && self.agent_pids.get(addr) == pid.as_ref();
-            let prev = self.model.agents.get(addr).and_then(|a| a.word.clone()).filter(|_| same_process);
-            let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
-            if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
-                alerts.push((addr.clone(), alert, looking));
-            }
             changed |= self.model.set_word(addr, word, app, looking);
             let turn = rec.get("turn").and_then(Value::as_u64).unwrap_or(0);
             let label = rec.pointer("/labels/ktrlr.seen").and_then(Value::as_str).and_then(|s| s.parse::<u64>().ok());
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));
         }
         self.written_seen.retain(|a, _| self.live.contains_key(a));
-        self.agent_pids = self.live.iter().filter_map(|(a, r)| Some((a.clone(), r.get("pid")?.as_u64()?))).collect();
         self.notified.retain(|a| self.live.contains_key(a));
+        self.unread_terminals.retain(|a| self.live.contains_key(a));
         changed |= self.share_seen(cx);
-        // Changes already made before Ktrlr started aren't news.
-        if self.listed_once {
-            for (addr, alert, looking) in alerts {
-                self.alert(&addr, alert, looking, window, cx);
-            }
-        }
         self.track_folders(cx);
         for t in self.terms.values() {
             if self.live.get(&t.address).is_some_and(|r| r["pid"].as_u64().is_some()) {
@@ -3877,7 +3881,6 @@ impl AppWindow {
             }
             self.tell_term(&t.view, &t.address, cx);
         }
-        self.listed_once = true;
         if changed {
             self.sync(window, cx);
         } else if listed {
@@ -3885,11 +3888,37 @@ impl AppWindow {
         }
     }
 
+    /// Delivers the rows the daemon appended to its notification history. This is the one path to the
+    /// person: the daemon sees every agent whether or not the window is open, so the app only decides
+    /// how to show a row (sound, toast, desktop, Dock) from where the person is looking.
+    fn deliver_notifications(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for row in crate::daemon::take_notifications() {
+            if !row["read_at"].is_null() {
+                continue;
+            }
+            let machine = row["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(crate::daemon::LOCAL_MACHINE);
+            let address = row["terminal"].as_str().map(|t| if machine == crate::daemon::LOCAL_MACHINE { t.to_owned() } else { crate::mirror::qualify(t, Some(machine)) });
+            let alert = match (row["kind"].as_str(), row["event"].as_str()) {
+                (Some("agent"), Some("needs_you")) => Some(model::Alert::Blocked),
+                (Some("agent"), Some("finished")) => Some(model::Alert::Done),
+                (Some("agent"), Some("stopped")) => Some(model::Alert::Exited),
+                _ => None,
+            };
+            match (alert, address) {
+                (Some(alert), Some(addr)) => self.alert(&addr, alert, &row, window, cx),
+                (_, address) => self.raised(&row, address, window, cx),
+            }
+        }
+    }
+
     /// Tells the person an agent needs them or finished: Ktrlr's sounds, and a
     /// toast (drawn by the `toast` mod; click it to go there) unless they're
-    /// looking at that agent.
-    fn alert(&mut self, addr: &str, alert: model::Alert, looking: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if settings::get().sounds.enabled {
+    /// looking at that agent, whose row is then read at once.
+    fn alert(&mut self, addr: &str, alert: model::Alert, row: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let looking = self.window_active && self.visible_addresses().iter().any(|a| a == addr);
+        // Finishing in front of the person is not news; needing them always is.
+        let loud = alert == model::Alert::Blocked || !looking;
+        if loud && settings::get().sounds.enabled {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
         }
         // Away from the app, the Dock is all the person may see of a blocked agent.
@@ -3897,21 +3926,67 @@ impl AppWindow {
             crate::desktop_notify::attention();
         }
         // Needing the person brings a settled tab back.
-        if let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
+        if loud
+            && let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
         {
             self.save();
             self.publish(cx);
         }
         if looking {
+            read_notifications(json!({ "ids": [row["id"]] }));
             return;
         }
         let rec = self.live.get(addr);
-        let reported = |key: &str| rec.and_then(|r| r.pointer(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        let app = self.model.agents.get(addr).and_then(|a| a.app.clone()).or_else(|| reported("/status/app")).or_else(|| reported("/report/app"));
+        let mut notification = if rec.is_some() { self.agent_notification(addr, alert) } else { row_notification(row, if alert == model::Alert::Blocked { "error" } else { "info" }) };
         // Away from the app a toast is not seen, so every agent notifies the
         // desktop; the per-agent and per-session opt-in also covers the app in front.
         let notify = (!self.window_active || self.agent_notifies(addr)) && crate::sessions::notify::event_wanted(alert, &self.person.notify_on);
+        if notify {
+            self.send_desktop(addr, &notification);
+        }
+        notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } });
+        self.unread_terminals.insert(addr.to_owned());
+        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+    }
+
+    /// A row raised by `ktrl notify` or a mod: its own title and body, and a click goes to what it is about.
+    fn raised(&mut self, row: &Value, address: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let needs = row["level"] == "needs";
+        let mut notification = row_notification(row, if needs { "error" } else { "info" });
+        let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
+        let session = row["session"].as_str().map(|s| crate::mirror::qualify(s, machine));
+        match (&address, session) {
+            (Some(addr), _) if self.live.contains_key(addr) => notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } }),
+            (_, Some(id)) if self.model.space(&id).is_some() => notification["action"] = json!({ "name": "space.select", "args": { "id": id } }),
+            _ => {}
+        }
+        if !self.window_active {
+            if needs {
+                crate::desktop_notify::attention();
+            }
+            let key = address.clone().unwrap_or_else(|| format!("notification-{}", row["id"]));
+            self.send_desktop(&key, &notification);
+        }
+        if let Some(addr) = address {
+            self.unread_terminals.insert(addr);
+        }
+        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+    }
+
+    /// One desktop notification per key: a later one for the same terminal replaces it.
+    fn send_desktop(&mut self, key: &str, notification: &Value) {
+        let line = |k: &str| notification[k].as_str().unwrap_or_default().to_owned();
+        let body = [line("body"), line("detail")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        crate::desktop_notify::send(key, &line("title"), &body);
+        self.notified.insert(key.to_owned());
+    }
+
+    /// The rich toast for an agent the window knows: its session by name, its task, what it waits on, where it is.
+    fn agent_notification(&self, addr: &str, alert: model::Alert) -> Value {
+        let rec = self.live.get(addr);
+        let reported = |key: &str| rec.and_then(|r| r.pointer(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        let app = self.model.agents.get(addr).and_then(|a| a.app.clone()).or_else(|| reported("/status/app")).or_else(|| reported("/report/app"));
         let name = rec
             .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
             .or_else(|| app.as_deref().map(crate::programs::name))
@@ -3930,15 +4005,7 @@ impl AppWindow {
         let facts = crate::agent_toast::Facts {
             agent: &name, session: session.as_ref(), task: task.as_deref(), msg: msg.as_deref(), topic: topic.as_deref(), place: place.as_deref(), machine,
         };
-        let mut notification = crate::agent_toast::notification(alert, &facts);
-        if notify {
-            let line = |k: &str| notification[k].as_str().unwrap_or_default().to_owned();
-            let body = [line("body"), line("detail")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-            crate::desktop_notify::send(addr, &line("title"), &body);
-            self.notified.insert(addr.to_owned());
-        }
-        notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        crate::agent_toast::notification(alert, &facts)
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
@@ -7230,6 +7297,7 @@ impl AppWindow {
         match req {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
+            Request::RaiseNotification { params } => self.daemon_write("notification.raise", params, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
             Request::SetWindowTitle(title) => window.set_window_title(&crate::build_info::window_title(title.as_deref())),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
@@ -15771,16 +15839,100 @@ export default class Probe extends View {
         view.update_in(cx, |this, window, cx| {
             this.live.insert("t1".into(), json!({ "address": "t1", "title": "✳ Sidebar pass", "labels": { "ktrlr.session": "s-1" },
                 "status": { "app": "claude-code", "state": "blocked", "msg": "approve Bash: rm -rf target" }, "report": { "app": "claude-code" } }));
-            this.alert("t1", crate::model::Alert::Done, false, window, cx);
+            crate::daemon::push_notification_for_test(notification_row(1, "finished", "t1", "local"));
+            this.deliver_notifications(window, cx);
         });
         let done = seen(cx);
         assert_eq!((done["title"].as_str(), done["body"].as_str(), done["detail"].as_str(), done["level"].as_str()),
             (Some("ktrlr-gate finished"), Some("Fix the sidebar rows"), Some("hay-kot/ktrlr · Claude"), Some("info")), "{done}");
         assert_eq!(done["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
-        view.update_in(cx, |this, window, cx| this.alert("t1", crate::model::Alert::Blocked, false, window, cx));
+        view.update_in(cx, |this, window, cx| {
+            crate::daemon::push_notification_for_test(notification_row(2, "needs_you", "t1", "local"));
+            this.deliver_notifications(window, cx);
+        });
         let blocked = seen(cx);
         assert_eq!((blocked["title"].as_str(), blocked["body"].as_str(), blocked["level"].as_str()),
             (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("error")), "{blocked}");
+        // A terminal the window no longer holds, on another machine: the row's own words, and its qualified address.
+        view.update_in(cx, |this, window, cx| {
+            crate::daemon::push_notification_for_test(notification_row(3, "stopped", "t9", "box"));
+            this.deliver_notifications(window, cx);
+        });
+        let gone = seen(cx);
+        assert_eq!((gone["title"].as_str(), gone["level"].as_str()), (Some("An agent stopped"), Some("info")), "{gone}");
+        assert_eq!(gone["action"], json!({ "name": "agent.focus", "args": { "terminal": "box/t9" } }));
+        // A row a mod or `ktrl notify` raised: its title and body, level needs as the error look, and a click goes to its terminal.
+        view.update_in(cx, |this, window, cx| {
+            let mut row = notification_row(4, "raised", "t1", "local");
+            row["kind"] = json!("mod");
+            row["level"] = json!("needs");
+            row["title"] = json!("Settings were not saved");
+            row["body"] = json!("disk full");
+            crate::daemon::push_notification_for_test(row);
+            this.deliver_notifications(window, cx);
+        });
+        let raised = seen(cx);
+        assert_eq!((raised["title"].as_str(), raised["body"].as_str(), raised["level"].as_str()), (Some("Settings were not saved"), Some("disk full"), Some("error")), "{raised}");
+        assert_eq!(raised["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+    }
+
+    /// A history row as the daemon lists it.
+    fn notification_row(id: i64, event: &str, terminal: &str, machine: &str) -> serde_json::Value {
+        use serde_json::json;
+        let title = match event {
+            "needs_you" => "An agent needs you",
+            "finished" => "An agent finished",
+            "stopped" => "An agent stopped",
+            _ => "Raised",
+        };
+        json!({ "id": id, "machine": machine, "at": "2026-12-05T12:00:00Z", "kind": "agent", "level": if event == "needs_you" { "needs" } else { "info" },
+            "event": event, "title": title, "terminal": terminal, "read_at": null })
+    }
+
+    fn read_calls() -> Vec<serde_json::Value> {
+        crate::daemon::READ_CALLS_FOR_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    #[test]
+    fn rows_for_the_agent_in_view_make_no_toast_and_are_read() {
+        in_own_process_with("looking_notify_window", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    /// A finished or blocked row for the agent the person looks at: no toast, and the row is read at once. Out of view,
+    /// the row toasts, and seeing the agent later reads what it left by its target.
+    #[gpui::test]
+    fn looking_notify_window(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("looking_notify_window") {
+            return;
+        }
+        let layout = json!({ "id": "root", "type": "row", "children": [{"id": "agent", "type": "block", "content": {"agent": "focused"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
+        let before = view.update(cx, |this, _| toasts(this));
+        view.update_in(cx, |this, window, cx| {
+            for addr in ["t1", "t2"] {
+                this.live.insert(addr.into(), json!({ "address": addr, "status": { "app": "claude-code", "state": "idle" } }));
+            }
+            this.agent = Some("t1".into());
+            this.window_active = true;
+            crate::daemon::push_notification_for_test(notification_row(7, "finished", "t1", "local"));
+            crate::daemon::push_notification_for_test(notification_row(8, "needs_you", "t1", "local"));
+            this.deliver_notifications(window, cx);
+            assert_eq!(toasts(this), before, "looking: no toast");
+            assert!(this.notified.is_empty() && this.unread_terminals.is_empty());
+        });
+        assert_eq!(read_calls(), [json!({ "ids": [7] }), json!({ "ids": [8] })]);
+        view.update_in(cx, |this, window, cx| {
+            crate::daemon::push_notification_for_test(notification_row(9, "finished", "t2", "local"));
+            this.deliver_notifications(window, cx);
+            assert_eq!(toasts(this), before + 1, "not in view: a toast");
+            assert!(this.unread_terminals.contains("t2"));
+            this.agent = Some("t2".into());
+            this.sync(window, cx);
+            assert!(this.unread_terminals.is_empty(), "seeing the agent reads its rows");
+        });
+        assert_eq!(read_calls().last(), Some(&json!({ "machine": "local", "terminal": "t2" })));
     }
 
     #[test]
@@ -15806,10 +15958,12 @@ export default class Probe extends View {
                 this.live.insert(addr.into(), json!({ "address": addr, "status": { "app": "claude-code", "state": "blocked" } }));
             }
             this.window_active = false;
-            this.alert("t1", crate::model::Alert::Blocked, false, window, cx);
+            crate::daemon::push_notification_for_test(notification_row(1, "needs_you", "t1", "local"));
+            this.deliver_notifications(window, cx);
             assert!(this.notified.contains("t1"), "away: the desktop is told");
             this.window_active = true;
-            this.alert("t2", crate::model::Alert::Done, false, window, cx);
+            crate::daemon::push_notification_for_test(notification_row(2, "finished", "t2", "local"));
+            this.deliver_notifications(window, cx);
             assert!(!this.notified.contains("t2"), "in front and not opted in: the toast is enough");
         });
         cx.run_until_parked();

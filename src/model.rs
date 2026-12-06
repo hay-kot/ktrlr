@@ -88,11 +88,12 @@ pub struct Recent {
     pub folder: String,
 }
 
+/// What a daemon agent row (`needs_you`, `finished`, `stopped`) tells the person.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Alert {
     /// Needs the person (blocked or error).
     Blocked,
-    /// Finished while the person wasn't looking.
+    /// Finished.
     Done,
     /// Stopped while busy, without saying done: the agent program ended or crashed.
     Exited,
@@ -680,35 +681,6 @@ impl Model {
         true
     }
 
-    /// Ktrlr's attention rule for a change of 7501 word: needing you always
-    /// alerts; finishing or stopping alerts only if the person wasn't looking.
-    /// A status that clears while busy is an agent that ended (the core clears
-    /// it when the shell is back in front). The caller passes no `prev` for a
-    /// terminal whose process changed (a core restart resumes it without status).
-    pub fn alert(prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
-        let blocked = |w: Option<&str>| matches!(w, Some("blocked" | "error"));
-        let busy = |w: Option<&str>| matches!(w, Some("working" | "blocked" | "error"));
-        if blocked(new) && !blocked(prev) {
-            Some(Alert::Blocked)
-        } else if busy(prev) && new.is_some() && !busy(new) && !looking {
-            Some(Alert::Done)
-        } else if busy(prev) && new.is_none() && !looking {
-            Some(Alert::Exited)
-        } else {
-            None
-        }
-    }
-
-    /// `alert` for one terminal: only ours ring. A sub-agent reports to its
-    /// parent; a terminal in none of the spaces (another machine's, another
-    /// app's) isn't the person's business here.
-    pub fn alert_for(&self, addr: &str, sub_agent: bool, prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
-        if sub_agent || self.pane_of(addr).is_none() {
-            return None;
-        }
-        Self::alert(prev, new, looking)
-    }
-
     /// Marks what the person is looking at as seen.
     pub fn mark_seen(&mut self, addresses: &[String]) -> bool {
         let mut changed = false;
@@ -928,33 +900,6 @@ mod tests {
         let mut remote = space.clone();
         (remote.id, remote.machine) = (terminals_space(Some("box")), Some("box".into()));
         assert!(remote.holds_plain_terminals());
-    }
-
-    #[test]
-    fn alerts_follow_ktrlr() {
-        let alert = Model::alert;
-        assert_eq!(alert(Some("working"), Some("blocked"), true), Some(Alert::Blocked));
-        assert_eq!(alert(Some("blocked"), Some("error"), false), None);
-        assert_eq!(alert(Some("working"), Some("idle"), false), Some(Alert::Done));
-        assert_eq!(alert(Some("blocked"), Some("done"), false), Some(Alert::Done));
-        assert_eq!(alert(Some("working"), Some("idle"), true), None);
-        assert_eq!(alert(None, Some("idle"), false), None);
-        assert_eq!(alert(Some("working"), None, false), Some(Alert::Exited), "the agent ended mid-work");
-        assert_eq!(alert(Some("blocked"), None, false), Some(Alert::Exited));
-        assert_eq!(alert(Some("working"), None, true), None, "the person saw it end");
-        assert_eq!(alert(Some("idle"), None, false), None, "an agent that was done may end quietly");
-    }
-
-    #[test]
-    fn only_our_own_agents_alert() {
-        let m = model_with_one();
-        // In a space: it rings.
-        assert_eq!(m.alert_for("t1", false, Some("working"), Some("done"), false), Some(Alert::Done));
-        // Another machine's, or another app's, in none of the spaces: quiet.
-        assert_eq!(m.alert_for("vps/t7", false, Some("working"), Some("done"), false), None);
-        assert_eq!(m.alert_for("t9", false, Some("working"), Some("blocked"), false), None);
-        // A sub-agent reports to its parent, not to the person.
-        assert_eq!(m.alert_for("t1", true, Some("working"), Some("blocked"), false), None);
     }
 
     #[test]
