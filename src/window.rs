@@ -1121,13 +1121,16 @@ impl AppWindow {
                             let _ = reply.send(body);
                             continue;
                         }
-                        // The PNG is written after WebKit finishes the snapshot, so the reply waits for it.
-                        if cmd.get("do").and_then(Value::as_str) == Some("drive.snapshot") {
+                        // The PNG is written after WebKit finishes the snapshot, and a Drive write after the daemon answers:
+                        // the reply waits for it.
+                        if let Some(name) = cmd.get("do").and_then(Value::as_str).filter(|n| crate::commands::replies_later(n)) {
+                            let name = name.to_owned();
                             let args = cmd.get("args").cloned().unwrap_or(Value::Null);
-                            let done: DriveSnapshotDone = Box::new(move |result| {
+                            let person = cmd.get("person").and_then(Value::as_bool).unwrap_or(false) && std::env::var_os("KTRLR_CONTROL_AS_PERSON").is_some();
+                            let done: DriveReply = Box::new(move |result| {
                                 let _ = reply.send(result.unwrap_or_else(|e| json!({ "error": e })));
                             });
-                            if this.update_in(cx, |this, _, cx| this.drive_snapshot(&args, cx, done)).is_err() {
+                            if this.update_in(cx, |this, window, cx| this.drive_command(&name, &args, person, false, done, window, cx)).is_err() {
                                 break;
                             }
                             continue;
@@ -1854,6 +1857,8 @@ impl AppWindow {
                     crate::drive_view::DriveEvent::Gone { .. } => this.drive_document_gone(&pane, window, cx),
                     crate::drive_view::DriveEvent::Focused => this.take_pane_focus(&pane, cx),
                     crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(&pane, view, *index, Some(source.clone()), window, cx),
+                    crate::drive_view::DriveEvent::Run { name, args } => this.drive_view_runs(&pane, name, args, window, cx),
+                    crate::drive_view::DriveEvent::Notice { title, body, error } => this.drive_view_notice(title, body, *error, window, cx),
                 }
             });
             self.drive_views.insert(pane, (view, subscription));
@@ -1869,8 +1874,11 @@ impl AppWindow {
         }
         let view = cx.new(|cx| crate::drive_view::DriveView::new(Self::drive_backend(), &Value::Null, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::drive_view::DriveEvent, window, cx| {
-            if let crate::drive_view::DriveEvent::ShowDiagram { index, source } = event {
-                this.show_diagram(DRIVE_PAGE, view, *index, Some(source.clone()), window, cx);
+            match event {
+                crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(DRIVE_PAGE, view, *index, Some(source.clone()), window, cx),
+                crate::drive_view::DriveEvent::Run { name, args } => this.drive_view_runs(DRIVE_PAGE, name, args, window, cx),
+                crate::drive_view::DriveEvent::Notice { title, body, error } => this.drive_view_notice(title, body, *error, window, cx),
+                _ => {}
             }
         });
         self.drive_page = Some((view.clone(), subscription));
@@ -1887,7 +1895,7 @@ impl AppWindow {
     }
 
     /// `drive.snapshot`: a PNG of an HTML document's page in a Drive pane. `done` runs once the file is written, or at once with why not.
-    fn drive_snapshot(&mut self, args: &Value, cx: &mut Context<Self>, done: DriveSnapshotDone) {
+    fn drive_snapshot(&mut self, args: &Value, cx: &mut Context<Self>, done: DriveReply) {
         let out = match Self::arg(args, "out").map(std::path::PathBuf::from) {
             Some(out) if out.is_absolute() && out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) => out,
             _ => return done(Err("drive.snapshot needs out: an absolute path ending in .png".to_owned())),
@@ -1902,6 +1910,101 @@ impl AppWindow {
         let Some(view) = view else { return done(Err("no HTML document on screen".to_owned())) };
         let written = out.display().to_string();
         view.update(cx, |view, cx| view.snapshot(out, cx, Box::new(move |result| done(result.map(|()| json!({ "snapshot": written }))))));
+    }
+
+    /// A Drive view's menu asks for a command, which runs for the person in that view.
+    fn drive_view_runs(&mut self, pane: &str, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let mut args = args.clone();
+        args["pane"] = json!(pane);
+        self.run(name, args, window, cx);
+    }
+
+    fn drive_view_notice(&mut self, title: &str, body: &str, error: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if error {
+            self.notice_error(title, body, window, cx);
+        } else {
+            self.layout_notice(title, body, window, cx);
+        }
+    }
+
+    /// The Drive view, project and explicit path a `drive.*` command means. `pane` is a pane id or `page`; without it the
+    /// first Drive view on screen. The project defaults to the one the view shows; the path is only what the caller gave,
+    /// since each command has its own default.
+    fn drive_target(&self, args: &Value, cx: &App) -> Result<(Entity<crate::drive_view::DriveView>, String, Option<String>), String> {
+        let view = match Self::arg(args, "pane") {
+            Some(DRIVE_PAGE) => self.drive_page.as_ref().map(|(view, _)| view.clone()).ok_or("the Drive page is not open")?,
+            Some(pane) => self.drive_views.get(pane).map(|(view, _)| view.clone()).ok_or_else(|| format!("no Drive pane {pane:?}"))?,
+            None => self.drive_views_on_screen().into_iter().next().ok_or("no Drive view on screen")?,
+        };
+        let project = Self::owned(args, "project").or_else(|| view.read(cx).project().map(str::to_owned)).ok_or("the Drive view shows no project: pass project (see drive.projects)")?;
+        Ok((view, project, Self::owned(args, "path")))
+    }
+
+    fn drive_pane_id(&self, view: &Entity<crate::drive_view::DriveView>) -> String {
+        self.drive_views.iter().find(|(_, (v, _))| v == view).map_or_else(|| DRIVE_PAGE.to_owned(), |(pane, _)| pane.clone())
+    }
+
+    /// `drive.reveal` and `drive.copy_path`: the item (default: the open document, else the project folder) as a path.
+    fn drive_path_command(&mut self, name: &str, args: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
+        let (view, project, path) = self.drive_target(args, cx)?;
+        let path = path.or_else(|| view.read(cx).open_document().map(str::to_owned)).unwrap_or_default();
+        if name == "drive.reveal" {
+            view.read(cx).reveal(&project, &path)
+        } else {
+            view.update(cx, |view, cx| view.copy_path(&project, &path, cx))
+        }
+    }
+
+    /// The Drive commands that answer after a call: `done` gets the reply once, now or when the daemon has answered.
+    /// A person's call with the name missing opens the dialog and answers `{ asked }`; `drive.delete` asks first.
+    fn drive_command(&mut self, name: &str, args: &Value, person: bool, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
+        if name == "drive.snapshot" {
+            return self.drive_snapshot(args, cx, done);
+        }
+        let (view, project, path) = match self.drive_target(args, cx) {
+            Ok(target) => target,
+            Err(e) => return done(Err(e)),
+        };
+        let open_path = path.clone().or_else(|| view.read(cx).open_document().map(str::to_owned));
+        let shows = view.read(cx).project() == Some(project.as_str());
+        match name {
+            "drive.mkdir" => match path {
+                Some(path) => view.update(cx, |view, cx| view.make_folder(project, path, done, toast, window, cx)),
+                None if person && shows => {
+                    view.update(cx, |view, cx| view.open_new_folder(Self::owned(args, "in"), window, cx));
+                    done(Ok(json!({ "asked": "name" })));
+                }
+                None if person => done(Err("the pane shows another project: leave project out to be asked for a name".to_owned())),
+                None => done(Err("drive.mkdir needs path: the folder to make, like plans/new".to_owned())),
+            },
+            "drive.rename" => {
+                let Some(path) = open_path else { return done(Err("drive.rename needs path: no document is open".to_owned())) };
+                match Self::owned(args, "name") {
+                    Some(new_name) => view.update(cx, |view, cx| view.rename(project, path, new_name, done, toast, window, cx)),
+                    None if person && shows => {
+                        view.update(cx, |view, cx| view.open_rename(path, window, cx));
+                        done(Ok(json!({ "asked": "name" })));
+                    }
+                    None if person => done(Err("the pane shows another project: leave project out to be asked for a name".to_owned())),
+                    None => done(Err("drive.rename needs name".to_owned())),
+                }
+            }
+            "drive.delete" => {
+                let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.delete needs path: no document is open".to_owned())) };
+                if person && args.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                    let (title, detail) = if view.read(cx).is_folder(&path) {
+                        ("Delete folder", format!("Delete the empty folder {path}? It is removed for every chat and session that shares this project."))
+                    } else {
+                        ("Delete document", format!("Delete {path}? The file is removed for every chat and session that shares this project. This cannot be undone."))
+                    };
+                    let again = json!({ "pane": self.drive_pane_id(&view), "project": project, "path": path, "confirmed": true });
+                    self.ask(title, &detail, title, "drive.delete", again, window, cx);
+                    return done(Ok(json!({ "asked": "confirm" })));
+                }
+                view.update(cx, |view, cx| view.delete(project, path, done, toast, window, cx));
+            }
+            _ => done(Err(format!("{name} is not a Drive write command"))),
+        }
     }
 
     /// The Drive view a diagram command means: `pane`, else the first Drive view on screen that shows a Markdown document.
@@ -5701,13 +5804,19 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" => {
-                // A key or a mod has no one to read the reply: `ktrlr do` takes the asynchronous path in the request loop.
-                self.drive_snapshot(a, cx, Box::new(|result| {
+            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.delete" => {
+                // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
+                // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
+                let command = name.to_owned();
+                self.drive_command(name, a, person, true, Box::new(move |result| {
                     if let Err(error) = result {
-                        tracing::warn!("drive.snapshot: {error}");
+                        tracing::warn!("{command}: {error}");
                     }
-                }));
+                }), window, cx);
+            }
+            "drive.reveal" | "drive.copy_path" => {
+                let r = self.drive_path_command(name, a, cx);
+                self.answer(r);
             }
             "runs.open" => {
                 let (id, session) = (Self::owned(a, "id"), Self::owned(a, "session"));
@@ -9415,8 +9524,8 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 
 type Adoption = (String, String, Option<String>);
 
-/// What `drive.snapshot` answers when its PNG is written, or why it was not.
-type DriveSnapshotDone = Box<dyn FnOnce(Result<Value, String>)>;
+/// What a Drive command answers once its work is done (a snapshot's PNG, a write's reply), or why it was not.
+type DriveReply = crate::drive_view::Reply;
 
 #[derive(Debug, PartialEq)]
 enum Pending {
@@ -11710,6 +11819,80 @@ mod tests {
             assert!(this.model.tab(&tab(&document)).is_none(), "the tab made for the document closes with it");
             assert!(this.model.tab(&tab(&browsing)).is_some());
         });
+    }
+
+    #[test]
+    fn drive_write_commands_go_through_the_view_ask_before_a_delete_and_name_what_is_missing() {
+        in_own_process("drive_write_commands");
+    }
+
+    #[gpui::test]
+    fn drive_write_commands(cx: &mut gpui::TestAppContext) {
+        use crate::drive_view::DriveEvent;
+        use serde_json::json;
+        use std::{cell::RefCell, rc::Rc};
+        if !running_alone("drive_write_commands") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let project = "local/drive/a/app";
+        let pane = view.update_in(cx, |this, window, cx| {
+            this.window_active = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            let added = this.new_view_tab(Some("s-1".into()), "Doc", crate::drive_view::VIEW, json!({ "project": project, "path": "plans/x.md" }), false).unwrap();
+            this.sync(window, cx);
+            added["pane"].as_str().unwrap().to_owned()
+        });
+        let answers: Rc<RefCell<Vec<(String, Result<serde_json::Value, String>)>>> = Rc::default();
+        let command = |cx: &mut gpui::VisualTestContext, name: &'static str, args: serde_json::Value, person: bool| {
+            let log = answers.clone();
+            view.update_in(cx, |this, window, cx| this.drive_command(name, &args, person, true, Box::new(move |r| log.borrow_mut().push((name.to_owned(), r))), window, cx));
+            cx.run_until_parked();
+        };
+        let last = || answers.borrow().last().cloned().map(|(_, r)| r).expect("no answer");
+        let run = |cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value| view.update_in(cx, |this, window, cx| this.run_as(name, args, false, window, cx));
+
+        let unknown = run(cx, "drive.mkdir", json!({ "typo": 1 }));
+        assert!(unknown["error"].as_str().unwrap().contains("unknown argument(s): typo"), "{unknown}");
+        assert_eq!(run(cx, "drive.reveal", json!({ "pane": pane, "project": "box/drive/shared", "path": "a.md" })), json!({ "error": "On box" }), "the file is not on this computer");
+        assert_eq!(run(cx, "drive.copy_path", json!({ "pane": pane, "path": "a.md" }))["error"], "This machine's daemon is too old to give the path", "no project list, no path to give");
+        assert_eq!(run(cx, "drive.reveal", json!({ "pane": "nope" })), json!({ "error": "no Drive pane \"nope\"" }));
+
+        command(cx, "drive.mkdir", json!({ "pane": pane }), false);
+        assert_eq!(last(), Err("drive.mkdir needs path: the folder to make, like plans/new".to_owned()), "an agent cannot be asked for a name");
+        command(cx, "drive.rename", json!({ "pane": pane }), false);
+        assert_eq!(last(), Err("drive.rename needs name".to_owned()));
+        command(cx, "drive.rename", json!({ "pane": pane, "name": "y.md" }), false);
+        assert_eq!(last(), Err("no daemon".to_owned()), "a name given: it is sent, with no dialog");
+        view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open() && this.question.is_none()));
+        let toasts = view.read_with(cx, |this, _| this.overlays.len());
+        assert!(toasts > 0, "a refused write also raises a toast: nobody reads the reply of a key");
+
+        command(cx, "drive.delete", json!({ "pane": pane, "path": "plans/x.md" }), false);
+        assert_eq!(last(), Err("no daemon".to_owned()), "an agent deletes at once");
+        view.read_with(cx, |this, _| assert!(this.question.is_none(), "and is not asked"));
+
+        command(cx, "drive.delete", json!({ "pane": pane, "path": "plans/x.md" }), true);
+        assert_eq!(last(), Ok(json!({ "asked": "confirm" })));
+        view.read_with(cx, |this, cx| {
+            let (dialog, _) = this.question.as_ref().expect("a person is asked first");
+            assert_eq!((dialog.read(cx).title(), dialog.read(cx).detail()), ("Delete document", "Delete plans/x.md? The file is removed for every chat and session that shares this project. This cannot be undone."));
+        });
+        view.update_in(cx, |this, window, cx| this.close_question(window, cx));
+        command(cx, "drive.delete", json!({ "pane": pane, "path": "plans/x.md", "confirmed": true }), true);
+        assert_eq!(last(), Err("no daemon".to_owned()), "the confirmed call deletes");
+
+        command(cx, "drive.rename", json!({ "pane": pane }), true);
+        assert_eq!(last(), Ok(json!({ "asked": "name" })), "a person with no name gets the dialog");
+        view.read_with(cx, |this, cx| assert!(this.drive_views[&pane].0.read(cx).dialog_open()));
+
+        let drive = view.read_with(cx, |this, _| this.drive_views[&pane].0.clone());
+        drive.update(cx, |_, cx| cx.emit(DriveEvent::Run { name: "drive.delete", args: json!({ "project": project, "path": "plans/x.md" }) }));
+        view.read_with(cx, |this, _| assert!(this.question.is_some(), "the menu's Delete reaches the window's confirm, for that pane"));
     }
 
     #[test]

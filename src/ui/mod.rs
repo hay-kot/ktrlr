@@ -386,7 +386,7 @@ impl Anchors {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuEntry {
     Label(SharedString),
-    Item { id: SharedString, label: SharedString, icon: Option<Icon>, checked: bool },
+    Item { id: SharedString, label: SharedString, icon: Option<Icon>, checked: bool, hint: Option<SharedString> },
     /// An action that cannot run now: it stays, faded, and `why` is its tooltip.
     Disabled { label: SharedString, icon: Option<Icon>, why: SharedString },
     Separator,
@@ -394,7 +394,15 @@ pub enum MenuEntry {
 
 impl MenuEntry {
     pub fn item(id: impl Into<SharedString>, label: impl Into<SharedString>, icon: Option<Icon>, checked: bool) -> Self {
-        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked }
+        MenuEntry::Item { id: id.into(), label: label.into(), icon, checked, hint: None }
+    }
+
+    /// A quiet note after the label, such as the key that does the same.
+    pub fn hint(mut self, text: impl Into<SharedString>) -> Self {
+        if let MenuEntry::Item { hint, .. } = &mut self {
+            *hint = Some(text.into());
+        }
+        self
     }
 
     pub fn disabled(label: impl Into<SharedString>, icon: Option<Icon>, why: impl Into<SharedString>) -> Self {
@@ -445,7 +453,7 @@ pub fn menu(
                 .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                 .child(div().flex_1().whitespace_nowrap().child(label))
                 .into_any_element(),
-            MenuEntry::Item { id, label, icon: kind, checked } => {
+            MenuEntry::Item { id, label, icon: kind, checked, hint } => {
                 let on_select = on_select.clone();
                 div()
                     .id(("menu-item", n))
@@ -460,6 +468,7 @@ pub fn menu(
                     .hover(|s| s.bg(c("hover")))
                     .when_some(kind, |d, i| d.child(icon(i, 13.0, c("muted"))))
                     .child(div().flex_1().whitespace_nowrap().child(label))
+                    .when_some(hint, |d, hint| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(hint)))
                     .child(div().w(z(14.0)).when(checked, |d| d.child(icon(Icon::Check, 13.0, c("accent")))))
                     .on_click(move |_, window, cx| on_select(&id, window, cx))
                     .into_any_element()

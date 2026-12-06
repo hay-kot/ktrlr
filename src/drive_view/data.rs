@@ -47,6 +47,16 @@ impl Kind {
             _ => Kind::Other,
         }
     }
+
+    /// The word the daemon's ops use for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Dir => "dir",
+            Kind::Markdown => "markdown",
+            Kind::Html => "html",
+            Kind::Other => "other",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

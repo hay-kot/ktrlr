@@ -482,6 +482,17 @@ pub fn open_path(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows an existing file or folder of this computer in its folder (selected in Finder on macOS). It never
+/// launches the item, whatever it is.
+pub fn reveal_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err(format!("{} is not an absolute path", path.display()));
+    }
+    path.symlink_metadata().map_err(|_| format!("Could not find {} on disk.", path.display()))?;
+    reveal(path);
+    Ok(())
+}
+
 const LAUNCHING_EXTENSIONS: &[&str] = &[
     "app", "command", "tool", "terminal", "workflow", "pkg", "mpkg", "scpt", "applescript", "jar", "desktop", "appimage",
     "sh", "bash", "zsh", "fish", "py", "rb", "pl", "exe", "bat", "cmd", "com", "msi", "ps1", "vbs", "vbe", "js", "jse",

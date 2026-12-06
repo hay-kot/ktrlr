@@ -962,6 +962,34 @@ The main ones:
   (`{diagrams: [{index, line, state, width?, height?, error?, error_line?}]}`,
   `state` ready, pending or failed) and with `out` (an absolute folder) writes
   `diagram-<index>.svg` for each ready one.
+  A right click on a row of the Files tree or the Recent list, or on the Files
+  heading (the project folder), opens that item's menu, and so does the "..."
+  at the row's end; the reader's top bar has the same menu as More actions
+  while a document is open. It offers New folder here (a folder or the
+  project), Rename (F2, which the Drive view takes from `tab.rename` while it
+  has the keyboard and a document is open), Reveal in Finder (Show in folder
+  off macOS), Copy path and Delete (Delete folder), as they apply: an item that
+  cannot act now is faded with its reason (a project on a machine that is
+  offline, Reveal on another machine, a folder with something in it). Rename
+  and New folder open a dialog that shows the daemon's refusal and stays open.
+  Delete asks first and is permanent. The same actions are commands, which
+  take `pane` (a Drive pane id, `page` for the Drive page; default the first
+  Drive view on screen), `project` (default the one it shows) and `path`
+  (relative to the project): `drive.mkdir {path}` makes the folder and the
+  missing ones above it and answers `{project, path, created}`;
+  `drive.rename {path?, name}` renames the open document (or `path`) in its
+  folder and answers `{project, from, to, kind, moved}`; `drive.delete {path?}`
+  removes a document or an empty folder and answers `{project, path, kind}`.
+  Their reply is the daemon's answer or `{error}` with its text, and a refusal
+  also raises a toast. A person's call with no `path` (mkdir) or `name`
+  (rename) opens the dialog, and a person's delete asks first unless
+  `confirmed` is true; an agent's call does neither. `drive.reveal {path?}`
+  answers `{path}`, and fails with `On <machine>` for a project of another
+  machine; `drive.copy_path {path?}` copies the absolute path (with
+  `<machine>:` in front when it is not this computer) and answers `{text}`.
+  Without `path` they use the open document, else the project folder. The
+  open document follows a rename or move in every pane, and is closed or
+  cleared when it is deleted.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, machine?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message; machine without space: that machine's

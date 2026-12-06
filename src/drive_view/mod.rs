@@ -5,8 +5,10 @@
 //! the open project and document again. An HTML document shows in a web view where ktrlr can
 //! embed one (`web`), and as source elsewhere.
 
+mod actions;
 mod browser;
 pub mod data;
+mod dialogs;
 pub mod fences;
 pub mod icons;
 pub mod mermaid;
@@ -22,13 +24,16 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::TextViewState;
-use serde_json::Value;
+use ktrlr_shell::action::ShellAction;
+use serde_json::{Value, json};
 
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
-use data::{Document, Entry, Kind, Projects, ReadError};
+use actions::{Action, Facts, Target};
+use data::{Document, Entry, Kind, Moved, Project, Projects, ReadError, WriteError};
+use dialogs::{DialogEvent, NameDialog};
 
 pub const VIEW: &str = "drive";
 
@@ -39,6 +44,10 @@ const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 const NOTE_ROW_HEIGHT: f32 = 30.0;
 /// How many files the tree's Recent section lists.
 const RECENT: usize = 8;
+/// The hover group of a tree or Recent row: its "..." button shows while the row is hovered.
+const ROW: &str = "drive-row";
+/// The hover group of the Files heading.
+const HEADING: &str = "drive-heading";
 
 /// What the view tells the window: the document it shows, so a pane keeps it across a restart.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +61,14 @@ pub enum DriveEvent {
     Focused,
     /// A diagram card's full-screen button: the window shows diagram `index`, whose text is `source`.
     ShowDiagram { index: usize, source: String },
+    /// The view asks the window to run a command for the person (the delete confirm is the window's).
+    Run { name: &'static str, args: Value },
+    /// A toast: what a menu pick did, or why it failed.
+    Notice { title: String, body: String, error: bool },
 }
+
+/// The answer to a Drive write command: the op's reply, or its refusal.
+pub type Reply = Box<dyn FnOnce(Result<Value, String>)>;
 
 impl EventEmitter<DriveEvent> for DriveView {}
 
@@ -75,6 +91,12 @@ pub struct DriveView {
     /// A file that is not Markdown, by its path: a new path gets a new editor, for its language.
     code: Option<(String, Entity<gpui_base::input::EditorState>)>,
     picker: Entity<Select>,
+    menu: Option<OpenMenu>,
+    dialog: Option<ActionDialog>,
+    /// Where the "..." buttons were drawn, so their menu hangs from them.
+    anchors: ui::Anchors,
+    /// F2 renames the open document only while this view has the keyboard.
+    focus: FocusHandle,
     /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
     seen: (u64, u64),
     /// How far into the daemon's log of moves this view has read, so each move reaches it once.
@@ -97,6 +119,48 @@ pub struct DriveView {
     window_blur: bool,
     _subscriptions: Vec<Subscription>,
     _watch: Task<()>,
+}
+
+struct OpenMenu {
+    target: Target,
+    at: ui::MenuAt,
+}
+
+/// What a name dialog is for, and the project it acts on.
+enum DialogOp {
+    NewFolder { dir: String },
+    Rename { path: String },
+}
+
+struct ActionDialog {
+    project: String,
+    op: DialogOp,
+    entity: Entity<NameDialog>,
+    _events: Subscription,
+}
+
+/// One call to a write op.
+enum Write {
+    Mkdir(String),
+    Move { path: String, to: String, rename: bool },
+    Delete { path: String, kind: Kind },
+}
+
+enum Wrote {
+    Made { path: String, created: Vec<String> },
+    Moved(Moved),
+    Deleted { path: String, kind: Kind },
+}
+
+impl Wrote {
+    /// What a window command answers: the fields of the op's own reply, with the project as the caller gave it.
+    fn reply(&self, project: &str) -> Value {
+        match self {
+            Wrote::Made { path, created } => json!({ "project": project, "path": path, "created": created }),
+            Wrote::Moved(m) => json!({ "project": project, "from": m.from, "to": m.to, "kind": m.kind.word(), "moved": m.moved }),
+            Wrote::Deleted { path, kind } => json!({ "project": project, "path": path, "kind": kind.word() }),
+        }
+    }
 }
 
 /// A web view and the document it shows, by project and path.
@@ -163,6 +227,10 @@ impl DriveView {
             markdown: None,
             code: None,
             picker,
+            menu: None,
+            dialog: None,
+            anchors: ui::Anchors::default(),
+            focus: cx.focus_handle(),
             seen: (0, 0),
             moves_cursor: crate::daemon::drive_moves_now(),
             connects: crate::daemon::connects(),
@@ -355,6 +423,270 @@ impl DriveView {
             self.read(path, window, cx);
         }
         cx.notify();
+    }
+
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    /// The document the reader shows.
+    pub fn open_document(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    fn entry(&self, path: &str) -> Option<&Entry> {
+        match &self.entries {
+            Load::Ready(entries) => entries.iter().find(|e| e.path == path),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// Whether the tree lists `path` as a folder.
+    pub fn is_folder(&self, path: &str) -> bool {
+        self.entry(path).is_some_and(|e| e.kind == Kind::Dir)
+    }
+
+    fn has_children(&self, folder: &str) -> bool {
+        match &self.entries {
+            Load::Ready(entries) => entries.iter().any(|e| e.path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))),
+            _ => false,
+        }
+    }
+
+    fn project_record(&self, id: &str) -> Option<&Project> {
+        match &self.projects {
+            Load::Ready(p) => p.projects.iter().find(|p| p.id == id),
+            _ => None,
+        }
+    }
+
+    /// What the menu and the path commands know about a project. The machine comes from the id when the list
+    /// has not loaded, so a remote project is never taken for a local one.
+    fn facts(&self, project: &str, has_children: bool) -> Facts {
+        let record = self.project_record(project);
+        let machine = record.map_or_else(|| project.split_once('/').map_or(crate::daemon::LOCAL_MACHINE, |(machine, _)| machine).to_owned(), |p| p.machine.clone());
+        let link = crate::daemon::with_machines(|m| m.items.get(&machine).cloned());
+        Facts { local: machine == crate::daemon::LOCAL_MACHINE, root: record.and_then(|p| p.root.clone()), offline: offline_text(&machine, link.as_ref()), has_children, machine }
+    }
+
+    fn target_facts(&self, target: &Target) -> Option<Facts> {
+        let project = self.project.as_deref()?;
+        Some(self.facts(project, matches!(target, Target::Folder(path) if self.has_children(path))))
+    }
+
+    fn project_name(&self, id: &str) -> String {
+        self.project_record(id).map_or_else(|| id.rsplit_once("/drive/").map_or(id, |(_, name)| name).to_owned(), |p| p.name.clone())
+    }
+
+    fn open_menu(&mut self, target: Target, at: ui::MenuAt, cx: &mut Context<Self>) {
+        self.menu = Some(OpenMenu { target, at });
+        cx.notify();
+    }
+
+    /// A right click: the target's menu at the pointer, and not the page's.
+    fn context_menu(&self, target: Target, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            this.open_menu(target.clone(), ui::MenuAt::Pointer(event.position), cx);
+        })
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.menu.as_ref()?;
+        let facts = self.target_facts(&open.target)?;
+        let target = open.target.clone();
+        let dismiss = cx.listener(|this, _: &(), _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        Some(
+            ui::menu(
+                "drive-menu",
+                open.at,
+                actions::entries(&open.target, &facts),
+                cx.listener(move |this, id: &SharedString, window, cx| {
+                    this.menu = None;
+                    if let Some(action) = actions::parse(id) {
+                        this.run_action(action, &target, window, cx);
+                    }
+                    cx.notify();
+                }),
+                move |window, cx| dismiss(&(), window, cx),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn notice(&self, title: &str, body: &str, error: bool, cx: &mut Context<Self>) {
+        cx.emit(DriveEvent::Notice { title: title.to_owned(), body: body.to_owned(), error });
+    }
+
+    fn run_action(&mut self, action: Action, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project.clone() else { return };
+        let path = target.path().to_owned();
+        match action {
+            Action::NewFolder => self.open_new_folder(Some(path), window, cx),
+            Action::Rename => self.open_rename(path, window, cx),
+            Action::Reveal => {
+                if let Err(e) = self.reveal(&project, &path) {
+                    self.notice("Could not reveal it", &e, true, cx);
+                }
+            }
+            Action::CopyPath => match self.copy_path(&project, &path, cx) {
+                Ok(_) => self.notice("Copied the path", "", false, cx),
+                Err(e) => self.notice("Could not copy the path", &e, true, cx),
+            },
+            Action::Delete => cx.emit(DriveEvent::Run { name: "drive.delete", args: json!({ "project": project, "path": path }) }),
+        }
+    }
+
+    /// `drive.reveal`: the item selected in the system's file manager. Only the computer the person sits at has
+    /// the file.
+    pub fn reveal(&self, project: &str, path: &str) -> Result<Value, String> {
+        let facts = self.facts(project, false);
+        if !facts.local {
+            return Err(format!("On {}", facts.machine));
+        }
+        let root = facts.root.ok_or(actions::NO_ROOT)?;
+        let abs = actions::join(&root, path);
+        crate::links::reveal_path(std::path::Path::new(&abs))?;
+        Ok(json!({ "path": abs }))
+    }
+
+    /// `drive.copy_path`: the absolute path on the project's machine to the clipboard, which it answers as `text`.
+    pub fn copy_path(&self, project: &str, path: &str, cx: &mut App) -> Result<Value, String> {
+        let text = actions::copy_path_text(&self.facts(project, false), path).ok_or(actions::NO_ROOT)?;
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        Ok(json!({ "text": text }))
+    }
+
+    /// Opens New folder inside `dir` (a folder of the project; empty or none: its top).
+    pub fn open_new_folder(&mut self, dir: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project), None) = (self.project.clone(), &self.dialog) else { return };
+        let dir = dir.unwrap_or_default();
+        let place = if dir.is_empty() { format!("At the top of {}", self.project_name(&project)) } else { format!("Inside {dir}") };
+        let entity = cx.new(|cx| NameDialog::new_folder(place, window, cx));
+        self.show_dialog(project, DialogOp::NewFolder { dir }, entity, window, cx);
+    }
+
+    /// Opens Rename on `path`, with its file name in the field.
+    pub fn open_rename(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project), None) = (self.project.clone(), &self.dialog) else { return };
+        let folder = self.is_folder(&path);
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        let entity = cx.new(|cx| NameDialog::rename(&name, folder, window, cx));
+        self.show_dialog(project, DialogOp::Rename { path }, entity, window, cx);
+    }
+
+    fn show_dialog(&mut self, project: String, op: DialogOp, entity: Entity<NameDialog>, window: &mut Window, cx: &mut Context<Self>) {
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
+        self.menu = None;
+        self.dialog = Some(ActionDialog { project, op, entity, _events: events });
+        cx.notify();
+    }
+
+    fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn dialog_answered(&mut self, event: &DialogEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let DialogEvent::Submit(value) = event else { return self.close_dialog(window, cx) };
+        let Some(open) = &self.dialog else { return };
+        let (project, op) = match &open.op {
+            DialogOp::NewFolder { dir } => (open.project.clone(), Write::Mkdir(child_path(dir, value))),
+            DialogOp::Rename { path } => (open.project.clone(), Write::Move { path: path.clone(), to: sibling_path(path, value), rename: true }),
+        };
+        self.write(project, op, window, cx, |this, result, window, cx| match result {
+            Ok(_) => this.close_dialog(window, cx),
+            Err(e) => {
+                if let Some(open) = &this.dialog {
+                    open.entity.update(cx, |dialog, cx| dialog.fail(e.message, cx));
+                }
+            }
+        });
+    }
+
+    /// Calls a write op off the UI thread. A reply that moved or removed something is applied to this view at
+    /// once, and `after` sees the answer. Every other pane and window learns of it from `drive.changed`.
+    fn write(&mut self, project: String, op: Write, window: &mut Window, cx: &mut Context<Self>, after: impl FnOnce(&mut Self, Result<Wrote, WriteError>, &mut Window, &mut Context<Self>) + 'static) {
+        let asked = project.clone();
+        self.load(
+            window,
+            cx,
+            move |b| match op {
+                Write::Mkdir(path) => b.mkdir(&project, &path).map(|created| Wrote::Made { path, created }),
+                Write::Move { path, to, rename } => b.move_to(&project, &path, &to, rename).map(Wrote::Moved),
+                Write::Delete { path, kind } => b.delete(&project, &path).map(|()| Wrote::Deleted { path, kind }),
+            },
+            move |this, result, window, cx| {
+                if let Ok(wrote) = &result {
+                    this.settle(&asked, wrote, window, cx);
+                }
+                after(this, result, window, cx);
+            },
+        );
+    }
+
+    fn settle(&mut self, project: &str, wrote: &Wrote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.as_deref() != Some(project) {
+            return;
+        }
+        match wrote {
+            Wrote::Moved(m) if m.moved => self.follow(&[Move { from: m.from.clone(), to: m.to.clone() }], window, cx),
+            Wrote::Made { created, .. } => {
+                for path in created {
+                    self.folded.retain(|dir| !(path == dir || path.starts_with(&format!("{dir}/"))));
+                }
+            }
+            // The open document reads again and finds it gone: the same path an outside delete takes.
+            Wrote::Deleted { path, .. } => {
+                if let Some(open) = self.path.clone().filter(|open| open == path || open.starts_with(&format!("{path}/"))) {
+                    self.read(open, window, cx);
+                }
+            }
+            Wrote::Moved(_) => {}
+        }
+        self.load_entries(window, cx);
+    }
+
+    /// Runs a write for a window command: the op's reply to `done`. `toast` also shows a refusal, for a key, a mod
+    /// or a menu that has nobody to read the reply; `ktrlr do` reads it and gets no toast.
+    fn command_write(&mut self, project: String, op: Write, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let echo = project.clone();
+        self.write(project, op, window, cx, move |this, result, _, cx| match result {
+            Ok(wrote) => done(Ok(wrote.reply(&echo))),
+            Err(e) => {
+                if toast {
+                    this.notice("Couldn't do that", &e.message, true, cx);
+                }
+                done(Err(e.message));
+            }
+        });
+    }
+
+    /// `drive.mkdir`: the folder at `path`, and every missing folder above it.
+    pub fn make_folder(&mut self, project: String, path: String, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_write(project, Write::Mkdir(path.trim().trim_end_matches('/').to_owned()), done, toast, window, cx);
+    }
+
+    /// `drive.rename`: `path` keeps its folder and takes `name`.
+    pub fn rename(&mut self, project: String, path: String, name: String, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = sibling_path(&path, name.trim());
+        self.command_write(project, Write::Move { path, to, rename: true }, done, toast, window, cx);
+    }
+
+    /// `drive.delete`: removes the document or the empty folder for good. The confirm is the window's.
+    pub fn delete(&mut self, project: String, path: String, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.entry(&path).map_or(Kind::Other, |e| e.kind);
+        self.command_write(project, Write::Delete { path, kind }, done, toast, window, cx);
     }
 
     /// Shows an HTML document in a web view, a new one when it is another document than the view's.
@@ -595,8 +927,10 @@ impl DriveView {
             Load::Loading => return note("Loading…").into_any_element(),
             Load::Failed(e) => return failed_note(e.clone(), "drive-tree-retry", cx),
         };
+        let files = self.files_heading(cx);
+        // An empty project keeps its Files heading: it is where New folder here lives.
         if entries.is_empty() {
-            return note("No documents in this project").into_any_element();
+            return div().id("drive-tree").flex().flex_col().child(files).child(note("No documents in this project")).into_any_element();
         }
         let recent = data::recent(entries, RECENT);
         let rows = if self.files_folded { Vec::new() } else { data::tree_rows(entries, &self.folded) };
@@ -606,26 +940,77 @@ impl DriveView {
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .child(section_heading("drive-recent", "Recent", self.recent_folded, cx.listener(|this, _, _, cx| {
+            .child(section_heading("drive-recent", "Recent", self.recent_folded, None, cx.listener(|this, _, _, cx| {
                 this.recent_folded = !this.recent_folded;
                 cx.notify();
             })))
             .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).children(recent.into_iter().map(|entry| self.render_recent(entry, cx)))))
-            .child(section_heading("drive-files", "Files", self.files_folded, cx.listener(|this, _, _, cx| {
-                this.files_folded = !this.files_folded;
-                cx.notify();
-            })))
+            .child(files)
             .when(!self.files_folded, |d| d.child(div().py(z(4.0)).children(rows.into_iter().map(|entry| self.render_row(entry, cx)))))
             .into_any_element()
+    }
+
+    /// The Files heading is the project's root: its menu makes a folder at the top.
+    fn files_heading(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let more = div().flex_none().debug_selector(|| "drive-files-slot".into()).child(self.more_button("drive-files-more", "files-heading", Target::Root, HEADING, cx)).into_any_element();
+        section_heading("drive-files", "Files", self.files_folded, Some(more), cx.listener(|this, _, _, cx| {
+            this.files_folded = !this.files_folded;
+            cx.notify();
+        }))
+        .group(HEADING)
+        .on_mouse_down(MouseButton::Right, self.context_menu(Target::Root, cx))
+    }
+
+    /// The "..." button at the end of a row: it keeps its place, and shows while its row is hovered or its menu is open.
+    fn more_button(&self, id: &'static str, anchor: &str, target: Target, group: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        self.more_button_id(SharedString::from(id), anchor, target, group, cx)
+    }
+
+    fn more_button_id(&self, id: SharedString, anchor: &str, target: Target, group: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.menu.as_ref().is_some_and(|m| m.target == target);
+        let key = SharedString::from(anchor.to_owned());
+        let at = self.anchors.clone();
+        let button = sidebar_icons::row_button(id, Icon::More)
+            .child(self.anchors.track(key.clone()))
+            .tooltip(|_, cx| cx.new(|_| ui::Tip("More actions".into())).into())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(target.clone(), at.below(&key, event.position()), cx);
+            }));
+        if open { button } else { ui::hover_only(button, group) }.into_any_element()
     }
 
     /// A Recent row: the file's icon, its label and how long ago it changed.
     fn render_recent(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
         let path = entry.path.clone();
         let selected = self.path.as_deref() == Some(entry.path.as_str());
+        let target = Target::of(entry);
+        let menu_open = self.menu.as_ref().is_some_and(|m| m.target == target);
         let mono = crate::settings::get().font_family.clone();
+        let more = self.more_button_id(SharedString::from(format!("drive-recent-more-{path}")), &format!("recent-{path}"), target.clone(), ROW, cx);
+        // The age gives its place to the button while the row is hovered or its menu is open.
+        let age = div().flex_none().font_family(mono).text_size(z(11.0)).text_color(c("dim")).child(crate::ui::time::ago(&entry.modified));
+        let slot = div()
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_end()
+            .min_w(z(sidebar_icons::ROW_BUTTON))
+            .debug_selector({
+                let path = path.clone();
+                move || format!("drive-recent-slot-{path}")
+            })
+            .child(if menu_open { age.opacity(0.0) } else { ui::hidden_on_hover(age, ROW) })
+            .child(div().absolute().right_0().child(more));
         let row = div()
             .id(SharedString::from(format!("drive-recent-{path}")))
+            .group(ROW)
+            .debug_selector({
+                let path = path.clone();
+                move || format!("drive-recent-{path}")
+            })
             .flex()
             .items_center()
             .gap(z(8.0))
@@ -638,9 +1023,17 @@ impl DriveView {
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
             .child(icons::image(icons::for_file(entry.name()), z(sidebar_icons::ROW_ICON)))
             .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
-            .child(div().flex_none().font_family(mono).text_size(z(11.0)).text_color(c("dim")).child(crate::ui::time::ago(&entry.modified)))
+            .child(slot)
+            .on_mouse_down(MouseButton::Right, self.context_menu(target, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.read(path.clone(), window, cx)));
-        if selected { ui::quiet_selection(row) } else { row }.into_any_element()
+        if selected {
+            ui::quiet_selection(row)
+        } else if menu_open {
+            ui::keyboard_focus(row)
+        } else {
+            row
+        }
+        .into_any_element()
     }
 
     fn render_row(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -651,8 +1044,20 @@ impl DriveView {
         // Files keep the chevron's place, so a file's icon lines up with its folder's.
         let chevron = div().flex_none().w(z(sidebar_icons::CHEVRON)).when(dir, |d| d.child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim"))));
         let icon = if dir { icons::for_folder(entry.name(), open) } else { icons::for_file(entry.name()) };
+        let target = Target::of(entry);
+        let menu_open = self.menu.as_ref().is_some_and(|m| m.target == target);
+        let slot = div().flex_none().w(z(sidebar_icons::ROW_BUTTON)).debug_selector({
+            let path = path.clone();
+            move || format!("drive-row-slot-{path}")
+        });
+        let more = self.more_button_id(SharedString::from(format!("drive-row-more-{path}")), &format!("row-{path}"), target.clone(), ROW, cx);
         let row = div()
             .id(SharedString::from(format!("drive-row-{path}")))
+            .group(ROW)
+            .debug_selector({
+                let path = path.clone();
+                move || format!("drive-row-{path}")
+            })
             .flex()
             .items_center()
             .gap(z(6.0))
@@ -666,6 +1071,8 @@ impl DriveView {
             .child(chevron)
             .child(icons::image(icon, z(sidebar_icons::ROW_ICON)))
             .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
+            .child(slot.child(more))
+            .on_mouse_down(MouseButton::Right, self.context_menu(target, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if dir {
                     this.toggle(&path, cx);
@@ -673,7 +1080,14 @@ impl DriveView {
                     this.read(path.clone(), window, cx);
                 }
             }));
-        if selected { ui::quiet_selection(row) } else { row }.into_any_element()
+        if selected {
+            ui::quiet_selection(row)
+        } else if menu_open {
+            ui::keyboard_focus(row)
+        } else {
+            row
+        }
+        .into_any_element()
     }
 
     fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -688,9 +1102,20 @@ impl DriveView {
                     Some(Load::Failed(e)) => failed_note(e.clone(), "drive-reader-retry", cx),
                     _ => note("Pick a document").into_any_element(),
                 };
-                return div().flex().flex_col().size_full().child(top_bar(toggle, None)).child(body).into_any_element();
+                return div().flex().flex_col().size_full().child(top_bar(toggle, None, None)).child(body).into_any_element();
             }
         };
+        let target = Target::Document(doc.path.clone());
+        let menu_open = self.menu.as_ref().is_some_and(|m| m.target == target);
+        let more = ui::icon_button("drive-more-actions", Icon::More, menu_open)
+            .debug_selector(|| "drive-more-actions".into())
+            .relative()
+            .child(self.anchors.track("reader-more"))
+            .tooltip(|_, cx| cx.new(|_| ui::Tip("More actions".into())).into())
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let at = this.anchors.below("reader-more", event.position());
+                this.open_menu(target.clone(), at, cx);
+            }));
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => match &self.web {
                 Some(web) => {
@@ -714,13 +1139,14 @@ impl DriveView {
             }
             _ => div().into_any_element(),
         };
-        div().flex().flex_col().size_full().child(top_bar(toggle, Some(doc))).child(div().flex_1().min_h_0().child(body)).into_any_element()
+        div().flex().flex_col().size_full().child(top_bar(toggle, Some(doc), Some(more))).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
 }
 
 /// The document's name, its folder and how long ago it changed, in a row that stays put.
-/// The toggle for the tree, then the document's name, folder and age, in a row that stays put.
-fn top_bar(toggle: Stateful<Div>, doc: Option<&Document>) -> Div {
+/// The toggle for the tree, then the document's name, folder and age, and at the end its More actions button
+/// while a document is open, in a row that stays put.
+fn top_bar(toggle: Stateful<Div>, doc: Option<&Document>, more: Option<Stateful<Div>>) -> Div {
     let path = doc.map_or("", |d| d.path.as_str());
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mono = crate::settings::get().font_family.clone();
@@ -741,6 +1167,8 @@ fn top_bar(toggle: Stateful<Div>, doc: Option<&Document>) -> Div {
         .when(!folder.is_empty(), |d| d.child(quiet(folder.to_owned())))
         .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
         .when(!age.is_empty(), |d| d.child(quiet(age)))
+        .child(div().flex_1())
+        .children(more)
 }
 
 /// The title a document goes by: its own, else its file name.
@@ -794,13 +1222,15 @@ fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorStat
 }
 
 /// A tree section's header band, as the sidebar's: the title, then the fold chevron at the right.
-fn section_heading(id: &'static str, title: &'static str, folded: bool, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+/// `more` is a button that sits before the chevron and keeps its place when it is faded.
+fn section_heading(id: &'static str, title: &'static str, folded: bool, more: Option<AnyElement>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     div()
         .id(id)
+        .debug_selector(move || id.into())
         .flex()
         .flex_none()
         .items_center()
-        .justify_between()
+        .gap(z(6.0))
         .h(z(34.0))
         .px(z(16.0))
         .bg(c("section_header"))
@@ -810,13 +1240,36 @@ fn section_heading(id: &'static str, title: &'static str, folded: bool, on_click
         .text_color(c("foreground"))
         .cursor_pointer()
         .on_click(on_click)
-        .child(title)
+        .child(div().flex_1().min_w_0().child(title))
+        .children(more)
         .child(ui::icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim")))
 }
 
 /// Whether the body opens with `title` as its first heading, which then names the document on its own.
 fn starts_with_heading(body: &str, title: &str) -> bool {
     body.lines().find(|l| !l.trim().is_empty()).and_then(|l| l.strip_prefix("# ")).is_some_and(|h| h.trim() == title.trim())
+}
+
+/// `name` inside folder `dir` (empty: the project's top).
+fn child_path(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") }
+}
+
+/// `name` in the folder `path` is in.
+fn sibling_path(path: &str, name: &str) -> String {
+    child_path(path.rsplit_once('/').map_or("", |(folder, _)| folder), name)
+}
+
+/// Why a machine takes no writes: its link is not up. `None` for this computer and for a connected machine.
+fn offline_text(machine: &str, link: Option<&Value>) -> Option<String> {
+    if machine == crate::daemon::LOCAL_MACHINE || link.is_some_and(|m| m["link"] == "connected") {
+        return None;
+    }
+    let state = link.and_then(|m| m["link"].as_str()).filter(|l| !l.is_empty()).map_or("offline".to_owned(), |l| l.replace('_', " "));
+    Some(match link.and_then(|m| m["error"].as_str()).filter(|e| !e.is_empty()) {
+        Some(error) => format!("{machine} is {state}: {error}"),
+        None => format!("{machine} is {state}"),
+    })
 }
 
 /// `path` under `mv`: the move's `to` when `path` is the moved item, and `to` plus the rest when it is inside it.
@@ -914,16 +1367,42 @@ impl Render for DriveView {
                     .children(unreachable.into_iter().map(machine_notice))
                     .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_tree(cx))),
             );
+        let menu = self.render_menu(cx);
         div()
             .id("drive-view")
+            .track_focus(&self.focus)
             .relative()
             .flex()
             .size_full()
             .bg(c("background"))
             .text_color(c("foreground"))
+            // A click anywhere in the view gives it the keyboard, which F2 and Esc need; a field the click focused keeps it.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if !this.focus.contains_focused(window, cx) {
+                    window.focus(&this.focus, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && this.menu.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            // The window binds F2 to tab.rename, and a key binding is dispatched before any key listener, so a key
+            // handler here would never run. The action reaches this view first because the focus is inside it.
+            .on_action(cx.listener(|this, action: &ShellAction, window, cx| {
+                if action.id() != "tab.rename" || (this.path.is_none() && this.dialog.is_none()) {
+                    return cx.propagate();
+                }
+                if let (None, Some(path)) = (&this.dialog, this.path.clone()) {
+                    this.open_rename(path, window, cx);
+                }
+            }))
             .when(!self.tree.hidden, |d| d.child(side))
             .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
             .when(self.tree.resizing.is_some(), |d| d.child(self.resize_listener(cx)))
+            .children(menu)
+            .children(self.dialog.as_ref().map(|open| open.entity.clone()))
     }
 }
 
@@ -1550,11 +2029,21 @@ mod tests {
         entries: Mutex<Vec<Entry>>,
         read_error: Mutex<Option<ReadError>>,
         list_fails: std::sync::atomic::AtomicBool,
+        /// What the writes were asked, in order.
+        writes: Mutex<Vec<String>>,
+        /// A refusal every write answers with, until it is cleared.
+        write_error: Mutex<Option<WriteError>>,
+    }
+
+    impl Shelf {
+        fn refusal(&self) -> Result<(), WriteError> {
+            self.write_error.lock().unwrap().clone().map_or(Ok(()), Err)
+        }
     }
 
     impl Backend for Shelf {
         fn projects(&self) -> Result<Projects, String> {
-            Ok(Projects { projects: vec![Project { id: LOCAL.into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1, root: None }], unreachable: vec![] })
+            Ok(Projects { projects: vec![Project { id: LOCAL.into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1, root: Some(ROOT.into()) }], unreachable: vec![] })
         }
 
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
@@ -1575,27 +2064,41 @@ mod tests {
             Err(FileError::NotFound(path.into()))
         }
 
-        fn mkdir(&self, _: &str, _: &str) -> Result<Vec<String>, WriteError> {
-            unreachable!("no test writes through Shelf")
+        fn mkdir(&self, _: &str, path: &str) -> Result<Vec<String>, WriteError> {
+            self.writes.lock().unwrap().push(format!("mkdir {path}"));
+            self.refusal()?;
+            Ok(vec![path.to_owned()])
         }
 
-        fn move_to(&self, _: &str, _: &str, _: &str, _: bool) -> Result<Moved, WriteError> {
-            unreachable!("no test writes through Shelf")
+        fn move_to(&self, _: &str, path: &str, to: &str, rename: bool) -> Result<Moved, WriteError> {
+            self.writes.lock().unwrap().push(format!("move {path} -> {to} rename={rename}"));
+            self.refusal()?;
+            Ok(Moved { from: path.to_owned(), to: to.to_owned(), kind: Kind::Markdown, moved: path != to })
         }
 
-        fn delete(&self, _: &str, _: &str) -> Result<(), WriteError> {
-            unreachable!("no test writes through Shelf")
+        fn delete(&self, _: &str, path: &str) -> Result<(), WriteError> {
+            self.writes.lock().unwrap().push(format!("delete {path}"));
+            self.refusal()?;
+            self.entries.lock().unwrap().retain(|e| e.path != path && !e.path.starts_with(&format!("{path}/")));
+            *self.read_error.lock().unwrap() = Some(ReadError::NotFound(format!("no {path}")));
+            Ok(())
         }
     }
 
     const LOCAL: &str = "local/drive/hay-kot/ktrlr";
+    const ROOT: &str = "/srv/drive/hay-kot/ktrlr";
 
     type Events = Rc<std::cell::RefCell<Vec<super::DriveEvent>>>;
 
     /// A view on `path` of a `Shelf` that lists `entries`, and what it emitted since.
     fn shelved<'a>(cx: &'a mut gpui::TestAppContext, path: &str, entries: &[&str]) -> (Arc<Shelf>, gpui::Entity<DriveView>, Events, &'a mut gpui::VisualTestContext) {
         cx.update(ktrlr_shell::init);
-        let shelf = Arc::new(Shelf { entries: Mutex::new(entries.iter().map(|p| entry(p, Kind::Markdown)).collect()), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false) });
+        // A path with a trailing slash is a folder.
+        let listed = entries.iter().map(|p| match p.strip_suffix('/') {
+            Some(folder) => entry(folder, Kind::Dir),
+            None => entry(p, Kind::Markdown),
+        });
+        let shelf = Arc::new(Shelf { entries: Mutex::new(listed.collect()), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None) });
         let backend: Arc<dyn Backend> = shelf.clone();
         let props = json!({ "project": LOCAL, "path": path });
         let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
@@ -1700,5 +2203,312 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.read("plans/a.md".into(), window, cx));
         cx.run_until_parked();
         assert!(gone(&events).is_empty(), "a list that still has the path says the document is there");
+    }
+
+    #[test]
+    fn a_rename_goes_to_the_same_folder_and_a_new_folder_inside_its_parent() {
+        use super::{child_path, sibling_path};
+        assert_eq!(sibling_path("plans/old.md", "new.md"), "plans/new.md");
+        assert_eq!(sibling_path("old.md", "new.md"), "new.md");
+        assert_eq!(child_path("", "docs"), "docs");
+        assert_eq!(child_path("plans", "a/b"), "plans/a/b");
+    }
+
+    #[test]
+    fn a_machine_that_is_not_connected_says_why_its_writes_are_faded() {
+        use super::offline_text;
+        assert_eq!(offline_text("local", None), None, "this computer is never offline");
+        assert_eq!(offline_text("box", Some(&json!({ "link": "connected" }))), None);
+        assert_eq!(offline_text("box", None).as_deref(), Some("box is offline"), "a machine the app does not know is not up");
+        assert_eq!(offline_text("box", Some(&json!({ "link": "reconnecting" }))).as_deref(), Some("box is reconnecting"));
+        assert_eq!(offline_text("box", Some(&json!({ "link": "not_connected", "error": "ssh closed" }))).as_deref(), Some("box is not connected: ssh closed"));
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn center_of(cx: &mut gpui::VisualTestContext, selector: &'static str) -> gpui::Point<gpui::Pixels> {
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("nothing drawn as {selector}")).center()
+    }
+
+    #[gpui::test]
+    fn a_right_click_on_a_row_opens_its_menu_at_the_pointer_and_changes_nothing_else(cx: &mut gpui::TestAppContext) {
+        use super::actions::Target;
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md", "plans/b.md"]);
+        draw(cx);
+        for (selector, target) in [("drive-row-plans/b.md", Target::Document("plans/b.md".into())), ("drive-row-plans", Target::Folder("plans".into())), ("drive-recent-plans/b.md", Target::Document("plans/b.md".into())), ("drive-files", Target::Root)] {
+            let at = center_of(cx, selector);
+            cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+            cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+            view.update(cx, |v, _| {
+                let open = v.menu.as_ref().unwrap_or_else(|| panic!("no menu on {selector}"));
+                assert_eq!((&open.target, open.at), (&target, crate::ui::MenuAt::Pointer(at)), "{selector}");
+                assert_eq!(v.path.as_deref(), Some("plans/a.md"), "a right click selects nothing");
+                assert!(v.folded.is_empty(), "and folds nothing");
+            });
+            view.update(cx, |v, _| v.menu = None);
+            draw(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn every_row_keeps_the_width_of_its_hover_button_slot_whether_hovered_or_not(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md", "plans/b.md"]);
+        draw(cx);
+        let slots = ["drive-row-slot-plans", "drive-row-slot-plans/a.md", "drive-recent-slot-plans/a.md", "drive-files-slot"];
+        let widths = |cx: &mut gpui::VisualTestContext| -> Vec<gpui::Pixels> { slots.iter().map(|s| cx.debug_bounds(s).unwrap_or_else(|| panic!("no slot {s}")).size.width).collect() };
+        let resting = widths(cx);
+        assert!(resting.iter().all(|w| *w > gpui::px(0.0)), "the slot is laid out while the button is faded: {resting:?}");
+        for (row, slot) in [("drive-row-plans", 0), ("drive-row-plans/a.md", 1), ("drive-recent-plans/a.md", 2), ("drive-files", 3)] {
+            let at = center_of(cx, row);
+            cx.simulate_mouse_move(at, None::<gpui::MouseButton>, gpui::Modifiers::none());
+            draw(cx);
+            assert_eq!(widths(cx)[slot], resting[slot], "{row} hovered");
+            assert_eq!(widths(cx), resting, "nothing else moved either");
+        }
+        let _ = view;
+    }
+
+    #[gpui::test]
+    fn the_more_button_opens_the_same_menu_below_itself_without_acting_on_the_row(cx: &mut gpui::TestAppContext) {
+        use super::actions::Target;
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md"]);
+        draw(cx);
+        let anchor = view.read_with(cx, |v, _| v.anchors.bounds("row-plans")).expect("the button was drawn");
+        cx.simulate_click(anchor.center(), gpui::Modifiers::none());
+        view.update(cx, |v, _| {
+            let open = v.menu.as_ref().expect("a menu");
+            assert_eq!((&open.target, open.at), (&Target::Folder("plans".into()), crate::ui::MenuAt::Below(anchor)));
+            assert!(v.folded.is_empty(), "the click on the button did not fold its folder");
+        });
+        draw(cx);
+        let heading = view.read_with(cx, |v, _| v.anchors.bounds("files-heading")).expect("the heading's button was drawn");
+        cx.simulate_click(heading.center(), gpui::Modifiers::none());
+        view.update(cx, |v, _| {
+            assert_eq!(v.menu.as_ref().map(|m| m.target.clone()), Some(Target::Root));
+            assert!(!v.files_folded, "nor did its click fold the Files section");
+        });
+    }
+
+    #[gpui::test]
+    fn the_more_actions_button_is_in_the_reader_only_while_a_document_is_open(cx: &mut gpui::TestAppContext) {
+        use super::actions::Target;
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        draw(cx);
+        let anchor = view.read_with(cx, |v, _| v.anchors.bounds("reader-more")).expect("a document is open");
+        cx.simulate_click(anchor.center(), gpui::Modifiers::none());
+        view.update(cx, |v, _| {
+            let open = v.menu.as_ref().expect("a menu");
+            assert_eq!((&open.target, open.at), (&Target::Document("plans/a.md".into()), crate::ui::MenuAt::Below(anchor)));
+        });
+
+        view.update_in(cx, |v, window, cx| v.document_gone(LOCAL.into(), "plans/a.md".into(), window, cx));
+        draw(cx);
+        assert!(cx.debug_bounds("drive-more-actions").is_none(), "with no document there is nothing to act on");
+    }
+
+    fn name_dialog(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) -> gpui::Entity<super::NameDialog> {
+        view.read_with(cx, |v, _| v.dialog.as_ref().expect("a dialog is open").entity.clone())
+    }
+
+    fn submit(view: &gpui::Entity<DriveView>, text: &str, cx: &mut gpui::VisualTestContext) {
+        let dialog = name_dialog(view, cx);
+        dialog.update_in(cx, |d, window, cx| d.set_value_for_test(text, window, cx));
+        dialog.update(cx, |d, cx| d.submit_for_test(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn new_folder_asks_for_a_name_sends_it_and_keeps_the_dialog_with_the_ops_refusal(cx: &mut gpui::TestAppContext) {
+        use super::actions::{Action, Target};
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/a.md"]);
+        view.update_in(cx, |v, window, cx| {
+            v.folded.insert("plans".into());
+            v.run_action(Action::NewFolder, &Target::Folder("plans".into()), window, cx);
+        });
+        draw(cx);
+        let dialog = name_dialog(&view, cx);
+        dialog.read_with(cx, |d, cx| assert_eq!(d.value(cx), "New folder"));
+
+        *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Invalid, message: "\"plans/x\" already exists in hay-kot/ktrlr".into() });
+        submit(&view, "x", cx);
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["mkdir plans/x"], "the folder is made inside the one the menu was on");
+        dialog.read_with(cx, |d, _| assert_eq!(d.error(), Some("\"plans/x\" already exists in hay-kot/ktrlr")));
+        view.update(cx, |v, _| assert!(v.dialog.is_some(), "the dialog stays for another try"));
+
+        *shelf.write_error.lock().unwrap() = None;
+        submit(&view, "y/z", cx);
+        assert_eq!(shelf.writes.lock().unwrap()[1], "mkdir plans/y/z", "a path makes nested folders");
+        view.update(cx, |v, _| {
+            assert!(v.dialog.is_none(), "an accepted name closes it");
+            assert!(!v.folded.contains("plans"), "the folder the new one is in opens");
+        });
+    }
+
+    #[gpui::test]
+    fn new_folder_on_the_root_makes_a_folder_at_the_top(cx: &mut gpui::TestAppContext) {
+        use super::actions::{Action, Target};
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        view.update_in(cx, |v, window, cx| v.run_action(Action::NewFolder, &Target::Root, window, cx));
+        submit(&view, "notes", cx);
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["mkdir notes"]);
+    }
+
+    #[gpui::test]
+    fn rename_selects_the_stem_and_the_open_document_follows_the_reply_at_once(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        view.update_in(cx, |v, window, cx| v.open_rename("plans/a.md".into(), window, cx));
+        draw(cx);
+        name_dialog(&view, cx).read_with(cx, |d, cx| {
+            assert_eq!(d.value(cx), "a.md");
+            assert_eq!(d.selected_for_test(cx), 0..1, "a document's extension stays out of the selection");
+        });
+        submit(&view, "z.md", cx);
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["move plans/a.md -> plans/z.md rename=true"]);
+        view.update(cx, |v, _| {
+            assert!(v.dialog.is_none());
+            assert_eq!(v.path.as_deref(), Some("plans/z.md"), "followed with no wait for the daemon's event");
+        });
+        assert_eq!(opened_path(&events), Some(Some("plans/z.md".to_owned())));
+    }
+
+    #[gpui::test]
+    fn enter_in_the_dialog_submits_and_escape_cancels_it(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        view.update_in(cx, |v, window, cx| v.open_rename("plans/a.md".into(), window, cx));
+        draw(cx);
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |v, _| assert!(v.dialog.is_none(), "Esc cancels"));
+        assert!(shelf.writes.lock().unwrap().is_empty());
+
+        view.update_in(cx, |v, window, cx| v.open_rename("plans/a.md".into(), window, cx));
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["move plans/a.md -> plans/a.md rename=true"], "Enter takes the name as it stands");
+    }
+
+    #[gpui::test]
+    fn delete_from_the_menu_asks_the_window_to_run_it_for_a_person_and_writes_nothing_itself(cx: &mut gpui::TestAppContext) {
+        use super::actions::{Action, Target};
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        view.update_in(cx, |v, window, cx| v.run_action(Action::Delete, &Target::Document("plans/a.md".into()), window, cx));
+        assert!(shelf.writes.lock().unwrap().is_empty(), "the confirm is the window's");
+        let events = events.borrow();
+        assert!(matches!(events.last(), Some(super::DriveEvent::Run { name: "drive.delete", args }) if *args == json!({ "project": LOCAL, "path": "plans/a.md" })), "{events:?}");
+    }
+
+    #[gpui::test]
+    fn a_delete_command_removes_the_document_and_the_open_one_is_gone_at_once(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md", "plans/b.md"]);
+        let answer = Rc::new(std::cell::RefCell::new(None));
+        let log = answer.clone();
+        view.update_in(cx, |v, window, cx| v.delete(LOCAL.into(), "plans/a.md".into(), Box::new(move |r| *log.borrow_mut() = Some(r)), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["delete plans/a.md"]);
+        assert_eq!(*answer.borrow(), Some(Ok(json!({ "project": LOCAL, "path": "plans/a.md", "kind": "markdown" }))));
+        assert_eq!(gone(&events), [(LOCAL.to_owned(), "plans/a.md".to_owned())], "the open document is cleared without waiting for the watcher");
+        view.update(cx, |v, _| assert_eq!(v.shown().2, ["plans/b.md"], "and the tree reads again"));
+    }
+
+    #[gpui::test]
+    fn a_refused_command_answers_with_the_ops_text_and_raises_a_toast(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Invalid, message: "folder \"plans\" is not empty; move or delete what is in it first".into() });
+        let answer = Rc::new(std::cell::RefCell::new(None));
+        let log = answer.clone();
+        view.update_in(cx, |v, window, cx| v.delete(LOCAL.into(), "plans".into(), Box::new(move |r| *log.borrow_mut() = Some(r)), true, window, cx));
+        cx.run_until_parked();
+        let text = "folder \"plans\" is not empty; move or delete what is in it first";
+        assert_eq!(*answer.borrow(), Some(Err(text.to_owned())));
+        assert!(events.borrow().iter().any(|e| matches!(e, super::DriveEvent::Notice { body, error: true, .. } if body == text)), "a key or a mod has nobody to read the answer");
+        view.update(cx, |v, _| assert_eq!(v.path.as_deref(), Some("plans/a.md"), "a refused write changes nothing"));
+        let toasts = |events: &std::cell::RefCell<Vec<super::DriveEvent>>| events.borrow().iter().filter(|e| matches!(e, super::DriveEvent::Notice { .. })).count();
+        let before = toasts(&events);
+        view.update_in(cx, |v, window, cx| v.delete(LOCAL.into(), "plans".into(), Box::new(|_| {}), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(toasts(&events), before, "ktrlr do reads the refusal in its reply: no toast");
+    }
+
+    #[gpui::test]
+    fn rename_and_mkdir_commands_send_what_the_agent_named_and_answer_the_reply(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        let answers = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (one, two) = (answers.clone(), answers.clone());
+        view.update_in(cx, |v, window, cx| v.rename(LOCAL.into(), "plans/a.md".into(), " b ".into(), Box::new(move |r| one.borrow_mut().push(r)), false, window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.make_folder(LOCAL.into(), "notes/new/".into(), Box::new(move |r| two.borrow_mut().push(r)), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["move plans/a.md -> plans/b rename=true", "mkdir notes/new"]);
+        let answers = answers.borrow();
+        assert_eq!(answers[0], Ok(json!({ "project": LOCAL, "from": "plans/a.md", "to": "plans/b", "kind": "markdown", "moved": true })));
+        assert_eq!(answers[1], Ok(json!({ "project": LOCAL, "path": "notes/new", "created": ["notes/new"] })));
+    }
+
+    #[gpui::test]
+    fn copy_path_puts_the_absolute_path_on_the_clipboard_and_reveal_stays_on_this_computer(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/a.md"]);
+        let reply = view.update(cx, |v, cx| v.copy_path(LOCAL, "plans/a.md", cx));
+        assert_eq!(reply, Ok(json!({ "text": "/srv/drive/hay-kot/ktrlr/plans/a.md" })));
+        assert_eq!(cx.update(|_, cx| cx.read_from_clipboard()).and_then(|item| item.text()).as_deref(), Some("/srv/drive/hay-kot/ktrlr/plans/a.md"));
+        let root = view.update(cx, |v, cx| v.copy_path(LOCAL, "", cx));
+        assert_eq!(root, Ok(json!({ "text": ROOT })), "the root is the project folder");
+
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.reveal("box/drive/shared", "a.md"), Err("On box".to_owned()), "the file is on box, not here");
+            let error = v.reveal(LOCAL, "plans/a.md").unwrap_err();
+            assert!(error.starts_with("Could not find ") && error.ends_with("on disk."), "a path that is not on this disk is never handed to the file manager: {error}");
+        });
+        let remote = view.update(cx, |v, cx| v.copy_path("box/drive/shared", "a.md", cx));
+        assert_eq!(remote, Err(super::actions::NO_ROOT.to_owned()), "a project the list does not know has no path to give");
+    }
+
+    /// A key binding is dispatched before any key listener, so a parent that handles `tab.rename` would win over a
+    /// key handler in the view. The view handles the action itself, where the focus is.
+    #[gpui::test]
+    fn f2_renames_the_open_document_before_the_windows_tab_rename_sees_it(cx: &mut gpui::TestAppContext) {
+        use gpui::{AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, div};
+        use ktrlr_shell::action::ShellAction;
+
+        struct Host {
+            drive: gpui::Entity<DriveView>,
+            seen: Rc<std::cell::RefCell<Vec<String>>>,
+        }
+        impl Render for Host {
+            fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let seen = self.seen.clone();
+                div().size_full().on_action(cx.listener(move |_, action: &ShellAction, _, _| seen.borrow_mut().push(action.id().to_owned()))).child(self.drive.clone())
+            }
+        }
+
+        cx.update(ktrlr_shell::init);
+        cx.update(|cx| cx.bind_keys([gpui::KeyBinding::new("f2", ShellAction::new("tab.rename"), None)]));
+        let shelf = Arc::new(Shelf { entries: Mutex::new(vec![entry("plans/a.md", Kind::Markdown)]), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None) });
+        let backend: Arc<dyn Backend> = shelf.clone();
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let props = json!({ "project": LOCAL });
+            let drive = cx.new(|cx| DriveView::new(backend, &props, window, cx));
+            Host { drive, seen: log }
+        });
+        cx.run_until_parked();
+        let drive = host.read_with(cx, |h, _| h.drive.clone());
+        let focus = drive.read_with(cx, |v, _| v.focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        draw(cx);
+
+        cx.simulate_keystrokes("f2");
+        assert_eq!(*seen.borrow(), ["tab.rename"], "with no document open the key goes on to the window");
+        seen.borrow_mut().clear();
+
+        drive.update_in(cx, |v, window, cx| v.open(None, Some("plans/a.md".into()), window, cx));
+        cx.run_until_parked();
+        draw(cx);
+        cx.simulate_keystrokes("f2");
+        assert!(seen.borrow().is_empty(), "the window's tab.rename never saw it: {:?}", seen.borrow());
+        drive.read_with(cx, |v, _| assert!(v.dialog.is_some(), "Rename is open"));
     }
 }
