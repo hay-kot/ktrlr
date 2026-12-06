@@ -262,7 +262,7 @@ fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    const CONFIG: &str = "workspaces:\n  - /srv/code\n  - /srv/work/\ncontext:\n  base_dir: /srv/context\nagents:\n  default: claude\n  claude:\n    command: claude\n    flags: [--fast]\n  pi:\n    command: pi\nrules:\n  - pattern: \".*[:/]acme/web\"\n    commands: [make setup]\n";
+    const CONFIG: &str = "workspaces:\n  - /srv/code\n  - /srv/work/\ncontext:\n  base_dir: ~/context\nagents:\n  default: claude\n  claude:\n    command: claude\n    flags: [--fast]\n  pi:\n    command: pi\nrules:\n  - pattern: \".*[:/]acme/web\"\n    commands: [make setup]\n";
 
     struct Fixture {
         hive: tempfile::TempDir,
@@ -313,10 +313,10 @@ mod tests {
         assert_eq!(result(&first, "repo_folders").added, ["/srv/code", "/srv/work/"]);
         assert_eq!(result(&first, "agents").added, ["claude", "pi", "default claude"]);
         assert_eq!(result(&first, "rules").added, ["acme/web"]);
-        assert_eq!(result(&first, "drive_root").added, ["/srv/context"]);
+        assert_eq!(result(&first, "drive_root").added, ["~/context"]);
         assert_eq!(result(&first, "agent_workspaces").added, ["homelab"]);
         let config = f.config();
-        assert_eq!((config.workspaces.len(), config.agents.default.as_deref(), config.drive.root.as_deref()), (2, Some("claude"), Some("/srv/context")));
+        assert_eq!((config.workspaces.len(), config.agents.default.as_deref(), config.drive.root.as_deref()), (2, Some("claude"), Some("~/context")));
         assert_eq!(std::fs::read_to_string(f.ktrlr.path().join("workspaces/homelab/notes/a.md")).unwrap(), "homelab");
 
         let written = f.daemon_json();
@@ -342,7 +342,7 @@ mod tests {
         let agents = result(&out, "agents");
         assert_eq!((agents.added.as_slice(), agents.kept.as_slice()), (["pi".to_owned()].as_slice(), ["claude (kept yours)".to_owned()].as_slice()));
         assert_eq!(result(&out, "rules").skipped, [HiveSkipped { item: "acme/web".into(), why: "a rule with this pattern exists".into() }]);
-        assert_eq!(result(&out, "drive_root").skipped[0].item, "/srv/context");
+        assert_eq!(result(&out, "drive_root").skipped[0].item, "~/context");
         assert_eq!(result(&out, "agent_workspaces").kept, ["homelab"]);
         let config = f.config();
         assert_eq!((config.agents.profiles["claude"].command.as_str(), config.agents.default.as_deref(), config.drive.root.as_deref()), ("claude-mine", Some("pi"), Some("/mine")));
@@ -354,7 +354,7 @@ mod tests {
         let f = Fixture::new();
         std::fs::write(f.ktrlr.path().join("daemon.json"), r#"{"drive": {}}"#).unwrap();
         f.import(&["drive_root"], false).unwrap();
-        assert_eq!(f.config().drive.root.as_deref(), Some("/srv/context"));
+        assert_eq!(f.config().drive.root.as_deref(), Some("~/context"));
     }
 
     #[test]
