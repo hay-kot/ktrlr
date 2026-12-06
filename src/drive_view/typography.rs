@@ -1,23 +1,22 @@
 //! The reader's type: every size, gap and ink the Drive reader gives a Markdown document, in one
 //! place. The values follow Hive's Drive reader (`DocumentReader.vue` and `markdown.css` in Hive),
-//! which Hayden finds easy to read. Sizes are relative to the body text (`drive.reader.text_size`),
-//! as Hive's are `em`, so a larger reader keeps the same rhythm.
+//! checked against Tailwind's prose and GitHub's Markdown
+//! (`.hive/research/2026-12-06-drive-reader-typography.md`). Sizes are relative to the body text
+//! (`drive.reader.text_size`), as Hive's are `em`, so a larger reader keeps the same rhythm.
 //!
 //! Hive sets prose in Inter; ktrlr reads in Geist, and GPUI has no letter spacing, so tracking is
 //! not here.
 
 use crate::ui::tokens;
-use gpui::{FontWeight, Pixels, StyleRefinement, Styled as _, px, relative, rems, transparent_black};
+use gpui::{FontWeight, Pixels, Rems, StyleRefinement, Styled as _, px, relative, rems, transparent_black};
 use gpui_base::TextViewStyle;
 
-use crate::settings::{color as c, z};
+use crate::settings::{Reader, color as c, z};
 
 /// Heading sizes, h1 to h6, relative to the body text.
 pub const HEADING_SCALE: [f32; 6] = [1.407, 1.222, 1.111, 1.037, 1.037, 1.037];
 /// Line height of a heading, as a multiple of its size.
 pub const HEADING_LINE_HEIGHT: f32 = 1.3;
-/// The space under a paragraph, a list or a code block, in rems (10 px at the default zoom).
-pub const PARAGRAPH_GAP: f32 = 0.625;
 /// Code (fenced and inline) relative to the body text.
 pub const CODE_SCALE: f32 = 0.86;
 /// Line height of a fenced code block.
@@ -28,17 +27,26 @@ pub fn heading_size(level: u8, body: f32) -> Pixels {
     z(body * HEADING_SCALE[usize::from(level.clamp(1, 6)) - 1])
 }
 
-/// The reader's text style for a body of `body` points, built on the app's text view style
-/// (`base`, themed in `mods::apply_theme`) so links, selection and code colors stay shared.
+/// The space under a paragraph, a list or a code block: `drive.reader.paragraph_spacing` of the
+/// body text. In rems, as the text view takes it: the window's rem is the UI font at the current
+/// zoom, not the reader's body, and zoom is in both, so it cancels.
+pub fn paragraph_gap(reader: &Reader) -> Rems {
+    rems(reader.paragraph_spacing * reader.text_size / crate::settings::get().ui_font_size)
+}
+
+/// The reader's text style for `reader`'s settings, built on the app's text view style (`base`,
+/// themed in `mods::apply_theme`) so links, selection and code colors stay shared.
 ///
-/// Ink follows Hive's three steps: body text in `muted`, headings and inline code in `foreground`,
-/// quotes and list markers in `dim`. Full-contrast body text was the main thing that made long
-/// documents tiring to read.
-pub fn style(base: TextViewStyle, body: f32) -> TextViewStyle {
+/// Body text and headings are `foreground`, quotes and list markers `dim`. Hive's `muted` body ink
+/// read too dim to Hayden (t-vf5y9tm0), so headings stand apart by size and weight, not ink. Inline
+/// code is a chip with its own tint and ink (`inline_code`, `inline_code_foreground`), so a code
+/// word stands out of the prose.
+pub fn style(base: TextViewStyle, reader: &Reader) -> TextViewStyle {
+    let body = reader.text_size;
     let heading_ink = c("foreground");
-    base.with_foreground(c("muted"))
+    base.with_foreground(c("foreground"))
         .with_muted_foreground(c("dim"))
-        .with_paragraph_gap(rems(PARAGRAPH_GAP))
+        .with_paragraph_gap(paragraph_gap(reader))
         .with_heading(move |level| {
             StyleRefinement::default()
                 .text_size(heading_size(level, body))
@@ -54,9 +62,19 @@ pub fn style(base: TextViewStyle, body: f32) -> TextViewStyle {
                 .px(z(14.0))
                 .pt(z(12.0))
                 .pb(z(12.0))
+                .border_1()
+                .border_color(c("border"))
                 .rounded(px(7.0)),
         )
-        .with_inline_code_style(StyleRefinement::default().text_color(c("foreground")).text_size(z(body * CODE_SCALE)).px(px(5.0)).rounded(px(tokens::radius::SM)))
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .text_color(c("inline_code_foreground"))
+                .bg(c("inline_code"))
+                .text_size(z(body * CODE_SCALE))
+                .px(z(5.0))
+                .py(z(1.0))
+                .rounded(px(tokens::radius::SM)),
+        )
         .with_list_style(StyleRefinement::default().text_color(c("dim")))
         .with_blockquote_style(StyleRefinement::default().border_l(px(3.0)).text_color(c("dim")))
         // Hive's tables are rules between rows, not a boxed grid: no frame but the last rule, no
@@ -76,6 +94,17 @@ mod tests {
         assert!(sizes.windows(2).all(|pair| pair[0] >= pair[1]), "{sizes:?}");
         assert!(sizes.iter().all(|&size| size >= f32::from(z(14.0))), "{sizes:?}");
         assert!(sizes[0] < f32::from(z(14.0 * 1.5)), "h1 stays close to the body, as in Hive: {sizes:?}");
+    }
+
+    #[test]
+    fn the_reader_style_follows_the_reader_settings() {
+        let reader = Reader { text_size: 18.0, paragraph_spacing: 1.0, ..Reader::default() };
+        let style = style(TextViewStyle::default(), &reader);
+        let rem = crate::settings::get().ui_font_size;
+        assert!((style.paragraph_gap().0 * rem - 18.0).abs() < 1e-3, "one body size under a paragraph: {:?}", style.paragraph_gap());
+        assert_eq!(style.heading(1).text.font_size, Some(heading_size(1, 18.0).into()));
+        assert_eq!(style.inline_code_style().text.font_size, Some(z(18.0 * CODE_SCALE).into()));
+        assert_eq!(style.inline_code_style().background, Some(c("inline_code").into()), "inline code is a tinted chip");
     }
 
     #[test]

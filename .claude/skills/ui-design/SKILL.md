@@ -140,12 +140,14 @@ A machine or remote that can't be reached shows in one shared strip at the botto
 
 ## Documents read like Hive's
 
-Rendered documents (Drive's reader, and any view that reads Markdown at length) take their type from one place: `src/drive_view/typography.rs`, which follows Hive's Drive reader (t-28fjophh). Change a value there, never on a view.
+Rendered documents (Drive's reader, and any view that reads Markdown at length) take their type from one place: `src/drive_view/typography.rs`, which follows Hive's Drive reader (t-28fjophh), checked against Tailwind's prose, GitHub and Butterick (t-vf5y9tm0, `.hive/research/2026-12-06-drive-reader-typography.md`). Change a value there, never on a view.
 
-- Ink in three steps: body text `muted`, headings and inline code `foreground`, quotes and list markers `dim`. Full-contrast body text tires the eye on a long read.
-- Line height 1.65 (`drive.reader.line_spacing`), a 10 px paragraph gap, headings 1.41/1.22/1.11/1.04 of the body at line height 1.3, semibold. The header's title is the h1 size.
-- Code at 0.86 of the body, line height 1.5, 12/14 px padding, radius 7. Tables are rules between rows: no frame but the last rule, no column lines, a quiet `dim` header with no fill.
-- Keep the width (`drive.reader.width`). Hive reads in Inter; ktrlr in Geist, and GPUI has no letter spacing, so the font is the one open difference.
+- People tune the four numbers that matter, in settings.json `drive.reader` and Settings > Drive, live: `text_size` 15, `line_spacing` 1.6, `paragraph_spacing` 0.75 of the text size, `width` 680 (about 85-90 characters a line). Everything else is relative to `text_size`, so a larger reader keeps its rhythm. Don't add a setting a reference reader doesn't offer.
+- Body text and headings in `foreground`, quotes and list markers `dim`. Hive's `muted` body ink read too dim to Hayden (t-vf5y9tm0): keep body text at full ink.
+- Headings 1.41/1.22/1.11/1.04 of the body at line height 1.3, semibold. The header's title is the h1 size.
+- Inline code must stand out from the prose (Hayden): a chip in the `inline_code` tint (the ink at 12% on the page, as GitHub's) with 5/1 px padding and radius 4, its own `inline_code_foreground` ink (a third of the way to the accent), at 0.86 of the body. Never the `code`/`raised` fill: it vanishes on dark themes.
+- Code blocks at 0.86 of the body, line height 1.5, 12/14 px padding, radius 7, a 1 px `border` rim. Tables are rules between rows: no frame but the last rule, no column lines, a quiet `dim` header with no fill.
+- Hive reads in Inter; ktrlr in Geist, and GPUI has no letter spacing, so the font is the one open difference.
 - The whole pane scrolls the document, margins included, and the text runs to the pane's bottom edge: no padding on the scroll viewport, which would clip the text short of the edge (`reader::column`).
 
 ## Text areas where people write

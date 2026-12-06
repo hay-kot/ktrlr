@@ -15,6 +15,7 @@ const SECTIONS = [
   { id: "setup", title: "Setup", icon: "check" },
   { id: "look", title: "Look", icon: "palette" },
   { id: "features", title: "Features", icon: "layers" },
+  { id: "drive", title: "Drive", icon: "drive" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
   { id: "machines", title: "Machines", icon: "server" },
   { id: "alerts", title: "Alerts", icon: "bell" },
@@ -27,6 +28,14 @@ const shownSections = () => {
   const off = features().filter((f) => !f.enabled).flatMap((f) => f.adds.settings);
   return SECTIONS.filter((s) => !off.includes(s.id));
 };
+
+// settings.json drive.reader: the defaults and ranges match `Reader` in src/settings.rs.
+const DRIVE_READER = [
+  { key: "text_size", title: "Text size", about: "The body text; headings and code follow it.", def: 15, min: 10, max: 24, step: 1, show: (v) => `${Math.round(v)}` },
+  { key: "line_spacing", title: "Line spacing", about: "Line height as a multiple of the text size.", def: 1.6, min: 1, max: 2.4, step: 0.05, show: (v) => v.toFixed(2) },
+  { key: "paragraph_spacing", title: "Paragraph spacing", about: "The space under a paragraph, list or code block, in text sizes.", def: 0.75, min: 0, max: 2, step: 0.05, show: (v) => v.toFixed(2) },
+  { key: "width", title: "Line length", about: "The widest a line of text gets, in points.", def: 680, min: 400, max: 1600, step: 20, show: (v) => `${Math.round(v)}` },
+];
 
 const LINK_LABELS = {
   connecting: "connecting",
@@ -679,6 +688,38 @@ export default class Settings extends View {
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], pages().some((p) => p.layout === shared("layout")) ? "For every page." : "For the layout you're in: each layout keeps its own light and dark theme."))
       .child(this.group(t, "Size and fonts", typography));
+  }
+
+  // drive.reader in settings.json. Open readers redraw when the file changes, so the document is the preview.
+  drive(t) {
+    const reader = this.person.drive?.reader ?? {};
+    const rows = DRIVE_READER.map(({ key, title, about, def, min, max, step, show }) => {
+      const now = reader[key] ?? def;
+      const by = (d) => (_e, cx) =>
+        this.change((q) => {
+          q.drive ??= {};
+          q.drive.reader ??= {};
+          const next = Math.round(Math.max(min, Math.min(max, (q.drive.reader[key] ?? def) + d)) * 100) / 100;
+          if (Math.abs(next - def) < 1e-6) delete q.drive.reader[key];
+          else q.drive.reader[key] = next;
+          if (Object.keys(q.drive.reader).length === 0) delete q.drive.reader;
+          if (Object.keys(q.drive).length === 0) delete q.drive;
+        }, cx);
+      return this.row(t, title, about, this.stepper(t, `st-drive-${key}`, show(now), by(-step), by(step)), COLUMN);
+    });
+    const changed = DRIVE_READER.some(({ key }) => reader[key] !== undefined);
+    return v_flex()
+      .w_full()
+      .gap(26)
+      .child(this.group(t, "Reader", rows, "How Drive shows a document. Changes show at once in open documents."))
+      .child(
+        h_flex().child(
+          this.button(t, "st-drive-reset", "Reset to defaults", (_e, cx) => this.change((q) => {
+            if (q.drive) delete q.drive.reader;
+            if (q.drive && Object.keys(q.drive).length === 0) delete q.drive;
+          }, cx), !changed),
+        ),
+      );
   }
 
   keyboard(t) {
@@ -1514,6 +1555,8 @@ export default class Settings extends View {
                       ? this.look(t, cx)
                       : this.section === "features"
                         ? this.featureToggles(t)
+                      : this.section === "drive"
+                        ? this.drive(t)
                       : this.section === "keyboard"
                         ? this.keyboard(t)
                       : this.section === "machines"

@@ -41,7 +41,7 @@ pub fn state(markdown: &str, cx: &mut App) -> Entity<TextViewState> {
 /// The document as the reader draws it: selectable, and it scrolls on its own.
 /// `images` reads the document's relative images; without it they keep the text view's own handling.
 pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>, links: Option<super::doc_links::Wiring>, cx: &App) -> TextView {
-    let style = super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), settings().text_size);
+    let style = super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), &settings());
     let view = TextView::new(state).style(style);
     let view = match images {
         Some(images) => view.image_source(move |uri| images(uri)),

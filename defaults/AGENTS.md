@@ -1413,11 +1413,13 @@ What's about the user, never a look:
   program. When a popup goes, the keyboard goes back to the terminal that opened
   it, else the active pane. It belongs to no space or tab. `launcher.open {id}`
   does the same and answers `shown`. Applied live.
-- `drive`: the Drive reader, `{ "reader": { "text_size": 14, "line_spacing": 1.65, "width": 760 } }`.
+- `drive`: the Drive reader, `{ "reader": { "text_size": 15, "line_spacing": 1.6, "paragraph_spacing": 0.75, "width": 680 } }`.
   `text_size` is the body text in points (10 to 24), `line_spacing` the line
-  height as a multiple of it (1 to 2.4), and `width` the widest a line gets
-  (400 to 1600). Each key is optional, and an edit shows at once in every
-  Drive page and pane. A document's front matter shows as a small key table
+  height as a multiple of it (1 to 2.4), `paragraph_spacing` the space under a
+  paragraph, list or code block as a multiple of it (0 to 2), and `width` the
+  widest a line gets (400 to 1600). Headings and code scale with `text_size`.
+  Each key is optional, Settings > Drive steps them (while the drive feature is
+  on), and an edit shows at once in every Drive page and pane. A document's front matter shows as a small key table
   above its body (its `title` is the header instead). Fenced code gets syntax
   colors, and any other text file opens read-only in a code view with line
   numbers, one size smaller than `text_size`.

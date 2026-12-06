@@ -14119,6 +14119,33 @@ mod tests {
     }
 
     #[test]
+    fn drive_reader_settings_apply_live() {
+        in_own_process("drive_reader_live");
+    }
+
+    /// settings.json `drive.reader` reaches every Drive reader as soon as the file changes, with no
+    /// restart, and a bad edit keeps the last good values.
+    #[gpui::test]
+    fn drive_reader_live(cx: &mut gpui::TestAppContext) {
+        use crate::settings::Reader;
+        if !running_alone("drive_reader_live") { return; }
+        let layout = serde_json::json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        let apply = |text: &str, view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            std::fs::write(crate::settings::path(), text).unwrap();
+            view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+            crate::drive_view::reader::settings()
+        };
+        assert_eq!(apply("{}", &view, cx), Reader::default());
+        let edited = apply(r#"{"drive":{"reader":{"text_size":18,"line_spacing":1.8,"paragraph_spacing":1.2,"width":900}}}"#, &view, cx);
+        assert_eq!(edited, Reader { text_size: 18.0, line_spacing: 1.8, paragraph_spacing: 1.2, width: 900.0 });
+        let style = crate::drive_view::typography::style(gpui_base::TextViewStyle::default(), &edited);
+        assert_eq!(style.paragraph_gap(), crate::drive_view::typography::paragraph_gap(&edited));
+        assert_eq!(apply(r#"{"drive":{"reader":{"text_size":99}}}"#, &view, cx), edited, "an out-of-range value keeps the last good settings");
+    }
+
+    #[test]
     fn notification_settings_and_item_modes_change_delivery_live() {
         in_own_process("notification_delivery_live");
     }

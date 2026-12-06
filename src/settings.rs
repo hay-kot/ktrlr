@@ -516,16 +516,23 @@ fn add_component_tokens(t: &mut Theme) {
         }
     }
     // A diff's added and removed rows, its hunk lines, search matches and the marks of a Drive document's comments: a tint of the change colors on the page, so code on them
-    // keeps its syntax colors in every theme. A tree's indent guides (`guide`) are half of `dim`: `border` vanishes on the sidebar's
+    // keeps its syntax colors in every theme. Inline code's chip is the ink at 12% on the page, as GitHub's is: `code`
+    // (`raised`) sat one step off the page and vanished on dark themes. A tree's indent guides (`guide`) are half of `dim`: `border` vanishes on the sidebar's
     // well, and full `dim` competes with the labels.
     let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
-    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5)]
+    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5), ("inline_code", "foreground", 0.12)]
         .into_iter()
         .filter(|(token, ..)| !t.contains_key(*token))
         .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))
         .collect();
+    // Inline code in a document: ink of its own, a third of the way to the accent, so a code word
+    // reads apart from the `muted` prose around it even where its chip is faint.
+    let inline_ink = rgb("foreground").zip(rgb("accent")).map(|(ink, accent)| hex(mix(ink, accent, 0.35)));
     for (token, value) in tints {
         t.insert(token.to_owned(), hex(value));
+    }
+    if let Some(ink) = inline_ink.filter(|_| !t.contains_key("inline_code_foreground")) {
+        t.insert("inline_code_foreground".into(), ink);
     }
     // A floating control under the pointer: `hover` laid on the popover. `hover` is translucent in the dark themes,
     // so as a control's only fill it shows the text beneath the control (the Drive reader's Comment button).
@@ -702,19 +709,23 @@ pub struct Reader {
     pub text_size: f32,
     /// Line height as a multiple of the text size, 1..2.4.
     pub line_spacing: f32,
+    /// The space under a paragraph, list or code block as a multiple of the text size, 0..2.
+    pub paragraph_spacing: f32,
     /// The widest a line of text gets, in points, 400..1600.
     pub width: f32,
 }
 
+// From .hive/research/2026-12-06-drive-reader-typography.md: 15 is the smallest size every prose
+// reference agrees on, 1.6 keeps a 24 px pitch, and 680 holds about 85-90 Geist characters a line.
 impl Default for Reader {
     fn default() -> Self {
-        Reader { text_size: 14.0, line_spacing: 1.65, width: 760.0 }
+        Reader { text_size: 15.0, line_spacing: 1.6, paragraph_spacing: 0.75, width: 680.0 }
     }
 }
 
 impl Reader {
     fn problem(&self) -> Option<String> {
-        let checks = [("text_size", self.text_size, 10.0, 24.0), ("line_spacing", self.line_spacing, 1.0, 2.4), ("width", self.width, 400.0, 1600.0)];
+        let checks = [("text_size", self.text_size, 10.0, 24.0), ("line_spacing", self.line_spacing, 1.0, 2.4), ("paragraph_spacing", self.paragraph_spacing, 0.0, 2.0), ("width", self.width, 400.0, 1600.0)];
         checks.into_iter().find(|(_, v, lo, hi)| !(lo..=hi).contains(&v)).map(|(k, v, lo, hi)| format!("drive.reader.{k} {v} is outside {lo}..{hi}"))
     }
 }
@@ -1813,6 +1824,9 @@ mod tests {
         let person = super::parse_person(r#"{"drive":{"reader":{"text_size":16}}}"#).unwrap();
         assert_eq!(person.drive.reader, Reader { text_size: 16.0, ..Reader::default() }, "unset keys keep their defaults");
         assert!(super::parse_person(r#"{"drive":{"reader":{"width":90}}}"#).unwrap_err().contains("drive.reader.width"));
+        let person = super::parse_person(r#"{"drive":{"reader":{"paragraph_spacing":1.25,"line_spacing":1.8}}}"#).unwrap();
+        assert_eq!(person.drive.reader, Reader { paragraph_spacing: 1.25, line_spacing: 1.8, ..Reader::default() });
+        assert!(super::parse_person(r#"{"drive":{"reader":{"paragraph_spacing":3}}}"#).unwrap_err().contains("drive.reader.paragraph_spacing"));
         assert!(super::parse_person(r#"{"drive":{"reader":{"size":12}}}"#).is_err(), "an unknown key is refused");
         assert!(serde_json::to_value(Person::default()).unwrap().get("drive").is_none(), "the defaults are not written out");
     }
