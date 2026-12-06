@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.74] - 2026-12-06
+
+### Features
+
+- The Diff pane shows agent reviews: each open comment is a card under the lines it is about, an Overview (r) lists the open reviews, and a walk (w) steps through the comments with n and p, d to dismiss and Esc to stop. Comments whose lines changed since show as outdated.
+- A session row shows a dot when an agent left a new review you have not seen.
+- [UI coming] Write your own comments on a session's diff, reply to an agent's comments, and send them all to the agent in one message. Try it: `ktrl review comment <session> --kind review --text "split this up"`
+- file.edit gives Helix its line as file:line. Set `editor_line` in settings.json to "plus" or "colon" when a wrapper script hides which editor runs.
+
+### Improvements
+
+- Bars, sidebars and rows line up across pages: the session status bar matches the sidebar footer, the Runs bars use the shell height, Drive and Runs open at the Code sidebar width, and Drive tree rows match the Code tree.
+- Empty panes share one empty state, and sidebar hints fit on one line.
+- The bell popup search field looks like the other search fields.
+- Settings buttons are outlined, the off toggle is visible, and the Alerts page lines up its controls and no longer cuts off its last caption.
+
 ## [0.1.73] - 2026-12-06
 
 ### Features
