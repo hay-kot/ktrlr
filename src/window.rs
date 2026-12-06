@@ -720,6 +720,9 @@ pub struct AppWindow {
     unanswered_workspace_deletes: HashMap<String, String>,
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
+    /// Title bar double-clicks acted on: the test platform's zoom does nothing to observe.
+    #[cfg(test)]
+    title_double_clicks: usize,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
     blur_applied: bool,
     focused_pane: Option<String>,
@@ -958,6 +961,8 @@ impl AppWindow {
             closed_from: None,
             unanswered_workspace_deletes: HashMap::new(),
             drag_from: None,
+            #[cfg(test)]
+            title_double_clicks: 0,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
             blur_applied: false,
@@ -11098,7 +11103,19 @@ mod tests {
 
         double_click(cx);
         assert_eq!(view.update(cx, |this, _| this.drag_from), None, "a press on a tab is the tab's, not the title bar's");
+        assert_eq!(view.update(cx, |this, _| this.title_double_clicks), 0, "a double-click on a tab does not zoom");
         type_name(cx, "logs");
+
+        // t-tsexfglq: the page-tabs block and its topbar row both drag the window; one
+        // double-click on the bar's empty space zooms once, or the window bounces back.
+        let bar = view.update(cx, |this, _| this.bounds.borrow()["page-tabs"]);
+        let empty = gpui::point(bar.origin.x + bar.size.width * 0.6, gpui::px(20.0));
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: empty, modifiers: Default::default(), click_count, first_mouse: false });
+            cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: empty, modifiers: Default::default(), click_count });
+            draw(cx);
+        }
+        assert_eq!(view.update(cx, |this, _| this.title_double_clicks), 1, "one double-click on the bar zooms once");
         assert_eq!(name(&id).as_deref(), Some("logs"), "a double-click opens the field and Enter saves");
 
         cx.simulate_event(MouseDownEvent { button: MouseButton::Right, position: first_tab, modifiers: Default::default(), click_count: 1, first_mouse: false });

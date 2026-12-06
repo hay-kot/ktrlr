@@ -375,7 +375,8 @@ Properties any node can have:
   starts dragging; header mods don't need drag handlers. `panes()` exposes `movable`.
 - `floating`: blocks over this node (below).
 - `window_drag: true`: dragging the node moves the window, a double-click
-  maximizes it. A mod's own control inside opts out by stopping the press:
+  maximizes it (on macOS it does what "Double-click a window's title bar"
+  says). Nested `window_drag` nodes act once. A mod's own control inside opts out by stopping the press:
   `.on_mouse_down("left", (_e, cx) => cx.stop_propagation())`.
 - Root only: `"titlebar": "none"` hides the system title bar so the layout
   draws its own (a bar mod in a `window_drag` block). macOS keeps its window

@@ -101,9 +101,14 @@ impl AppWindow {
 
     /// Makes a node move the window when dragged and maximize it on a double-click.
     pub(super) fn window_drag(&self, el: Div, cx: &mut Context<Self>) -> Div {
-        el.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, _| {
+        el.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
             if ev.click_count == 2 {
+                // Drag nodes nest (a topbar row around its page-tabs block); without
+                // this the outer one zooms again and the window bounces back.
+                cx.stop_propagation();
                 this.drag_from = None;
+                #[cfg(test)]
+                { this.title_double_clicks += 1; }
                 #[cfg(target_os = "macos")]
                 window.titlebar_double_click();
                 #[cfg(windows)]
