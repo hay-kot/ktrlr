@@ -444,7 +444,7 @@ impl DriveView {
                 this.recent_folded = !this.recent_folded;
                 cx.notify();
             })))
-            .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).bg(c("section_body")).children(recent.into_iter().map(|entry| self.render_recent(entry, cx)))))
+            .when(!self.recent_folded, |d| d.child(div().py(z(4.0)).children(recent.into_iter().map(|entry| self.render_recent(entry, cx)))))
             .child(section_heading("drive-files", "Files", self.files_folded, cx.listener(|this, _, _, cx| {
                 this.files_folded = !this.files_folded;
                 cx.notify();
@@ -674,7 +674,8 @@ impl Render for DriveView {
             .bg(c("chrome"))
             .child(div().flex().flex_none().items_center().h(z(TOP_BAR_HEIGHT)).px(z(8.0)).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(self.picker.clone())))
             .children(unreachable.into_iter().map(|line| div().px(z(12.0)).pb(z(6.0)).text_size(z(11.0)).text_color(c("dim")).truncate().child(line)))
-            .child(div().flex_1().min_h_0().child(self.render_tree(cx)));
+            // The sections' recessed well runs to the bottom of the sidebar, under the last section too, as in the Code sidebar.
+            .child(div().flex_1().min_h_0().bg(c("section_body")).child(self.render_tree(cx)));
         div()
             .id("drive-view")
             .relative()
