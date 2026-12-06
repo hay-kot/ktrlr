@@ -3743,10 +3743,16 @@ fn drive_search_follows_edits_deletes_and_a_root_change_under_a_running_daemon()
 fn drive_write_harness() -> (Harness, PathBuf) {
     let h = Harness::start();
     let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
     let root = h.dir.path().join("vault");
     drive_doc(&root, "hay-kot/ktrlr/plans/x.md", "# X\n");
     drive_doc(&root, "shared/y.md", "# Y\n");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    // drive.projects answers from the new root as soon as the config applies, but the watcher
+    // switches on another thread and sends its root-change event after that. Under load the
+    // event otherwise reaches a test's own subscription as if a write sent it.
+    sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
     let deadline = Instant::now() + TIMEOUT;
     while drive_project_ids(&mut conn).is_empty() {
         assert!(Instant::now() < deadline, "the daemon never read the new root");
