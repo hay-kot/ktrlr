@@ -545,7 +545,10 @@ impl Shared {
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
-    fn apply_snapshot(&mut self, seq: u64, snapshot: Snapshot) {
+    fn apply_snapshot(&mut self, seq: u64, mut snapshot: Snapshot) {
+        for rows in [&mut snapshot.sessions, &mut snapshot.runs, &mut snapshot.tasks, &mut snapshot.workspaces].into_iter().flatten() {
+            rows.iter_mut().for_each(own_ids);
+        }
         let machine = snapshot.machine;
         self.sessions.replace(&machine, seq, snapshot.sessions.unwrap_or_default());
         self.runs.replace(&machine, seq, snapshot.runs.unwrap_or_default());
@@ -563,7 +566,8 @@ impl Shared {
 
     /// Applies one event to its machine's records. Answers true when a machine's link left `connected`.
     fn apply_event(&mut self, event: Event) -> bool {
-        let Event { seq, machine, kind, data } = event;
+        let Event { seq, machine, kind, mut data } = event;
+        own_ids(&mut data);
         if kind.starts_with("session.") {
             self.sessions.apply(&machine, seq, data);
         } else if kind.starts_with("run.") {
@@ -1019,6 +1023,39 @@ fn refresh_stale_loop() {
 
 pub const LOCAL_MACHINE: &str = "local";
 
+/// Fields of daemon records that hold a record id, or lists of them.
+const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "sessions", "ids"];
+
+/// The daemon names this machine's records `local/s-1a2b`, and older daemons send them bare. The app keeps this machine's ids
+/// bare, as its space ids are (a session's space id is its session id), and the daemon takes a bare id as this machine's.
+/// Only a plain id loses `local/`: workspace and Drive ids (`local/workspace/<key>`) keep their form.
+pub(crate) fn own_ids(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object.iter_mut() {
+                if ID_FIELDS.contains(&key.as_str()) {
+                    strip_local(field);
+                }
+                own_ids(field);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(own_ids),
+        _ => {}
+    }
+}
+
+fn strip_local(field: &mut Value) {
+    match field {
+        Value::String(id) => {
+            if let Some(rest) = id.strip_prefix("local/").filter(|rest| !rest.is_empty() && !rest.contains('/')) {
+                *id = rest.to_owned();
+            }
+        }
+        Value::Array(ids) => ids.iter_mut().for_each(strip_local),
+        _ => {}
+    }
+}
+
 /// Calls one daemon method, blocking. Run it off the UI thread.
 pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
     let mut slot = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1029,7 +1066,12 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
         }
         match slot.as_mut().expect("connected above").call(method, params.clone()) {
             Err(e) if e.kind() == ErrorKind::Unavailable && attempt == 0 => *slot = None,
-            result => return result,
+            result => {
+                return result.map(|mut reply| {
+                    own_ids(&mut reply);
+                    reply
+                });
+            }
         }
     }
     unreachable!("the second attempt returns")
@@ -1044,6 +1086,33 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_machines_qualified_ids_come_in_bare_and_the_rest_stay() {
+        let mut reply = json!({
+            "id": "local/t-1", "title": "local/not-an-id", "parent_id": "local/t-0", "blocker_ids": ["local/t-2", "box/t-3"],
+            "session_id": "box/s-9", "workspace": "local/workspace/same",
+            "links": {"session_id": "local/s-1", "retry_of": "local/r-0"},
+            "rows": [{"id": "local/s-1", "session": "local/fix/menu"}],
+        });
+        own_ids(&mut reply);
+        assert_eq!(reply, json!({
+            "id": "t-1", "title": "local/not-an-id", "parent_id": "t-0", "blocker_ids": ["t-2", "box/t-3"],
+            "session_id": "box/s-9", "workspace": "local/workspace/same",
+            "links": {"session_id": "s-1", "retry_of": "r-0"},
+            "rows": [{"id": "s-1", "session": "local/fix/menu"}],
+        }));
+    }
+
+    #[test]
+    fn a_daemon_that_sends_local_ids_fills_the_same_keys_as_one_that_sends_bare_ids() {
+        let mut shared = Shared::new();
+        shared.apply_snapshot(1, serde_json::from_value(json!({"machine": "local", "sessions": [{"id": "local/s-1", "machine": "local", "name": "a", "state": "active"}], "tasks": [{"id": "local/t-1", "machine": "local", "session_id": "local/s-1"}], "runs": []})).unwrap());
+        assert!(shared.sessions.items.contains_key("s-1"), "{:?}", shared.sessions.items.keys());
+        assert_eq!(shared.tasks.items["t-1"]["session_id"], "s-1");
+        shared.apply_event(Event { seq: 2, machine: "local".into(), kind: "session.updated".into(), data: json!({"id": "local/s-1", "machine": "local", "name": "b", "state": "active"}) });
+        assert_eq!((shared.sessions.items.len(), shared.sessions.items["s-1"]["name"].as_str()), (1, Some("b")));
+    }
 
     #[test]
     fn events_after_the_snapshot_apply_and_older_ones_drop() {
