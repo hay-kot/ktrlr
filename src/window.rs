@@ -1146,7 +1146,7 @@ impl AppWindow {
                             let done: DriveReply = Box::new(move |result| {
                                 let _ = reply.send(result.unwrap_or_else(|e| json!({ "error": e })));
                             });
-                            if this.update_in(cx, |this, window, cx| this.drive_command(&name, &args, person, false, done, window, cx)).is_err() {
+                            if this.update_in(cx, |this, window, cx| if name == "file.edit" { this.file_edit(&args, false, done, window, cx) } else { this.drive_command(&name, &args, person, false, done, window, cx) }).is_err() {
                                 break;
                             }
                             continue;
@@ -2350,6 +2350,60 @@ impl AppWindow {
         let opened = self.new_view_tab(Some(space), "Diff", crate::diff_view::VIEW, json!({}), true)?;
         self.sync_pane_views(window, cx);
         Ok(opened)
+    }
+
+    /// `file.edit`: a file of a session's checkout, at a line, in the person's editor (settings.json `editor`).
+    /// The session's own daemon finds the file, so a remote session's file opens on its machine.
+    fn file_edit(&mut self, args: &Value, toast: bool, done: DriveReply, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(session), Some(path)) = (Self::owned(args, "session"), Self::owned(args, "path")) else {
+            return done(Err("file.edit needs session and path".into()));
+        };
+        let line = match args.get("line") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()).and_then(|l| u32::try_from(l).ok()).filter(|l| *l > 0) {
+                Some(l) => Some(l),
+                None => return done(Err(format!("file.edit line is a number from 1, not {v}"))),
+            },
+        };
+        let pane = Self::owned(args, "pane");
+        let editor = self.person.editor;
+        let calls = self.session_calls.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { locate_for_editor(calls.as_ref(), &session, &path, editor) }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let r = found.and_then(|found| this.open_in_editor(editor, found, line, pane, window, cx));
+                if toast && let Err(e) = &r {
+                    this.notice_error("Cannot open the file", e, window, cx);
+                }
+                done(r);
+            });
+        })
+        .detach();
+    }
+
+    fn open_in_editor(&mut self, editor: crate::editor::Editor, found: Located, line: Option<u32>, pane: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        if let Some(url) = crate::editor::gui_url(editor, found.ssh.as_deref(), &found.file, line) {
+            cx.open_url(&url);
+            return Ok(json!({ "url": url }));
+        }
+        let target = pane.or_else(|| self.editor_beside(&found.session)).ok_or_else(|| format!("open session {} first: the editor opens in a pane of its tab", found.session))?;
+        let line_of_shell = crate::editor::shell_line(&crate::editor::terminal_argv(line, &found.path));
+        // Unlike an agent's argv, no shell of ours waits after the editor: it ends as an editor's tab would.
+        let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell" };
+        let opened = self.split_program(target, Axis::Row, program, Some(found.folder), window)?;
+        self.sync_pane_views(window, cx);
+        Ok(opened)
+    }
+
+    /// The pane an editor for a session's file splits: the session's diff pane, else the focused pane when it is in the
+    /// session's space, else the first pane of the space's first tab.
+    fn editor_beside(&self, session: &str) -> Option<String> {
+        let space = self.model.space(session)?;
+        let diff = space.tabs.iter().find_map(|t| {
+            t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::diff_view::VIEW && props["session"] == session)).map(|n| n.id.clone())
+        });
+        let focused = self.model.focused_pane().filter(|p| self.model.space_of(p).is_some_and(|s| s.id == session));
+        diff.or(focused).or_else(|| space.tabs.first().and_then(|t| t.root.panes().first().map(|n| n.id.clone())))
     }
 
     /// `run.cancel` or `run.retry` off the UI thread. A retry opens the run it starts.
@@ -4855,12 +4909,23 @@ impl AppWindow {
 
     fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, launcher: Option<&str>, folder: Option<String>, window: &Window) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
+        let on = self.split_machine(&target)?;
+        let (program, folder) = self.new_terminal_program(argv, launcher, None, folder, on.as_deref())?;
+        self.split_program(target, axis, program, folder, window)
+    }
+
+    /// The machine a split of `target` starts its terminal on: the pane's own (else its space's).
+    fn split_machine(&self, target: &str) -> Result<Option<String>, String> {
+        let space = self.model.space_of(target).map(|p| p.id.clone()).ok_or_else(|| format!("no pane {target:?}"))?;
+        let target_addr = self.model.address_of(target);
+        Ok(target_addr.as_ref().and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space)))
+    }
+
+    fn split_program(&mut self, target: String, axis: Axis, program: Program, folder: Option<String>, window: &Window) -> Result<Value, String> {
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
         let target_addr = self.model.address_of(&target);
-        // A split stays on the machine of the pane it splits (else its space's).
-        let on = target_addr.as_ref().and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(&space));
-        let (program, folder) = self.new_terminal_program(argv, launcher, None, folder, on.as_deref())?;
+        let on = self.split_machine(&target)?;
         let follow = folder.is_none();
         let cwd = folder.unwrap_or_else(|| target_addr.as_ref().and_then(|a| self.cwds.get(a).cloned()).unwrap_or(fallback));
         let new = self.model.fresh_id_on("p", on.as_deref());
@@ -5968,6 +6033,14 @@ impl AppWindow {
             n if n.starts_with("diff.") => {
                 let r = self.diff_view_for(a).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
                 self.answer(r);
+            }
+            "file.edit" => {
+                // As for a Drive write: a key, a mod or a click gets a toast; `ktrlr do` takes the request loop's path and gets the reply.
+                self.file_edit(a, true, Box::new(|result| {
+                    if let Err(error) = result {
+                        tracing::warn!("file.edit: {error}");
+                    }
+                }), window, cx);
             }
             "drive.open" => {
                 let (project, path) = (Self::owned(a, "project"), Self::owned(a, "path"));
@@ -9482,6 +9555,31 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
 
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
 /// What a new terminal runs, with the name and role a session gives it.
+/// Where `diff.locate` found a file for `file.edit`.
+struct Located {
+    session: String,
+    /// As asked: relative to `folder`.
+    path: String,
+    folder: String,
+    file: String,
+    /// The machine's ssh target, for a GUI editor's remote mode.
+    ssh: Option<String>,
+}
+
+fn locate_for_editor(calls: &dyn crate::sessions::calls::SessionCalls, session: &str, path: &str, editor: crate::editor::Editor) -> Result<Located, String> {
+    let found = calls.lifecycle("diff.locate", json!({ "session": session, "path": path })).map_err(|e| e.message)?;
+    let text = |k: &str| found[k].as_str().unwrap_or_default().to_owned();
+    let machine = text("machine");
+    let ssh = if editor.is_terminal() || machine.is_empty() || machine == crate::daemon::LOCAL_MACHINE {
+        None
+    } else {
+        let machines = calls.lifecycle("machine.list", json!({})).map_err(|e| e.message)?;
+        let target = machines["machines"].as_array().into_iter().flatten().find(|m| m["name"] == machine.as_str()).and_then(|m| m["target"].as_str());
+        Some(target.map(str::to_owned).ok_or_else(|| format!("{machine} has no ssh target for a GUI editor to reach; the terminal editor (settings.json \"editor\": \"terminal\") opens it there"))?)
+    };
+    Ok(Located { session: session.to_owned(), path: path.to_owned(), folder: text("folder"), file: text("file"), ssh })
+}
+
 struct Program {
     argv: Option<Vec<String>>,
     env: BTreeMap<String, String>,
@@ -11443,6 +11541,50 @@ mod tests {
     }
 
     #[test]
+    fn file_edit_opens_the_editor_where_the_session_is() {
+        in_own_process("file_edit");
+    }
+
+    /// The terminal editor splits the session's diff pane with a terminal that the daemon starts in the checkout; a GUI
+    /// editor gets a URL in its remote mode for a file on another machine.
+    #[gpui::test]
+    fn file_edit(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("file_edit") { return; }
+        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let fake = FakeCalls::new();
+        fake.answer("diff.locate", json!({ "machine": "local", "session": "s-1", "folder": "/r/app", "file": "/r/app/src/a.rs" }));
+        view.update_in(cx, |this, window, cx| {
+            this.session_calls = fake.clone();
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            this.run("file.edit", json!({ "session": "s-1", "path": "src/a.rs", "line": 12 }), window, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |this, _| {
+            assert_eq!(fake.calls.lock().unwrap()[0], ("diff.locate".to_owned(), json!({ "session": "s-1", "path": "src/a.rs" })));
+            let opened = super::SESSION_OPENS.with_borrow(|o| o.last().cloned()).expect("a terminal in the session");
+            assert_eq!((opened["terminal"].as_str(), opened["role"].as_str(), opened["tab"].as_str()), (Some("editor"), Some("shell"), Some("a")), "{opened}");
+            let argv: Vec<&str> = opened["argv"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+            let line = argv.last().unwrap();
+            assert!(line.contains("'12' './src/a.rs'") && line.contains("EDITOR"), "the editor gets the line and the file: {line}");
+            assert_eq!(this.model.space("s-1").unwrap().tabs[0].root.panes().len(), 2, "beside the pane, in the session's tab");
+        });
+
+        fake.answer("diff.locate", json!({ "machine": "box", "session": "box/s-2", "folder": "/w/app", "file": "/w/app/src/a b.rs" }));
+        fake.answer("machine.list", json!({ "machines": [{ "name": "box", "target": "me@box" }] }));
+        view.update_in(cx, |this, window, cx| {
+            this.person.editor = crate::editor::Editor::Code;
+            this.run("file.edit", json!({ "session": "box/s-2", "path": "src/a b.rs", "line": 3 }), window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.opened_url().as_deref(), Some("vscode://vscode-remote/ssh-remote+me@box/w/app/src/a%20b.rs:3"));
+    }
+
+    #[test]
     fn the_sessions_filter_lives_in_the_scope_bar() {
         in_own_process("sessions_search");
     }
@@ -12886,11 +13028,17 @@ mod tests {
         risk: std::sync::Mutex<Result<crate::session_risk::Risk, String>>,
         fail: std::sync::Mutex<Option<ktrlr_proto::RpcError>>,
         calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+        /// What a command answers; `{}` when it has no entry.
+        answers: std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>,
     }
 
     impl FakeCalls {
         fn new() -> std::sync::Arc<FakeCalls> {
-            std::sync::Arc::new(FakeCalls { risked: Default::default(), risk: std::sync::Mutex::new(Ok(Default::default())), fail: std::sync::Mutex::new(None), calls: Default::default() })
+            std::sync::Arc::new(FakeCalls { risked: Default::default(), risk: std::sync::Mutex::new(Ok(Default::default())), fail: std::sync::Mutex::new(None), calls: Default::default(), answers: Default::default() })
+        }
+
+        fn answer(&self, command: &str, answer: serde_json::Value) {
+            self.answers.lock().unwrap().insert(command.to_owned(), answer);
         }
     }
 
@@ -12904,7 +13052,7 @@ mod tests {
             self.calls.lock().unwrap().push((command.to_owned(), params));
             match self.fail.lock().unwrap().clone() {
                 Some(e) => Err(e),
-                None => Ok(serde_json::json!({})),
+                None => Ok(self.answers.lock().unwrap().get(command).cloned().unwrap_or_else(|| serde_json::json!({}))),
             }
         }
     }

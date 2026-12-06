@@ -643,6 +643,9 @@ pub struct Person {
     pub colors: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub layouts: serde_json::Value,
+    /// Where `file.edit` opens a file: a terminal editor in a pane, or a GUI editor.
+    #[serde(skip_serializing_if = "crate::editor::Editor::is_terminal")]
+    pub editor: crate::editor::Editor,
     /// Popup launchers by id: each is the command `launcher.<id>`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub launchers: BTreeMap<String, crate::launchers::Launcher>,
@@ -752,6 +755,7 @@ impl Default for Person {
             pane_scrollbars: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
+            editor: crate::editor::Editor::Terminal,
             appearance: Appearance::System,
             theme: None,
             colors: BTreeMap::new(),
@@ -1755,7 +1759,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, machine_update_prompt: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, drive: Drive { reader: Reader { text_size: 15.0, ..Reader::default() } }, ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, machine_update_prompt: false, editor: crate::editor::Editor::Zed, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), launchers: [("lazygit".into(), crate::launchers::Launcher { command: "lazygit".into(), ..Default::default() })].into(), views: crate::views::Views { code: vec![crate::views::View { id: "w".into(), name: "W".into(), ..Default::default() }], tasks: vec![] }, drive: Drive { reader: Reader { text_size: 15.0, ..Reader::default() } }, ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();

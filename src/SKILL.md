@@ -184,6 +184,14 @@ ktrlr do diff.open
 ktrlr do diff.open --session box/s-2
 ```
 
+`file.edit {session, path, line?}` opens a file of the session's checkout at a line
+in the person's editor (settings.json `editor`): by default `$EDITOR +line ./path`
+in a pane beside the diff, on the session's machine; `zed` or `code` by URL.
+
+```sh
+ktrlr do file.edit --session box/s-2 --path src/main.rs --line 12
+```
+
 An agent puts a review of the session's branch with `ktrl review put` (the review's
 comments sit on rows of the same diff); `ktrl review state <session>` and `ktrl review
 list --repo owner/repo` read them. The pane does not draw them yet.

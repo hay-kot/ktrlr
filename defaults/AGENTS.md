@@ -945,6 +945,17 @@ The main ones:
   rail), `s` `diff.split` and `/` (and Cmd+F on macOS) `diff.search` (the
   keyboard to the search field; `{query?, step?}` searches and steps from a
   script, and answers `matches` and `match`). Each takes `pane`; without it, the focused diff pane, else the only one.
+  `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
+  (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
+  by settings.json `editor`. The terminal editor (the default) runs `$VISUAL` or
+  `$EDITOR` as `<editor> +<line> ./<path>` in a pane split beside the session's
+  diff pane (else `pane`, the focused pane or the tab's first pane), in the
+  checkout on the session's machine, with that machine's login and interactive
+  shell profiles loaded: a remote session's file opens on its machine, in its
+  editor. `zed` or `code` open the file through their URL instead, in their ssh
+  remote mode for another machine (Zed takes no line there). The session's
+  daemon finds the file (`ktrl diff locate <session> <path>`); a deleted file
+  or a path outside the checkout is refused, with a toast for a click.
   `runs.open {id?, session?}` shows the Runs page (the runs feature, on by
   default; the `runs` page kind, one tab): every run the daemon has, newest first,
   each row with a status icon, title, kind, machine, duration and age. The Status
@@ -1453,6 +1464,11 @@ What's about the user, never a look:
   after an update and when such a machine connects. Update runs `machine.update`; Later
   closes it until another machine needs one or the app starts again; Don't ask again
   writes this key. Settings > Machines keeps every machine's Update button either way.
+- `editor`: where `file.edit` opens a file: `"terminal"` (default: `$VISUAL`
+  or `$EDITOR` in a pane beside, on the file's machine), `"zed"` or `"code"`
+  (through their URL; a file on another machine opens in their ssh remote mode,
+  which needs the machine's ssh target, so a `--via` machine takes only the
+  terminal editor). Changes apply to the next `file.edit`.
 - `copy_on_select`: copy a mouse selection to the clipboard on release (default
   `true`). Set `false` to leave the clipboard untouched while keeping the selection
   visible; `terminal.copy` (Cmd+C/Ctrl+Shift+C) still copies it. Where Linux

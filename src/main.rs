@@ -12,6 +12,7 @@ mod launchers;
 mod core_bin;
 mod daemon;
 mod desktop_notify;
+mod editor;
 mod events;
 mod files;
 mod folder_git;

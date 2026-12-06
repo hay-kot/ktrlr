@@ -54,6 +54,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("session.delete", &[opt("id"), opt("force")], "Delete a daemon session (default: the shown one): end its terminals, remove the checkout the daemon made (a folder given by path is only forgotten) and drop the record. A person sees the risk dialog first; work at risk is refused as in session.recycle unless force true."),
     cmd("machine.remove", &[req("machine"), opt("confirmed")], "Remove a machine the daemon links to: it closes the link and herdr-core forgets the machine. Terminals and data on the machine stay there. A person confirms first unless confirmed is true. Other machine changes are the daemon's machine.* ops."),
     cmd("diff.open", &[opt("session")], "Open a coding session's diff as a tab (default: the shown space's session): every changed file in one stream with a changed-files rail, against the session's branch by default. Review only: it does not stage or commit. A tab that shows that session's diff already is shown instead. A chat or a session without a checkout opens it with the reason it has nothing to show. It reads again when the session's checkout changes (the daemon's diff.changed)."),
+    cmd("file.edit", &[req("session"), req("path"), opt("line"), opt("pane")], "Open a file of a session's checkout (path relative to it, as diff.changes names it) at line in the person's editor (settings.json editor). The terminal editor (default) runs $VISUAL or $EDITOR as `editor +line ./path` in a pane split beside the session's diff pane (or pane), in the checkout on the session's machine, so a remote session's file opens there. zed or code open it through their URL, with their ssh remote mode for another machine (zed takes no line there). A deleted file is refused."),
     cmd("diff.target", &[opt("base"), opt("against"), opt("commit"), opt("pane")], "Change what a diff pane compares (default pane: the focused diff, else the only one): base is branch (default; against is a full ref such as refs/remotes/origin/dev, default the remote's default branch), uncommitted, staged, unstaged, last_commit or commit (commit is a commit id, default the newest of the branch). The pane keeps it with the tab."),
     cmd("diff.next_file", &[opt("pane")], "In a diff pane, scroll to the next file (in an isolated diff, show the next file)."),
     cmd("diff.prev_file", &[opt("pane")], "In a diff pane, scroll to the previous file (in an isolated diff, show the previous file)."),
@@ -253,9 +254,9 @@ pub fn missing(c: &Command, args: &Value) -> Option<&'static str> {
     })
 }
 
-/// Commands whose reply waits for work that ends later: a snapshot's PNG, a Drive write's daemon call.
+/// Commands whose reply waits for work that ends later: a snapshot's PNG, a Drive write's or file.edit's daemon call.
 pub fn replies_later(name: &str) -> bool {
-    matches!(name, "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send")
+    matches!(name, "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" | "drive.send" | "file.edit")
 }
 
 /// The list as data, for `ktrlr commands` and mods.
