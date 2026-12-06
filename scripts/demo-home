@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Seeds a made-up HOME for screenshots: stub agents on its PATH, repo folders
+# of fake projects, a fake git identity and no Hive setup. Screenshots are
+# public (pra), so the app they show runs with HOME set here and never sees a
+# real username, path or repo name.
+#
+#   scripts/demo-home <dir>    create or top up the demo home in <dir>
+set -euo pipefail
+
+demo=${1:?usage: scripts/demo-home <dir>}
+real_home=$HOME
+mkdir -p "$demo/.local/bin" "$demo/.local/share/ktrlr" "$demo/.config" "$demo/code"
+demo=$(cd "$demo" && pwd -P)
+
+# The daemon finds agents with `command -v` in a login shell; zsh reads only
+# this HOME's .zprofile, so its PATH is the stubs and the system.
+cat >"$demo/.zprofile" <<'EOF'
+export PATH="$HOME/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+EOF
+cp "$demo/.zprofile" "$demo/.profile"
+# The default prompts show the real login and host name; HOME can't change those.
+cat >"$demo/.zshrc" <<'EOF'
+PROMPT='%~ %# '
+EOF
+echo "PS1='\\w \\$ '" >"$demo/.bashrc"
+cat >"$demo/.gitconfig" <<'EOF'
+[user]
+	name = Demo User
+	email = demo@example.com
+[init]
+	defaultBranch = main
+EOF
+
+for agent in claude codex pi; do
+  printf '#!/bin/sh\necho "%s 1.0.0 (demo stub)"\n' "$agent" >"$demo/.local/bin/$agent"
+  chmod +x "$demo/.local/bin/$agent"
+done
+here=$(cd "$(dirname "$0")" && pwd)
+ln -sfn "$here/../target/debug/ktrl" "$demo/.local/bin/ktrl"
+
+# The app unpacks the pinned herdr-core under HOME; share the real one rather
+# than download it again for every demo home.
+if [[ -d $real_home/.local/share/ktrlr/core && ! -e $demo/.local/share/ktrlr/core ]]; then
+  ln -s "$real_home/.local/share/ktrlr/core" "$demo/.local/share/ktrlr/core"
+fi
+# Without bin/hc the app finds no core and opens its setup window, which
+# answers no `ktrlr` request; link it as core_bin's install would.
+pin=$(cat "$here/../distribution/core-pin")
+if [[ $(uname) == Darwin ]]; then core="$demo/.local/share/ktrlr/core/$pin/Herdr Core.app/Contents/MacOS/herdr-core"; else core="$demo/.local/share/ktrlr/core/$pin/herdr-core"; fi
+if [[ -x $core ]]; then
+  mkdir -p "$demo/.local/share/ktrlr/bin"
+  ln -sfn "$core" "$demo/.local/share/ktrlr/bin/hc"
+  ln -sfn "$core" "$demo/.local/share/ktrlr/bin/herdr-core"
+fi
+
+for repo in acme/api acme/web acme/docs globex/billing initech/reports; do
+  dir="$demo/code/${repo#*/}"
+  [[ -d $dir/.git ]] && continue
+  mkdir -p "$dir"
+  HOME=$demo git -C "$dir" init -q
+  HOME=$demo git -C "$dir" remote add origin "git@github.com:$repo.git"
+  echo "# ${repo#*/}" >"$dir/README.md"
+done
+echo "$demo"
