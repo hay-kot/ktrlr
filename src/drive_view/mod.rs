@@ -3032,7 +3032,7 @@ mod tests {
         draw(cx);
     }
 
-    const READ_A: &str = "Read /srv/drive/hay-kot/ktrlr/plans/a.md";
+    const READ_A: &str = if cfg!(windows) { r"Read C:\srv\drive\hay-kot\ktrlr\plans\a.md" } else { "Read /srv/drive/hay-kot/ktrlr/plans/a.md" };
 
     #[gpui::test]
     fn send_to_agent_lists_sessions_then_chats_fades_blocked_and_other_machine_rows_and_sends_the_path(cx: &mut gpui::TestAppContext) {
