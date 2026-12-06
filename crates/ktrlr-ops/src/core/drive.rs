@@ -610,3 +610,64 @@ impl Op for DriveSearch {
     type In = DriveSearchIn;
     type Out = DriveSearchOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveResolveIn {
+    /// The id from drive.projects of the project that holds the document the links are in. The call runs on its machine.
+    #[arg(long)]
+    pub project: String,
+    /// The path of that document inside the project, the base of relative links. Without it they start at the project folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub from: Option<String>,
+    /// Wikilink targets as written, for example `ui-audit`, `design-docs/ui-audit` or `x.md`.
+    #[serde(default)]
+    #[arg(long = "name")]
+    pub names: Vec<String>,
+    /// Relative link targets as written, for example `../research/x.md` or `b.md#section`.
+    #[serde(default)]
+    #[arg(long = "path")]
+    pub paths: Vec<String>,
+}
+
+impl Validate for DriveResolveIn {}
+
+/// Where one link points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DriveTarget {
+    /// The link as given.
+    pub link: String,
+    /// `<machine>/drive/<project>` of the target, null when the link points at nothing.
+    pub project: Option<String>,
+    /// Relative to that project, with `/` separators. Null when the link points at nothing.
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DriveResolveOut {
+    /// One entry per name, in the order given.
+    pub names: Vec<DriveTarget>,
+    /// One entry per path, in the order given.
+    pub paths: Vec<DriveTarget>,
+}
+
+pub struct DriveResolve;
+
+impl Op for DriveResolve {
+    const SPEC: Spec = Spec {
+        name: "drive.resolve",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Find the documents that wikilinks and relative links of a Drive document point at",
+        guidance: "Answer, for each link, the project id and path of its target, or null for both when nothing matches. The call runs on the machine of project. \
+                   A name is a wikilink target: `x` matches a Markdown or HTML document whose file name without its extension is x, `folder/x` one whose path ends in that folder and name, \
+                   and `x.md` that file exactly. A #fragment is ignored. Exact case wins over a match that ignores case. The project of the document is searched first, then the other projects of the machine. \
+                   In a project the shortest path wins, then the first in alphabetical order. \
+                   A path is a relative link as written in the document: it is read from the folder of `from`, and may name any file of the same project. A query and a #fragment are ignored and %20 style escapes are decoded. \
+                   A link with a scheme, an absolute path, a bare fragment, or a path that leaves the project has no target. \
+                   Folders that start with a dot, node_modules and symlinks are left out.",
+    };
+    type In = DriveResolveIn;
+    type Out = DriveResolveOut;
+}

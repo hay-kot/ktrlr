@@ -16,7 +16,7 @@ use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
-use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveSearch, DriveSearchOut, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileBytes, FileBytesOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveResolve, DriveResolveOut, DriveSearch, DriveSearchOut, DriveTarget, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -563,6 +563,15 @@ pub fn drive_handlers(router: &mut Router) {
             })
             .collect();
         Ok(DriveSearchOut { query: input.query, hits, machines: Vec::new(), indexing: inner.drive_index.indexing() })
+    });
+
+    router.bind_free::<DriveResolve>(|inner, _, input| {
+        let project = local_project(&input.project)?;
+        let resolved = root(inner).resolve_links(project, input.from.as_deref(), &input.names, &input.paths).map_err(error)?;
+        let targets = |links: Vec<String>, found: Vec<Option<ktrlr_drive::Found>>| -> Vec<DriveTarget> {
+            links.into_iter().zip(found).map(|(link, found)| DriveTarget { link, project: found.as_ref().map(|f| project_id(&f.project)), path: found.map(|f| f.path) }).collect()
+        };
+        Ok(DriveResolveOut { names: targets(input.names, resolved.names), paths: targets(input.paths, resolved.paths) })
     });
 
     router.bind_free::<DriveShow>(|inner, caller, input| {

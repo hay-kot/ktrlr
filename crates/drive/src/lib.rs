@@ -559,8 +559,10 @@ fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
 }
 
 mod index;
+mod resolve;
 mod write;
 pub use index::{Hit, Index, Synced};
+pub use resolve::{Found, ProjectFiles, Resolved, resolve_name, resolve_path};
 pub use write::{Deleted, Moved};
 
 #[cfg(test)]

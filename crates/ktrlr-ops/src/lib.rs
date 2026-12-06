@@ -149,6 +149,7 @@ impl Catalog {
                 info::<core::drive::DriveMove>(),
                 info::<core::drive::DriveDelete>(),
                 info::<core::drive::DriveSearch>(),
+                info::<core::drive::DriveResolve>(),
                 info::<core::machines::MachineList>(),
                 info::<core::machines::MachineAdd>(),
                 info::<core::machines::MachineUpdate>(),

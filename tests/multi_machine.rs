@@ -96,6 +96,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("drive.comments_sent", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("drive.send_comments", "the project id and the session id each carry their machine; the daemon asked runs the steps on each"),
     ("drive.delete", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
+    ("drive.resolve", "the project id carries the machine (`box/drive/hay-kot/ktrlr`); the hub routes it"),
     ("schedule.pause", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.resume", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),
     ("schedule.run", "the workspace id carries the machine (`box/workspace/homelab`); the hub routes it"),

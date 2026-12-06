@@ -476,6 +476,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "drive.comments",
     "drive.comments_sent",
     "drive.projects",
+    "drive.resolve",
     "drive.search",
     "drive.send_comments",
     "drive.show",
@@ -768,6 +769,13 @@ fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
                 rows.iter_mut().for_each(|row| drive_project(machine, row));
             }
         }
+        "drive.resolve" => {
+            for key in ["names", "paths"] {
+                if let Some(Value::Array(rows)) = reply.get_mut(key) {
+                    rows.iter_mut().for_each(|row| drive_project_id(machine, row, "project"));
+                }
+            }
+        }
         "drive.search" => {
             if let Some(Value::Array(rows)) = reply.get_mut("hits") {
                 rows.iter_mut().for_each(|row| drive_hit(machine, row));
@@ -1014,6 +1022,19 @@ mod tests {
         let mut event = json!({"machine": "local", "project": "local/drive/shared", "paths": ["a.md", "b/a.md"], "moves": [{"from": "a.md", "to": "b/a.md"}]});
         event_data("box", "drive.changed", &mut event);
         assert_eq!(event, json!({"machine": "box", "project": "box/drive/shared", "paths": ["a.md", "b/a.md"], "moves": [{"from": "a.md", "to": "b/a.md"}]}));
+    }
+
+    #[test]
+    fn a_drive_resolve_reply_names_the_machine_in_each_target_and_keeps_a_miss() {
+        let mut answer = json!({
+            "names": [{"link": "x", "project": "local/drive/shared", "path": "x.md"}, {"link": "y", "project": null, "path": null}],
+            "paths": [{"link": "./z.md", "project": "local/drive/hay-kot/ktrlr", "path": "z.md"}],
+        });
+        reply("box", "drive.resolve", &mut answer);
+        assert_eq!(answer, json!({
+            "names": [{"link": "x", "project": "box/drive/shared", "path": "x.md"}, {"link": "y", "project": null, "path": null}],
+            "paths": [{"link": "./z.md", "project": "box/drive/hay-kot/ktrlr", "path": "z.md"}],
+        }));
     }
 
     #[test]

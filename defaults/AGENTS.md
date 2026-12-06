@@ -1015,7 +1015,9 @@ The main ones:
   to the hits; Up, Down and Enter pick one, which opens with the matches
   highlighted; Esc clears the field). Agents search with
   `ktrl drive search <query> [--project P] [--machine M]`, over every machine's
-  projects when `--project` is left out. Drive also opens
+  projects when `--project` is left out. `ktrl drive resolve --project P [--from path]
+  [--name N]... [--path L]...` says where wikilinks (`[[name]]`, `[[folder/name]]`) and
+  relative links point, or null when nothing matches. Drive also opens
   in a pane from the + menu (`{ "view": "drive", "props": { "project", "path" } }`),
   which keeps its document across restarts and titles its tab after it. On
   macOS an HTML document renders as a page in a sandboxed web view: its scripts

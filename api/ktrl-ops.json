@@ -3340,6 +3340,105 @@
     },
     {
       "effect": "read",
+      "guidance": "Answer, for each link, the project id and path of its target, or null for both when nothing matches. The call runs on the machine of project. A name is a wikilink target: `x` matches a Markdown or HTML document whose file name without its extension is x, `folder/x` one whose path ends in that folder and name, and `x.md` that file exactly. A #fragment is ignored. Exact case wins over a match that ignores case. The project of the document is searched first, then the other projects of the machine. In a project the shortest path wins, then the first in alphabetical order. A path is a relative link as written in the document: it is read from the folder of `from`, and may name any file of the same project. A query and a #fragment are ignored and %20 style escapes are decoded. A link with a scheme, an absolute path, a bare fragment, or a path that leaves the project has no target. Folders that start with a dot, node_modules and symlinks are left out.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "from": {
+            "description": "The path of that document inside the project, the base of relative links. Without it they start at the project folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "names": {
+            "default": [],
+            "description": "Wikilink targets as written, for example `ui-audit`, `design-docs/ui-audit` or `x.md`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "paths": {
+            "default": [],
+            "description": "Relative link targets as written, for example `../research/x.md` or `b.md#section`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "The id from drive.projects of the project that holds the document the links are in. The call runs on its machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project"
+        ],
+        "title": "DriveResolveIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.resolve",
+      "output_schema": {
+        "$defs": {
+          "DriveTarget": {
+            "description": "Where one link points.",
+            "properties": {
+              "link": {
+                "description": "The link as given.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative to that project, with `/` separators. Null when the link points at nothing.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "project": {
+                "description": "`<machine>/drive/<project>` of the target, null when the link points at nothing.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "link"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "names": {
+            "description": "One entry per name, in the order given.",
+            "items": {
+              "$ref": "#/$defs/DriveTarget"
+            },
+            "type": "array"
+          },
+          "paths": {
+            "description": "One entry per path, in the order given.",
+            "items": {
+              "$ref": "#/$defs/DriveTarget"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "names",
+          "paths"
+        ],
+        "title": "DriveResolveOut",
+        "type": "object"
+      },
+      "summary": "Find the documents that wikilinks and relative links of a Drive document point at",
+      "toolset": "drive"
+    },
+    {
+      "effect": "read",
       "guidance": "Answer with the Markdown and HTML documents whose title or text holds every word of the query, best match first; a title match counts most. The query is plain words: quotes and operators are ordinary text, the last word matches as a prefix, and an empty query has no hits. Each hit has its project id, path, title, a plain-text snippet around the match and the character ranges of the snippet that matched. Other file types are not searched. Folders that start with a dot, node_modules and symlinks are left out, and so is a document over 2 MiB. Each machine keeps its own index and ranks its own hits: without project the search asks every machine and joins the answers, this daemon's hits first. --machine limits that to one machine. With project the call runs on that project's machine. limit counts hits per machine. indexing is true while the daemon still builds its first index after a start, and then hits can be missing.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

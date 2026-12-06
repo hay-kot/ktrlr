@@ -68,6 +68,7 @@ const READS: &[&str] = &[
     "drive.read",
     "drive.file",
     "drive.search",
+    "drive.resolve",
     "file.read",
     "file.bytes",
     "kv.get",

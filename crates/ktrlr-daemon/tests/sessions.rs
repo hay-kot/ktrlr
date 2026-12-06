@@ -3760,6 +3760,38 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     assert_eq!(kind(&conn.call("drive.projects", json!({"machine": "box"})).unwrap_err()), "not_found");
 }
 
+#[test]
+fn drive_resolve_answers_qualified_targets_and_refuses_a_bare_or_unlinked_project() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let root = h.dir.path().join("vault");
+    drive_doc(&root, "hay-kot/ktrlr/plans/a.md", "# A\n");
+    drive_doc(&root, "hay-kot/ktrlr/research/x.md", "# X\n");
+    drive_doc(&root, "shared/notes.md", "# Notes\n");
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    wait_for_drive_project(&mut conn, "local/drive/hay-kot/ktrlr");
+
+    let params = json!({"project": "local/drive/hay-kot/ktrlr", "from": "plans/a.md", "names": ["x", "notes#top", "nope"], "paths": ["../research/x.md", "http://x.md", "../../a.md"]});
+    let got = conn.call("drive.resolve", params).unwrap();
+    assert_eq!(
+        got,
+        json!({
+            "names": [
+                {"link": "x", "project": "local/drive/hay-kot/ktrlr", "path": "research/x.md"},
+                {"link": "notes#top", "project": "local/drive/shared", "path": "notes.md"},
+                {"link": "nope", "project": null, "path": null},
+            ],
+            "paths": [
+                {"link": "../research/x.md", "project": "local/drive/hay-kot/ktrlr", "path": "research/x.md"},
+                {"link": "http://x.md", "project": null, "path": null},
+                {"link": "../../a.md", "project": null, "path": null},
+            ],
+        })
+    );
+    assert_eq!(kind(&conn.call("drive.resolve", json!({"project": "hay-kot/ktrlr", "names": ["x"]})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("drive.resolve", json!({"project": "box/drive/shared", "names": ["x"]})).unwrap_err()), "not_found");
+}
+
 fn drive_hit_paths(conn: &mut Conn, params: Value) -> Vec<String> {
     let found = conn.call("drive.search", params).unwrap();
     found["hits"].as_array().unwrap().iter().map(|h| format!("{}:{}", h["project"].as_str().unwrap(), h["path"].as_str().unwrap())).collect()
