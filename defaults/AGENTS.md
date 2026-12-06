@@ -953,13 +953,18 @@ The main ones:
   (`ktrl run show box/r-k3j9x0ab`, `ktrl run exec --machine box <argv>`).
   `ktrl repo list` also lists every machine's repositories. A daemon session's row menu has Runs, which
   does the same. A layout shows the page anywhere with `{ "view": "runs" }`.
-  `drive.open {project?, path?}` shows the Drive page (the drive feature, off
+  `drive.open {project?, path?, pick?}` shows the Drive page (the drive feature, off
   by default; the `drive` page kind, one tab): a project picker over every
   machine's Drive projects (the machine shows beside each when more than one
-  has them), the project's folders and documents as a tree (folders first; a
+  has them; grouped as Repos, Workspaces and Shared, this machine first in each;
+  `pick: true` opens it for the person to choose),
+  the project's folders and documents as a tree (folders first; a
   click folds a folder), and the open document read as Markdown. `project` is
   an id from `ktrl drive projects`; `path` opens that document in it. With no
-  project the page opens the first one, this machine's first. The page and the
+  project the page opens the first one, this machine's first. Every machine always
+  has a `shared` project and one `workspaces/<key>` project per agent workspace
+  (not per external one), made by its daemon; a removed workspace keeps its
+  documents. The page and the
   open document read again when `drive.changed` names them. A search field above the
   tree finds documents in the shown project by their text (Recent and Files give way
   to the hits; Up, Down and Enter pick one, which opens with the matches

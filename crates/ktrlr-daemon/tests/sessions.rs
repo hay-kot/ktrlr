@@ -3575,13 +3575,50 @@ fn drive_doc(root: &Path, rel: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+fn wait_for_drive_projects(conn: &mut Conn, want: &[&str]) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let got = drive_project_ids(conn);
+        if got == want {
+            return;
+        }
+        assert!(Instant::now() < deadline, "drive.projects gave {got:?}, wanted {want:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits until `drive.projects` lists `id`: the daemon applied the root a test wrote.
+fn wait_for_drive_project(conn: &mut Conn, id: &str) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !drive_project_ids(conn).iter().any(|got| got == id) {
+        assert!(Instant::now() < deadline, "the daemon never listed {id}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A subscription made once the daemon has made `shared` in its default root at start and sent the whole-Drive
+/// `drive.changed` for it, so a test that waits for the event of a root change cannot mistake that one for it.
+fn subscribe_after_startup(h: &Harness, topics: Value) -> Conn {
+    let shared = h.paths.data_home.join("drive/shared");
+    let deadline = Instant::now() + TIMEOUT;
+    while !shared.is_dir() {
+        assert!(Instant::now() < deadline, "the daemon never made the default shared project");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The event follows the folder at once; there is no way to see it was sent without a subscription that is too late for it.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": topics})).unwrap();
+    sub
+}
+
 #[test]
 fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
-    assert!(drive_project_ids(&mut conn).is_empty(), "the default root under the data home does not exist yet");
+    wait_for_drive_projects(&mut conn, &["local/drive/shared"]);
 
     let first = h.dir.path().join("first");
     let second = h.dir.path().join("second");
@@ -3591,23 +3628,51 @@ fn drive_root_edits_apply_live_and_a_bad_edit_keeps_the_last_good_config() {
 
     std::fs::write(&file, json!({"drive": {"root": first.to_str().unwrap()}}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
-    assert_eq!(drive_project_ids(&mut conn), ["local/drive/shared"], "a new root applies without a restart");
+    wait_for_drive_projects(&mut conn, &["local/drive/shared"]);
 
     std::fs::write(&file, json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
     sub.event_until(|kind, _| kind == "config.changed");
-    assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr"]);
+    wait_for_drive_projects(&mut conn, &["local/drive/hay-kot/ktrlr", "local/drive/shared"]);
+    assert!(second.join("shared").is_dir(), "a new root gets shared too");
 
     std::fs::write(&file, r#"{"drive": {"root": "relative/path"}}"#).unwrap();
     let invalid = sub.event_until(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("drive.root"), "{invalid}");
-    assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr"], "the last good root stays");
+    assert_eq!(drive_project_ids(&mut conn), ["local/drive/hay-kot/ktrlr", "local/drive/shared"], "the last good root stays");
+}
+
+#[test]
+fn shared_and_each_agent_workspace_are_drive_projects_without_a_folder_made_by_hand() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = subscribe_after_startup(&h, json!(["drive", "config"]));
+    wait_for_drive_projects(&mut conn, &["local/drive/shared"]);
+
+    conn.call("workspace.create", json!({"dir": "plan", "name": "Plan", "command": PROMPT_COMMAND})).unwrap();
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/plan"]);
+    sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
+
+    let outside = tempfile::tempdir().unwrap();
+    workspace_folder(outside.path(), "gtm", "GTM");
+    conn.call("workspace.add", json!({"path": outside.path().join("gtm").to_str().unwrap()})).unwrap();
+    // The external row is read by the same reload that made the folder of a normal one, so a wait on `plan` is no proof.
+    conn.call("workspace.create", json!({"dir": "later", "name": "Later", "command": PROMPT_COMMAND})).unwrap();
+    wait_for_drive_projects(&mut conn, &["local/drive/shared", "local/drive/workspaces/later", "local/drive/workspaces/plan"]);
+
+    let root = h.dir.path().join("vault");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while !(root.join("shared").is_dir() && root.join("workspaces/plan").is_dir()) {
+        assert!(Instant::now() < deadline, "a new root never got the projects");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
 fn a_drive_root_that_cannot_be_watched_does_not_stop_a_later_root_from_being_watched() {
     let h = Harness::start();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["drive", "config"]})).unwrap();
+    let mut sub = subscribe_after_startup(&h, json!(["drive", "config"]));
     let file = h.paths.config_home.join("daemon.json");
     let unwatchable = h.dir.path().join("no-parent").join("vault");
     std::fs::write(&file, json!({"drive": {"root": unwatchable.to_str().unwrap()}}).to_string()).unwrap();
@@ -3623,8 +3688,7 @@ fn a_drive_root_that_cannot_be_watched_does_not_stop_a_later_root_from_being_wat
 #[test]
 fn a_document_written_under_the_drive_root_sends_drive_changed() {
     let h = Harness::start();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["drive", "config"]})).unwrap();
+    let mut sub = subscribe_after_startup(&h, json!(["drive", "config"]));
     let root = h.dir.path().join("vault");
     drive_doc(&root, "hay-kot/ktrlr/plans/old.md", "# Old\n");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
@@ -3656,11 +3720,7 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     drive_doc(&root, "hay-kot/ktrlr/plans/x.md", "---\ntitle: The plan\n---\n# Heading\nbody\n");
     drive_doc(&root, "shared/.venv/skipped.md", "# no\n");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while drive_project_ids(&mut conn).is_empty() {
-        assert!(Instant::now() < deadline, "the daemon never read the new root");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_drive_project(&mut conn, "local/drive/hay-kot/ktrlr");
 
     let listed = conn.call("drive.projects", json!({"machine": "local"})).unwrap();
     let folder = root.join("hay-kot/ktrlr").to_string_lossy().into_owned();
@@ -3759,8 +3819,7 @@ fn drive_search_follows_edits_deletes_and_a_root_change_under_a_running_daemon()
 fn drive_write_harness() -> (Harness, PathBuf) {
     let h = Harness::start();
     let mut conn = h.conn();
-    let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["drive"]})).unwrap();
+    let mut sub = subscribe_after_startup(&h, json!(["drive"]));
     let root = h.dir.path().join("vault");
     drive_doc(&root, "hay-kot/ktrlr/plans/x.md", "# X\n");
     drive_doc(&root, "shared/y.md", "# Y\n");
@@ -3769,11 +3828,7 @@ fn drive_write_harness() -> (Harness, PathBuf) {
     // switches on another thread and sends its root-change event after that. Under load the
     // event otherwise reaches a test's own subscription as if a write sent it.
     sub.event_until(|kind, event| kind == "drive.changed" && event["project"].is_null() && event["paths"] == json!(["*"]));
-    let deadline = Instant::now() + TIMEOUT;
-    while drive_project_ids(&mut conn).is_empty() {
-        assert!(Instant::now() < deadline, "the daemon never read the new root");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_drive_project(&mut conn, "local/drive/hay-kot/ktrlr");
     (h, root)
 }
 
@@ -3958,11 +4013,7 @@ fn drive_show_harness() -> (Harness, String) {
     drive_doc(&root, "acme/app/plans/x.md", "---\ntitle: The plan\n---\n# Heading\n");
     drive_doc(&root, "shared/y.md", "# Y\n");
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"drive": {"root": root.to_str().unwrap()}}).to_string()).unwrap();
-    let deadline = Instant::now() + TIMEOUT;
-    while drive_project_ids(&mut conn).is_empty() {
-        assert!(Instant::now() < deadline, "the daemon never read the new root");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_drive_project(&mut conn, "local/drive/acme/app");
     let folder = h.folder("work");
     git(Path::new(&folder), &["remote", "add", "origin", "https://github.com/acme/app.git"]);
     let id = create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();

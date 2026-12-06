@@ -65,6 +65,7 @@ impl Op for DriveProjects {
         toolset: TOOLSET,
         summary: "List the projects in Drive",
         guidance: "Answer with the project folders under each machine's Drive root (drive.root in daemon.json): shared, workspaces/<name> and <owner>/<repo>. \
+                   Every machine always has shared and one workspaces/<key> project for each of its agent workspaces, with or without documents in them. \
                    Folders that start with a dot and node_modules are not listed. \
                    Every project names its machine, and its id (<machine>/drive/<project>) is what drive.list and drive.read take. \
                    documents counts the Markdown and HTML files in it. \

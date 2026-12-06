@@ -257,7 +257,11 @@ fn an_idle_subscriber_gets_heartbeats() {
     let h = Harness::start_with(|o| o.heartbeat = Duration::from_millis(50));
     let mut subscriber = h.greeted(None);
     let subscribed = subscriber.call("events.subscribe", json!({})).unwrap();
-    let beat = subscriber.read();
+    // The daemon makes `shared` in its Drive root at start and says so once, possibly after this subscription.
+    let mut beat = subscriber.read();
+    while beat["method"] == "event" && beat["params"]["type"] == "drive.changed" {
+        beat = subscriber.read();
+    }
     assert_eq!(beat["method"], "heartbeat");
     assert_eq!(beat["params"]["seq"], subscribed["seq"]);
 }

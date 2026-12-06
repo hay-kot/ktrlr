@@ -17,6 +17,7 @@ pub mod reader;
 mod resize;
 mod search;
 pub mod web;
+mod words;
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -223,11 +224,11 @@ impl DriveView {
     pub fn new(backend: Arc<dyn Backend>, props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let picker = cx.new(|cx| {
             let mut select = Select::new("drive-project", window, cx);
-            select.set_placeholder("Pick a project", cx);
-            select.set_empty_text("No Drive projects yet", cx);
+            select.set_placeholder(words::pick_placeholder(), cx);
+            select.set_empty_text(words::none_yet(), cx);
             select.set_leading_icon(Some(Icon::Folder));
             select.set_compact(true);
-            select.searchable("Search projects", None, window, cx);
+            select.searchable(words::search_placeholder(), None, window, cx);
             select
         });
         let weak = cx.entity().downgrade();
@@ -331,7 +332,7 @@ impl DriveView {
             // With no project asked for, the first one opens, so the page never starts empty.
             if this.project.is_none()
                 && let Load::Ready(p) = &this.projects
-                && let Some(first) = data::by_machine(&p.projects).first().map(|p| p.id.clone())
+                && let Some(first) = data::grouped(&p.projects).first().map(|p| p.id.clone())
             {
                 this.open(Some(first), None, window, cx);
             }
@@ -342,12 +343,12 @@ impl DriveView {
     fn fill_picker(&mut self, cx: &mut Context<Self>) {
         let Load::Ready(projects) = &self.projects else { return };
         let many = projects.projects.iter().any(|p| p.machine != crate::daemon::LOCAL_MACHINE);
-        let items: Vec<SelectItem> = data::by_machine(&projects.projects)
+        let items: Vec<SelectItem> = data::grouped(&projects.projects)
             .into_iter()
             .map(|p| {
                 let count = format!("{} {}", p.documents, if p.documents == 1 { "document" } else { "documents" });
                 let detail = if many { format!("{} · {count}", p.machine) } else { count };
-                SelectItem::new(p.id.clone(), p.name.clone()).detail(detail).keywords([p.machine.clone()])
+                SelectItem::new(p.id.clone(), p.name.clone()).detail(detail).keywords([p.machine.clone()]).group(words::group_label(p.kind))
             })
             .collect();
         let selected = self.project.as_ref().and_then(|id| items.iter().find(|i| i.value.as_ref() == id).cloned());
@@ -355,6 +356,11 @@ impl DriveView {
             s.set_items(items, cx);
             s.set_selected(selected, cx);
         });
+    }
+
+    /// Opens the project picker's list, as a click on it does.
+    pub fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker.update(cx, |s, cx| s.open("", window, cx));
     }
 
     /// Shows `project` (else the one shown) and opens `path` in it, if given. What `drive.open` asks for.
@@ -1218,7 +1224,7 @@ impl DriveView {
         let files = self.files_heading(cx);
         // An empty project keeps its Files heading: it is where New folder here lives.
         if entries.is_empty() {
-            return div().id("drive-tree").flex().flex_col().child(files).child(note("No documents in this project")).into_any_element();
+            return div().id("drive-tree").flex().flex_col().child(files).child(note(words::empty_tree())).into_any_element();
         }
         let recent = data::recent(entries, RECENT);
         let rows = if self.files_folded { Vec::new() } else { data::tree_rows(entries, &self.folded) };
@@ -1576,11 +1582,11 @@ fn rewritten(path: &str, mv: &Move) -> Option<String> {
 }
 
 /// What the tree says before a project shows: an empty Drive says so instead of loading forever.
-fn no_project(projects: &Load<Projects>) -> &'static str {
+fn no_project(projects: &Load<Projects>) -> String {
     match projects {
-        Load::Loading => "Loading…",
-        Load::Ready(p) if p.projects.is_empty() => "No Drive projects yet. Documents agents write under the Drive folder show here.",
-        _ => "Pick a project",
+        Load::Loading => "Loading…".to_owned(),
+        Load::Ready(p) if p.projects.is_empty() => words::none_yet_explained(),
+        _ => words::pick_placeholder(),
     }
 }
 
@@ -1721,7 +1727,7 @@ mod tests {
 
     impl Backend for Fake {
         fn projects(&self) -> Result<Projects, String> {
-            let project = |id: &str, machine: &str| Project { id: id.into(), machine: machine.into(), name: id.rsplit("/drive/").next().unwrap().into(), documents: 2, root: None };
+            let project = |id: &str, machine: &str| Project { id: id.into(), machine: machine.into(), kind: if id.ends_with("/shared") { super::data::ProjectKind::Shared } else { super::data::ProjectKind::Repo }, name: id.rsplit("/drive/").next().unwrap().into(), documents: 2, root: None };
             Ok(Projects { projects: vec![project("box/drive/shared", "box"), project("local/drive/hay-kot/ktrlr", "local")], unreachable: vec![] })
         }
 
@@ -1832,7 +1838,7 @@ mod tests {
 
     impl Backend for Flaky {
         fn projects(&self) -> Result<Projects, String> {
-            Ok(Projects { projects: vec![Project { id: "local/drive/hay-kot/ktrlr".into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1, root: None }], unreachable: vec![] })
+            Ok(Projects { projects: vec![Project { id: "local/drive/hay-kot/ktrlr".into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "hay-kot/ktrlr".into(), documents: 1, root: None }], unreachable: vec![] })
         }
 
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
@@ -2345,7 +2351,7 @@ mod tests {
 
     impl Backend for Shelf {
         fn projects(&self) -> Result<Projects, String> {
-            Ok(Projects { projects: vec![Project { id: LOCAL.into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1, root: Some(ROOT.into()) }], unreachable: vec![] })
+            Ok(Projects { projects: vec![Project { id: LOCAL.into(), machine: "local".into(), kind: super::data::ProjectKind::Repo, name: "hay-kot/ktrlr".into(), documents: 1, root: Some(ROOT.into()) }], unreachable: vec![] })
         }
 
         fn list(&self, _: &str) -> Result<Vec<Entry>, String> {

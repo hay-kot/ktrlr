@@ -332,6 +332,9 @@ fn read_root(inner: &Arc<Inner>, settings: &Settings, external: &[PathBuf], publ
             state.hub.publish(Topic::Workspaces, "workspace.changed", json!({ "machine": LOCAL, "ids": changed, "workspaces": with_chats }));
         }
     }
+    if !changed.is_empty() {
+        crate::drive::ensure_projects_soon(inner);
+    }
     // A schedule edit, a root change and a `schedules` switch all pass through here, so the scheduler reads them at once.
     crate::scheduler::wake(inner);
 }

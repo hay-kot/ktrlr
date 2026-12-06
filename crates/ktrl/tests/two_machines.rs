@@ -1800,7 +1800,8 @@ fn a_task_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
 //
 // Each machine has its own Drive root (the default, `drive` in its data home).
 // Both hold a `shared` project with the same document and different text; only
-// the remote has the repo project.
+// the remote has the repo project and an agent workspace, whose project its daemon
+// makes by itself.
 
 fn drive_doc(scratch: &Scratch, rel: &str, text: &str) {
     let path = scratch.path(&format!("data/drive/{rel}"));
@@ -1813,22 +1814,44 @@ fn drive_machines() -> Machines {
     drive_doc(&machines.local, "shared/notes.md", "# Here\n");
     drive_doc(&machines.remote, "shared/notes.md", "# There\n");
     drive_doc(&machines.remote, "hay-kot/ktrlr/plans/drive.md", "---\ntitle: Drive plan\n---\nOn the box.\n");
+    for scratch in [&machines.local, &machines.remote] {
+        // Seeded already, so the built-in Ktrlr workspace has no project in the lists these tests compare.
+        std::fs::create_dir_all(scratch.path("config/workspaces")).unwrap();
+        std::fs::write(scratch.path("config/workspaces/.ktrlr-seeded"), "workspace ktrlr\n").unwrap();
+    }
+    let plan = machines.remote.path("config/workspaces/plan");
+    std::fs::create_dir_all(&plan).unwrap();
+    std::fs::write(plan.join("agent-workspace.yaml"), "version: 6\nname: Plan\ncommand: claude\n").unwrap();
     machines.link(json!({}));
     machines
+}
+
+/// `drive projects` once the daemons have made the projects of their agent workspaces, which they do a moment after they start.
+fn drive_projects_with(scratch: &Scratch, args: &[&str], want: usize) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let listed = scratch.json(args);
+        if listed["projects"].as_array().unwrap().len() == want || std::time::Instant::now() > deadline {
+            return listed;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]
 fn two_machines_drive_projects() {
     let machines = drive_machines();
     let local = &machines.local;
-    let listed = local.json(&["drive", "projects"]);
+    let listed = drive_projects_with(local, &["drive", "projects"], 4);
     let rows: Vec<(&str, &str)> = listed["projects"].as_array().unwrap().iter().map(|p| (p["id"].as_str().unwrap(), p["machine"].as_str().unwrap())).collect();
-    assert_eq!(rows, [("local/drive/shared", "local"), ("box/drive/hay-kot/ktrlr", REMOTE), ("box/drive/shared", REMOTE)], "{listed}");
+    assert_eq!(rows, [("local/drive/shared", "local"), ("box/drive/hay-kot/ktrlr", REMOTE), ("box/drive/shared", REMOTE), ("box/drive/workspaces/plan", REMOTE)], "{listed}");
+    let plan = listed["projects"].as_array().unwrap().iter().find(|p| p["id"] == "box/drive/workspaces/plan").unwrap();
+    assert_eq!((plan["kind"].as_str(), plan["documents"].as_u64()), (Some("workspace"), Some(0)), "a remote agent workspace has its project with no document: {plan}");
     let states: Vec<(&str, &str)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
     assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{listed}");
 
     let only_box = local.json(&["drive", "projects", "--machine", REMOTE]);
-    assert_eq!(only_box["projects"].as_array().unwrap().len(), 2, "{only_box}");
+    assert_eq!(only_box["projects"].as_array().unwrap().len(), 3, "{only_box}");
     let only_here = local.json(&["drive", "projects", "--machine", "local"]);
     assert_eq!(only_here["projects"].as_array().unwrap().len(), 1, "{only_here}");
     assert_eq!(local.run(&["drive", "projects", "--machine", "nowhere"]).status.code(), Some(3));

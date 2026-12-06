@@ -15,6 +15,7 @@ const COMPACT_TRIGGER_HEIGHT: f32 = 28.0;
 const GAP: f32 = 6.0;
 const ITEM_ICON: f32 = 15.0;
 const SEARCH_HEIGHT: f32 = 40.0;
+const GROUP_HEADER_HEIGHT: f32 = 24.0;
 const ROWS_MAX: f32 = 300.0;
 /// Below this much room under the trigger, the popover opens upward if there is more room there.
 const ROOM_MIN: f32 = 180.0;
@@ -23,7 +24,8 @@ const WINDOW_MARGIN: f32 = 12.0;
 /// One choice. `value` identifies it to the owner; `detail` is a quiet second
 /// line in the popover; `hint` is a quiet caption at the row's right end;
 /// `tip` shows on hover; `keywords` are matched by the search but not shown. A
-/// disabled item shows its `note` and cannot be picked.
+/// disabled item shows its `note` and cannot be picked. `group` puts a quiet header
+/// above the first item of a run of items that share it; items with no group show none.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectItem {
     pub value: SharedString,
@@ -37,15 +39,21 @@ pub struct SelectItem {
     pub program_icon: Option<(SharedString, bool)>,
     pub note: Option<SharedString>,
     pub disabled: bool,
+    pub group: Option<SharedString>,
 }
 
 impl SelectItem {
     pub fn new(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        SelectItem { value: value.into(), label: label.into(), detail: None, hint: None, tip: None, keywords: Vec::new(), icon: None, program_icon: None, note: None, disabled: false }
+        SelectItem { value: value.into(), label: label.into(), detail: None, hint: None, tip: None, keywords: Vec::new(), icon: None, program_icon: None, note: None, disabled: false, group: None }
     }
 
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn group(mut self, group: impl Into<SharedString>) -> Self {
+        self.group = Some(group.into());
         self
     }
 
@@ -242,7 +250,7 @@ impl Select {
         }
         let rows = self.rows(cx);
         self.at = if query.is_empty() { self.selected.as_ref().and_then(|s| rows.iter().position(|r| r.value == s.value)).unwrap_or(0) } else { 0 };
-        self.scroll.scroll_to_item(self.at);
+        self.scroll.scroll_to_item(scroll_index(&rows, self.at));
         cx.notify();
     }
 
@@ -274,12 +282,13 @@ impl Select {
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let count = self.rows(cx).len();
+        let rows = self.rows(cx);
+        let count = rows.len();
         if count == 0 {
             return;
         }
         self.at = (self.at as isize + by).rem_euclid(count as isize) as usize;
-        self.scroll.scroll_to_item(self.at);
+        self.scroll.scroll_to_item(scroll_index(&rows, self.at));
         cx.notify();
     }
 
@@ -369,6 +378,7 @@ impl Select {
         let rows = self.rows(cx);
         let place = Placement::fit(trigger.get(), window.viewport_size().height, if self.searchable { z(SEARCH_HEIGHT) } else { px(0.0) });
         let chosen = self.selected.as_ref().map(|s| s.value.clone());
+        let headers = group_headers(&rows);
         let body = if rows.is_empty() {
             div().px(z(10.0)).py(z(12.0)).text_size(z(12.0)).text_color(c("dim")).child(self.empty.clone()).into_any_element()
         } else {
@@ -381,10 +391,11 @@ impl Select {
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
                 .p(z(6.0))
-                .children(rows.into_iter().enumerate().map(|(i, item)| {
+                .children(rows.into_iter().zip(headers).enumerate().flat_map(|(i, (item, header))| {
                     let selected = chosen.as_ref() == Some(&item.value);
                     let pick = item.clone();
-                    row(("select-row", i), i == self.at, !item.disabled)
+                    let header = header.map(|group| group_header(i, group));
+                    let item_row = row(("select-row", i), i == self.at, !item.disabled)
                         .when(!item.disabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx))))
                         .when(item.disabled, |d| d.opacity(0.5))
                         .when_some(item.mark(), |d, mark| d.child(mark))
@@ -402,6 +413,8 @@ impl Select {
                         .when_some(item.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone())).into()))
                         .when_some(item.note.clone(), |d, note| d.child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child(note)))
                         .when(selected, |d| d.child(icon(Icon::Check, 14.0, warm())))
+                        .into_any_element();
+                    header.into_iter().chain(Some(item_row))
                 }))
                 .into_any_element()
         };
@@ -422,6 +435,38 @@ impl Select {
         )
         .with_priority(POPOVER_PRIORITY)
     }
+}
+
+/// The header each row starts a group with: the row's group when the row before it has another one.
+/// It follows the rows as shown, so a search that reorders them keeps a header only above rows it shows.
+fn group_headers(rows: &[SelectItem]) -> Vec<Option<SharedString>> {
+    let mut previous: Option<&SharedString> = None;
+    rows.iter()
+        .map(|item| {
+            let header = item.group.clone().filter(|group| previous != Some(group));
+            previous = item.group.as_ref();
+            header
+        })
+        .collect()
+}
+
+/// Where row `at` sits among the list's children, which also hold the headers before it.
+fn scroll_index(rows: &[SelectItem], at: usize) -> usize {
+    at + group_headers(rows).iter().take(at + 1).flatten().count()
+}
+
+fn group_header(before_row: usize, group: SharedString) -> AnyElement {
+    div()
+        .id(("select-group", before_row))
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(z(GROUP_HEADER_HEIGHT))
+        .px(z(10.0))
+        .text_size(z(11.5))
+        .text_color(c("dim"))
+        .child(group)
+        .into_any_element()
 }
 
 /// The box every popover list sits in: border, fill, rounded corners and the
@@ -533,7 +578,7 @@ pub fn fuzzy_filter(query: &str, items: &[SelectItem]) -> Vec<SelectItem> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{Placement, SelectItem, fuzzy_filter, fuzzy_score};
+    use super::{Placement, SelectItem, fuzzy_filter, fuzzy_score, group_headers, scroll_index};
     use crate::settings::z;
     use gpui::{Bounds, point, px, size};
 
@@ -573,6 +618,36 @@ mod tests {
         let found = fuzzy_filter("app", &items);
         assert_eq!(found.iter().map(|i| i.value.as_ref()).collect::<Vec<_>>(), ["near", "far"]);
         assert!(fuzzy_filter("nomatch", &items).is_empty());
+    }
+
+    fn headers(items: &[SelectItem]) -> Vec<Option<String>> {
+        group_headers(items).into_iter().map(|h| h.map(|h| h.to_string())).collect()
+    }
+
+    fn want(headers: &[Option<&str>]) -> Vec<Option<String>> {
+        headers.iter().map(|h| h.map(str::to_owned)).collect()
+    }
+
+    #[test]
+    fn a_header_comes_before_the_first_item_of_each_group_and_never_before_an_ungrouped_one() {
+        let items = vec![item("a", "a").group("Repos"), item("b", "b").group("Repos"), item("c", "c").group("Shared"), item("d", "d")];
+        assert_eq!(headers(&items), want(&[Some("Repos"), None, Some("Shared"), None]));
+        assert_eq!(headers(&[item("x", "x"), item("y", "y")]), want(&[None, None]), "items with no group draw as before");
+    }
+
+    #[test]
+    fn a_search_keeps_a_header_only_above_a_group_with_a_visible_item() {
+        let items = vec![item("a", "alpha").group("Repos"), item("b", "beta").group("Shared"), item("c", "gamma").group("Repos")];
+        let found = fuzzy_filter("beta", &items);
+        assert_eq!(headers(&found), want(&[Some("Shared")]));
+    }
+
+    #[test]
+    fn keys_move_by_item_and_the_scroll_index_counts_the_headers() {
+        let items = vec![item("a", "a").group("Repos"), item("b", "b").group("Repos"), item("c", "c").group("Shared")];
+        assert_eq!(scroll_index(&items, 0), 1);
+        assert_eq!(scroll_index(&items, 1), 2);
+        assert_eq!(scroll_index(&items, 2), 4);
     }
 
     #[test]

@@ -141,6 +141,29 @@ impl Root {
         Ok(projects)
     }
 
+    /// Makes each project folder that is missing and returns the ids it made. `shared` and
+    /// `workspaces/<name>` are the projects that belong to a machine rather than to a repo, so
+    /// they must exist before anyone writes to them. Every id is checked before any folder is
+    /// made, and nothing is ever removed or changed.
+    pub fn ensure_projects(&self, projects: &[String]) -> Result<Vec<String>, DriveError> {
+        for project in projects {
+            project_segments(project)?;
+        }
+        let mut created = Vec::new();
+        for project in projects {
+            let full = self.path.join(project);
+            match fs::symlink_metadata(&full) {
+                Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => continue,
+                Ok(_) => return Err(DriveError::Invalid(format!("{project} exists and is not a folder"))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_error(&full, e)),
+            }
+            fs::create_dir_all(&full).map_err(|e| io_error(&full, e))?;
+            created.push(project.clone());
+        }
+        Ok(created)
+    }
+
     fn project(&self, path: String, kind: ProjectKind, name: String) -> Result<Project, DriveError> {
         let mut documents = 0u32;
         walk(&self.path.join(&path), "", &mut |entry| {

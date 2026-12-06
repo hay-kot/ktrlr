@@ -11,6 +11,7 @@ pub struct Project {
     /// `<machine>/drive/<project>`.
     pub id: String,
     pub machine: String,
+    pub kind: ProjectKind,
     pub name: String,
     pub documents: u64,
     /// The project folder's absolute path on its own machine, as that machine's OS writes it. An older
@@ -18,11 +19,31 @@ pub struct Project {
     pub root: Option<String>,
 }
 
+/// What a Drive project is for. The picker groups by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectKind {
+    Repo,
+    Workspace,
+    Shared,
+}
+
+impl ProjectKind {
+    /// A daemon that sends no kind, or one this build does not know, is read as a repo, the common case.
+    fn parse(text: &str) -> ProjectKind {
+        match text {
+            "workspace" => ProjectKind::Workspace,
+            "shared" => ProjectKind::Shared,
+            _ => ProjectKind::Repo,
+        }
+    }
+}
+
 impl Project {
     fn from_json(v: &Value) -> Option<Project> {
         Some(Project {
             id: v["id"].as_str().filter(|s| !s.is_empty())?.to_owned(),
             machine: v["machine"].as_str().filter(|s| !s.is_empty())?.to_owned(),
+            kind: ProjectKind::parse(v["kind"].as_str().unwrap_or_default()),
             name: v["name"].as_str().unwrap_or_default().to_owned(),
             documents: v["documents"].as_u64().unwrap_or_default(),
             root: v["root"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
@@ -392,16 +413,50 @@ fn ancestors(path: &str) -> impl Iterator<Item = &str> {
     path.match_indices('/').map(move |(i, _)| &path[..i])
 }
 
-/// Groups projects by machine for the picker: `local` first, then the others by name.
-pub fn by_machine(projects: &[Project]) -> Vec<&Project> {
+/// The picker's order: repos, then workspaces, then shared. Within a group `local` comes first, then
+/// the other machines by name, then the projects by name.
+pub fn grouped(projects: &[Project]) -> Vec<&Project> {
+    let rank = |kind: ProjectKind| match kind {
+        ProjectKind::Repo => 0,
+        ProjectKind::Workspace => 1,
+        ProjectKind::Shared => 2,
+    };
     let mut sorted: Vec<&Project> = projects.iter().collect();
-    sorted.sort_by(|a, b| (a.machine != crate::daemon::LOCAL_MACHINE, &a.machine).cmp(&(b.machine != crate::daemon::LOCAL_MACHINE, &b.machine)));
+    sorted.sort_by_key(|p| (rank(p.kind), p.machine != crate::daemon::LOCAL_MACHINE, &p.machine, &p.name));
     sorted
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn project(machine: &str, kind: ProjectKind, name: &str) -> Project {
+        Project { id: format!("{machine}/drive/{name}"), machine: machine.into(), kind, name: name.into(), documents: 0, root: None }
+    }
+
+    #[test]
+    fn the_picker_orders_repos_workspaces_then_shared_and_local_first_in_each() {
+        let projects = vec![
+            project("local", ProjectKind::Shared, "shared"),
+            project("box", ProjectKind::Repo, "a/a"),
+            project("local", ProjectKind::Workspace, "plan"),
+            project("local", ProjectKind::Repo, "z/z"),
+            project("box", ProjectKind::Shared, "shared"),
+            project("local", ProjectKind::Repo, "b/b"),
+            project("local", ProjectKind::Workspace, "home"),
+            project("alpha", ProjectKind::Repo, "c/c"),
+        ];
+        let ids: Vec<&str> = grouped(&projects).into_iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["local/drive/b/b", "local/drive/z/z", "alpha/drive/c/c", "box/drive/a/a", "local/drive/home", "local/drive/plan", "local/drive/shared", "box/drive/shared"]);
+    }
+
+    #[test]
+    fn a_project_kind_comes_from_the_daemon_and_defaults_to_a_repo() {
+        let kind = |v: Value| Project::from_json(&v).unwrap().kind;
+        let base = |k: &str| json!({"id": "local/drive/x", "machine": "local", "kind": k});
+        assert_eq!((kind(base("workspace")), kind(base("shared")), kind(base("repo"))), (ProjectKind::Workspace, ProjectKind::Shared, ProjectKind::Repo));
+        assert_eq!(kind(json!({"id": "local/drive/x", "machine": "local"})), ProjectKind::Repo);
+    }
 
     #[test]
     fn recent_lists_files_newest_first() {
@@ -443,15 +498,15 @@ mod tests {
 
     #[test]
     fn replies_parse_into_records_with_their_machine() {
-        let p = Project::from_json(&json!({"id": "box/drive/shared", "machine": "box", "name": "shared", "documents": 3, "root": "/srv/drive/shared"})).unwrap();
-        assert_eq!(p, Project { id: "box/drive/shared".into(), machine: "box".into(), name: "shared".into(), documents: 3, root: Some("/srv/drive/shared".into()) });
+        let p = Project::from_json(&json!({"id": "box/drive/shared", "machine": "box", "kind": "shared", "name": "shared", "documents": 3, "root": "/srv/drive/shared"})).unwrap();
+        assert_eq!(p, Project { id: "box/drive/shared".into(), machine: "box".into(), kind: ProjectKind::Shared, name: "shared".into(), documents: 3, root: Some("/srv/drive/shared".into()) });
         assert_eq!(Project::from_json(&json!({"id": "box/drive/old", "machine": "box"})).unwrap().root, None, "an older machine sends no root");
         assert_eq!(Project::from_json(&json!({"id": "shared", "name": "shared"})), None, "a project without its machine is not guessed as local");
         let d = Document::from_json(&json!({"project": "local/drive/shared", "path": "a.md", "kind": "markdown", "title": "A", "front_matter": null, "body": "# A"}));
         assert_eq!((d.kind, d.front_matter, d.body.as_str()), (Kind::Markdown, None, "# A"));
         let local = Project { machine: "local".into(), ..p.clone() };
         let both = [p.clone(), local];
-        let order: Vec<&str> = by_machine(&both).iter().map(|p| p.machine.as_str()).collect();
+        let order: Vec<&str> = grouped(&both).iter().map(|p| p.machine.as_str()).collect();
         assert_eq!(order, ["local", "box"]);
     }
 }

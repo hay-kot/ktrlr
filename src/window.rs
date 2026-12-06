@@ -5979,7 +5979,13 @@ impl AppWindow {
                     self.run("layout.switch", json!({ "name": "drive" }), window, cx);
                 }
                 let page = self.ensure_drive_page(window, cx);
-                page.update(cx, |view, cx| view.open(project, path, window, cx));
+                let pick = a.get("pick").and_then(Value::as_bool) == Some(true);
+                page.update(cx, |view, cx| {
+                    view.open(project, path, window, cx);
+                    if pick {
+                        view.open_picker(window, cx);
+                    }
+                });
             }
             "drive.diagrams" => {
                 let r = self.drive_diagrams(a, cx);

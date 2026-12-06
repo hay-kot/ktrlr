@@ -88,11 +88,49 @@ fn settle(inner: &Arc<Inner>) {
         if moved {
             inner.drive_index.queue(None);
         }
+        ensure_projects(inner);
         // A root that cannot be watched (inotify refuses a missing folder) would fail again at once:
         // looping on it spins a core and holds `setup` from the next root. The next config change retries.
         if failed && root_path(inner) == root {
             return;
         }
+    }
+}
+
+/// Makes `shared` and one `workspaces/<key>` folder per agent workspace of this machine, so each is
+/// a Drive project before anything is written to it. A removed workspace keeps its folder and
+/// documents. An external workspace (its key is a path) has no project, as `default_project` decides.
+/// Sends `drive.changed` for the whole Drive only when a folder was made.
+pub(crate) fn ensure_projects(inner: &Inner) {
+    let root = root(inner);
+    // A mistyped `drive.root` must not make a deep folder tree: only a root whose parent exists is made.
+    if !root.path().exists() && !root.path().parent().is_some_and(Path::exists) {
+        return;
+    }
+    let keys: Vec<String> = inner.state().workspace_rows.iter().filter(|row| row.get("external").and_then(serde_json::Value::as_bool) != Some(true)).filter_map(|row| row.get("key")?.as_str().map(str::to_owned)).filter(|key| !key.starts_with('/')).collect();
+    let wanted = std::iter::once("shared".to_owned()).chain(keys.into_iter().map(|key| format!("workspaces/{key}")));
+    let mut made = false;
+    for project in wanted {
+        match root.ensure_projects(std::slice::from_ref(&project)) {
+            Ok(created) => made |= !created.is_empty(),
+            Err(e) => tracing::warn!(%project, error = %e, "cannot make the drive project"),
+        }
+    }
+    if made {
+        publish(inner, None, vec!["*".to_owned()]);
+    }
+}
+
+/// `ensure_projects` for a caller that must not wait on the disk, such as a workspace reload.
+pub(crate) fn ensure_projects_soon(inner: &Arc<Inner>) {
+    let inner = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("drive-ensure-projects".into()).spawn(move || {
+        if let Some(inner) = inner.upgrade() {
+            ensure_projects(&inner);
+        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot make the drive projects");
     }
 }
 

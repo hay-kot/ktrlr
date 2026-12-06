@@ -255,3 +255,34 @@ fn mime_of_covers_the_table_and_falls_back_to_octet_stream() {
         assert_eq!(mime_of(Path::new(unknown)), "application/octet-stream", "{unknown}");
     }
 }
+
+#[test]
+fn ensure_projects_makes_missing_folders_and_reports_only_those() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Root::new(dir.path().join("vault"));
+    write(dir.path(), "vault/workspaces/old/keep.md", "# keep\n");
+    let wanted = ["shared", "workspaces/old", "workspaces/new"].map(String::from);
+    assert_eq!(root.ensure_projects(&wanted).unwrap(), ["shared", "workspaces/new"]);
+    assert!(root.ensure_projects(&wanted).unwrap().is_empty());
+    let found: Vec<_> = root.projects().unwrap().into_iter().map(|p| (p.path, p.documents)).collect();
+    assert_eq!(found, [("shared".to_owned(), 0), ("workspaces/new".to_owned(), 0), ("workspaces/old".to_owned(), 1)]);
+}
+
+#[test]
+fn ensure_projects_rejects_bad_ids_before_making_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Root::new(dir.path());
+    for bad in ["workspaces", "workspaces/a/b", "../x", "workspaces/.hidden", ""] {
+        let wanted = ["shared".to_owned(), bad.to_owned()];
+        assert!(matches!(root.ensure_projects(&wanted), Err(DriveError::Invalid(_))), "{bad}");
+    }
+    assert!(!dir.path().join("shared").exists());
+}
+
+#[test]
+fn ensure_projects_refuses_a_file_or_link_in_a_project_place() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "shared", "a file");
+    let root = Root::new(dir.path());
+    assert!(matches!(root.ensure_projects(&["shared".to_owned()]), Err(DriveError::Invalid(_))));
+}
