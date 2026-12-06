@@ -162,6 +162,8 @@ pub struct WorkspaceView {
     /// A write the machine did not answer, as sent without its key, and the key: sending the same write again repeats
     /// the key, so a write that did apply is not done twice or refused (t-5bu7d5ay).
     unanswered: Option<(Value, String)>,
+    /// The same for a schedule action: its op, its input without the key, and the key.
+    schedule_unanswered: Option<(String, Value, String)>,
     schedule_edits: Vec<ScheduleEdit>,
     next_schedule_key: u64,
     schedules: Vec<Schedule>,
@@ -240,6 +242,7 @@ impl WorkspaceView {
             busy: false,
             failure: None,
             unanswered: None,
+            schedule_unanswered: None,
             schedule_edits: Vec::new(),
             next_schedule_key: 0,
             schedules: Vec::new(),
@@ -361,9 +364,14 @@ impl WorkspaceView {
         self.schedules_acting.insert(schedule.id.clone());
         self.failure = None;
         cx.notify();
-        let sid = schedule.id.clone();
-        self.load(window, cx, move |b| b.schedule_action(op, &workspace, &sid), move |this, result, window, cx| {
+        let input = json!({ "workspace": workspace, "schedule": schedule.id });
+        let mut sent = input.clone();
+        if let Some((_, _, key)) = self.schedule_unanswered.as_ref().filter(|(same_op, same, _)| same_op == op && *same == input) {
+            sent[KEY_PARAM] = json!(key);
+        }
+        self.load(window, cx, move |b| b.schedule_action(op, sent), move |this, result, window, cx| {
             this.schedules_acting.remove(&schedule.id);
+            this.schedule_unanswered = result.as_ref().err().and_then(|f| f.op_id.clone()).map(|key| (op.to_owned(), input, key));
             if let Err(failure) = result {
                 this.failure = Some(failure);
             }
@@ -1144,6 +1152,10 @@ mod tests {
         schedules: Vec<Schedule>,
         /// `(op, workspace, schedule)` of each schedule action.
         actions: Arc<Mutex<Vec<(String, String, String)>>>,
+        /// The op_id each schedule action sent, if any.
+        action_keys: Arc<Mutex<Vec<Option<String>>>>,
+        /// How many of the next schedule actions the machine does not answer.
+        unanswered_actions: Arc<Mutex<u32>>,
         /// What `workspace.show` says the manifest holds.
         specs: Vec<ScheduleSpec>,
         /// How many times `schedule.list` was asked.
@@ -1187,8 +1199,16 @@ mod tests {
             self.listed.lock().unwrap().push(machine.to_owned());
             Ok(self.schedules.clone())
         }
-        fn schedule_action(&self, op: &str, workspace: &str, schedule: &str) -> Result<Value, Failure> {
-            self.actions.lock().unwrap().push((op.into(), workspace.into(), schedule.into()));
+        fn schedule_action(&self, op: &str, input: Value) -> Result<Value, Failure> {
+            let field = |name: &str| input[name].as_str().unwrap_or_default().to_owned();
+            self.actions.lock().unwrap().push((op.into(), field("workspace"), field("schedule")));
+            self.action_keys.lock().unwrap().push(input[super::KEY_PARAM].as_str().map(str::to_owned));
+            let mut lost = self.unanswered_actions.lock().unwrap();
+            if *lost > 0 {
+                *lost -= 1;
+                let key = input[super::KEY_PARAM].as_str().unwrap_or("s-1").to_owned();
+                return Err(Failure { message: "box did not answer in 15 s; the change may have applied".into(), hint: String::new(), op_id: Some(key) });
+            }
             Ok(json!({}))
         }
     }
@@ -1305,6 +1325,28 @@ mod tests {
         assert!(updated.lock().unwrap().is_empty(), "no save for an external workspace");
         assert_eq!(cx.read(|cx| view.read(cx).mcps.clone()), ["dns", "gone"], "its checklist does not toggle");
         assert!(cx.read(|cx| view.read(cx).preset.read(cx).selected().is_some()), "the fields still show their values");
+    }
+
+    /// A Run now the machine did not answer may have started the chat: Run now again on that schedule repeats its key,
+    /// so the daemon answers with the first chat instead of a conflict. Another action or schedule is a new write.
+    #[gpui::test]
+    fn an_unanswered_schedule_action_repeats_its_op_id_only_on_the_same_action(cx: &mut TestAppContext) {
+        let schedules = vec![schedule("box/workspace/ops", "a", "A"), schedule("box/workspace/ops", "b", "B")];
+        let backend = Fake { schedules, unanswered_actions: Arc::new(Mutex::new(2)), ..Fake::default() };
+        let keys = backend.action_keys.clone();
+        let (view, cx) = open(cx, backend, edit("box/workspace/ops"));
+        let act = |cx: &mut VisualTestContext, op: &'static str, id: &str| {
+            view.update_in(cx, |v, window, cx| v.schedule_action(op, id, window, cx));
+            cx.run_until_parked();
+        };
+        act(cx, "schedule.run", "a");
+        assert_eq!(cx.read(|cx| view.read(cx).failure.clone()).and_then(|f| f.op_id).as_deref(), Some("s-1"));
+        act(cx, "schedule.run", "a");
+        act(cx, "schedule.run", "a");
+        act(cx, "schedule.run", "b");
+        act(cx, "schedule.pause", "a");
+        let s1 = Some("s-1".to_owned());
+        assert_eq!(*keys.lock().unwrap(), [None, s1.clone(), s1, None, None], "the same action repeats the key until one is answered; others send none");
     }
 
     /// A create the machine did not answer may have made the folder: Retry repeats its key, so the daemon answers with

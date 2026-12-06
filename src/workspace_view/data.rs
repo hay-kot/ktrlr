@@ -267,8 +267,9 @@ pub trait Backend: Send + Sync + 'static {
     fn add(&self, input: Value) -> Result<Value, Failure>;
     /// Every schedule on `machine`; the view keeps the rows of its own workspace.
     fn schedules(&self, machine: &str) -> Result<Vec<Schedule>, Failure>;
-    /// `schedule.pause`, `schedule.resume`, `schedule.run` or `schedule.own` on one schedule of `workspace`.
-    fn schedule_action(&self, op: &str, workspace: &str, schedule: &str) -> Result<Value, Failure>;
+    /// `schedule.pause`, `schedule.resume`, `schedule.run` or `schedule.own` with `input` (workspace, schedule and
+    /// an op_id when it repeats an unanswered action).
+    fn schedule_action(&self, op: &str, input: Value) -> Result<Value, Failure>;
 }
 
 pub struct DaemonBackend;
@@ -304,8 +305,8 @@ impl Backend for DaemonBackend {
         Ok(reply["schedules"].as_array().into_iter().flatten().filter_map(Schedule::from_json).collect())
     }
 
-    fn schedule_action(&self, op: &str, workspace: &str, schedule: &str) -> Result<Value, Failure> {
-        Ok(crate::daemon::call(op, json!({ "workspace": workspace, "schedule": schedule }))?)
+    fn schedule_action(&self, op: &str, input: Value) -> Result<Value, Failure> {
+        Ok(crate::daemon::call(op, input)?)
     }
 }
 
@@ -340,7 +341,7 @@ impl Backend for NoDaemon {
     fn schedules(&self, _: &str) -> Result<Vec<Schedule>, Failure> {
         Self::refuse()
     }
-    fn schedule_action(&self, _: &str, _: &str, _: &str) -> Result<Value, Failure> {
+    fn schedule_action(&self, _: &str, _: Value) -> Result<Value, Failure> {
         Self::refuse()
     }
 }

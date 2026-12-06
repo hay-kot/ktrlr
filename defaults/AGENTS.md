@@ -2485,8 +2485,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - A write to another machine can fail with `unavailable` and "the change may
   have applied": the call was sent and the reply did not arrive. The error's
   `detail.op_id` is a key. Repeat the same command with `--op-id <key>` (any
-  `session`, `run`, `task`, `kv`, `repo` or `workspace` write and the Drive
-  writes take it, and so does a new UUID you pick
+  `session`, `run`, `task`, `kv`, `repo`, `workspace` or `schedule` write and
+  the Drive writes take it, and so does a new UUID you pick
   for a first call) and the machine answers with the first result instead of
   doing it twice. "box is offline; nothing changed" was never sent and needs
   no key.

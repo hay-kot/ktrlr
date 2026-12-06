@@ -3518,6 +3518,22 @@ fn run_now_starts_the_chat_at_once_claims_the_minute_and_ignores_pause_and_an_ac
 }
 
 #[test]
+fn a_schedule_run_retried_with_the_same_op_id_starts_one_chat() {
+    let h = schedule_harness(DAILY);
+    let mut conn = h.conn();
+    settle(&h);
+    let mut run = schedule_ref("daily");
+    run["op_id"] = json!("aaaaaaaa-3333-4333-8444-555555555555");
+    let first = conn.call("schedule.run", run.clone()).unwrap();
+    assert_eq!(conn.call("schedule.run", run).unwrap(), first, "a lost reply's retry gets the first chat, not a conflict");
+    assert_eq!(scheduled_chats(&mut conn).len(), 1);
+
+    let mut pause = schedule_ref("daily");
+    pause["op_id"] = json!("aaaaaaaa-3333-4333-8444-555555555556");
+    assert_eq!(conn.call("schedule.pause", pause.clone()).unwrap(), conn.call("schedule.pause", pause).unwrap());
+}
+
+#[test]
 fn a_fire_that_cannot_start_a_chat_is_recorded_as_failed_with_its_run_and_not_retried() {
     let h = schedule_harness(DAILY);
     let mut conn = h.conn();
