@@ -10,6 +10,7 @@ mod browser;
 pub mod data;
 mod dialogs;
 mod export;
+pub mod images;
 pub mod fences;
 pub mod icons;
 pub mod mermaid;
@@ -1474,7 +1475,8 @@ impl DriveView {
                 let full_screen: mermaid::card::OpenFullScreen = Arc::new(move |index, source, cx| {
                     this.update(cx, |_, cx| cx.emit(DriveEvent::ShowDiagram { index, source })).ok();
                 });
-                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen)).into_any_element()
+                let images = images::resolver(self.backend.clone(), doc.project.clone(), doc.path.clone(), doc.modified.clone());
+                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images)).into_any_element()
             }
             _ => div().into_any_element(),
         };
@@ -1770,6 +1772,9 @@ mod tests {
     use super::web::{WebEvents, WebSurface};
     use super::{Arc, Backend, DriveView, Entry, Kind, Projects};
 
+    /// Every `Fake::file` call, from every test: a test looks only for its own paths.
+    static FILES_ASKED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
     struct Fake {
         entries: Mutex<Vec<Entry>>,
         body: Mutex<String>,
@@ -1800,7 +1805,8 @@ mod tests {
             Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: self.modified.lock().unwrap().clone() })
         }
 
-        fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+        fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
+            FILES_ASKED.lock().unwrap().push((project.into(), path.into()));
             Err(FileError::NotFound(path.into()))
         }
 
@@ -1936,6 +1942,20 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
         cx.run_until_parked();
         (flaky, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_markdown_image_is_read_beside_its_document_through_the_backend(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new("# Plan\n\n![shot](../shots/a.png) ![web](https://example.com/b.png)\n".into()), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let props = json!({ "machine": "box", "file": "/srv/images-test/notes/plan.md" });
+        let (_view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let asked: Vec<_> = FILES_ASKED.lock().unwrap().iter().filter(|(_, path)| path.contains("images-test")).cloned().collect();
+        assert_eq!(asked, vec![("file::box::".to_owned(), "/srv/images-test/shots/a.png".to_owned())], "the relative image is read on the file's machine, beside the file; a web image is not");
     }
 
     #[gpui::test]

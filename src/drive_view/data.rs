@@ -286,7 +286,8 @@ pub fn file_folder(machine: &str, dir: &str) -> String {
     format!("{FILE_FOLDER}{machine}::{dir}")
 }
 
-/// The machine and folder of a `file_folder` id; None for a Drive project.
+/// The machine and folder of a `file_folder` id; None for a Drive project. An empty folder means the path
+/// beside it is already absolute.
 pub fn parse_file_folder(project: &str) -> Option<(&str, &str)> {
     project.strip_prefix(FILE_FOLDER)?.split_once("::")
 }
@@ -369,7 +370,7 @@ impl Backend for DaemonBackend {
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
         if let Some((machine, dir)) = parse_file_folder(project) {
-            let full = format!("{}/{path}", dir.trim_end_matches('/'));
+            let full = if dir.is_empty() { path.to_owned() } else { format!("{}/{path}", dir.trim_end_matches('/')) };
             return file_bytes("file.bytes", json!({ "machine": machine, "path": full }));
         }
         file_bytes("drive.file", json!({ "project": project, "path": path }))
