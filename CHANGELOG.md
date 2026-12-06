@@ -2,10 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.104] - 2026-12-06
+
 ### Improvements
 
 - Drive documents read larger and brighter: 15 pt text in full-strength ink, 1.6 line spacing, a shorter line and more room between paragraphs, after comparing Hive, Tailwind's prose and GitHub. Inline code is a tinted chip in its own ink, so it stands out in both light and dark themes. Settings > Drive sets the text size, line spacing, paragraph spacing and line length, and a change shows at once in open documents. Try it: `drive.reader.text_size` in settings.json.
 - The + in a workflow's or an inbox's tab bar makes a new workflow or inbox instead of a terminal. Right-click + for the other kinds of tab, such as a terminal.
+- The shipped mods and the settings, welcome, palette and What's New windows use the same text sizes as the rest of the app.
+- A workflow's script nodes read `node.workflow` instead of `node.sheet`, as the word sheet leaves the app.
 
 ## [0.1.103] - 2026-12-06
 
