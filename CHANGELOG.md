@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.57] - 2026-12-06
+
+### Features
+- Mermaid diagrams in Drive documents show as cards that fit the column. A diagram with an error shows Mermaid's message and marks the line in its source. Drive is off by default: turn it on in features.json.
+- [Backend only] The daemon keeps a history of notifications for every machine's sessions, terminals and tasks, with read and unread state that survives a restart. Try it: `ktrl notify --title "hello"`, then `ktrl notification list --unread`.
+
 ## [0.1.56] - 2026-12-06
 
 ### Features
