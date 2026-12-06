@@ -961,7 +961,7 @@ The main ones:
   changes, are listed in the Overview. The toolbar's Send pill (the count of your comments and the agent's open
   ones; `cmd-enter` or `ctrl-enter`, `diff.send {note?, to?, terminal?}`) types them into the session's agent
   (`ktrl review send`); its chevron adds Send with a note and Send to another agent terminal of the session or a chat on the
-  same machine. Send fades, with the reason, when there is nothing to send or the agent waits on a prompt (the other places
+  same machine (`diff.send {open: "menu"}` or `{open: "note"}` shows the menu or the note box). Send fades, with the reason, when there is nothing to send or the agent waits on a prompt (the other places
   still work). A failed send raises a toast that offers Copy comments (`app.copy {text}`), which keeps the formatted text.
   Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout

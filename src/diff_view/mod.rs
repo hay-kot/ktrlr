@@ -1554,7 +1554,7 @@ impl DiffView {
     }
 
     fn open_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.comment_input("Anything the comments don't say: what to focus on, what to leave alone, when to stop.", "", window, cx);
+        let input = self.comment_input("What to focus on, what to leave alone, when to stop", "", window, cx);
         let submit = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { secondary: true, .. } = event {
                 this.send_note(window, cx);
@@ -1600,6 +1600,22 @@ impl DiffView {
 
     /// `diff.send`: the default target, or the `to` session or `terminal` the args name, with an optional `note`.
     fn send_from(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        match args["open"].as_str() {
+            Some("menu") => {
+                self.send_menu = self.send_count() > 0 && !self.sending;
+                cx.notify();
+                return if self.send_menu { Ok(()) } else { Err("nothing to send: write a comment, or wait for an agent's review".into()) };
+            }
+            Some("note") => {
+                if self.send_count() == 0 {
+                    return Err("nothing to send: write a comment, or wait for an agent's review".into());
+                }
+                self.open_note(window, cx);
+                return Ok(());
+            }
+            Some(other) => return Err(format!("diff.send open is menu or note, not {other:?}")),
+            None => {}
+        }
         let text = |key: &str| args[key].as_str().filter(|v| !v.trim().is_empty()).map(str::to_owned);
         self.send(SendRequest { note: text("note"), to: text("to"), terminal: text("terminal") }, window, cx)
     }
@@ -1687,7 +1703,7 @@ impl DiffView {
             }
             other => return Err(format!("no diff command {other:?}")),
         }
-        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "sent": self.last_sent }))
+        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len(), "composer": self.composer.as_ref().map(|c| c.purpose.name()), "draft": self.drafts.len(), "sending": self.sending, "send_menu": self.send_menu, "note_box": self.note.is_some(), "sent": self.last_sent }))
     }
 
     fn markdown(&self, key: &str) -> AnyElement {
@@ -3427,6 +3443,19 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.pick_send("terminal:codex", window, cx));
         cx.run_until_parked();
         assert_eq!(spare.sends.lock().unwrap()[0].terminal.as_deref(), Some("codex"));
+    }
+
+    #[gpui::test]
+    fn send_opens_the_menu_or_the_note_box_without_sending(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        assert_eq!(act(&view, cx, "diff.send", json!({ "open": "menu" }))["send_menu"], true);
+        let answer = act(&view, cx, "diff.send", json!({ "open": "note" }));
+        assert_eq!((answer["note_box"].as_bool(), answer["send_menu"].as_bool()), (Some(true), Some(false)), "the note box closes the menu");
+        cx.run_until_parked();
+        assert!(spare.sends.lock().unwrap().is_empty());
+        assert!(view.update_in(cx, |v, window, cx| v.act("diff.send", &json!({ "open": "list" }), window, cx)).is_err());
+        let (empty, cx) = open(cx, Fake { changes: changed(1), ..Fake::default() });
+        assert!(empty.update_in(cx, |v, window, cx| v.act("diff.send", &json!({ "open": "menu" }), window, cx)).is_err(), "nothing to send has no menu");
     }
 
     #[gpui::test]
