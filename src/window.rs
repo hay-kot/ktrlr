@@ -1885,6 +1885,13 @@ impl AppWindow {
         view
     }
 
+    /// The dialog a Drive view has open, for the window root: the shared shell fills its parent with a scrim, so
+    /// drawn inside the pane it would dim only the pane. A person opens one at a time; a view on screen wins.
+    fn drive_dialog(&self, cx: &App) -> Option<AnyView> {
+        let all = self.drive_views.values().chain(&self.drive_page).map(|(view, _)| view.clone());
+        self.drive_views_on_screen().into_iter().chain(all).find_map(|view| view.read(cx).open_dialog())
+    }
+
     /// The Drive views that are on screen: the open tab's Drive panes, then the Drive page when its block is shown.
     fn drive_views_on_screen(&self) -> Vec<Entity<crate::drive_view::DriveView>> {
         let in_tab = self.model.active_tab().into_iter().flat_map(|t| t.root.panes());
@@ -1987,6 +1994,18 @@ impl AppWindow {
                     }
                     None if person => done(Err("the pane shows another project: leave project out to be asked for a name".to_owned())),
                     None => done(Err("drive.rename needs name".to_owned())),
+                }
+            }
+            "drive.move" => {
+                let Some(path) = open_path.filter(|p| !p.is_empty()) else { return done(Err("drive.move needs path: no document is open".to_owned())) };
+                match Self::owned(args, "to") {
+                    Some(to) => view.update(cx, |view, cx| view.move_to(project, path, to, done, toast, window, cx)),
+                    None if person && shows => {
+                        view.update(cx, |view, cx| view.open_move(path, window, cx));
+                        done(Ok(json!({ "asked": "folder" })));
+                    }
+                    None if person => done(Err("the pane shows another project: leave project out to be asked for a folder".to_owned())),
+                    None => done(Err("drive.move needs to: the new path, including the name".to_owned())),
                 }
             }
             "drive.delete" => {
@@ -5813,7 +5832,7 @@ impl AppWindow {
                 let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
-            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.delete" => {
+            "drive.snapshot" | "drive.mkdir" | "drive.rename" | "drive.move" | "drive.delete" => {
                 // A key, a mod or a menu has no one to read the reply, so a Drive write that fails raises a toast.
                 // `ktrlr do` takes the asynchronous path in the request loop and gets the error in its reply instead.
                 let command = name.to_owned();
@@ -9839,6 +9858,7 @@ impl Render for AppWindow {
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.drive_dialog(cx))
             .children(tracker)
             .children(win_tracker)
             .child(divider_drag)
@@ -11898,6 +11918,25 @@ mod tests {
         command(cx, "drive.rename", json!({ "pane": pane }), true);
         assert_eq!(last(), Ok(json!({ "asked": "name" })), "a person with no name gets the dialog");
         view.read_with(cx, |this, cx| assert!(this.drive_views[&pane].0.read(cx).dialog_open()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let dialog = cx.debug_bounds("drive-dialog").expect("the window draws the Drive view's dialog");
+        let window_size = cx.update(|window, _| window.viewport_size());
+        assert_eq!(dialog.size, window_size, "from the window root, so its scrim dims the whole window and not the pane");
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open(), "Esc reaches the dialog from the root"));
+
+        command(cx, "drive.move", json!({ "pane": pane }), false);
+        assert_eq!(last(), Err("drive.move needs to: the new path, including the name".to_owned()), "an agent cannot be asked for a folder");
+        view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));
+        command(cx, "drive.move", json!({ "pane": pane, "to": "notes/x.md" }), false);
+        assert_eq!(last(), Err("no daemon".to_owned()), "a path given: it is sent, with no dialog");
+        command(cx, "drive.move", json!({ "pane": pane }), true);
+        assert_eq!(last(), Ok(json!({ "asked": "folder" })), "a person with no path gets the dialog");
+        view.read_with(cx, |this, cx| assert!(this.drive_views[&pane].0.read(cx).dialog_open()));
+        cx.simulate_keystrokes("escape");
+        view.read_with(cx, |this, cx| assert!(!this.drive_views[&pane].0.read(cx).dialog_open()));
+        command(cx, "drive.rename", json!({ "pane": pane }), true);
 
         let drive = view.read_with(cx, |this, _| this.drive_views[&pane].0.clone());
         drive.update(cx, |_, cx| cx.emit(DriveEvent::Run { name: "drive.delete", args: json!({ "project": project, "path": "plans/x.md" }) }));

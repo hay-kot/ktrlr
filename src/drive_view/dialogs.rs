@@ -3,12 +3,14 @@
 //! through `fail` so the dialog stays open with the op's own text.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 
 use crate::settings::{color as c, z};
+use super::actions::FolderChoice;
 use crate::ui::form::{error_band, text_field};
 use crate::ui::{self, Button, ButtonKind, Dialog, Icon};
 
@@ -133,6 +135,193 @@ impl NameDialog {
     }
 }
 
+/// Move to: the project's folders in a list, where the item goes into the one picked. The answer is the
+/// folder's path, empty for the project folder.
+pub struct MoveDialog {
+    title: SharedString,
+    icon: Icon,
+    choices: Rc<Vec<FolderChoice>>,
+    /// Never a `current` row: the item is in that folder already.
+    highlighted: Option<usize>,
+    error: Option<SharedString>,
+    busy: bool,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<DialogEvent> for MoveDialog {}
+
+const MOVE_ROW_HEIGHT: f32 = 28.0;
+const MOVE_ROWS_SHOWN: f32 = 9.0;
+
+impl MoveDialog {
+    pub fn new(name: &str, folder: bool, choices: Vec<FolderChoice>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let weak = cx.entity().downgrade();
+        let highlighted = choices.iter().position(|c| !c.current);
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            if k.modifiers.modified() {
+                return;
+            }
+            let handled = weak
+                .update(cx, |this, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        return false;
+                    }
+                    match k.key.as_str() {
+                        "enter" => this.submit(cx),
+                        "escape" => cx.emit(DialogEvent::Cancel),
+                        "up" => this.step(-1, cx),
+                        "down" => this.step(1, cx),
+                        _ => return false,
+                    }
+                    true
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        MoveDialog {
+            title: format!("Move {name}").into(),
+            icon: if folder { Icon::Folder } else { Icon::Document },
+            choices: Rc::new(choices),
+            highlighted,
+            error: None,
+            busy: false,
+            scroll: UniformListScrollHandle::new(),
+            focus,
+            _subscriptions: vec![keys],
+        }
+    }
+
+    /// The highlight moves over the rows that can be picked and stops at the ends.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let pickable: Vec<usize> = self.choices.iter().enumerate().filter(|(_, c)| !c.current).map(|(i, _)| i).collect();
+        let at = self.highlighted.and_then(|h| pickable.iter().position(|&i| i == h));
+        let next = match at {
+            Some(at) => at.saturating_add_signed(by).min(pickable.len().saturating_sub(1)),
+            None => 0,
+        };
+        if let Some(&row) = pickable.get(next) {
+            self.highlighted = Some(row);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    fn pick(&mut self, row: usize, cx: &mut Context<Self>) {
+        if self.choices.get(row).is_some_and(|c| !c.current) {
+            self.highlighted = Some(row);
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let Some(choice) = self.highlighted.and_then(|h| self.choices.get(h)) else { return };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.emit(DialogEvent::Submit(choice.path.clone()));
+        cx.notify();
+    }
+
+    /// The op refused: its text shows in the band and the dialog stays for another pick.
+    pub fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.error = Some(message.into());
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    #[cfg(test)]
+    pub fn highlighted_path_for_test(&self) -> Option<&str> {
+        self.highlighted.and_then(|h| self.choices.get(h)).map(|c| c.path.as_str())
+    }
+
+    #[cfg(test)]
+    pub fn pick_for_test(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(row) = self.choices.iter().position(|c| c.path == path) {
+            self.pick(row, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn submit_for_test(&mut self, cx: &mut Context<Self>) {
+        self.submit(cx);
+    }
+}
+
+fn choice_row(dialog: &Entity<MoveDialog>, index: usize, choice: &FolderChoice, highlighted: bool) -> Stateful<Div> {
+    let row = div()
+        .id(SharedString::from(format!("drive-move-row-{index}")))
+        .debug_selector(|| format!("drive-move-row-{}", choice.path))
+        .flex()
+        .items_center()
+        .w_full()
+        .gap(z(8.0))
+        .h(z(MOVE_ROW_HEIGHT))
+        .pl(z(10.0 + 14.0 * choice.depth as f32))
+        .pr(z(10.0))
+        .rounded(z(6.0))
+        .text_size(z(13.0))
+        .child(ui::icon(Icon::Folder, 14.0, c(if choice.current { "dim" } else { "muted" })))
+        .child(div().flex_1().min_w_0().truncate().child(choice.label.clone()))
+        .when(choice.current, |d| d.opacity(0.5).child(div().flex_none().text_size(z(11.0)).text_color(c("dim")).child("current")));
+    if choice.current {
+        return row.text_color(c("muted"));
+    }
+    let dialog = dialog.clone();
+    let row = if highlighted { ui::quiet_selection(row) } else { row.text_color(c("foreground")).hover(|s| s.bg(c("row_step"))) };
+    row.cursor_pointer().on_click(move |event, _, cx| {
+        dialog.update(cx, |this, cx| {
+            this.pick(index, cx);
+            if event.click_count() >= 2 {
+                this.submit(cx);
+            }
+        });
+    })
+}
+
+impl Render for MoveDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.contains_focused(window, cx) {
+            self.focus.focus(window, cx);
+        }
+        let weak = cx.entity().downgrade();
+        let dialog = cx.entity();
+        let choices = self.choices.clone();
+        let highlighted = self.highlighted;
+        let count = choices.len();
+        let list = uniform_list("drive-move-rows", count, move |range, _, _| range.map(|i| choice_row(&dialog, i, &choices[i], highlighted == Some(i))).collect::<Vec<_>>())
+            .track_scroll(&self.scroll)
+            .w_full()
+            .h(z(MOVE_ROW_HEIGHT) * (count as f32).min(MOVE_ROWS_SHOWN));
+        dialog_root(&self.focus).child(
+            Dialog::new("drive-move-dialog", self.title.clone(), self.icon)
+                .child(div().p(z(4.0)).rounded(z(8.0)).border_1().border_color(c("border")).child(list))
+                .error(self.error.clone().map(|e| error_band(e, None)))
+                .actions(
+                    Button::new("drive-dialog-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(DialogEvent::Cancel))),
+                    Button::new("drive-dialog-submit", "Move", ButtonKind::Primary).kbd("\u{21b5}").disabled(self.busy || self.highlighted.is_none()).on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                )
+                .on_dismiss(move |_, cx| {
+                    weak.update(cx, |_, cx| cx.emit(DialogEvent::Cancel)).ok();
+                }),
+        )
+    }
+}
+
 /// The length of `name` before its extension; a leading dot is no extension.
 fn stem_len(name: &str) -> usize {
     match name.rfind('.') {
@@ -151,7 +340,7 @@ impl Render for NameDialog {
         let weak = cx.entity().downgrade();
         let empty = self.input.read(cx).value().trim().is_empty();
         let field = div().flex().flex_col().gap(z(8.0)).child(text_field("Name", false, &self.input, focused)).when_some(self.hint.clone(), |d, hint| d.child(div().text_size(z(11.5)).text_color(c("dim")).child(hint)));
-        div().id("drive-dialog").absolute().inset_0().track_focus(&self.focus).child(
+        dialog_root(&self.focus).child(
             Dialog::new("drive-name-dialog", self.title.clone(), self.icon)
                 .child(field)
                 .error(self.error.clone().map(|e| error_band(e, None)))
@@ -177,4 +366,20 @@ mod tests {
         assert_eq!(stem_len("README"), 6);
         assert_eq!(stem_len(".env"), 4);
     }
+}
+
+/// The dialog's full-window layer. It sits at the window root, outside the Drive view, so it stops the global F2
+/// (`tab.rename`) itself: F2 in the name field must not start renaming the tab behind the dialog.
+fn dialog_root(focus: &FocusHandle) -> Stateful<Div> {
+    div()
+        .id("drive-dialog")
+        .debug_selector(|| "drive-dialog".into())
+        .absolute()
+        .inset_0()
+        .track_focus(focus)
+        .on_action(|action: &ktrlr_shell::action::ShellAction, _, cx| {
+            if action.id() != "tab.rename" {
+                cx.propagate();
+            }
+        })
 }

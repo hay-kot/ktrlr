@@ -1,7 +1,9 @@
 //! The Drive row menu as data: what each target offers, which items are faded and why, and the text
 //! Copy path gives. The view draws it and runs what a pick names; nothing here touches the window.
 
-use super::data::{Entry, Kind};
+use std::collections::HashSet;
+
+use super::data::{Entry, Kind, tree_rows};
 use crate::ui::MenuEntry;
 
 /// What a menu is about: the project's root (the Files heading), a folder or a document.
@@ -44,6 +46,7 @@ pub struct Facts {
 pub enum Action {
     NewFolder,
     Rename,
+    Move,
     Reveal,
     CopyPath,
     Delete,
@@ -54,6 +57,7 @@ impl Action {
         match self {
             Action::NewFolder => "new-folder",
             Action::Rename => "rename",
+            Action::Move => "move",
             Action::Reveal => "reveal",
             Action::CopyPath => "copy-path",
             Action::Delete => "delete",
@@ -62,7 +66,7 @@ impl Action {
 }
 
 pub fn parse(id: &str) -> Option<Action> {
-    [Action::NewFolder, Action::Rename, Action::Reveal, Action::CopyPath, Action::Delete].into_iter().find(|a| a.id() == id)
+    [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::Delete].into_iter().find(|a| a.id() == id)
 }
 
 pub const NO_ROOT: &str = "This machine's daemon is too old to give the path";
@@ -89,6 +93,7 @@ pub fn entries(target: &Target, facts: &Facts) -> Vec<MenuEntry> {
             item @ MenuEntry::Item { .. } => item.hint("F2"),
             other => other,
         });
+        out.push(write(Action::Move, "Move to\u{2026}", None));
     }
     if !out.is_empty() {
         out.push(MenuEntry::Separator);
@@ -114,6 +119,32 @@ pub fn entries(target: &Target, facts: &Facts) -> Vec<MenuEntry> {
         }
     }
     out
+}
+
+/// One row of the Move to list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderChoice {
+    /// The folder, relative to the project; empty for the project folder.
+    pub path: String,
+    /// The folder's own name, or the project's name for the project folder.
+    pub label: String,
+    pub depth: usize,
+    /// The item is in this folder already: shown, not selectable.
+    pub current: bool,
+}
+
+/// The folders Move to offers, project folder first and then the tree's own order. A folder that moves cannot go
+/// into itself, so its subtree is left out; the op enforces that too, this only keeps the list honest.
+pub fn move_choices(entries: &[Entry], moving: &Target, current_parent: &str, project_name: &str) -> Vec<FolderChoice> {
+    let inside_moving = |path: &str| matches!(moving, Target::Folder(m) if path == m || path.strip_prefix(m.as_str()).is_some_and(|rest| rest.starts_with('/')));
+    let root = FolderChoice { path: String::new(), label: project_name.to_owned(), depth: 0, current: current_parent.is_empty() };
+    let folders = tree_rows(entries, &HashSet::new()).into_iter().filter(|e| e.kind == Kind::Dir && !inside_moving(&e.path)).map(|e| FolderChoice {
+        path: e.path.clone(),
+        label: e.path.rsplit('/').next().unwrap_or(&e.path).to_owned(),
+        depth: e.path.matches('/').count() + 1,
+        current: e.path == current_parent,
+    });
+    std::iter::once(root).chain(folders).collect()
 }
 
 /// What Copy path puts on the clipboard: the absolute path on the project's machine, with the machine in
@@ -166,9 +197,9 @@ mod tests {
     #[test]
     fn a_folder_offers_everything_and_a_document_no_new_folder() {
         let folder = labels(&entries(&Target::Folder("plans".into()), &facts()));
-        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "-", &reveal(), "Copy path", "-", "Delete folder"]);
+        assert_eq!(folder, ["New folder here\u{2026}", "Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "-", "Delete folder"]);
         let document = labels(&entries(&Target::Document("plans/a.md".into()), &facts()));
-        assert_eq!(document, ["Rename", "-", &reveal(), "Copy path", "-", "Delete"]);
+        assert_eq!(document, ["Rename", "Move to\u{2026}", "-", &reveal(), "Copy path", "-", "Delete"]);
     }
 
     #[test]
@@ -194,6 +225,7 @@ mod tests {
             [
                 "New folder here\u{2026} (faded: box is offline)",
                 "Rename (faded: box is offline)",
+                "Move to\u{2026} (faded: box is offline)",
                 "-",
                 &format!("{} (faded: On box)", reveal()),
                 "Copy path",
@@ -223,7 +255,7 @@ mod tests {
 
     #[test]
     fn every_item_id_parses_back_to_its_action() {
-        for action in [Action::NewFolder, Action::Rename, Action::Reveal, Action::CopyPath, Action::Delete] {
+        for action in [Action::NewFolder, Action::Rename, Action::Move, Action::Reveal, Action::CopyPath, Action::Delete] {
             assert_eq!(parse(action.id()), Some(action));
         }
         assert_eq!(parse("nope"), None);
@@ -252,5 +284,38 @@ mod tests {
         assert_eq!(Target::of(&entry("plans", Kind::Dir)), Target::Folder("plans".into()));
         assert_eq!(Target::of(&entry("plans/a.md", Kind::Markdown)).path(), "plans/a.md");
         assert_eq!(Target::Root.path(), "");
+    }
+
+    fn dirs(paths: &[&str]) -> Vec<Entry> {
+        paths.iter().map(|p| Entry { path: (*p).into(), kind: if p.ends_with('/') { Kind::Dir } else { Kind::Markdown }, title: None, modified: String::new() }).map(|mut e| {
+            e.path = e.path.trim_end_matches('/').to_owned();
+            e
+        }).collect()
+    }
+
+    fn shown(choices: &[FolderChoice]) -> Vec<String> {
+        choices.iter().map(|c| format!("{}{}{}", "  ".repeat(c.depth), c.label, if c.current { " (current)" } else { "" })).collect()
+    }
+
+    #[test]
+    fn move_choices_list_the_project_first_then_folders_indented_by_depth_and_no_documents() {
+        let entries = dirs(&["plans/", "plans/old/", "plans/a.md", "notes/", "z.md"]);
+        let choices = move_choices(&entries, &Target::Document("z.md".into()), "", "ktrlr");
+        assert_eq!(shown(&choices), ["ktrlr (current)", "  notes", "  plans", "    old"]);
+        assert_eq!(choices[3].path, "plans/old");
+    }
+
+    #[test]
+    fn move_choices_leave_out_the_moved_folders_own_subtree_but_not_a_sibling_that_shares_the_prefix() {
+        let entries = dirs(&["plans/", "plans/old/", "plans/old/deep/", "plans/older/", "notes/"]);
+        let choices = move_choices(&entries, &Target::Folder("plans/old".into()), "plans", "ktrlr");
+        assert_eq!(shown(&choices), ["ktrlr", "  notes", "  plans (current)", "    older"]);
+    }
+
+    #[test]
+    fn move_choices_flag_the_current_parent_wherever_it_is() {
+        let entries = dirs(&["plans/", "plans/old/"]);
+        let choices = move_choices(&entries, &Target::Document("plans/old/a.md".into()), "plans/old", "ktrlr");
+        assert_eq!(choices.iter().filter(|c| c.current).map(|c| c.path.as_str()).collect::<Vec<_>>(), ["plans/old"]);
     }
 }

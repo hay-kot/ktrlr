@@ -33,7 +33,7 @@ pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
 use actions::{Action, Facts, Target};
 use data::{Document, Entry, Kind, Moved, Project, Projects, ReadError, WriteError};
-use dialogs::{DialogEvent, NameDialog};
+use dialogs::{DialogEvent, MoveDialog, NameDialog};
 
 pub const VIEW: &str = "drive";
 
@@ -130,12 +130,35 @@ struct OpenMenu {
 enum DialogOp {
     NewFolder { dir: String },
     Rename { path: String },
+    Move { path: String },
+}
+
+/// The dialog's entity. The view owns it and its events; the window draws it (`DriveView::open_dialog`).
+enum DialogEntity {
+    Name(Entity<NameDialog>),
+    Move(Entity<MoveDialog>),
+}
+
+impl DialogEntity {
+    fn view(&self) -> AnyView {
+        match self {
+            DialogEntity::Name(e) => e.clone().into(),
+            DialogEntity::Move(e) => e.clone().into(),
+        }
+    }
+
+    fn fail(&self, message: String, cx: &mut App) {
+        match self {
+            DialogEntity::Name(e) => e.update(cx, |d, cx| d.fail(message, cx)),
+            DialogEntity::Move(e) => e.update(cx, |d, cx| d.fail(message, cx)),
+        }
+    }
 }
 
 struct ActionDialog {
     project: String,
     op: DialogOp,
-    entity: Entity<NameDialog>,
+    entity: DialogEntity,
     _events: Subscription,
 }
 
@@ -446,6 +469,12 @@ impl DriveView {
         self.dialog.is_some()
     }
 
+    /// The open dialog's view. It fills its parent with a scrim, so the window draws it at its root, where it
+    /// dims everything and not only this pane.
+    pub fn open_dialog(&self) -> Option<AnyView> {
+        self.dialog.as_ref().map(|open| open.entity.view())
+    }
+
     /// Whether the tree lists `path` as a folder.
     pub fn is_folder(&self, path: &str) -> bool {
         self.entry(path).is_some_and(|e| e.kind == Kind::Dir)
@@ -532,6 +561,7 @@ impl DriveView {
         match action {
             Action::NewFolder => self.open_new_folder(Some(path), window, cx),
             Action::Rename => self.open_rename(path, window, cx),
+            Action::Move => self.open_move(path, window, cx),
             Action::Reveal => {
                 if let Err(e) = self.reveal(&project, &path) {
                     self.notice("Could not reveal it", &e, true, cx);
@@ -571,7 +601,8 @@ impl DriveView {
         let dir = dir.unwrap_or_default();
         let place = if dir.is_empty() { format!("At the top of {}", self.project_name(&project)) } else { format!("Inside {dir}") };
         let entity = cx.new(|cx| NameDialog::new_folder(place, window, cx));
-        self.show_dialog(project, DialogOp::NewFolder { dir }, entity, window, cx);
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
+        self.show_dialog(project, DialogOp::NewFolder { dir }, DialogEntity::Name(entity), events, cx);
     }
 
     /// Opens Rename on `path`, with its file name in the field.
@@ -580,11 +611,27 @@ impl DriveView {
         let folder = self.is_folder(&path);
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
         let entity = cx.new(|cx| NameDialog::rename(&name, folder, window, cx));
-        self.show_dialog(project, DialogOp::Rename { path }, entity, window, cx);
+        let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
+        self.show_dialog(project, DialogOp::Rename { path }, DialogEntity::Name(entity), events, cx);
     }
 
-    fn show_dialog(&mut self, project: String, op: DialogOp, entity: Entity<NameDialog>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens Move to for `path`: the project's folders, the one it is in marked.
+    pub fn open_move(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(project), None) = (self.project.clone(), &self.dialog) else { return };
+        let entries: &[Entry] = match &self.entries {
+            Load::Ready(entries) => entries,
+            _ => &[],
+        };
+        let (folder, name) = (self.is_folder(&path), path.rsplit('/').next().unwrap_or(&path).to_owned());
+        let target = if folder { Target::Folder(path.clone()) } else { Target::Document(path.clone()) };
+        let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let choices = actions::move_choices(entries, &target, parent, &self.project_name(&project));
+        let entity = cx.new(|cx| MoveDialog::new(&name, folder, choices, window, cx));
         let events = cx.subscribe_in(&entity, window, |this, _, event: &DialogEvent, window, cx| this.dialog_answered(event, window, cx));
+        self.show_dialog(project, DialogOp::Move { path }, DialogEntity::Move(entity), events, cx);
+    }
+
+    fn show_dialog(&mut self, project: String, op: DialogOp, entity: DialogEntity, events: Subscription, cx: &mut Context<Self>) {
         self.menu = None;
         self.dialog = Some(ActionDialog { project, op, entity, _events: events });
         cx.notify();
@@ -603,12 +650,13 @@ impl DriveView {
         let (project, op) = match &open.op {
             DialogOp::NewFolder { dir } => (open.project.clone(), Write::Mkdir(child_path(dir, value))),
             DialogOp::Rename { path } => (open.project.clone(), Write::Move { path: path.clone(), to: sibling_path(path, value), rename: true }),
+            DialogOp::Move { path } => (open.project.clone(), Write::Move { path: path.clone(), to: child_path(value, path.rsplit('/').next().unwrap_or(path)), rename: false }),
         };
         self.write(project, op, window, cx, |this, result, window, cx| match result {
             Ok(_) => this.close_dialog(window, cx),
             Err(e) => {
                 if let Some(open) = &this.dialog {
-                    open.entity.update(cx, |dialog, cx| dialog.fail(e.message, cx));
+                    open.entity.fail(e.message, cx);
                 }
             }
         });
@@ -681,6 +729,12 @@ impl DriveView {
     pub fn rename(&mut self, project: String, path: String, name: String, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
         let to = sibling_path(&path, name.trim());
         self.command_write(project, Write::Move { path, to, rename: true }, done, toast, window, cx);
+    }
+
+    /// `drive.move`: `path` goes to `to`, a path that includes its name.
+    pub fn move_to(&mut self, project: String, path: String, to: String, done: Reply, toast: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = to.trim().trim_matches('/').to_owned();
+        self.command_write(project, Write::Move { path, to, rename: false }, done, toast, window, cx);
     }
 
     /// `drive.delete`: removes the document or the empty folder for good. The confirm is the window's.
@@ -1402,7 +1456,6 @@ impl Render for DriveView {
             .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
             .when(self.tree.resizing.is_some(), |d| d.child(self.resize_listener(cx)))
             .children(menu)
-            .children(self.dialog.as_ref().map(|open| open.entity.clone()))
     }
 }
 
@@ -2091,6 +2144,18 @@ mod tests {
     type Events = Rc<std::cell::RefCell<Vec<super::DriveEvent>>>;
 
     /// A view on `path` of a `Shelf` that lists `entries`, and what it emitted since.
+    /// The window's part: the view, and its open dialog drawn after it, as the window root does.
+    struct DialogHost {
+        drive: gpui::Entity<DriveView>,
+    }
+
+    impl gpui::Render for DialogHost {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{ParentElement as _, Styled as _};
+            gpui::div().size_full().child(self.drive.clone()).children(self.drive.read(cx).open_dialog())
+        }
+    }
+
     fn shelved<'a>(cx: &'a mut gpui::TestAppContext, path: &str, entries: &[&str]) -> (Arc<Shelf>, gpui::Entity<DriveView>, Events, &'a mut gpui::VisualTestContext) {
         cx.update(ktrlr_shell::init);
         // A path with a trailing slash is a folder.
@@ -2101,7 +2166,12 @@ mod tests {
         let shelf = Arc::new(Shelf { entries: Mutex::new(listed.collect()), read_error: Mutex::new(None), list_fails: std::sync::atomic::AtomicBool::new(false), writes: Mutex::new(Vec::new()), write_error: Mutex::new(None) });
         let backend: Arc<dyn Backend> = shelf.clone();
         let props = json!({ "project": LOCAL, "path": path });
-        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let drive = gpui::AppContext::new(cx, |cx| DriveView::new(backend, &props, window, cx));
+            cx.observe(&drive, |_, _, cx| cx.notify()).detach();
+            DialogHost { drive }
+        });
+        let view = host.read_with(cx, |h, _| h.drive.clone());
         cx.run_until_parked();
         let events: Events = Rc::default();
         let log = events.clone();
@@ -2310,7 +2380,17 @@ mod tests {
     }
 
     fn name_dialog(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) -> gpui::Entity<super::NameDialog> {
-        view.read_with(cx, |v, _| v.dialog.as_ref().expect("a dialog is open").entity.clone())
+        view.read_with(cx, |v, _| match &v.dialog.as_ref().expect("a dialog is open").entity {
+            super::DialogEntity::Name(e) => e.clone(),
+            super::DialogEntity::Move(_) => panic!("Move to is open, not a name dialog"),
+        })
+    }
+
+    fn move_dialog(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) -> gpui::Entity<super::MoveDialog> {
+        view.read_with(cx, |v, _| match &v.dialog.as_ref().expect("a dialog is open").entity {
+            super::DialogEntity::Move(e) => e.clone(),
+            super::DialogEntity::Name(_) => panic!("a name dialog is open, not Move to"),
+        })
     }
 
     fn submit(view: &gpui::Entity<DriveView>, text: &str, cx: &mut gpui::VisualTestContext) {
@@ -2388,6 +2468,116 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["move plans/a.md -> plans/a.md rename=true"], "Enter takes the name as it stands");
+    }
+
+    fn open_move(view: &gpui::Entity<DriveView>, path: &str, cx: &mut gpui::VisualTestContext) {
+        view.update_in(cx, |v, window, cx| v.open_move(path.to_owned(), window, cx));
+        draw(cx);
+    }
+
+    fn click_row(path: &str, count: usize, cx: &mut gpui::VisualTestContext) {
+        let position = center_of(cx, Box::leak(format!("drive-move-row-{path}").into_boxed_str()));
+        let modifiers = gpui::Modifiers::none();
+        cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position, modifiers, click_count: count });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn move_to_cannot_pick_the_folder_the_item_is_in_and_a_double_click_moves_it(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, events, cx) = shelved(cx, "plans/a.md", &["notes/", "plans/", "plans/a.md"]);
+        open_move(&view, "plans/a.md", cx);
+        let dialog = move_dialog(&view, cx);
+        dialog.read_with(cx, |d, _| assert_eq!(d.highlighted_path_for_test(), Some(""), "the first folder it can go to: the top of the project"));
+
+        click_row("plans", 1, cx);
+        dialog.read_with(cx, |d, _| assert_eq!(d.highlighted_path_for_test(), Some(""), "the current folder takes no pick"));
+        click_row("plans", 2, cx);
+        assert!(shelf.writes.lock().unwrap().is_empty(), "nor a double click");
+
+        click_row("notes", 1, cx);
+        dialog.read_with(cx, |d, _| assert_eq!(d.highlighted_path_for_test(), Some("notes")));
+        assert!(shelf.writes.lock().unwrap().is_empty(), "one click only picks");
+        click_row("notes", 2, cx);
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["move plans/a.md -> notes/a.md rename=false"]);
+        view.update(cx, |v, _| {
+            assert!(v.dialog.is_none());
+            assert_eq!(v.path.as_deref(), Some("notes/a.md"), "the open document follows the reply");
+        });
+        assert_eq!(opened_path(&events), Some(Some("notes/a.md".to_owned())));
+    }
+
+    #[gpui::test]
+    fn move_to_the_project_folder_names_the_item_alone_and_the_arrows_skip_the_current_folder(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["notes/", "plans/", "plans/a.md"]);
+        open_move(&view, "plans/a.md", cx);
+        let dialog = move_dialog(&view, cx);
+        let highlighted = |cx: &mut gpui::VisualTestContext| dialog.read_with(cx, |d, _| d.highlighted_path_for_test().map(str::to_owned));
+        cx.simulate_keystrokes("down");
+        assert_eq!(highlighted(cx).as_deref(), Some("notes"));
+        cx.simulate_keystrokes("down");
+        assert_eq!(highlighted(cx).as_deref(), Some("notes"), "plans is the current folder, and nothing is after it");
+        cx.simulate_keystrokes("up up");
+        assert_eq!(highlighted(cx).as_deref(), Some(""));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["move plans/a.md -> a.md rename=false"]);
+    }
+
+    #[gpui::test]
+    fn move_to_keeps_the_dialog_open_with_the_ops_refusal_and_escape_cancels(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["notes/", "plans/a.md"]);
+        *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Invalid, message: "\"notes/a.md\" already exists in hay-kot/ktrlr".into() });
+        open_move(&view, "plans/a.md", cx);
+        let dialog = move_dialog(&view, cx);
+        dialog.update(cx, |d, cx| {
+            d.pick_for_test("notes", cx);
+            d.submit_for_test(cx);
+        });
+        cx.run_until_parked();
+        draw(cx);
+        dialog.read_with(cx, |d, _| assert_eq!(d.error(), Some("\"notes/a.md\" already exists in hay-kot/ktrlr")));
+        view.update(cx, |v, _| assert!(v.dialog.is_some()));
+
+        *shelf.write_error.lock().unwrap() = None;
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert!(v.dialog.is_none(), "a second try goes through"));
+
+        open_move(&view, "notes/a.md", cx);
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |v, _| assert!(v.dialog.is_none(), "Esc cancels"));
+        assert_eq!(shelf.writes.lock().unwrap().len(), 2);
+    }
+
+    #[gpui::test]
+    fn move_to_offers_a_folder_the_project_folder_and_never_the_folders_own_subtree(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["plans/", "plans/old/", "other/", "plans/a.md"]);
+        open_move(&view, "plans", cx);
+        assert!(cx.debug_bounds("drive-move-row-other").is_some());
+        assert!(cx.debug_bounds("drive-move-row-").is_some(), "the project folder");
+        assert!(cx.debug_bounds("drive-move-row-plans").is_none() && cx.debug_bounds("drive-move-row-plans/old").is_none());
+    }
+
+    #[gpui::test]
+    fn a_move_command_sends_the_new_path_and_answers_the_reply(cx: &mut gpui::TestAppContext) {
+        let (shelf, view, _, cx) = shelved(cx, "plans/a.md", &["notes/", "plans/a.md"]);
+        let answer = Rc::new(std::cell::RefCell::new(None));
+        let log = answer.clone();
+        view.update_in(cx, |v, window, cx| v.move_to(LOCAL.into(), "plans/a.md".into(), "notes/b.md".into(), Box::new(move |r| *log.borrow_mut() = Some(r)), false, window, cx));
+        cx.run_until_parked();
+        assert_eq!(shelf.writes.lock().unwrap().as_slice(), ["move plans/a.md -> notes/b.md rename=false"]);
+        assert_eq!(*answer.borrow(), Some(Ok(json!({ "project": LOCAL, "from": "plans/a.md", "to": "notes/b.md", "kind": "markdown", "moved": true }))));
+        view.update(cx, |v, _| assert_eq!(v.path.as_deref(), Some("notes/b.md")));
+    }
+
+    #[gpui::test]
+    fn the_view_does_not_draw_its_dialog_but_hands_it_to_the_window(cx: &mut gpui::TestAppContext) {
+        let (_, view, _, cx) = shelved(cx, "plans/a.md", &["notes/", "plans/a.md"]);
+        assert!(view.read_with(cx, |v, _| v.open_dialog().is_none()));
+        open_move(&view, "plans/a.md", cx);
+        assert!(view.read_with(cx, |v, _| v.open_dialog().is_some()));
+        assert!(cx.debug_bounds("drive-move-row-notes").is_some(), "the host draws it");
     }
 
     #[gpui::test]
@@ -2479,7 +2669,8 @@ mod tests {
         impl Render for Host {
             fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let seen = self.seen.clone();
-                div().size_full().on_action(cx.listener(move |_, action: &ShellAction, _, _| seen.borrow_mut().push(action.id().to_owned()))).child(self.drive.clone())
+                let dialog = self.drive.read(cx).open_dialog();
+                div().size_full().on_action(cx.listener(move |_, action: &ShellAction, _, _| seen.borrow_mut().push(action.id().to_owned()))).child(self.drive.clone()).children(dialog)
             }
         }
 
@@ -2510,5 +2701,10 @@ mod tests {
         cx.simulate_keystrokes("f2");
         assert!(seen.borrow().is_empty(), "the window's tab.rename never saw it: {:?}", seen.borrow());
         drive.read_with(cx, |v, _| assert!(v.dialog.is_some(), "Rename is open"));
+
+        // The window draws the dialog beside the view, not in it, so the dialog stops F2 itself.
+        draw(cx);
+        cx.simulate_keystrokes("f2");
+        assert!(seen.borrow().is_empty(), "F2 in the open dialog does not rename the tab: {:?}", seen.borrow());
     }
 }
