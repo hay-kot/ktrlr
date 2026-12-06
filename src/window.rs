@@ -1910,7 +1910,7 @@ impl AppWindow {
                 let titled = pane.clone();
                 cx.subscribe_in(&view, window, move |this, _, event: &crate::flow_view::FlowViewEvent, window, cx| {
                     let crate::flow_view::FlowViewEvent::Titled(name) = event;
-                    this.flow_titled(&titled, name, window, cx);
+                    this.pane_titled(&titled, name, window, cx);
                 })
                 .detach();
                 self.flow_views.insert(pane, view);
@@ -1919,7 +1919,7 @@ impl AppWindow {
     }
 
     /// The flow tab takes its sheet's name once the sheet is read: `open_flow` knows only the id.
-    fn flow_titled(&mut self, pane: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn pane_titled(&mut self, pane: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
         let Some(tab) = self.model.tab_mut(&tab) else { return };
         if name.is_empty() || tab.name == name {
@@ -1959,6 +1959,10 @@ impl AppWindow {
                 InboxViewEvent::Keep(key, value) => {
                     let Some(pane) = this.inbox_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
                     this.keep_view_prop(&pane, key, value.clone(), window, cx);
+                }
+                InboxViewEvent::Titled(name) => {
+                    let Some(pane) = this.inbox_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                    this.pane_titled(&pane, name, window, cx);
                 }
                 InboxViewEvent::Refresh => {
                     let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());

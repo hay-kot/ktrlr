@@ -15,14 +15,14 @@ pub const SEARCH_QUERY: &str = "query($q: String!, $first: Int!) {
     nodes {
       __typename
       ... on PullRequest {
-        number title url state isDraft updatedAt additions deletions headRefName reviewDecision
+        number title url state body isDraft updatedAt additions deletions headRefName reviewDecision
         author { login }
         repository { nameWithOwner }
         labels(first: 20) { nodes { name } }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
       }
       ... on Issue {
-        number title url state updatedAt
+        number title url state body updatedAt
         author { login }
         repository { nameWithOwner }
         labels(first: 20) { nodes { name } }
@@ -121,8 +121,16 @@ fn observation(node: &Value, scope: &str) -> Option<Observation> {
         "additions": node["additions"].as_u64().unwrap_or(0),
         "deletions": node["deletions"].as_u64().unwrap_or(0),
         "url": url,
+        "body": body(node),
     });
     Some(Observation { key_kind: "github".into(), key_scope: scope.to_owned(), key_id: id, title: title.to_owned(), url: url.to_owned(), kind: kind.to_owned(), state, updated_at: millis(updated), payload })
+}
+
+/// The longest description an item keeps: a list read carries every item's payload.
+const BODY_LIMIT: usize = 6000;
+
+fn body(node: &Value) -> String {
+    node["body"].as_str().unwrap_or_default().chars().take(BODY_LIMIT).collect()
 }
 
 fn ci(node: &Value) -> &'static str {
@@ -159,7 +167,7 @@ mod tests {
         json!({"data": {"search": {"nodes": [
             {"__typename": "PullRequest", "number": 7, "title": "Add inbox", "url": "https://github.com/acme/app/pull/7", "state": "OPEN", "isDraft": false, "updatedAt": "2026-12-05T10:00:00Z",
              "additions": 12, "deletions": 3, "headRefName": "feat/inbox", "reviewDecision": "APPROVED", "author": {"login": "hay"}, "repository": {"nameWithOwner": "acme/app"},
-             "labels": {"nodes": [{"name": "bug"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}},
+             "body": "## Why\n\n- one", "labels": {"nodes": [{"name": "bug"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}},
             {"__typename": "PullRequest", "number": 8, "title": "Merged", "url": "u", "state": "MERGED", "isDraft": true, "updatedAt": "2026-12-05T11:00:00Z", "author": null, "repository": {"nameWithOwner": "acme/app"}, "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}},
             {"__typename": "Issue", "number": 9, "title": "A bug", "url": "i", "state": "CLOSED", "updatedAt": "2026-12-05T12:00:00Z", "author": {"login": "x"}, "repository": {"nameWithOwner": "acme/lib"}, "labels": {"nodes": []}},
             {"__typename": "Repository"},
@@ -178,7 +186,7 @@ mod tests {
         assert_eq!(
             pr.payload,
             json!({"id": "acme/app#7", "kind": "pr", "repo": "acme/app", "num": 7, "title": "Add inbox", "author": "hay", "state": "open", "updatedAt": "2026-12-05T10:00:00Z", "labels": ["bug"], "branch": "feat/inbox",
-                   "ci": "passing", "review": "approved", "additions": 12, "deletions": 3, "url": "https://github.com/acme/app/pull/7"})
+                   "ci": "passing", "review": "approved", "additions": 12, "deletions": 3, "url": "https://github.com/acme/app/pull/7", "body": "## Why\n\n- one"})
         );
         let merged = &items[1];
         assert_eq!((merged.state.as_str(), merged.payload["review"].as_str(), merged.payload["ci"].as_str(), merged.payload["author"].as_str()), ("merged", Some("draft"), Some("none"), Some("")));

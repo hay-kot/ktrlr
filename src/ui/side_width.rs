@@ -64,6 +64,13 @@ impl SideWidth {
         SideWidth { spec, width, hidden: kept["hidden"].as_bool().unwrap_or(false), resizing: None, hovered: false, drawn: Rc::default() }
     }
 
+    /// Takes the kept width again, for a panel that several views share by key, unless this one is being dragged.
+    pub fn reload(&mut self) {
+        if self.resizing.is_none() {
+            *self = SideWidth { drawn: self.drawn.clone(), hovered: self.hovered, ..SideWidth::load(self.spec) };
+        }
+    }
+
     pub fn hidden(&self) -> bool {
         self.hidden
     }
@@ -218,8 +225,24 @@ fn dragged(side: Side, from_width: Pixels, from_x: Pixels, x: Pixels, zoom: f32,
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, dragged};
+    use super::{Side, SideWidth, Size, Spec, dragged};
     use gpui::px;
+
+    #[test]
+    fn views_sharing_a_key_see_each_others_width_and_a_held_edge_keeps_its_own() {
+        crate::mods::install_check_policy();
+        let spec = Spec { key: "test.shared", side: Side::Left, default: Size::Px(260.0), min: 180.0, max_share: 0.6 };
+        let (mut one, mut other) = (SideWidth::load(spec), SideWidth::load(spec));
+        one.width = Some(333.0);
+        one.save();
+        assert_eq!(other.widths().0, None);
+        other.reload();
+        assert_eq!(other.widths().0, Some(333.0));
+        other.hold_edge_for_test();
+        other.width = Some(400.0);
+        other.reload();
+        assert_eq!(other.widths().0, Some(400.0), "a drag in progress is not overwritten");
+    }
 
     #[test]
     fn dragging_away_from_the_panels_side_widens_it_and_it_never_goes_under_the_minimum() {

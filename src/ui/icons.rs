@@ -50,6 +50,7 @@ pub enum Icon {
     Rows,
     Columns,
     PullRequest,
+    Issue,
 }
 
 const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"##;
@@ -91,6 +92,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Rows => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M2 8h12"/>"#,
         Icon::Columns => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M8 2.7v10.6"/>"#,
         Icon::PullRequest => r#"<circle cx="4.5" cy="3.8" r="1.6"/><circle cx="4.5" cy="12.2" r="1.6"/><circle cx="11.5" cy="12.2" r="1.6"/><path d="M4.5 5.4v5.2M11.5 10.6V6.2a1.6 1.6 0 0 0-1.6-1.6H8"/><path d="M9.6 3 8 4.6l1.6 1.6"/>"#,
+        Icon::Issue => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 8h.01" stroke-width="2.4"/>"#,
         Icon::Sidebar => r#"<rect x="2" y="2.7" width="12" height="10.6" rx="1.4"/><path d="M6 2.7v10.6"/>"#,
         Icon::Folder => r#"<path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.8H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z"/>"#,
         Icon::Clock => r#"<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>"#,
@@ -101,7 +103,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 42] = [
+const ALL: [Icon; 43] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -144,6 +146,7 @@ const ALL: [Icon; 42] = [
     Icon::Rows,
     Icon::Columns,
     Icon::PullRequest,
+    Icon::Issue,
 ];
 
 /// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.

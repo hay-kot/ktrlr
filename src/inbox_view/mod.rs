@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_base::TextView;
 use serde_json::{Value, json};
 
 use crate::daemon;
@@ -32,6 +33,8 @@ const SEEN_DWELL: Duration = Duration::from_secs(2);
 /// Items one read asks for. Paging comes with the reading keys.
 const ITEM_LIMIT: usize = 200;
 const ROW_HEIGHT: f32 = 54.0;
+/// The title's line height, which the unread mark and the type icon centre on.
+const TITLE_LINE: f32 = 18.0;
 
 /// An inbox is `<machine>/<sheet>/<node>`, as `inbox.list` shows it.
 pub fn check_inbox(inbox: &str) -> Result<(), String> {
@@ -249,6 +252,25 @@ fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "pr" => Icon::PullRequest,
+        "issue" => Icon::Issue,
+        _ => Icon::Document,
+    }
+}
+
+/// The type icon's color: the item's state, as the chips tint it.
+fn kind_tint(item: &Item) -> Hsla {
+    match (item.state.as_str(), text(&item.payload, "review")) {
+        ("merged", _) => c("accent"),
+        ("closed", _) => ui::danger(),
+        (_, "draft") => c("dim"),
+        ("open", _) => c("working"),
+        _ => c("dim"),
+    }
+}
+
 fn state_tone(state: &str) -> Tone {
     match state {
         "open" => Tone::Success,
@@ -284,6 +306,8 @@ pub enum InboxViewEvent {
     Archive { item: String, archived: bool },
     /// A piece of view state the tab keeps, `query` or `sort`, so it comes back with the tab.
     Keep(&'static str, Value),
+    /// The inbox's title, once a read brings it: `open_inbox` can name the tab only after the panel has listed the inboxes.
+    Titled(String),
 }
 
 impl EventEmitter<InboxViewEvent> for InboxView {}
@@ -318,6 +342,8 @@ pub struct InboxView {
     sort: Sort,
     /// The query the tab holds in its props, so a change is kept once.
     kept_query: String,
+    /// The title last told to the tab.
+    titled: Option<String>,
     /// The item the next frame scrolls into view.
     scroll_to: Option<String>,
     _watch: Task<()>,
@@ -376,6 +402,7 @@ impl InboxView {
             query: Query::parse(&query_text),
             sort: props["sort"].as_str().and_then(Sort::from_name).unwrap_or_default(),
             kept_query: query_text,
+            titled: None,
             scroll_to: None,
             _watch: watch,
             _search_events: search_events,
@@ -415,6 +442,10 @@ impl InboxView {
                 self.error = None;
                 if loaded.title.is_some() {
                     self.title = loaded.title;
+                }
+                if let Some(title) = self.title.clone().filter(|t| self.titled.as_ref() != Some(t)) {
+                    self.titled = Some(title.clone());
+                    cx.emit(InboxViewEvent::Titled(title));
                 }
                 self.fresh.extend(loaded.items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = loaded.items;
@@ -653,17 +684,26 @@ impl InboxView {
         let row = if selected { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("hover"))) };
         let id = item.id.clone();
         row.on_click(cx.listener(move |this, _, _, cx| this.select(id.clone(), cx)))
-            // The mark keeps its width when it is off, so a row does not shift when it reads.
-            .child(div().flex_none().size(z(7.0)).rounded_full().when(unread, |d| d.bg(c("accent"))))
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(z(2.0))
-                    .child(div().truncate().text_size(z(13.0)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
-                    .child(div().truncate().text_size(z(11.5)).text_color(c("dim")).child(meta)),
+                    .items_start()
+                    .gap(z(8.0))
+                    // The mark keeps its width when it is off, so a row does not shift when it reads. It sits at the first line's middle.
+                    .child(div().flex_none().mt(z((TITLE_LINE - 7.0) / 2.0)).size(z(7.0)).rounded_full().when(unread, |d| d.bg(c("accent"))))
+                    .child(div().flex_none().mt(z((TITLE_LINE - 14.0) / 2.0)).child(ui::icon(kind_icon(&item.kind), sidebar_icons::ROW_ICON, kind_tint(item))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(z(2.0))
+                            .child(div().truncate().text_size(z(13.0)).line_height(z(TITLE_LINE)).font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).child(item.title.clone()))
+                            .child(div().truncate().text_size(z(11.5)).text_color(c("dim")).child(meta)),
+                    ),
             )
             .child(match item.archived() {
                 true => ui::chip(archived_badge(item.archived_reason.as_deref()), None, Tone::Outline),
@@ -773,6 +813,7 @@ impl InboxView {
             .flex_none()
             .items_center()
             .h(z(ui::shell::BAR))
+            .pl(z(16.0))
             .border_b_1()
             .border_color(c("border"))
             .child(div().flex_1().min_w_0().child(self.search.clone()))
@@ -836,6 +877,7 @@ impl InboxView {
             _ => None,
         };
         let labels: Vec<String> = payload["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_owned)).collect();
+        let body = text(payload, "body").trim().to_owned();
         let url = item.url.clone();
         let can_open = url.starts_with("https://") || url.starts_with("http://");
         let updated = time::local_date_time(text(payload, "updatedAt"));
@@ -895,6 +937,18 @@ impl InboxView {
                         }),
                     ),
             )
+            .when(!body.is_empty(), |d| {
+                let id = SharedString::from(format!("inbox-body-{}-{}", item.id, body.len()));
+                d.child(
+                    div()
+                        .debug_selector(|| "inbox-body".into())
+                        .flex()
+                        .flex_col()
+                        .gap(z(6.0))
+                        .child(ui::section_label("Description"))
+                        .child(TextView::markdown(id, body.clone()).selectable(true).text_size(z(13.0)).code_block_actions(ui::copy_button::for_code_block)),
+                )
+            })
             .child(self.activity(&item.id))
             .into_any_element()
     }
@@ -927,6 +981,8 @@ fn fetch(inbox: &str) -> Result<Loaded, String> {
 
 impl Render for InboxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Another inbox tab may have dragged the one shared width since this tab last drew.
+        self.list_width.reload();
         let error = self.error.clone().map(|e| {
             div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(format!("Inbox is not reachable: {e}"))
         });
@@ -1035,6 +1091,17 @@ mod tests {
         assert_eq!(rows.iter().map(|r| r.marker).collect::<Vec<_>>(), [Some("Finished"), None, Some("Reopened")]);
         assert_eq!(rows.iter().map(|r| r.strong).collect::<Vec<_>>(), [true, false, true]);
         assert!(timeline(&[], now).is_empty());
+    }
+
+    #[test]
+    fn every_inbox_tab_reads_one_list_width() {
+        assert_eq!(super::LIST.key, "inbox.list", "one shared.json key, not one per inbox");
+    }
+
+    #[test]
+    fn the_item_icon_follows_the_kind_and_the_tint_follows_the_state() {
+        use super::{Icon, kind_icon};
+        assert_eq!((kind_icon("pr"), kind_icon("issue"), kind_icon("exec")), (Icon::PullRequest, Icon::Issue, Icon::Document));
     }
 
     #[gpui::test]
