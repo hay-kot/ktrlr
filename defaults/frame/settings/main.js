@@ -1132,7 +1132,7 @@ export default class Settings extends View {
 
   // A row of boxes, each a yes or no on its own.
   checks(t, id, choices, selected, toggle) {
-    return h_flex().max_w(360).flex_wrap().gap(14).children(
+    return h_flex().flex_wrap().gap(14).children(
       choices.map(([value, label]) => {
         const on = selected.includes(value);
         return h_flex().id(`${id}-${value}`).gap(7).items_center().cursor_pointer().on_click((_e, cx) => toggle(value, !on, cx))
