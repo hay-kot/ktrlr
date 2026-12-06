@@ -378,7 +378,12 @@ pub fn install() -> Result<PathBuf, String> {
     if crate::wsl::active().is_some() {
         return crate::wsl::install_core(&releases);
     }
-    install_pinned(&releases, &crate::mods::home().join(".local/share/ktrlr"), pinned_version())
+    install_pinned(&releases, &install_root(), pinned_version())
+}
+
+/// `~/.local/share/ktrlr`: the pinned core goes in `core/` and its links in `bin/`.
+pub fn install_root() -> PathBuf {
+    crate::mods::home().join(".local/share/ktrlr")
 }
 
 #[derive(serde::Deserialize)]
@@ -617,10 +622,9 @@ mod tests {
             let root = std::env::temp_dir().join(format!("ktrlr-pinned-core-{}", std::process::id()));
             let on_path = root.join("path");
             fake_hc(&on_path);
-            std::fs::create_dir_all(root.join("home")).unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "core_bin::tests::only_the_pinned_folder_counts_not_path", "--nocapture"])
-                .env(CHILD, "1").env("HOME", root.join("home")).env("PATH", format!("{}:/usr/bin:/bin", on_path.display()))
+                .env(CHILD, "1").env("PATH", format!("{}:/usr/bin:/bin", on_path.display()))
                 .env_remove("KTRLR_CORE_DIRS").output().unwrap();
             std::fs::remove_dir_all(&root).unwrap();
             assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));

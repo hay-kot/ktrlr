@@ -58,8 +58,13 @@ fn mod_dir(name: &str) -> PathBuf {
     }
 }
 
+/// The person's home: HOME, or the profile folder on Windows. Tests get a
+/// folder in their scratch app home, so nothing they install (the pinned core
+/// under `~/.local/share/ktrlr`) or look up lands in a real home.
 fn os_home() -> PathBuf {
-    // HOME, or the profile folder on Windows.
+    #[cfg(test)]
+    return test_app_dir().join("home");
+    #[cfg(not(test))]
     std::env::home_dir().unwrap_or_else(|| "/".into())
 }
 
@@ -115,7 +120,7 @@ pub fn daemon_paths() -> ktrlr_proto::Paths {
 #[cfg(test)]
 pub const TEST_APP_HOME: &str = "KTRLR_TEST_APP_HOME";
 
-/// The test process's app home. A test must never read or write a real home: a
+/// The test process's app home, and `home` inside it. A test must never read or write a real home: a
 /// terminal of a ktrlr window exports `KTRLR_APP_HOME`, and a developer's own
 /// features.json once turned the Drive view off under the gate's tests. So the
 /// environment's `KTRLR_APP_HOME`, `XDG_CONFIG_HOME` and `HOME` never count
@@ -124,22 +129,26 @@ pub const TEST_APP_HOME: &str = "KTRLR_TEST_APP_HOME";
 pub fn test_app_dir() -> &'static PathBuf {
     static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     HOME.get_or_init(|| {
-        if let Some(home) = std::env::var_os(TEST_APP_HOME).filter(|v| !v.is_empty()) {
-            return home.into();
-        }
-        // No hook runs when a test process ends, so each one clears the homes of runs over a day old.
-        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
-        for old in std::fs::read_dir(crate::test_tmp()).into_iter().flatten().flatten() {
-            let stale = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < day_ago);
-            if stale && old.file_name().to_string_lossy().starts_with("ktrlr-test-home-") {
-                let _ = std::fs::remove_dir_all(old.path());
-            }
-        }
-        let home = crate::test_tmp().join(format!("ktrlr-test-home-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).expect("create the test app home");
+        let home = std::env::var_os(TEST_APP_HOME).filter(|v| !v.is_empty()).map_or_else(fresh_test_app_dir, PathBuf::from);
+        // `home` is the OS home in tests (`os_home`); commands start in it, so it must exist.
+        std::fs::create_dir_all(home.join("home")).expect("create the test app home");
         home
     })
+}
+
+#[cfg(test)]
+fn fresh_test_app_dir() -> PathBuf {
+    // No hook runs when a test process ends, so each one clears the homes of runs over a day old.
+    let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    for old in std::fs::read_dir(crate::test_tmp()).into_iter().flatten().flatten() {
+        let stale = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < day_ago);
+        if stale && old.file_name().to_string_lossy().starts_with("ktrlr-test-home-") {
+            let _ = std::fs::remove_dir_all(old.path());
+        }
+    }
+    let home = crate::test_tmp().join(format!("ktrlr-test-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    home
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -2214,8 +2223,9 @@ mod tests {
     use super::*;
 
     /// Every home a test could find through the environment holds a features.json
-    /// that turns every feature off and a settings.json with a huge zoom. A test
-    /// that read any of them would see them; a Drive view test must still pass.
+    /// that turns every feature off, a settings.json with a huge zoom and a
+    /// working pinned `hc`. A test that read any of them would see them; a Drive
+    /// view test must still pass, and nothing may resolve to a path inside them.
     #[test]
     fn tests_never_read_a_real_home() {
         const CHILD: &str = "KTRLR_TEST_POISONED_HOME";
@@ -2227,6 +2237,14 @@ mod tests {
                 std::fs::create_dir_all(&dir).unwrap();
                 std::fs::write(dir.join("features.json"), all_off()).unwrap();
                 std::fs::write(dir.join("settings.json"), r#"{ "zoom": 4 }"#).unwrap();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let pinned = crate::core_bin::pinned_dir(&poison);
+                std::fs::create_dir_all(&pinned).unwrap();
+                std::fs::write(pinned.join("hc"), "#!/bin/sh\necho hc 0.1.23\n").unwrap();
+                std::fs::set_permissions(pinned.join("hc"), std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             for test in ["mods::tests::tests_never_read_a_real_home", "drive_view::tests::results_replace_the_tree_and_escape_brings_it_back"] {
                 let out = std::process::Command::new(std::env::current_exe().unwrap())
@@ -2241,6 +2259,7 @@ mod tests {
                     .env("KTRLR_DATA_HOME", &poison)
                     .env("KTRLR_SOCKET", poison.join("daemon.sock"))
                     .env_remove(TEST_APP_HOME)
+                    .env_remove("KTRLR_CORE_DIRS")
                     .output()
                     .unwrap();
                 let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -2251,12 +2270,13 @@ mod tests {
         }
         let poison = PathBuf::from(std::env::var_os(CHILD).unwrap());
         let paths = daemon_paths();
-        for path in [app_dir(), paths.config_home, paths.data_home, paths.run_dir, paths.socket] {
+        for path in [app_dir(), home(), crate::core_bin::install_root(), paths.config_home, paths.data_home, paths.run_dir, paths.socket] {
             assert!(!path.starts_with(&poison), "{} is in a real home", path.display());
         }
         crate::features::load().unwrap();
         assert!(crate::features::enabled("sessions"), "features.json came from a real home");
         assert_ne!(std::fs::read_to_string(crate::features::path()).unwrap(), all_off());
+        assert_eq!(crate::core_bin::find(None), Ok(None), "the pinned hc came from a real home");
     }
 
     #[test]
