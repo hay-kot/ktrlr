@@ -15,7 +15,7 @@ fn resolve(inner: &Inner, input: &RulesResolveIn) -> Result<RulesResolveOut, Rpc
     let remote = match (&input.remote, &input.path) {
         (Some(remote), _) => remote.trim().to_owned(),
         (None, Some(path)) => {
-            let folder = std::fs::canonicalize(expand_home(path)).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?;
+            let folder = dunce::canonicalize(expand_home(path)).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?;
             git::origin(&SYSTEM, &folder).unwrap_or_default()
         }
         (None, None) => return Err(RpcError::new(ErrorKind::Invalid, "give remote or path")),

@@ -40,7 +40,7 @@ pub(crate) fn folder(path: &str, configured: bool) -> RepoFolder {
 
 /// Two spellings of one folder (`~/code` and `/Users/a/code`) count once.
 fn same(a: &str, b: &str) -> bool {
-    let canon = |p: &str| std::fs::canonicalize(expand_home(p)).unwrap_or_else(|_| expand_home(p));
+    let canon = |p: &str| dunce::canonicalize(expand_home(p)).unwrap_or_else(|_| expand_home(p));
     canon(a) == canon(b)
 }
 

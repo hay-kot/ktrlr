@@ -162,7 +162,7 @@ struct Plan {
 fn plan(inner: &Arc<Inner>, spec: &SessionSpec) -> Result<Plan, RpcError> {
     let config = lock(&inner.config).clone();
     let adopted = match &spec.path {
-        Some(path) => Some(std::fs::canonicalize(path).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?),
+        Some(path) => Some(dunce::canonicalize(path).ok().filter(|p| p.is_dir()).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("{path} is not a folder on this machine")))?),
         None => None,
     };
     let origin = adopted.as_ref().map(|path| git::origin(&SYSTEM, path).unwrap_or_default());

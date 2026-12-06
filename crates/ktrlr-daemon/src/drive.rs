@@ -164,7 +164,7 @@ fn start(root: &Path, inner: Weak<Inner>) -> Option<Arc<Mutex<RecommendedWatcher
     let watcher = Arc::new(Mutex::new(watcher));
     let held = Arc::downgrade(&watcher);
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
-    let roots: Vec<PathBuf> = [Some(root.to_owned()), root.canonicalize().ok()].into_iter().flatten().collect();
+    let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
     let spawned = std::thread::Builder::new().name("drive-watch".into()).spawn(move || {
         while let Ok(first) = rx.recv() {
             let mut paths = vec![first];

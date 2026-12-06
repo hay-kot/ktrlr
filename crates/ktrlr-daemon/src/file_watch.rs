@@ -64,7 +64,7 @@ fn watch(inner: &Arc<Inner>, path: &Path) -> Result<(), RpcError> {
     if path.is_dir() {
         return Err(RpcError::new(ErrorKind::Invalid, format!("{} is a folder", path.display())));
     }
-    let dir = parent.canonicalize().map_err(|e| RpcError::new(ErrorKind::NotFound, format!("{}: {e}", parent.display())))?;
+    let dir = dunce::canonicalize(parent).map_err(|e| RpcError::new(ErrorKind::NotFound, format!("{}: {e}", parent.display())))?;
     let mut state = lock(&inner.file_watch.state);
     prune(&mut state, Instant::now());
     let until = Instant::now() + LEASE;

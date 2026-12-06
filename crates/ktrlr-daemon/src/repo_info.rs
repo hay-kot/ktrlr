@@ -75,10 +75,15 @@ mod tests {
         assert!(status.success(), "git {args:?}");
     }
 
+    /// git writes `C:/...` on Windows: compared as paths, it matches the backslashed one.
+    fn path(s: &Option<String>) -> Option<&Path> {
+        s.as_deref().map(Path::new)
+    }
+
     #[test]
     fn a_repo_gives_its_branch_and_a_worktree_gives_the_main_checkouts_common_dir() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
         let main = root.join("main");
         std::fs::create_dir(&main).unwrap();
         run(&main, &["init", "-b", "trunk"]);
@@ -89,23 +94,23 @@ mod tests {
 
         let info = inspect(sub.to_str().unwrap());
         assert_eq!(info.status, FolderStatus::Repo);
-        assert_eq!((info.top.as_deref(), info.branch.as_deref()), (main.to_str(), Some("trunk")));
+        assert_eq!((path(&info.top), info.branch.as_deref()), (Some(main.as_path()), Some("trunk")));
         let common = main.join(".git");
-        assert_eq!(info.common_dir.as_deref(), common.to_str());
+        assert_eq!(path(&info.common_dir), Some(common.as_path()));
         assert_eq!(info.origin.as_deref(), Some("https://example.com/o/r.git"));
         assert_eq!(info.machine, LOCAL);
 
         let linked = root.join("linked");
         run(&main, &["worktree", "add", "-b", "side", linked.to_str().unwrap()]);
         let info = inspect(linked.to_str().unwrap());
-        assert_eq!((info.status, info.top.as_deref(), info.branch.as_deref()), (FolderStatus::Repo, linked.to_str(), Some("side")));
-        assert_eq!(info.common_dir.as_deref(), common.to_str(), "a worktree names its main checkout's git folder");
+        assert_eq!((info.status, path(&info.top), info.branch.as_deref()), (FolderStatus::Repo, Some(linked.as_path()), Some("side")));
+        assert_eq!(path(&info.common_dir), Some(common.as_path()), "a worktree names its main checkout's git folder");
     }
 
     #[test]
     fn a_plain_folder_is_a_folder_and_a_repo_without_commits_is_a_repo() {
         let temp = tempfile::tempdir().unwrap();
-        let plain = temp.path().canonicalize().unwrap().join("plain");
+        let plain = dunce::canonicalize(temp.path()).unwrap().join("plain");
         std::fs::create_dir(&plain).unwrap();
         let info = inspect(plain.to_str().unwrap());
         assert_eq!((info.status, info.top), (FolderStatus::Folder, None));
@@ -116,7 +121,7 @@ mod tests {
     #[test]
     fn a_repo_without_commits_gives_its_branch_and_no_counts() {
         let temp = tempfile::tempdir().unwrap();
-        let fresh = temp.path().canonicalize().unwrap().join("fresh");
+        let fresh = dunce::canonicalize(temp.path()).unwrap().join("fresh");
         std::fs::create_dir(&fresh).unwrap();
         run(&fresh, &["init", "-b", "main"]);
         let info = inspect(fresh.to_str().unwrap());
@@ -126,7 +131,7 @@ mod tests {
     #[test]
     fn ahead_and_behind_count_against_the_upstream_branch() {
         let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().canonicalize().unwrap().join("repo");
+        let repo = dunce::canonicalize(temp.path()).unwrap().join("repo");
         std::fs::create_dir(&repo).unwrap();
         run(&repo, &["init", "-b", "main"]);
         let info = inspect(repo.to_str().unwrap());
@@ -147,7 +152,7 @@ mod tests {
     #[test]
     fn a_detached_head_is_a_repo_without_a_branch() {
         let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path().canonicalize().unwrap().join("repo");
+        let repo = dunce::canonicalize(temp.path()).unwrap().join("repo");
         std::fs::create_dir(&repo).unwrap();
         run(&repo, &["init", "-b", "main"]);
         run(&repo, &["commit", "--allow-empty", "-m", "base"]);
@@ -159,7 +164,7 @@ mod tests {
     #[test]
     fn a_worktree_of_a_bare_clone_names_the_bare_repo_as_common_dir() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
         let source = root.join("source");
         std::fs::create_dir(&source).unwrap();
         run(&source, &["init", "-b", "main"]);
@@ -169,7 +174,7 @@ mod tests {
         let tree = root.join("bare-tree");
         run(&bare, &["worktree", "add", "-b", "bare-topic", tree.to_str().unwrap()]);
         let info = inspect(tree.to_str().unwrap());
-        assert_eq!((info.status, info.branch.as_deref(), info.common_dir.as_deref()), (FolderStatus::Repo, Some("bare-topic"), bare.to_str()));
+        assert_eq!((info.status, info.branch.as_deref(), path(&info.common_dir)), (FolderStatus::Repo, Some("bare-topic"), Some(bare.as_path())));
 
         assert_eq!(inspect(bare.to_str().unwrap()).status, FolderStatus::Unknown, "a bare repo has no working tree to take the top of");
     }

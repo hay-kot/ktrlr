@@ -127,7 +127,7 @@ fn whole_file(root: &str, file: &str) -> Result<(DiffKind, Vec<String>, Option<u
         return Err(RpcError::new(ErrorKind::Invalid, "the file must be a path inside the repository").hint("give it relative to the repository's top folder, without .."));
     }
     // A symlink in the checkout may point anywhere; only a file that resolves inside the repository is read.
-    let resolved = Path::new(root).canonicalize().and_then(|top| Path::new(root).join(file).canonicalize().map(|full| (top, full)));
+    let resolved = dunce::canonicalize(root).and_then(|top| dunce::canonicalize(Path::new(root).join(file)).map(|full| (top, full)));
     let Ok((top, full)) = resolved else { return Ok((DiffKind::Unreadable, Vec::new(), None)) };
     if !full.starts_with(&top) {
         return Err(RpcError::new(ErrorKind::Invalid, "the file must be a path inside the repository").hint("it is a link to a file outside the repository"));
@@ -176,7 +176,7 @@ mod tests {
 
     fn repo() -> (tempfile::TempDir, std::path::PathBuf) {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap().join("repo");
+        let root = dunce::canonicalize(temp.path()).unwrap().join("repo");
         std::fs::create_dir(&root).unwrap();
         run(&root, &["init", "-b", "main"]);
         (temp, root)
@@ -211,7 +211,8 @@ mod tests {
         let sub = root.join("dir");
 
         let out = ask_status(&sub, true);
-        assert_eq!((out.state, out.root.as_deref(), out.has_head, out.machine.as_str()), (FolderStatus::Repo, root.to_str(), true, LOCAL));
+        // git writes `C:/...` on Windows: compared as paths, it matches the backslashed one.
+        assert_eq!((out.state, out.root.as_deref().map(Path::new), out.has_head, out.machine.as_str()), (FolderStatus::Repo, Some(root.as_path()), true, LOCAL));
         assert_eq!((out.total, out.limited, out.entries.len()), (4, false, 4));
         assert_eq!(row(&out, "edited").xy, " M");
         assert_eq!((row(&out, "edited").add, row(&out, "edited").del), (Some(2), Some(1)));
@@ -252,7 +253,7 @@ mod tests {
         let (temp, root) = repo();
         let clean = ask_status(&root, true);
         assert_eq!((clean.state, clean.entries.len(), clean.total, clean.has_head), (FolderStatus::Repo, 0, 0, false));
-        let plain = temp.path().canonicalize().unwrap();
+        let plain = dunce::canonicalize(temp.path()).unwrap();
         let out = ask_status(&plain, true);
         assert_eq!((out.state, out.root, out.entries.len()), (FolderStatus::Folder, None, 0));
         assert_eq!(ask_status(&plain.join("missing"), false).state, FolderStatus::Unknown);

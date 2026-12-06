@@ -65,7 +65,7 @@ fn trusted_text(file: &Path, folder: &Path) -> io::Result<Option<String>> {
         Err(e) => return Err(e),
     };
     let mut keys = vec![folder.to_string_lossy().into_owned()];
-    if let Ok(resolved) = folder.canonicalize() {
+    if let Ok(resolved) = dunce::canonicalize(folder) {
         let resolved = resolved.to_string_lossy().into_owned();
         if !keys.contains(&resolved) {
             keys.push(resolved);
@@ -126,7 +126,7 @@ mod tests {
         let config = read(&file);
         assert_eq!(config["numStartups"], 7);
         assert_eq!(config["projects"]["/other"], json!({ "allowedTools": ["x"] }));
-        let resolved = folder.canonicalize().unwrap();
+        let resolved = dunce::canonicalize(&folder).unwrap();
         for key in [folder.to_string_lossy(), resolved.to_string_lossy()] {
             assert_eq!(config["projects"][key.as_ref()]["hasTrustDialogAccepted"], true, "{key}");
         }
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn a_trusted_folder_is_not_written_again_and_a_missing_file_is_made() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap();
+        let folder = dunce::canonicalize(dir.path()).unwrap();
         let file = dir.path().join("cfg/.claude.json");
         trust(&file, &folder).unwrap();
         assert_eq!(read(&file)["projects"][folder.to_string_lossy().as_ref()]["hasTrustDialogAccepted"], true);
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     fn a_change_before_the_rename_is_read_again_and_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap();
+        let folder = dunce::canonicalize(dir.path()).unwrap();
         let file = dir.path().join(".claude.json");
         std::fs::write(&file, json!({ "numStartups": 1 }).to_string()).unwrap();
         let mut calls = 0;
@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn a_file_that_changes_again_on_the_retry_is_not_overwritten() {
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().canonicalize().unwrap();
+        let folder = dunce::canonicalize(dir.path()).unwrap();
         let file = dir.path().join(".claude.json");
         std::fs::write(&file, "{}").unwrap();
         let mut calls = 0;

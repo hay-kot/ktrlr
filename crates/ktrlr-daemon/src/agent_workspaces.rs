@@ -468,7 +468,7 @@ fn watch_path(watcher: &mut RecommendedWatcher, root: &Path, path: &Path) {
 fn start_watcher(root: &Path, paths: &[PathBuf], inner: Weak<Inner>) -> Option<RecommendedWatcher> {
     let (tx, rx) = mpsc::channel::<()>();
     // Events carry resolved paths, so a root behind a symlink (/tmp on macOS) is matched by both spellings.
-    let roots: Vec<PathBuf> = [Some(root.to_owned()), root.canonicalize().ok()].into_iter().flatten().collect();
+    let roots: Vec<PathBuf> = [Some(root.to_owned()), dunce::canonicalize(root).ok()].into_iter().flatten().collect();
     let mut watcher = match notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if let Ok(event) = event
             && relevant(&roots, &event)
