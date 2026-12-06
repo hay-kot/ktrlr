@@ -43,6 +43,8 @@ start_scratch() {
   # Only the app gets these: a changed XDG_STATE_HOME makes cargo rerun build scripts.
   # The scratch core's state (machines, terminals) stays with the scratch home.
   # A release KTRLR_APP_BIN does not tie its daemon to itself; down stops it.
+  # Captures are public: the daemon shows a made-up computer name, never this one's.
+  KTRLR_HOST_NAME=${KTRLR_HOST_NAME:-demo-mac} \
   KTRLR_HC_SESSION=$session HC_SESSION=$session XDG_STATE_HOME=$root/state KTRLR_APP_NO_SOUND=1 \
     nohup "$bin" >"$root/app.log" 2>&1 </dev/null &
   echo $! >"$root/pid"

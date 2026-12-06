@@ -72,7 +72,7 @@ Both talk to the app on `KTRLR_APP_HOME`. Without it they use this checkout's sc
 
 A `do` call is an agent's call, so it skips the dialogs a person's click opens. To record those, start the app with `KTRLR_CONTROL_AS_PERSON=1`: then `{"do": ..., "person": true}` takes the person path and `{"dialog": "confirm" | "cancel"}` answers an open risk dialog.
 
-Upload with `pra put <file>`, and put the URLs in your hc `CHECKPOINT:` or `DONE:` comment. pra uploads to github.com/hay-kot/ktrlr: they are public and expire after 30 days, so never capture private data (your real window, tokens, other repos).
+Upload with `pra put <file>`, and put the URLs in your hc `CHECKPOINT:` or `DONE:` comment. pra uploads to github.com/hay-kot/ktrlr: they are public and expire after 30 days, so never capture private data (your real window, tokens, other repos). Every capture uses a scratch home with made-up data: no real host names, paths, repos or people. `scripts/capture` sets `KTRLR_HOST_NAME=demo-mac`, so the daemon shows that name instead of this computer's.
 
 ## herdr-core
 
