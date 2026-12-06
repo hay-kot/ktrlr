@@ -43,6 +43,8 @@ pub struct Config {
     pub agent_wiring: BTreeMap<String, AgentWiring>,
     /// How many recycled clones of one repository this machine keeps for reuse. A recycle deletes the oldest above it.
     pub max_idle_clones: usize,
+    /// Which forge hosts a git host, for the pull request each session shows: `{"github.example.com": "github"}`. `github.com` is github without an entry; a host with no entry gets no lookup.
+    pub forges: BTreeMap<String, String>,
 }
 
 /// Hive's `max_recycled` default: enough to start a few sessions of a repo without a fresh clone.
@@ -186,7 +188,7 @@ pub struct RepoEntry {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES }
+        Config { log: "info".into(), workspaces: Vec::new(), repos: Vec::new(), machines: BTreeMap::new(), link: LinkConfig::default(), agent_workspaces: AgentWorkspacesConfig::default(), rules: Vec::new(), agents: AgentsConfig::default(), drive: DriveConfig::default(), agent_wiring: BTreeMap::new(), max_idle_clones: DEFAULT_MAX_IDLE_CLONES, forges: BTreeMap::new() }
     }
 }
 
@@ -433,6 +435,12 @@ fn parse(text: &str, path: &Path) -> Result<Config, String> {
     crate::rules::validate(&config.rules, &config.agents).map_err(|reason| format!("{}: {reason}", path.display()))?;
     for (agent, wiring) in &config.agent_wiring {
         check_wiring(agent, *wiring).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    }
+    for (host, forge) in &config.forges {
+        if host.trim().is_empty() {
+            return Err(format!("{}: forges has an empty host", path.display()));
+        }
+        crate::forge::Forge::parse(forge).map_err(|reason| format!("{}: forges.{host}: {reason}", path.display()))?;
     }
     Ok(config)
 }

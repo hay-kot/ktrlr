@@ -46,6 +46,8 @@ pub struct LiveSessions {
     pub(crate) input: BTreeMap<String, sessions::input::InputBox>,
     /// Each session's checkout status by session id, as the git status thread last read it.
     pub(crate) git: BTreeMap<String, git::GitStatus>,
+    /// Each session's pull request by session id, as the pull request thread last read it.
+    pub(crate) pr: BTreeMap<String, sessions::pr::PullRequest>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }
@@ -111,6 +113,7 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     record.workspace = record.workspace.map(|key| WorkspaceId::new(LOCAL, key).to_string());
     let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals);
     view.git = state.live.git.get(&session.id).cloned();
+    view.pr = state.live.pr.get(&session.id).cloned();
     view.run_id = state.runs.latest_for_session(&session.id, &SESSION_RUN_KINDS).unwrap_or_else(|e| {
         tracing::error!(session = %session.id, error = %e, "cannot look up a session's run");
         None
@@ -221,6 +224,11 @@ pub(crate) fn ensure_watching(inner: &Arc<Inner>) {
     if let Err(e) = spawned {
         tracing::error!(error = %e, "cannot start the git status poller");
     }
+    let inner = Arc::clone(&inner_for_git);
+    let spawned = std::thread::Builder::new().name("ktrl-pr-status".into()).spawn(move || watch_pr_status(&inner));
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start the pull request poller");
+    }
 }
 
 /// Git has no change feed, so the daemon polls. It polls only its own machine's folders; clients take the result from `session.updated` events and never poll.
@@ -255,6 +263,59 @@ fn refresh_git_status(inner: &Arc<Inner>) {
         match status {
             Some(found) if session.path == listed.path => state.live.git.insert(session.id.clone(), found),
             _ => state.live.git.remove(&session.id),
+        };
+        if matches!(session.state, SessionState::Active | SessionState::Stopped) {
+            publish(&mut state, &session, "session.updated");
+        }
+    }
+}
+
+fn watch_pr_status(inner: &Arc<Inner>) {
+    while !inner.stopping.load(Ordering::SeqCst) {
+        refresh_pr_status(inner);
+        std::thread::sleep(inner.options.pr_poll);
+    }
+}
+
+/// The forge of a session's remote: the session's own remote, else `origin` of a `path` folder (its record has no remote).
+fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(crate::forge::Forge, String)> {
+    let remote = if session.remote.trim().is_empty() {
+        let (found, out, _) = crate::repo_info::git(&session.path, &["remote", "get-url", "origin"])?;
+        if !found {
+            return None;
+        }
+        out.trim().to_owned()
+    } else {
+        session.remote.clone()
+    };
+    let host = remote::host(&remote)?;
+    crate::forge::Forge::for_host(&host, forges).map(|forge| (forge, host))
+}
+
+fn refresh_pr_status(inner: &Arc<Inner>) {
+    let listed = inner.state().sessions.list().unwrap_or_default();
+    let forges = lock(&inner.config).forges.clone();
+    let tracked: Vec<(Session, String)> = listed
+        .into_iter()
+        .filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir())
+        .filter_map(|s| git::branch(Path::new(&s.path)).map(|branch| (s, branch)))
+        .collect();
+    // The forge's CLI runs with the state lock released: a slow network must not stall the daemon's ops.
+    let read: Vec<(Session, Option<sessions::pr::PullRequest>)> = tracked.into_iter().map(|(s, branch)| {
+        let found = forge_of(&s, &forges).and_then(|(forge, host)| crate::forge::pull_request(forge, &host, Path::new(&s.path), &branch, &inner.options.gh_program));
+        (s, found)
+    }).collect();
+    let mut state = inner.state();
+    state.live.pr.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
+    for (listed, found) in read {
+        // Re-read under the lock: a delete or recycle while gh ran must not bring the session back in an event.
+        let Ok(session) = state.sessions.get(&listed.id) else {
+            state.live.pr.remove(&listed.id);
+            continue;
+        };
+        match found {
+            Some(pr) if session.path == listed.path => state.live.pr.insert(session.id.clone(), pr),
+            _ => state.live.pr.remove(&session.id),
         };
         if matches!(session.state, SessionState::Active | SessionState::Stopped) {
             publish(&mut state, &session, "session.updated");

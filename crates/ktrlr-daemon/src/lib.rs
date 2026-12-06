@@ -10,6 +10,7 @@ mod chats;
 pub mod config;
 mod drive;
 mod events;
+mod forge;
 mod herdr_labels;
 mod item_tags;
 mod kv;
@@ -113,11 +114,15 @@ pub struct DaemonOptions {
     /// Whether the daemon seeds the Ktrlr workspace and its skill packages into the workspace root. Tests that count a
     /// root's workspaces turn it off.
     pub seed_builtins: bool,
+    /// The `gh` program that reads pull requests. Tests put a fake here.
+    pub gh_program: PathBuf,
+    /// How often the daemon reads each session's pull request. GitHub rate limits calls and a view of one machine needs no faster answer, so production reads every minute; tests shorten it.
+    pub pr_poll: Duration,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock(), seed_builtins: true }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock(), seed_builtins: true, gh_program: PathBuf::from("gh"), pr_poll: Duration::from_secs(60) }
     }
 }
 

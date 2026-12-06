@@ -11,6 +11,7 @@ pub mod git;
 pub mod input;
 mod model;
 pub mod name;
+pub mod pr;
 pub mod remote;
 mod store;
 pub mod tags;

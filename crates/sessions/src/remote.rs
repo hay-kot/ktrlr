@@ -21,6 +21,13 @@ pub fn equivalent(left: &str, right: &str) -> bool {
     !left.is_empty() && left == identity(right)
 }
 
+/// The lowercased host name of a remote, without a user or a port. None when the remote has no host (a local path).
+pub fn host(remote: &str) -> Option<String> {
+    let (host, _) = host_path(remote.trim())?;
+    let name = if host.starts_with('[') { host.split_once(']').map_or(host.as_str(), |(h, _)| h.trim_start_matches('[')) } else { host.rsplit_once('@').map_or(host.as_str(), |(_, h)| h).split(':').next().unwrap_or_default() };
+    Some(name.to_lowercase()).filter(|name| !name.is_empty())
+}
+
 /// owner/repo, or "" when the remote has no two path parts.
 pub fn owner_repo(remote: &str) -> String {
     let Some((_, path)) = host_path(remote.trim()) else { return String::new() };
@@ -88,6 +95,15 @@ mod tests {
         assert!(!equivalent("git@gitlab.com:A/b", "git@gitlab.com:a/b"), "only github ignores path case");
         assert!(!equivalent("alice@box:repo", "bob@box:repo"));
         assert!(!equivalent("https://host:8443/a/b", "https://host/a/b"));
+    }
+
+    #[test]
+    fn the_host_drops_user_port_and_case() {
+        assert_eq!(host("git@GitHub.com:o/r.git").as_deref(), Some("github.com"));
+        assert_eq!(host("https://github.example.com:8443/o/r").as_deref(), Some("github.example.com"));
+        assert_eq!(host("ssh://git@box.local:2222/o/r.git").as_deref(), Some("box.local"));
+        assert_eq!(host("alice@box:repo").as_deref(), Some("box"));
+        assert_eq!(host("/srv/git/app.git"), None);
     }
 
     #[test]

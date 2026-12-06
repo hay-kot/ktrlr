@@ -241,6 +241,9 @@ impl Harness {
         options.clock = Arc::new(move || clock.lock().unwrap().clone());
         options.terminals = Some(fake.clone());
         options.claude_config_dir = Some(paths.data_home.join("claude"));
+        // A path that never exists keeps every other test off the real `gh`; the pull request test writes the script.
+        options.gh_program = paths.data_home.join("fake-gh");
+        options.pr_poll = Duration::from_millis(200);
         let trash = paths.data_home.join("fake-trash");
         options.trash = Arc::new(move |path| {
             std::fs::create_dir_all(&trash)?;
@@ -3689,4 +3692,45 @@ fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
     std::fs::write(Path::new(&folder).join("new.txt"), "x").unwrap();
     let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["git"]["dirty"] == 1);
     assert_eq!((data["git"]["ahead"].clone(), data["git"]["behind"].clone()), (Value::Null, Value::Null), "no upstream");
+}
+
+/// Installs a `gh` that answers only the call the daemon makes for `host`: `pr view <branch> --json ...` with GH_HOST set for a host other than github.com.
+fn fake_gh(h: &Harness, branch: &str, host_env: Option<&str>, json: &str) {
+    let host_check = match host_env {
+        Some(host) => format!(r#"[ "$GH_HOST" = "{host}" ] || exit 1"#),
+        None => r#"[ -z "$GH_HOST" ] || exit 1"#.to_owned(),
+    };
+    let script = format!("#!/bin/sh\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 1\n{host_check}\n[ \"$1 $2 $3\" = \"pr view {branch}\" ] || exit 1\ncat <<'JSON'\n{json}\nJSON\n");
+    let path = h.paths.data_home.join("fake-gh");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_live() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    let folder = h.folder("w");
+    git(Path::new(&folder), &["remote", "add", "origin", "git@code.example.com:o/r.git"]);
+    fake_gh(&h, "main", Some("code.example.com"), r#"{"number":7,"url":"https://code.example.com/o/r/pull/7","state":"OPEN","isDraft":true,"statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"}]}"#);
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    std::thread::sleep(Duration::from_millis(800));
+    let shown = conn.call("session.show", json!({"session": "s"})).unwrap();
+    assert_eq!(shown["pr"], Value::Null, "a host with no forges entry gets no lookup");
+
+    set_config(&h, &mut cfg, json!({"forges": {"code.example.com": "github"}}));
+    let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 7);
+    assert_eq!(data["pr"], json!({"number": 7, "url": "https://code.example.com/o/r/pull/7", "state": "open", "draft": true, "checks": "failing"}));
+
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"forges": {"code.example.com": "gitea"}}).to_string()).unwrap();
+    let invalid = cfg.event_until(|kind, _| kind == "config.invalid");
+    assert!(invalid["error"].as_str().unwrap().contains("forges.code.example.com"), "{invalid}");
+    assert_eq!(conn.call("session.show", json!({"session": "s"})).unwrap()["pr"]["number"], 7, "the last good forges stay");
+
+    set_config(&h, &mut cfg, json!({}));
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
 }
