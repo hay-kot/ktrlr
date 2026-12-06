@@ -1,5 +1,23 @@
 # ktrlr changelog
 
+## [0.1.69] - 2026-12-06
+
+### Features
+
+- Welcome step 6 checks your setup on this computer and on each connected machine, with a one-click fix where one exists, then starts your first session (or a terminal when there is no repo folder yet).
+- Open the Diff pane from a Diff button in the tab rows and the Code page, from "Open diff" in a session's menu, or from the palette.
+- A localhost link in a terminal on another machine now opens that machine's port: the app forwards it over ssh and opens the link on this computer.
+- A folder dropped on a terminal of another machine is copied to that machine. A second drop of the same folder lands beside the first instead of merging into it.
+- [CLI only] Search Drive documents by the words in them, on every machine at once or in one project. Try it: `ktrl drive search "release notes"`
+
+### Fixes
+
+- Port forwards no longer leave an ssh process behind when the daemon stops.
+
+### Improvements
+
+- The hive dark theme uses the amber accent for selections, and info toasts use it for their dot.
+
 ## [0.1.68] - 2026-12-06
 
 ### Features
