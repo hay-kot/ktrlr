@@ -219,7 +219,7 @@ you when agents are grouped by session). Under a code session's panes,
 `session-status` draws Hive's status bar: the machine for a session on another
 machine, the branch, lines added and removed since the branch left the default
 branch (`git_added`, `git_removed`), marks for uncommitted changes and unpushed
-commits, the pull request (`#n`, with its state's icon and its checks: `ci_pass`,
+commits (a click on the branch and these marks opens the diff), the pull request (`#n`, with its state's icon and its checks: `ci_pass`,
 `ci_fail`, `ci_pending`; a click opens it, the button beside it copies a
 Markdown link) and the session's tags (a click edits them). It reads
 `spaces()[i].git`, `.pr` and `.tags`. A chat or a plain space gets no bar, and
@@ -907,9 +907,10 @@ The main ones:
   that stays: `Could not create session "<name>"`, the reason, and Open log,
   Retry and Dismiss.
   `diff.open {session?}` shows a coding session's diff as a tab in its space
-  (default: the shown space's session; the + menu's Diff view, the Diff button
-  next to Changes, the session menu's Open diff and the palette's Open diff do
-  the same), or the tab that shows it already. It reads the session's checkout on the
+  (default: the shown space's session; the + menu's Diff view, the branch and
+  its line counts in the Code layout's status bar, the Diff button next to
+  Changes in the Main layout, the session menu's Open diff and the palette's
+  Open diff do the same), or the tab that shows it already. It reads the session's checkout on the
   session's machine through `ktrl diff changes` and `ktrl diff files`, against
   the branch by default: a toolbar with what it compares, the file count and
   +/-; a changed-files rail (Tree or Flat, a status letter and +/- per file; a

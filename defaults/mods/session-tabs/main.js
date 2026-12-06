@@ -93,14 +93,6 @@ export default class SessionTabs extends View {
         // Plain terminals are terminals only: agents and views belong to sessions.
         .on_click(() => plain ? run("tab.new", { space: space?.id ?? "terminals" })
           : openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 420 }))
-        .child(svg("mods/workspace-chrome/plus.svg").size(14)))
-      .child(div().flex_1())
-      // A plain terminals space has no session to diff: the button stays, faded, and says why.
-      .child(h_flex().id("open-diff").h(28).px(9).gap(6).flex_none().items_center().rounded(7).text_size(12.5).text_color(t.muted)
-        .accessibility_label("Diff").tooltip(plain ? "Terminals have no session to diff" : "Open the session's diff")
-        .on_mouse_down("left", stop)
-        .when(plain, el => el.opacity(0.4))
-        .when(!plain, el => el.hover(s => s.bg(t.hover).text_color(t.foreground)).on_click(() => run("diff.open", { session: space.id })))
-        .child(svg("mods/page-bar/diff.svg").size(14)).child("Diff"));
+        .child(svg("mods/workspace-chrome/plus.svg").size(14)));
   }
 }

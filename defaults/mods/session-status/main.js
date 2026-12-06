@@ -5,7 +5,8 @@ import { spaces, machines, run, theme, layoutOptions, setSectionEmpty, settings 
 // The shown session's status bar under its panes, ported from Hive's
 // TerminalPaneColumn footer and SessionStatusChips.vue: the host for a session
 // on another machine, the branch, the +/- line diff, uncommitted and unpushed
-// marks, the pull request with its checks, and the session's tags.
+// marks, the pull request with its checks, and the session's tags. A click on
+// the branch and its marks opens the session's diff.
 
 const icon = (name) => `mods/session-status/${name}.svg`;
 // Hive sets the chips in its mono face: here, the terminal's.
@@ -40,7 +41,7 @@ function branchChip(t, branch) {
 
 function diffChip(t, git) {
   return h_flex().id("status-diff").flex_none().h(24).px(6).gap(4).items_center().font_family(mono())
-    .tooltip("Lines changed against the default branch.")
+    .tooltip("Lines changed against the default branch. Click to open the diff.")
     .child(div().text_color(t.git_added).child(`+${git.additions}`))
     .child(div().text_color(t.git_removed).child(`−${git.deletions}`));
 }
@@ -136,7 +137,9 @@ export default class SessionStatus extends View {
       .bg(t.background).border_t(1).border_color(t.border).text_size(12)
       .child(h_flex().flex_1().min_w(0).items_center().overflow_hidden()
         .when(Boolean(space.machine), (el) => el.child(hostBadge(t, space.machine)))
-        .when(gitGroup, (el) => el.child(h_flex().min_w(0).gap(4).items_center()
+        .when(gitGroup, (el) => el.child(h_flex().id("status-git").min_w(0).gap(4).items_center().rounded(4).cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .on_click(() => run("diff.open", { session: space.id }))
           .when(Boolean(space.branch), (el) => el.child(branchChip(t, space.branch)))
           .when(showDiff, (el) => el.child(diffChip(t, git)))
           .when(Boolean(git?.dirty), (el) => el.child(mark(t, "status-dirty", "file-diff", t.blocked, "Uncommitted changes in this checkout")))

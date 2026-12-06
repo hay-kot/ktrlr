@@ -1307,12 +1307,17 @@ fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
     }
 }
 
-/// The Diff button sits in every tab row (next to Changes where there is one); in a plain terminals space it stays, faded, with why.
+/// The Diff button sits in the tab rows of layouts with no status bar (next to Changes where there is one); in a plain
+/// terminals space it stays, faded, with why. The Code layout's session tabs have none: its status bar opens the diff.
 #[gpui::test]
 fn tab_rows_fade_the_diff_button_where_there_is_no_session(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    for module in ["mods/sheet-tabs", "mods/tabs", "mods/session-tabs"] {
+    let mut values = fixture(true, props(), updates("current", "current"));
+    values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":false,"branch":"main","active":true,"status":null,"tabs":[]}]));
+    let tree = describe_with_values(cx, &staged, "mods/session-tabs", values, None).unwrap();
+    assert!(!tree.contains("open-diff"), "the session tabs leave the diff to the status bar: {tree}");
+    for module in ["mods/sheet-tabs", "mods/tabs"] {
         for plain in [true, false] {
             let mut values = fixture(true, props(), updates("current", "current"));
             values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":plain,"branch":"main","active":true,"status":null,"tabs":[]}]));
@@ -1830,6 +1835,7 @@ fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut Tes
         assert!(tree.contains(part), "{why} ({part}): {tree}");
     }
     assert!(!tree.contains("●"), "no round marker: {tree}");
+    assert!(tree.contains("status-git") && tree.contains("Click to open the diff"), "the branch and its marks are one target that opens the diff: {tree}");
 
     let mut clean = session.clone();
     clean["git"] = json!({"dirty": 0, "ahead": 0, "behind": 0, "additions": 0, "deletions": 0});
