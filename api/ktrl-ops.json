@@ -5515,6 +5515,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -5580,6 +5613,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -5782,6 +5848,18 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "git": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GitStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+              },
               "id": {
                 "type": "string"
               },
@@ -5806,6 +5884,18 @@
               "path": {
                 "description": "The checkout on this machine.",
                 "type": "string"
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PullRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
               },
               "props": {
                 "additionalProperties": true,
@@ -6143,6 +6233,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -6295,6 +6418,39 @@
             ],
             "type": "object"
           },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
+            ],
+            "type": "object"
+          },
           "Report": {
             "properties": {
               "app": {
@@ -6427,6 +6583,18 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "git": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GitStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+              },
               "id": {
                 "type": "string"
               },
@@ -6451,6 +6619,18 @@
               "path": {
                 "description": "The checkout on this machine.",
                 "type": "string"
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PullRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
               },
               "props": {
                 "additionalProperties": true,
@@ -6739,6 +6919,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -6804,6 +7017,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -6939,6 +7185,18 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "git": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GitStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+              },
               "id": {
                 "type": "string"
               },
@@ -6963,6 +7221,18 @@
               "path": {
                 "description": "The checkout on this machine.",
                 "type": "string"
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PullRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
               },
               "props": {
                 "additionalProperties": true,
@@ -7376,6 +7646,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -7441,6 +7744,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -7615,6 +7951,18 @@
           "created_at": {
             "$ref": "#/$defs/Timestamp"
           },
+          "git": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GitStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+          },
           "id": {
             "type": "string"
           },
@@ -7639,6 +7987,18 @@
           "path": {
             "description": "The checkout on this machine.",
             "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
           },
           "props": {
             "additionalProperties": true,
@@ -7961,6 +8321,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -8026,6 +8419,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -8200,6 +8626,18 @@
           "created_at": {
             "$ref": "#/$defs/Timestamp"
           },
+          "git": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GitStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+          },
           "id": {
             "type": "string"
           },
@@ -8224,6 +8662,18 @@
           "path": {
             "description": "The checkout on this machine.",
             "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
           },
           "props": {
             "additionalProperties": true,
@@ -8377,6 +8827,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -8442,6 +8925,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -8616,6 +9132,18 @@
           "created_at": {
             "$ref": "#/$defs/Timestamp"
           },
+          "git": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GitStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+          },
           "id": {
             "type": "string"
           },
@@ -8640,6 +9168,18 @@
           "path": {
             "description": "The checkout on this machine.",
             "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
           },
           "props": {
             "additionalProperties": true,
@@ -8793,6 +9333,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -8858,6 +9431,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -9032,6 +9638,18 @@
           "created_at": {
             "$ref": "#/$defs/Timestamp"
           },
+          "git": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GitStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+          },
           "id": {
             "type": "string"
           },
@@ -9056,6 +9674,18 @@
           "path": {
             "description": "The checkout on this machine.",
             "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
           },
           "props": {
             "additionalProperties": true,
@@ -9245,6 +9875,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -9310,6 +9973,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -9484,6 +10180,18 @@
           "created_at": {
             "$ref": "#/$defs/Timestamp"
           },
+          "git": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GitStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+          },
           "id": {
             "type": "string"
           },
@@ -9508,6 +10216,18 @@
           "path": {
             "description": "The checkout on this machine.",
             "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
           },
           "props": {
             "additionalProperties": true,
@@ -9679,6 +10399,39 @@
             ],
             "type": "object"
           },
+          "GitStatus": {
+            "description": "A checkout's uncommitted work and its place against its upstream.",
+            "properties": {
+              "ahead": {
+                "description": "Commits the branch has that its upstream lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "behind": {
+                "description": "Commits the upstream has that the branch lacks; None without an upstream.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "dirty": {
+                "description": "Changed, staged and untracked entries.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "dirty"
+            ],
+            "type": "object"
+          },
           "InputBox": {
             "description": "The text in an agent's input box.",
             "properties": {
@@ -9744,6 +10497,39 @@
             },
             "required": [
               "terminals"
+            ],
+            "type": "object"
+          },
+          "PullRequest": {
+            "properties": {
+              "checks": {
+                "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "draft": {
+                "type": "boolean"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "number",
+              "url",
+              "state",
+              "draft"
             ],
             "type": "object"
           },
@@ -9879,6 +10665,18 @@
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
               },
+              "git": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GitStatus"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read."
+              },
               "id": {
                 "type": "string"
               },
@@ -9903,6 +10701,18 @@
               "path": {
                 "description": "The checkout on this machine.",
                 "type": "string"
+              },
+              "pr": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PullRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The pull request of the checkout's branch, as its forge reported it on the session's machine (every 60 s). None without a branch, without a pull request, for a host with no forge in `forges` of daemon.json, when the forge's CLI is missing or logged out, and before the first read."
               },
               "props": {
                 "additionalProperties": true,
