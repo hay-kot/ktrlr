@@ -22,15 +22,24 @@ pub enum EditKind {
     /// An empty name gives the terminal its automatic one back.
     Terminal,
     Task,
+    /// An inbox or a folder of the Inbox panel. Its name comes from a sheet file, so only its tags change.
+    Inbox,
+    Folder,
 }
 
 impl EditKind {
+    fn has_name(self) -> bool {
+        !matches!(self, EditKind::Inbox | EditKind::Folder)
+    }
+
     fn word(self) -> &'static str {
         match self {
             EditKind::Session => "session",
             EditKind::Chat => "chat",
             EditKind::Terminal => "terminal",
             EditKind::Task => "task",
+            EditKind::Inbox => "inbox",
+            EditKind::Folder => "folder",
         }
     }
 
@@ -40,6 +49,7 @@ impl EditKind {
             EditKind::Chat => Icon::Chat,
             EditKind::Terminal => Icon::Terminal,
             EditKind::Task => Icon::StatusOpen,
+            EditKind::Inbox | EditKind::Folder => Icon::Tag,
         }
     }
 }
@@ -149,7 +159,7 @@ impl ItemEdit {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let name = self.name.read(cx).value().trim().to_owned();
-        if name.is_empty() && self.kind != EditKind::Terminal {
+        if name.is_empty() && self.kind.has_name() && self.kind != EditKind::Terminal {
             self.error = Some(match self.kind {
                 EditKind::Task => "A task needs a title".to_owned(),
                 kind => format!("A {} needs a name", kind.word()),
@@ -183,11 +193,15 @@ impl Render for ItemEdit {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.name.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
         if !self.focus.contains_focused(window, cx) {
-            // Selected after the focus, which puts the caret back at the end.
-            self.name.update(cx, |s, cx| {
-                s.focus(window, cx);
-                s.select_all(window, cx);
-            });
+            if self.kind.has_name() {
+                // Selected after the focus, which puts the caret back at the end.
+                self.name.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                });
+            } else {
+                self.tags.update(cx, |t, cx| t.focus(window, cx));
+            }
         }
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
         let remote = self.remote.as_ref().map(|(_, input)| {
@@ -196,8 +210,8 @@ impl Render for ItemEdit {
         });
         let weak = cx.entity().downgrade();
         div().id("session-edit").absolute().inset_0().track_focus(&self.focus).child(
-            Dialog::new("session-edit-panel", format!("Edit {}", self.kind.word()), self.kind.icon())
-                .child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused))
+            Dialog::new("session-edit-panel", if self.kind.has_name() { format!("Edit {}", self.kind.word()) } else { format!("Edit {} tags", self.kind.word()) }, self.kind.icon())
+                .when(self.kind.has_name(), |d| d.child(text_field(if self.kind == EditKind::Task { "Title" } else { "Name" }, false, &self.name, name_focused)))
                 .when_some(remote, |d, remote| d.child(remote))
                 .child(form_field("Tags", false, self.tags.clone()))
                 .error(self.error.clone().map(|e| error_band(e, None)))

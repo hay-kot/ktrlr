@@ -1904,8 +1904,10 @@ impl AppWindow {
         } else if self.inbox_panel.is_none() {
             let panel = cx.new(InboxPanel::new);
             let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
-                let PanelEvent::Open { inbox } = event;
-                this.run("inbox.open", json!({ "inbox": inbox }), window, cx);
+                match event {
+                    PanelEvent::Open { inbox } => this.run("inbox.open", json!({ "inbox": inbox }), window, cx),
+                    PanelEvent::Menu { kind, id } => this.open_inbox_menu(kind, id, window, cx),
+                }
             });
             let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
             self.inbox_panel = Some((panel, vec![opened, redraw]));
@@ -5829,6 +5831,31 @@ impl AppWindow {
         Ok(())
     }
 
+    /// Edit for an inbox or a folder of the Inbox panel: its tags only, since a sheet file names it.
+    fn open_inbox_tags(&mut self, kind: &str, id: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.item_edit.is_some() {
+            self.close_item_edit(window, cx);
+            return Ok(());
+        }
+        let (edit_kind, wire_kind) = match kind {
+            "inbox" => (crate::item_edit::EditKind::Inbox, "inbox"),
+            "folder" => (crate::item_edit::EditKind::Folder, "folder"),
+            other => return Err(format!("inbox.tags kind is inbox or folder, not {other:?}")),
+        };
+        if wire_kind == "inbox" {
+            crate::inbox_view::check_inbox(&id)?;
+        }
+        let Some((panel, _)) = &self.inbox_panel else { return Err("the inbox is not ready yet".to_owned()) };
+        let tags = panel.read(cx).tags_of(wire_kind, &id);
+        self.show_item_edit(id, edit_kind, String::new(), None, tags, None, window, cx, move |this, id, saved, window, cx| {
+            let tags = &saved.tags;
+            if !tags.is_empty() {
+                this.daemon_write("tag.edit", json!({ "kind": wire_kind, "id": id, "add": tags.add, "remove": tags.remove }), window, cx);
+            }
+        });
+        Ok(())
+    }
+
     /// Edit for a task: its title and its tags, in one `task.update`.
     fn open_task_edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.item_edit.is_some() {
@@ -6291,6 +6318,12 @@ impl AppWindow {
                 let default_inbox = panel.read_with(cx, |p, _| p.default_inbox());
                 let Some(inbox) = Self::owned(a, "inbox").or(default_inbox) else { return self.fail("no inbox to open: `ktrl inbox list` shows them") };
                 let r = self.open_inbox(&inbox, window, cx);
+                self.answer(r);
+            }
+            "inbox.tags" => {
+                let Some(id) = Self::owned(a, "id") else { return self.fail("inbox.tags needs id") };
+                let kind = Self::arg(a, "kind").filter(|k| !k.is_empty()).unwrap_or("inbox").to_owned();
+                let r = self.open_inbox_tags(&kind, id, window, cx).map(|()| json!({}));
                 self.answer(r);
             }
             "inbox.archive" => {
@@ -14483,6 +14516,49 @@ mod tests {
             assert_eq!(this.inbox_views.len(), 2);
             assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
         });
+    }
+
+    #[test]
+    fn a_code_view_for_inboxes_opens_the_panel_with_only_the_matching_inboxes() {
+        in_own_process("inbox_saved_view");
+    }
+
+    /// A saved Code view is a filter and the sections it shows, so `kind:inbox tag:work` with the inbox section is an inbox view.
+    #[gpui::test]
+    fn inbox_saved_view(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("inbox_saved_view") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        std::fs::write(crate::settings::path(), r#"{ "views": { "code": [{ "id": "work-inboxes", "name": "Work inboxes", "query": "kind:inbox tag:work", "sections": ["inbox"] }] } }"#).unwrap();
+        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "view": if id == "inbox" { "inbox-panel" } else { "sessions" } } });
+        let code = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", false), block("inbox", "Inbox", true)] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
+        let listing = r#"{"machines": [{"name": "local", "state": "connected"}], "sheets": [{"id": "work", "machine": "local", "name": "Work"}], "inboxes": [
+            {"id": "local/work/review", "machine": "local", "sheet": "work", "node": "review", "title": "Review", "folder": "PRs", "unread": 1, "tags": [], "folder_tags": ["work"]},
+            {"id": "local/work/home", "machine": "local", "sheet": "work", "node": "home", "title": "Home", "folder": null, "unread": 0, "tags": ["personal"], "folder_tags": []}],
+            "folders": [{"id": "local/work/PRs", "machine": "local", "sheet": "work", "name": "PRs", "tags": ["work"]}]}"#;
+        view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            this.sync(window, cx);
+            let reply: serde_json::Value = serde_json::from_str(listing).unwrap();
+            let panel = this.inbox_panel.as_ref().expect("the feature is on").0.clone();
+            panel.update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&reply)), cx));
+            let opened = this.run_as("view.open", json!({ "kind": "code", "id": "work-inboxes" }), false, window, cx);
+            assert!(opened["id"].is_string(), "a Code view opens a Code tab: {opened}");
+            assert_eq!(this.code_filter.read(cx).text(cx), "kind:inbox tag:work");
+            let shown: Vec<String> = this.sidebar_sections().into_iter().filter(|(_, s)| *s).map(|(id, _)| id).collect();
+            assert_eq!(shown, ["inbox"], "the view opens straight into the inbox panel");
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("inbox-panel-row-local/work/review").is_some(), "its folder's tag matches");
+        assert!(cx.debug_bounds("inbox-panel-row-local/work/home").is_none(), "an inbox without the tag is filtered out");
     }
 
     #[test]

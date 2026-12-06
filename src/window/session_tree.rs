@@ -247,15 +247,21 @@ impl AppWindow {
         })
     }
 
+    /// The Code filter's dropdown values: what sessions, chats, terminals and inboxes have, filtered or not.
+    fn sync_code_filter_fields(&self, cx: &mut Context<Self>) {
+        let terminals = self.plain_terminal_tags();
+        let terminals: Vec<&[String]> = terminals.iter().map(Vec::as_slice).collect();
+        let inboxes = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).facts()).unwrap_or_default();
+        let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &inboxes, &self.code_filter.read(cx).text(cx));
+        self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
+    }
+
     fn render_session_tree(&self, block: &str, chats: bool, cx: &mut Context<Self>) -> AnyElement {
         let (sessions, rows, tree) = if chats {
             let (sessions, rows) = self.chats_tree_rows(cx);
             (sessions, rows, &self.chats_tree)
         } else {
-            let terminals = self.plain_terminal_tags();
-            let terminals: Vec<&[String]> = terminals.iter().map(Vec::as_slice).collect();
-            let fields = crate::sessions::filter::fields(&self.sessions(cx), &terminals, &self.code_filter.read(cx).text(cx));
-            self.code_filter.update(cx, |q, cx| q.set_fields(fields, Default::default(), cx));
+            self.sync_code_filter_fields(cx);
             let sessions = self.tree_sessions(cx);
             let rows = self.session_tree.rows(&sessions);
             (sessions, rows, &self.session_tree)
@@ -418,6 +424,10 @@ impl AppWindow {
     /// The Inbox section: the heading every section has, then the panel's rows.
     fn render_inbox_panel(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some((panel, _)) = &self.inbox_panel else { return div().into_any_element() };
+        // The Sessions section may be hidden, and then nothing else keeps the dropdown's values current.
+        self.sync_code_filter_fields(cx);
+        let filter = self.code_filter();
+        panel.update(cx, |p, cx| p.set_filter(filter, cx));
         let unread = panel.read(cx).total_unread() as usize;
         div()
             .size_full()
@@ -805,6 +815,12 @@ impl AppWindow {
             ])),
             _ => None,
         }
+    }
+
+    /// The right-click menu of an inbox (`kind` "inbox") or a folder heading ("folder"): Edit tags for now.
+    pub(super) fn open_inbox_menu(&mut self, kind: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let spec = items_menu(&[("Edit tags...".to_owned(), "square-pen", "inbox.tags", json!({ "kind": kind, "id": id }), false)]);
+        self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 
     fn open_row_menu(&mut self, node: &NodeId, window: &mut Window, cx: &mut Context<Self>) {

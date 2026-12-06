@@ -1,6 +1,8 @@
 //! A Code tab's filter: which sessions, chats and terminals its sidebar lists,
 //! in the tasks search box's grammar (`tasks_view::query`):
 //! `machine:box repo:hay-kot/hive tag:watched status:active kind:session api`.
+//! `kind:` also takes `inbox`, for the inboxes of the Inbox panel (an inbox
+//! matches `tag:` on its own tags or its folder's, and name words on its title).
 //! A qualifier takes a comma list (any of them), a leading `-` negates it,
 //! and the other words match an item's name. Everything must match.
 //! `machine:local` is this computer.
@@ -43,6 +45,7 @@ pub enum Kind {
     Session,
     Chat,
     Terminal,
+    Inbox,
 }
 
 impl Kind {
@@ -51,6 +54,7 @@ impl Kind {
             Kind::Session => "session",
             Kind::Chat => "chat",
             Kind::Terminal => "terminal",
+            Kind::Inbox => "inbox",
         }
     }
 }
@@ -103,6 +107,11 @@ impl Filter {
     /// Whether a plain terminal on `machine` (None: this computer) with these tags and this name passes.
     pub fn matches_terminal(&self, machine: Option<&str>, tags: &[String], name: &str) -> bool {
         self.passes(&Item { kind: Kind::Terminal, machine, repo: None, status: None, tags, name })
+    }
+
+    /// Whether an inbox on `machine` passes. `tags` are its own and its folder's. An inbox has no repository or status, so those qualifiers pass it.
+    pub fn matches_inbox(&self, machine: &str, tags: &[String], title: &str) -> bool {
+        self.passes(&Item { kind: Kind::Inbox, machine: Some(machine), repo: None, status: None, tags, name: title })
     }
 
     /// Whether something on `machine` (None: this computer) passes the `machine:` terms.
@@ -181,10 +190,16 @@ pub fn toggle(text: &str, key: &str, value: &str) -> String {
     tokens.join(" ")
 }
 
-/// The Filter dropdown's fields over `sessions` (chats among them) and the
-/// tags of each plain terminal: how many have each value, and which values
-/// `text` checks. This computer is always a machine.
-pub fn fields(sessions: &[Session], terminals: &[&[String]], text: &str) -> Vec<FilterField> {
+/// An inbox as the Filter dropdown counts it: its machine and its own tags with its folder's.
+pub struct InboxFacts {
+    pub machine: String,
+    pub tags: Vec<String>,
+}
+
+/// The Filter dropdown's fields over `sessions` (chats among them), the
+/// tags of each plain terminal and the inboxes: how many have each value, and
+/// which values `text` checks. This computer is always a machine.
+pub fn fields(sessions: &[Session], terminals: &[&[String]], inboxes: &[InboxFacts], text: &str) -> Vec<FilterField> {
     let checked = |key: &str, value: &str| typed_values(text, key).iter().any(|v| v.eq_ignore_ascii_case(value));
     let field = |key: &str, label: &str, icon: Icon, counts: BTreeMap<String, usize>| {
         let mut counts = counts;
@@ -206,15 +221,18 @@ pub fn fields(sessions: &[Session], terminals: &[&[String]], text: &str) -> Vec<
         out
     };
     let mut machines = tally(&|s| vec![s.machine.clone().unwrap_or_else(|| "local".into())]);
+    for inbox in inboxes {
+        *machines.entry(inbox.machine.clone()).or_insert(0) += 1;
+    }
     machines.entry("local".into()).or_insert(0);
     let mut statuses = tally(&|s| vec![status(s).to_owned()]);
     for s in STATUSES {
         statuses.entry(s.into()).or_insert(0);
     }
     let chats = sessions.iter().filter(|s| s.chat).count();
-    let kinds = BTreeMap::from([("session".to_owned(), sessions.len() - chats), ("chat".to_owned(), chats), ("terminal".to_owned(), terminals.len())]);
+    let kinds = BTreeMap::from([("session".to_owned(), sessions.len() - chats), ("chat".to_owned(), chats), ("terminal".to_owned(), terminals.len()), ("inbox".to_owned(), inboxes.len())]);
     let mut tags: BTreeMap<String, usize> = BTreeMap::new();
-    for tag in sessions.iter().flat_map(|s| s.tags.iter()).chain(terminals.iter().flat_map(|t| t.iter())) {
+    for tag in sessions.iter().flat_map(|s| s.tags.iter()).chain(terminals.iter().flat_map(|t| t.iter())).chain(inboxes.iter().flat_map(|i| i.tags.iter())) {
         match tags.keys().find(|k| k.eq_ignore_ascii_case(tag)).cloned() {
             Some(known) => *tags.entry(known).or_insert(0) += 1,
             None => {
@@ -340,6 +358,19 @@ mod tests {
     }
 
     #[test]
+    fn an_inbox_passes_by_machine_tag_and_title_and_ignores_repo_and_status() {
+        let own = vec!["work".to_owned()];
+        let inbox = |q: &str, machine: &str, tags: &[String]| Filter::parse(q).matches_inbox(machine, tags, "Review me");
+        assert!(inbox("repo:hive status:stopped", "local", &[]), "an inbox has no repository or status");
+        assert!(inbox("tag:WORK", "local", &own) && !inbox("tag:work", "local", &[]) && !inbox("-tag:work", "local", &own), "tags are its own and its folder's");
+        assert!(inbox("review", "local", &[]) && !inbox("api", "local", &[]), "words match its title");
+        assert!(inbox("machine:box", "box", &[]) && !inbox("machine:box", "local", &[]) && inbox("machine:local", "local", &[]));
+        assert!(inbox("kind:inbox", "local", &[]) && !inbox("kind:session", "local", &[]) && !inbox("-kind:inbox", "local", &[]));
+        let session = session("api", None, "hay-kot/hive", &["work"]);
+        assert!(!Filter::parse("kind:inbox").matches(&session), "kind:inbox leaves sessions out");
+    }
+
+    #[test]
     fn the_dropdown_toggles_values_in_place() {
         assert_eq!(toggle("api", "machine", "box"), "machine:box api");
         assert_eq!(toggle("machine:box api", "machine", "local"), "machine:box,local api");
@@ -355,16 +386,17 @@ mod tests {
         let b = session("ui", Some("box"), "hay-kot/ktrlr", &[]);
         let mut chat = session("ask", None, "", &["Watched"]);
         chat.chat = true;
-        let built = fields(&[a, b, chat], &[&["watched".to_owned()], &[], &["docker".to_owned()]], "machine:box,ghost tag:watched");
+        let inboxes = [InboxFacts { machine: "box".into(), tags: vec!["Watched".into(), "mail".into()] }];
+        let built = fields(&[a, b, chat], &[&["watched".to_owned()], &[], &["docker".to_owned()]], &inboxes, "machine:box,ghost tag:watched");
         let by = |key: &str| built.iter().find(|f| f.key == key).unwrap();
         let machine = |v: &str| by("machine").values.iter().find(|x| x.value == v).map(|x| (x.count, x.checked));
         assert_eq!(machine("local"), Some((2, false)));
-        assert_eq!(machine("box"), Some((1, true)));
+        assert_eq!(machine("box"), Some((2, true)), "an inbox counts for its machine");
         assert_eq!(machine("ghost"), Some((0, true)), "a typed machine nobody has still shows");
         assert_eq!(by("status").values.len(), 4);
-        assert_eq!(by("kind").values.iter().map(|v| (v.value.to_string(), v.count)).collect::<Vec<_>>(), [("chat".into(), 1), ("session".into(), 2), ("terminal".into(), 3)]);
+        assert_eq!(by("kind").values.iter().map(|v| (v.value.to_string(), v.count)).collect::<Vec<_>>(), [("chat".into(), 1), ("inbox".into(), 1), ("session".into(), 2), ("terminal".into(), 3)]);
         let tags: Vec<_> = by("tag").values.iter().map(|v| (v.value.to_string(), v.count, v.checked)).collect();
-        assert_eq!(tags, [("docker".into(), 1, false), ("watched".into(), 3, true)], "one tag spelled two ways, from sessions, chats and terminals");
+        assert_eq!(tags, [("docker".into(), 1, false), ("mail".into(), 1, false), ("watched".into(), 4, true)], "one tag spelled two ways, from sessions, chats, terminals and inboxes");
         assert_eq!(GRAMMAR.parts("machine:box nope:x").len(), 3);
         assert_eq!((GRAMMAR.count)("machine:box api"), 1);
         assert_eq!(new_session_defaults("-machine:local repo:Hay-Kot/Hive,x api"), (None, Some("Hay-Kot/Hive".into())));

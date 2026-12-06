@@ -1714,9 +1714,11 @@ when the feature is on again; only closing a tab removes it.
   `page.filter {"id"?: ..., "filter": "machine:box repo:hay-kot/hive tag:watched status:active kind:session"}`
   (`machine:local` is this computer, `-` negates, other words match an
   item's name, "" shows everything). The filter lists sessions, chats
-  (`kind:chat`), plain terminals and Pinned alike, and a qualifier narrows
-  only the kinds that have its field: `repo:` passes chats and terminals,
-  `status:` passes terminals, `tag:` narrows every kind. A project page is a
+  (`kind:chat`), plain terminals and Pinned alike, and the inboxes of the
+  Inbox section (`kind:inbox`), and a qualifier narrows
+  only the kinds that have its field: `repo:` passes chats, terminals and
+  inboxes, `status:` passes terminals and inboxes, `tag:` narrows every kind
+  (an inbox has its own tags and its folder's). A project page is a
   Code tab on `tag:project/hackathon`. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
   sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
@@ -3114,6 +3116,23 @@ sheet the daemon refused shows its error under its heading, not as a toast
   selected, `e` does the same (`view:inbox` in keys.json).
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
+- `inbox.tags {id, kind?}` opens Edit for the tags of an inbox (`kind` `inbox`,
+  `id` `<machine>/<sheet>/<node>`) or of a folder (`kind` `folder`, `id`
+  `<machine>/<sheet>/<folder>` as `inbox.list` shows it). A right-click on an
+  inbox or a folder heading opens a menu with the same Edit tags. Rows show
+  the tag mark that session rows show, with the tags as its tooltip, and the
+  tag suggestions of every Edit dialog include them.
+
+The section follows the Code tab's filter, the one that lists sessions
+(`page.filter`): it shows only the inboxes the filter matches (`tag:` takes an
+inbox's own tags or its folder's, `machine:` its machine, other words its
+title, `kind:inbox` keeps them and `kind:session` hides them), and a machine,
+sheet or folder heading with none left goes too. A machine or sheet that
+reports a problem stays while the filter lets inboxes through, so the reason
+is not hidden. There is no saved view of its own for inboxes: a Code view
+whose query is `kind:inbox tag:work` and whose `sections` is `["inbox"]` opens
+into the section with only the work inboxes (`view.save` on a Code tab keeps
+both).
 
 ### A remote machine: set up and troubleshoot
 

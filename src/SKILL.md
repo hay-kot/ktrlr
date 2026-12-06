@@ -176,15 +176,16 @@ ktrlr do run.retry --id r-k3j9x0ab
 
 With the experimental `inbox` feature on (`ktrlr do feature.set --id inbox --enabled true`), Code's sidebar has an
 Inbox section that groups every machine's inboxes (each machine runs its own) by machine, sheet and folder, with unread
-counts. `inbox.panel {show?}` swaps the sidebar between the sessions' sections and that section alone. `inbox.open
+counts. `inbox.panel {show?}` swaps the sidebar between the sessions' sections and it. `inbox.open
 {inbox?}` opens an inbox (`<machine>/<sheet>/<node>`) as a tab: items under Today, Yesterday, This week and Older, a
 collapsed Archived group (archived items are never unread), and the selected item's details, Activity timeline and
 Archive button. `inbox.archive {item?, archived?}` archives or restores an item (`e` in the tab), and
-`inbox.refresh {inbox?, sheet?}` polls the sources now. An inbox counts as read after its tab has been open for about
-two seconds.
+`inbox.refresh {inbox?, sheet?}` polls the sources now. The section follows the Code tab's filter (`kind:inbox`, `tag:`
+on an inbox's or its folder's tags, `machine:`, title words): a Code view `kind:inbox tag:work` with sections
+`["inbox"]` is an inbox view. `inbox.tags {id, kind?}` edits the tags of an inbox or `folder`. An inbox counts as read
+after its tab has been open for about two seconds.
 
 ```sh
-ktrlr do inbox.panel --show inbox
 ktrlr do inbox.open --inbox local/work/mine
 ```
 
@@ -375,7 +376,7 @@ those files or the generated guide. The app rewrites them on start.
   `page.rename {id?, name}` (empty: the page's own name),
   `page.filter {id?, filter}` (what a Code tab's sidebar lists, sessions,
   chats, terminals and Pinned alike: machine:, repo:, tag:, status:,
-  kind:session|chat|terminal; a qualifier narrows only kinds with its field), `page.scope {id?, machine?}` (swaps only the
+  kind:session|chat|terminal|inbox; a qualifier narrows only kinds with its field), `page.scope {id?, machine?}` (swaps only the
   machine: terms; none: every machine), `page.duplicate {id?}`. Code opens several tabs.
 - Home defaults to `~/.config/ktrlr`; `KTRLR_APP_HOME` selects another.
 - Mods live in `mods/<name>/` with `main.js` for a view or `link.js` for
