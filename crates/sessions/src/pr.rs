@@ -21,16 +21,32 @@ pub struct PullRequest {
     pub deletions: u64,
 }
 
-/// Maps the output of `gh pr view --json number,url,state,isDraft,statusCheckRollup,title,additions,deletions`. None when the JSON is not that shape or the state is unknown.
-pub fn from_gh_json(json: &str) -> Option<PullRequest> {
-    let view: GhView = serde_json::from_str(json).ok()?;
-    let state = match view.state.as_str() {
+/// Maps a GitHub GraphQL `PullRequest` node with `number url state isDraft title additions deletions` and its last commit's
+/// `statusCheckRollup { state }`. GitHub rolls the checks up itself: a failed, cancelled or timed-out check is a failure, and one
+/// still running is pending. None when the node is not that shape or its state is unknown.
+pub fn from_graphql(node: &serde_json::Value) -> Option<PullRequest> {
+    let state = match node["state"].as_str()? {
         "OPEN" => "open",
         "MERGED" => "merged",
         "CLOSED" => "closed",
         _ => return None,
     };
-    Some(PullRequest { number: view.number, url: view.url, state: state.to_owned(), draft: view.is_draft, checks: rollup(&view.status_check_rollup), title: view.title, additions: view.additions, deletions: view.deletions })
+    let checks = match node.pointer("/commits/nodes/0/commit/statusCheckRollup/state").and_then(serde_json::Value::as_str) {
+        Some("SUCCESS") => Some("passing"),
+        Some("FAILURE" | "ERROR") => Some("failing"),
+        Some("PENDING" | "EXPECTED") => Some("pending"),
+        _ => None,
+    };
+    Some(PullRequest {
+        number: node["number"].as_u64()?,
+        url: node["url"].as_str().unwrap_or_default().to_owned(),
+        state: state.to_owned(),
+        draft: node["isDraft"].as_bool().unwrap_or(false),
+        checks: checks.map(str::to_owned),
+        title: node["title"].as_str().unwrap_or_default().to_owned(),
+        additions: node["additions"].as_u64().unwrap_or(0),
+        deletions: node["deletions"].as_u64().unwrap_or(0),
+    })
 }
 
 /// A Gitea or Forgejo pull request from the pulls list, before its checks are known.
@@ -119,103 +135,38 @@ pub fn gitea_checks(json: &str) -> Option<String> {
     .map(str::to_owned)
 }
 
-#[derive(Deserialize)]
-struct GhView {
-    number: u64,
-    url: String,
-    state: String,
-    #[serde(rename = "isDraft", default)]
-    is_draft: bool,
-    #[serde(rename = "statusCheckRollup", default)]
-    status_check_rollup: Vec<GhCheck>,
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    additions: u64,
-    #[serde(default)]
-    deletions: u64,
-}
-
-/// A `CheckRun` has `status` and `conclusion`; a `StatusContext` (a commit status) has `state`.
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct GhCheck {
-    status: Option<String>,
-    conclusion: Option<String>,
-    state: Option<String>,
-}
-
-fn rollup(checks: &[GhCheck]) -> Option<String> {
-    if checks.is_empty() {
-        return None;
-    }
-    let failing = |c: &GhCheck| {
-        matches!(c.conclusion.as_deref(), Some("FAILURE" | "ERROR" | "CANCELLED" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE")) || matches!(c.state.as_deref(), Some("FAILURE" | "ERROR"))
-    };
-    let pending = |c: &GhCheck| {
-        c.status.as_deref().is_some_and(|s| s != "COMPLETED") || matches!(c.state.as_deref(), Some("PENDING" | "EXPECTED"))
-    };
-    let verdict = if checks.iter().any(failing) {
-        "failing"
-    } else if checks.iter().any(pending) {
-        "pending"
-    } else {
-        "passing"
-    };
-    Some(verdict.to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn view(state: &str, draft: bool, rollup: &str) -> String {
-        format!(r#"{{"number":42,"url":"https://github.com/o/r/pull/42","state":"{state}","isDraft":{draft},"statusCheckRollup":{rollup}}}"#)
+    fn node(state: &str, rollup: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"number": 42, "url": "https://github.com/o/r/pull/42", "state": state, "isDraft": true, "title": "Fix it", "additions": 3, "deletions": 1,
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}})
     }
 
     #[test]
-    fn a_passing_pull_request_maps_every_field() {
-        let rollup = r#"[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","workflowName":"ci"},{"__typename":"StatusContext","context":"lint","state":"SUCCESS"},{"__typename":"CheckRun","name":"docs","status":"COMPLETED","conclusion":"SKIPPED"}]"#;
-        assert_eq!(from_gh_json(&view("OPEN", false, rollup)), Some(PullRequest { number: 42, url: "https://github.com/o/r/pull/42".into(), state: "open".into(), draft: false, checks: Some("passing".into()), title: String::new(), additions: 0, deletions: 0 }));
+    fn a_graphql_pull_request_maps_every_field() {
+        let pr = from_graphql(&node("OPEN", serde_json::json!({"state": "SUCCESS"})));
+        assert_eq!(pr, Some(PullRequest { number: 42, url: "https://github.com/o/r/pull/42".into(), state: "open".into(), draft: true, checks: Some("passing".into()), title: "Fix it".into(), additions: 3, deletions: 1 }));
     }
 
     #[test]
     fn states_map_to_lowercase_and_an_unknown_state_is_no_pull_request() {
-        let state = |s: &str| from_gh_json(&view(s, true, "[]")).map(|p| (p.state, p.draft));
-        assert_eq!(state("MERGED"), Some(("merged".into(), true)));
-        assert_eq!(state("CLOSED"), Some(("closed".into(), true)));
+        let state = |s: &str| from_graphql(&node(s, serde_json::Value::Null)).map(|p| p.state);
+        assert_eq!(state("MERGED").as_deref(), Some("merged"));
+        assert_eq!(state("CLOSED").as_deref(), Some("closed"));
         assert_eq!(state("DRAFT"), None);
-        assert_eq!(from_gh_json("not json"), None);
+        assert_eq!(from_graphql(&serde_json::json!({"state": "OPEN"})), None, "no number");
     }
 
     #[test]
-    fn no_checks_is_none() {
-        assert_eq!(from_gh_json(&view("OPEN", false, "[]")).unwrap().checks, None);
-        assert_eq!(from_gh_json(r#"{"number":1,"url":"u","state":"OPEN","isDraft":false}"#).unwrap().checks, None);
-    }
-
-    #[test]
-    fn a_failed_check_wins_over_a_pending_one() {
-        let checks = |rollup: &str| from_gh_json(&view("OPEN", false, rollup)).unwrap().checks;
-        let running = r#"{"__typename":"CheckRun","status":"IN_PROGRESS","conclusion":""}"#;
-        assert_eq!(checks(&format!(r#"[{running},{{"status":"COMPLETED","conclusion":"FAILURE"}}]"#)).as_deref(), Some("failing"));
-        for conclusion in ["CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "ERROR"] {
-            assert_eq!(checks(&format!(r#"[{{"status":"COMPLETED","conclusion":"{conclusion}"}}]"#)).as_deref(), Some("failing"), "{conclusion}");
+    fn the_check_rollup_maps_to_passing_failing_or_pending_and_no_rollup_is_none() {
+        let checks = |rollup: serde_json::Value| from_graphql(&node("OPEN", rollup)).unwrap().checks;
+        for (state, want) in [("SUCCESS", Some("passing")), ("FAILURE", Some("failing")), ("ERROR", Some("failing")), ("PENDING", Some("pending")), ("EXPECTED", Some("pending"))] {
+            assert_eq!(checks(serde_json::json!({"state": state})).as_deref(), want, "{state}");
         }
-        assert_eq!(checks(r#"[{"__typename":"StatusContext","state":"FAILURE"}]"#).as_deref(), Some("failing"));
-        assert_eq!(checks(r#"[{"__typename":"StatusContext","state":"ERROR"}]"#).as_deref(), Some("failing"));
-    }
-
-    #[test]
-    fn a_check_that_has_not_finished_is_pending() {
-        let checks = |rollup: &str| from_gh_json(&view("OPEN", false, rollup)).unwrap().checks;
-        for status in ["QUEUED", "IN_PROGRESS", "PENDING", "WAITING"] {
-            let done = r#"{"status":"COMPLETED","conclusion":"SUCCESS"}"#;
-            assert_eq!(checks(&format!(r#"[{done},{{"status":"{status}","conclusion":""}}]"#)).as_deref(), Some("pending"), "{status}");
-        }
-        for state in ["PENDING", "EXPECTED"] {
-            assert_eq!(checks(&format!(r#"[{{"__typename":"StatusContext","state":"{state}"}}]"#)).as_deref(), Some("pending"), "{state}");
-        }
+        assert_eq!(checks(serde_json::Value::Null), None);
+        assert_eq!(from_graphql(&serde_json::json!({"number": 1, "state": "OPEN", "commits": {"nodes": []}})).unwrap().checks, None);
     }
 
     #[test]

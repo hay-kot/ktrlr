@@ -24,6 +24,10 @@ use crate::sheet::Github;
 pub const PAGE_SIZE: usize = 25;
 /// Items per state lookup request.
 pub const LOOKUPS_PER_REQUEST: usize = 100;
+/// Branches per pull request lookup request: each asks for a few pull requests with their checks.
+pub const BRANCHES_PER_REQUEST: usize = 50;
+/// The pull requests a branch lookup reads, newest first, to find an open one.
+const PULLS_PER_BRANCH: usize = 5;
 /// Searches per request.
 pub const SEARCHES_PER_REQUEST: usize = 2;
 /// An answer no source asked for in this long is dropped.
@@ -88,6 +92,25 @@ pub struct Lookup {
     pub states: HashMap<ItemRef, Option<String>>,
     pub error: Option<String>,
 }
+
+/// A branch of a repository, whose pull request a lookup asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BranchRef {
+    pub owner: String,
+    pub name: String,
+    pub branch: String,
+}
+
+/// What a pull request lookup learned: for each branch GitHub answered for, the pull request node (`PULL_FIELDS`) of its open
+/// pull request, else of its newest one, or None when it has none. A branch whose request failed has no entry, and `error` says why.
+#[derive(Debug, Default, PartialEq)]
+pub struct PullLookup {
+    pub pulls: HashMap<BranchRef, Option<Value>>,
+    pub error: Option<String>,
+}
+
+/// What a pull request lookup asks about each pull request.
+pub const PULL_FIELDS: &str = "number url state isDraft title additions deletions commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Variable {
@@ -194,6 +217,27 @@ impl Client {
                 }
             }
         }
+    }
+
+    /// The pull request of each branch on one host, asked once per branch, `BRANCHES_PER_REQUEST` to a request. Like `gh pr view
+    /// <branch>`, an open pull request wins over a newer closed or merged one.
+    pub fn pull_requests(&mut self, host: Option<&str>, branches: &[BranchRef], transport: &mut Transport) -> PullLookup {
+        let mut unique: Vec<&BranchRef> = Vec::new();
+        for branch in branches {
+            if !unique.contains(&branch) {
+                unique.push(branch);
+            }
+        }
+        let mut lookup = PullLookup::default();
+        let now = Instant::now();
+        let state = self.hosts.entry(host.map(str::to_owned)).or_default();
+        for chunk in unique.chunks(BRANCHES_PER_REQUEST) {
+            match send(state, &mut self.new_pauses, &pulls_request(host, chunk), now, transport) {
+                Ok(root) => lookup.pulls.extend(chunk.iter().enumerate().map(|(alias, branch)| ((*branch).clone(), branch_pull(&root, alias)))),
+                Err(error) => lookup.error = Some(error),
+            }
+        }
+        lookup
     }
 
     /// The answer to a search as of `now`: the last one if it is no older than `max_age`, else the pause that keeps the host from
@@ -452,6 +496,31 @@ fn lookup_request(host: Option<&str>, refs: &[&ItemRef]) -> Request {
         ]);
     }
     Request { host: host.map(str::to_owned), document: format!("query({}) {{\n{fields}}}", declarations.join(", ")), variables }
+}
+
+fn pulls_request(host: Option<&str>, branches: &[&BranchRef]) -> Request {
+    let mut declarations = Vec::new();
+    let mut fields = String::new();
+    let mut variables = Vec::new();
+    for (alias, branch) in branches.iter().enumerate() {
+        declarations.push(format!("$o{alias}: String!, $n{alias}: String!, $b{alias}: String!"));
+        fields.push_str(&format!(
+            "  p{alias}: repository(owner: $o{alias}, name: $n{alias}) {{ pullRequests(headRefName: $b{alias}, first: {PULLS_PER_BRANCH}, orderBy: {{field: CREATED_AT, direction: DESC}}) {{ nodes {{ {PULL_FIELDS} }} }} }}\n"
+        ));
+        variables.extend([
+            (format!("o{alias}"), Variable::String(branch.owner.clone())),
+            (format!("n{alias}"), Variable::String(branch.name.clone())),
+            (format!("b{alias}"), Variable::String(branch.branch.clone())),
+        ]);
+    }
+    Request { host: host.map(str::to_owned), document: format!("query({}) {{\n{fields}}}", declarations.join(", ")), variables }
+}
+
+/// The pull request node of alias `p<alias>`: the first open one, else the newest. None for a branch with none, and for a
+/// repository GitHub has no answer for.
+fn branch_pull(root: &Value, alias: usize) -> Option<Value> {
+    let nodes = root["data"].pointer(&format!("/p{alias}/pullRequests/nodes"))?.as_array()?;
+    nodes.iter().find(|node| node["state"] == "OPEN").or_else(|| nodes.first()).filter(|node| node.is_object()).cloned()
 }
 
 /// The lowercase state of each of `count` looked-up items, by alias, from an answer with `data`.
@@ -736,5 +805,39 @@ mod tests {
         client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut garbled);
         assert_eq!(client.answer(&a, Duration::MAX, Instant::now()).unwrap_err(), "HTTP 502");
         assert!(client.take_new_pauses().is_empty(), "neither is a rate limit");
+    }
+
+    #[test]
+    fn a_pull_request_lookup_asks_each_branch_once_and_prefers_an_open_pull_request() {
+        let requests = RefCell::new(Vec::new());
+        let mut answer = |request: &Request| {
+            requests.borrow_mut().push(request.clone());
+            let count = request.variables.len() / 3;
+            let data: serde_json::Map<String, Value> = (0..count)
+                .map(|alias| {
+                    let nodes = match alias {
+                        0 => json!([{"number": 9, "state": "MERGED"}, {"number": 4, "state": "OPEN"}]),
+                        1 => json!([{"number": 8, "state": "CLOSED"}, {"number": 2, "state": "MERGED"}]),
+                        2 => json!([]),
+                        _ => return (format!("p{alias}"), Value::Null),
+                    };
+                    (format!("p{alias}"), json!({"pullRequests": {"nodes": nodes}}))
+                })
+                .collect();
+            Ok(json!({"data": data}).to_string())
+        };
+        let branch = |name: &str| BranchRef { owner: "acme".to_owned(), name: "app".to_owned(), branch: name.to_owned() };
+        let mut branches = vec![branch("a"), branch("b"), branch("c"), branch("gone"), branch("a")];
+        branches.extend((0..60).map(|n| branch(&format!("x{n}"))));
+        let lookup = Client::default().pull_requests(None, &branches, &mut answer);
+        let sent = requests.borrow();
+        assert_eq!(sent.iter().map(|request| request.variables.len() / 3).collect::<Vec<_>>(), [50, 14], "64 branches, the repeat asked once");
+        assert!(sent[0].document.contains("p1: repository(owner: $o1, name: $n1) { pullRequests(headRefName: $b1, first: 5, orderBy: {field: CREATED_AT, direction: DESC})"), "{}", sent[0].document);
+        assert_eq!(sent[0].variables[2], ("b0".to_owned(), Variable::String("a".to_owned())));
+        assert_eq!(lookup.pulls[&branch("a")].as_ref().unwrap()["number"], 4, "the open one wins over a newer merged one");
+        assert_eq!(lookup.pulls[&branch("b")].as_ref().unwrap()["number"], 8, "else the newest");
+        assert_eq!(lookup.pulls[&branch("c")], None);
+        assert_eq!(lookup.pulls[&branch("gone")], None);
+        assert_eq!((lookup.pulls.len(), lookup.error), (64, None));
     }
 }

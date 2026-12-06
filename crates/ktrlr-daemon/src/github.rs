@@ -1,4 +1,5 @@
-//! The daemon's GitHub GraphQL client: one per daemon, shared by every github source, with `gh` as its transport and its login.
+//! The daemon's GitHub GraphQL client: one per daemon, shared by every github source and the sessions' pull request poll, with `gh`
+//! as its transport and its login.
 //!
 //! Its lock is held while `gh` runs, so the daemon sends one GitHub request at a time: GitHub penalizes concurrent requests on one
 //! token. Nothing that holds the state lock may wait for it.
@@ -9,7 +10,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ::inbox::Observation;
-use ::inbox::github_client::{Client, ItemRef, Lookup, Request, SearchKey};
+use ::inbox::github_client::{BranchRef, Client, ItemRef, Lookup, PullLookup, Request, SearchKey};
 
 use crate::lock;
 use crate::machines::capture_command_capped;
@@ -46,6 +47,16 @@ impl Github {
     pub(crate) fn lookup(&self, gh: &Path, host: Option<&str>, refs: &[ItemRef]) -> Lookup {
         let mut client = lock(&self.client);
         let lookup = client.lookup(host, refs, &mut |request: &Request| graphql(gh, request.gh_args()));
+        log_pauses(&mut client);
+        lookup
+    }
+}
+
+impl Github {
+    /// The pull request of each branch on one host (`Client::pull_requests`).
+    pub(crate) fn pull_requests(&self, gh: &Path, host: Option<&str>, branches: &[BranchRef]) -> PullLookup {
+        let mut client = lock(&self.client);
+        let lookup = client.pull_requests(host, branches, &mut |request: &Request| graphql(gh, request.gh_args()));
         log_pauses(&mut client);
         lookup
     }

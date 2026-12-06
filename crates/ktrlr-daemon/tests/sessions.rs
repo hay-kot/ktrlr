@@ -4171,15 +4171,41 @@ fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
 }
 
 /// Installs a `gh` that answers only the call the daemon makes for `host`: `pr view <branch> --json ...` with GH_HOST set for a host other than github.com.
-fn fake_gh(h: &Harness, branch: &str, host_env: Option<&str>, json: &str) {
-    let host_check = match host_env {
-        Some(host) => format!(r#"[ "$GH_HOST" = "{host}" ] || exit 1"#),
-        None => r#"[ -z "$GH_HOST" ] || exit 1"#.to_owned(),
+/// A `gh` that answers a batched pull request lookup on `host` (None: no `--hostname`, so github.com): each alias `p<i>` gets the
+/// pull request `node` when its branch is `branch`, else none. It logs one line per call to `gh-pr-calls.log`, with the number of
+/// branches the call asks for, and fails, printing nothing, while `gh-fail` exists.
+fn fake_gh(h: &Harness, branch: &str, host: Option<&str>, node: &str) {
+    let host_check = match host {
+        Some(host) => format!(r#"case "$*" in *"--hostname {host} "*) ;; *) exit 1;; esac"#),
+        None => r#"case "$*" in *--hostname*) exit 1;; esac"#.to_owned(),
     };
-    let script = format!("#!/bin/sh\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 1\n{host_check}\n[ \"$1 $2 $3\" = \"pr view {branch}\" ] || exit 1\ncat <<'JSON'\n{json}\nJSON\n");
+    let script = format!(
+        r#"#!/bin/sh
+d=$(dirname "$0")
+[ "$GH_PROMPT_DISABLED" = 1 ] || exit 1
+[ "$1 $2 $3" = "api -i graphql" ] || exit 1
+{host_check}
+echo "call $(printf '%s\n' "$@" | grep -c '^b[0-9]*=')" >> "$d/gh-pr-calls.log"
+[ -f "$d/gh-fail" ] && {{ echo 'error connecting to api.github.com' >&2; exit 1; }}
+printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4000\r\nX-Ratelimit-Limit: 5000\r\n\r\n{{"data":{{'
+sep=""
+for arg in "$@"; do
+  case "$arg" in
+    b[0-9]*=*) alias=${{arg%%=*}}; alias=p${{alias#b}}; value=${{arg#*=}}
+      if [ "$value" = "{branch}" ]; then nodes='[{node}]'; else nodes='[]'; fi
+      printf '%s"%s":{{"pullRequests":{{"nodes":%s}}}}' "$sep" "$alias" "$nodes"; sep=",";;
+  esac
+done
+printf '}}}}\n'
+"#
+    );
     let path = h.paths.data_home.join("fake-gh");
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+fn pr_calls(h: &Harness) -> usize {
+    std::fs::read_to_string(h.paths.data_home.join("gh-pr-calls.log")).map_or(0, |log| log.lines().count())
 }
 
 #[test]
@@ -4189,7 +4215,7 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
     let mut cfg = config_sub(&h);
     let folder = h.folder("w");
     git(Path::new(&folder), &["remote", "add", "origin", "git@code.example.com:o/r.git"]);
-    fake_gh(&h, "main", Some("code.example.com"), r#"{"number":7,"url":"https://code.example.com/o/r/pull/7","state":"OPEN","isDraft":true,"title":"Fix it","additions":12,"deletions":3,"statusCheckRollup":[{"__typename":"CheckRun","status":"COMPLETED","conclusion":"FAILURE"}]}"#);
+    fake_gh(&h, "main", Some("code.example.com"), r#"{"number":7,"url":"https://code.example.com/o/r/pull/7","state":"OPEN","isDraft":true,"title":"Fix it","additions":12,"deletions":3,"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"FAILURE"}}}]}}"#);
     let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
@@ -4202,6 +4228,13 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
     let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 7);
     assert_eq!(data["pr"], json!({"number": 7, "url": "https://code.example.com/o/r/pull/7", "state": "open", "draft": true, "checks": "failing", "title": "Fix it", "additions": 12, "deletions": 3}));
 
+    // A lookup that fails keeps the pull request the session showed.
+    std::fs::write(h.paths.data_home.join("gh-fail"), "").unwrap();
+    let calls = pr_calls(&h);
+    wait_until("a failed lookup", || pr_calls(&h) > calls + 1);
+    assert_eq!(conn.call("session.show", json!({"session": "s"})).unwrap()["pr"]["number"], 7);
+    std::fs::remove_file(h.paths.data_home.join("gh-fail")).unwrap();
+
     std::fs::write(h.paths.config_home.join("daemon.json"), json!({"forges": {"code.example.com": "gitlab"}}).to_string()).unwrap();
     let invalid = cfg.event_until(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("forges.code.example.com"), "{invalid}");
@@ -4209,6 +4242,33 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
 
     set_config(&h, &mut cfg, json!({}));
     sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
+}
+
+#[test]
+fn sessions_on_github_share_one_pull_request_lookup_per_poll() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    fake_gh(&h, "main", None, r#"{"number":5,"url":"https://github.com/o/r/pull/5","state":"OPEN","isDraft":false,"title":"Ship it","additions":1,"deletions":0,"commits":{"nodes":[]}}"#);
+    let mut ids = Vec::new();
+    for name in ["a", "b", "c"] {
+        let folder = h.folder(name);
+        git(Path::new(&folder), &["remote", "add", "origin", "git@github.com:o/r.git"]);
+        if name == "c" {
+            git(Path::new(&folder), &["checkout", "-q", "-b", "other"]);
+        }
+        ids.push(create(&mut conn, json!({"name": name, "path": folder})).unwrap()["id"].as_str().unwrap().to_owned());
+    }
+    wait_until("both sessions on main to show the pull request", || {
+        ids[..2].iter().all(|id| conn.call("session.show", json!({"session": id})).unwrap()["pr"]["number"] == 5)
+    });
+    assert_eq!(conn.call("session.show", json!({"session": ids[2]})).unwrap()["pr"], Value::Null, "another branch has none");
+
+    // Before the shared client every session ran its own `gh pr view`: 3 calls a poll.
+    let log = h.paths.data_home.join("gh-pr-calls.log");
+    std::fs::remove_file(&log).unwrap();
+    wait_until("two more polls", || pr_calls(&h) >= 2);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.lines().all(|line| line == "call 2"), "one call a poll, for the two branches the three sessions are on: {calls}");
 }
 
 /// Installs a tea config with one login and a `curl` that answers the two Gitea calls only when the token arrives as a header on stdin and not in the arguments.

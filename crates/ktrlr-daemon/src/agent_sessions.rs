@@ -25,6 +25,9 @@ use sessions::view::{ROLE_LABEL, Role, SEEN_LABEL, SESSION_LABEL, SPACE_LABEL, S
 use sessions::git::{GitRunner, SYSTEM};
 use sessions::{Kind, LOCAL_MACHINE, Risk, remote, Session, TagChanges, SessionError, State as SessionState, discover, git, worktree};
 
+use ::inbox::github_client::BranchRef;
+
+use crate::forge::Forge;
 use crate::{chats, pins};
 use crate::terminals::{DEFAULT_LINES, send_text, sent};
 use crate::session_runs::{self, SESSION_RUN_KINDS};
@@ -297,7 +300,7 @@ fn watch_pr_status(inner: &Arc<Inner>) {
 }
 
 /// The forge of a session's remote: the session's own remote, else `origin` of a `path` folder (its record has no remote).
-fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(crate::forge::Forge, String, String)> {
+fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(Forge, String, String)> {
     let remote = if session.remote.trim().is_empty() {
         let (found, out, _) = crate::repo_info::git(&session.path, &["remote", "get-url", "origin"])?;
         if !found {
@@ -308,9 +311,12 @@ fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(cra
         session.remote.clone()
     };
     let host = remote::host(&remote)?;
-    crate::forge::Forge::for_host(&host, forges).map(|forge| (forge, host, remote))
+    Forge::for_host(&host, forges).map(|forge| (forge, host, remote))
 }
 
+/// Reads the pull request of every tracked session's branch. The GitHub ones go out together through the daemon's GitHub client,
+/// one lookup per host; Gitea's are one call each. A session whose lookup failed (or whose host is paused for its rate limit)
+/// keeps the pull request it showed.
 fn refresh_pr_status(inner: &Arc<Inner>) {
     let listed = inner.state().sessions.list().unwrap_or_default();
     let forges = lock(&inner.config).forges.clone();
@@ -319,23 +325,61 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
         .filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir())
         .filter_map(|s| git::branch(Path::new(&s.path)).map(|branch| (s, branch)))
         .collect();
-    // The forge's CLI runs with the state lock released: a slow network must not stall the daemon's ops.
-    let read: Vec<(Session, Option<sessions::pr::PullRequest>)> = tracked.into_iter().map(|(s, branch)| {
-        let found = forge_of(&s, &forges).and_then(|(forge, host, remote)| crate::forge::pull_request(forge, &host, &remote, Path::new(&s.path), &branch, &inner.options));
-        (s, found)
-    }).collect();
+    // The forges run with the state lock released: a slow network must not stall the daemon's ops.
+    let mut read: Vec<(Session, Option<Option<sessions::pr::PullRequest>>)> = Vec::new();
+    let mut on_github: Vec<(usize, Option<String>, BranchRef)> = Vec::new();
+    for (s, branch) in tracked {
+        let found = match forge_of(&s, &forges) {
+            Some((Forge::GitHub, host, remote)) => match crate::forge::github_branch(&host, &remote, &branch) {
+                Some((host, branch)) => {
+                    on_github.push((read.len(), host, branch));
+                    None
+                }
+                None => Some(None),
+            },
+            Some((Forge::Gitea, host, remote)) => Some(crate::forge::gitea_pull_request(&host, &remote, &branch, &inner.options)),
+            None => Some(None),
+        };
+        read.push((s, found));
+    }
+    let mut hosts: Vec<Option<String>> = Vec::new();
+    for (_, host, _) in &on_github {
+        if !hosts.contains(host) {
+            hosts.push(host.clone());
+        }
+    }
+    for host in hosts {
+        let branches: Vec<BranchRef> = on_github.iter().filter(|(_, h, _)| *h == host).map(|(_, _, branch)| branch.clone()).collect();
+        let lookup = inner.github.pull_requests(&inner.options.gh_program, host.as_deref(), &branches);
+        if let Some(error) = &lookup.error {
+            tracing::debug!(host = host.as_deref().unwrap_or("github.com"), %error, "pull request lookup failed");
+        }
+        for (index, _, branch) in on_github.iter().filter(|(_, h, _)| *h == host) {
+            if let Some(pull) = lookup.pulls.get(branch) {
+                read[*index].1 = Some(pull.as_ref().and_then(sessions::pr::from_graphql));
+            }
+        }
+    }
     let mut state = inner.state();
     state.live.pr.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
     for (listed, found) in read {
-        // Re-read under the lock: a delete or recycle while gh ran must not bring the session back in an event.
+        // Re-read under the lock: a delete or recycle while the forge ran must not bring the session back in an event.
         let Ok(session) = state.sessions.get(&listed.id) else {
             state.live.pr.remove(&listed.id);
             continue;
         };
         match found {
-            Some(pr) if session.path == listed.path => state.live.pr.insert(session.id.clone(), pr),
-            _ => state.live.pr.remove(&session.id),
-        };
+            Some(Some(pr)) if session.path == listed.path => {
+                state.live.pr.insert(session.id.clone(), pr);
+            }
+            Some(_) => {
+                state.live.pr.remove(&session.id);
+            }
+            None if session.path != listed.path => {
+                state.live.pr.remove(&session.id);
+            }
+            None => {}
+        }
         if matches!(session.state, SessionState::Active | SessionState::Stopped) {
             publish(&mut state, &session, "session.updated");
         }

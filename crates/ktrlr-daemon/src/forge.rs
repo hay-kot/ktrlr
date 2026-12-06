@@ -1,11 +1,13 @@
 //! Which forge hosts a session's remote, and the pull request of its branch there.
-//! A forge is one variant of `Forge`; a new one adds a variant, its lookup and its entry in `pull_request`.
+//! A forge is one variant of `Forge`; a new one adds a variant, its lookup here and its branch in
+//! `agent_sessions::refresh_pr_status`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use ::inbox::github_client::BranchRef;
 use serde::Deserialize;
 use sessions::pr::{self, PullRequest};
 use sessions::remote;
@@ -15,7 +17,7 @@ use crate::machines::capture_command_capped;
 
 const GITHUB_HOST: &str = "github.com";
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(20);
-/// `gh pr view` prints a few KiB; a larger answer is not one.
+/// A Gitea pulls page is a few KiB; a larger answer is not one.
 const MAX_ANSWER: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,33 +47,13 @@ impl Forge {
     }
 }
 
-/// The pull request of `branch` in the checkout at `path`, whose remote is `remote`. None when there is none, and when the forge's CLI or login is missing or slow:
-/// all of those look the same to a view, and a machine without `gh` must not flood the log.
-pub(crate) fn pull_request(forge: Forge, host: &str, remote: &str, path: &Path, branch: &str, options: &DaemonOptions) -> Option<PullRequest> {
-    match forge {
-        Forge::GitHub => github(host, path, branch, &options.gh_program),
-        Forge::Gitea => gitea(host, remote, branch, options),
-    }
-}
-
-fn github(host: &str, path: &Path, branch: &str, gh: &Path) -> Option<PullRequest> {
-    let mut command = Command::new(gh);
-    command.current_dir(path).args(["pr", "view", branch, "--json", "number,url,state,isDraft,statusCheckRollup,title,additions,deletions"]).env("GH_PROMPT_DISABLED", "1");
-    if host != GITHUB_HOST {
-        command.env("GH_HOST", host);
-    }
-    let answer = match capture_command_capped(command, None, LOOKUP_TIMEOUT, MAX_ANSWER) {
-        Ok(answer) => answer,
-        Err(e) => {
-            tracing::debug!(error = %e, path = %path.display(), "gh did not run");
-            return None;
-        }
-    };
-    if answer.code != 0 {
-        tracing::debug!(code = answer.code, path = %path.display(), stderr = %String::from_utf8_lossy(&answer.stderr).trim(), "gh found no pull request");
-        return None;
-    }
-    pr::from_gh_json(&String::from_utf8_lossy(&answer.stdout))
+/// The GitHub host to ask and the branch to look up for `branch` of the repository at `remote`: None as the host for github.com.
+/// None when the remote names no owner and repository. The daemon's GitHub client looks the branches of all sessions up together.
+pub(crate) fn github_branch(host: &str, remote: &str, branch: &str) -> Option<(Option<String>, BranchRef)> {
+    let repo = remote::owner_repo(remote);
+    let (owner, name) = repo.split_once('/')?;
+    let host = (host != GITHUB_HOST).then(|| host.to_owned());
+    Some((host, BranchRef { owner: owner.to_owned(), name: name.to_owned(), branch: branch.to_owned() }))
 }
 
 #[derive(Deserialize)]
@@ -130,7 +112,9 @@ fn gitea_get(curl: &Path, token: &str, url: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&answer.stdout).into_owned())
 }
 
-fn gitea(host: &str, remote: &str, branch: &str, options: &DaemonOptions) -> Option<PullRequest> {
+/// The pull request of `branch` on a Gitea or Forgejo server. None when there is none, and when the tea login is missing or the
+/// server is slow: all of those look the same to a view, and a machine without tea must not flood the log.
+pub(crate) fn gitea_pull_request(host: &str, remote: &str, branch: &str, options: &DaemonOptions) -> Option<PullRequest> {
     let login = tea_login(&options.tea_config, host)?;
     let repo = remote::owner_repo(remote);
     if repo.is_empty() {
