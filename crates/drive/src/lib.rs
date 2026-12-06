@@ -207,20 +207,49 @@ impl Root {
 
     /// The folder or file at `project/path` under the root, once every segment is checked.
     fn resolve(&self, project: &str, path: &str) -> Result<PathBuf, DriveError> {
-        let project_segments = segments(project)?;
-        if !is_project(&project_segments) {
-            return Err(DriveError::Invalid(format!("{project:?} is not a project: use shared, workspaces/<name> or <owner>/<repo>")));
+        let (existing, missing) = self.resolve_parent(project, path)?;
+        match missing.first() {
+            Some(segment) => Err(DriveError::NotFound(format!("{} does not exist", existing.join(segment).display()))),
+            None => Ok(existing),
         }
+    }
+
+    /// Walks `project/path` as far as it exists and returns that part with the segments after it.
+    /// The project folder must exist. A missing segment, or a file where a folder should be, ends
+    /// the walk instead of failing, so a write can tell what it still has to make. The text and
+    /// symlink checks are those of `resolve`, so a path never leaves the root or passes a link.
+    fn resolve_parent<'a>(&self, project: &str, path: &'a str) -> Result<(PathBuf, Vec<&'a str>), DriveError> {
+        let project_segments = project_segments(project)?;
+        let rest = if path.is_empty() { Vec::new() } else { segments(path)? };
         let mut full = self.path.clone();
-        let all = project_segments.into_iter().chain(if path.is_empty() { Vec::new() } else { segments(path)? });
-        for segment in all {
+        let mut is_dir = true;
+        for segment in project_segments {
             full.push(segment);
-            let meta = fs::symlink_metadata(&full).map_err(|e| io_error(&full, e))?;
-            if meta.file_type().is_symlink() {
-                return Err(DriveError::Invalid(format!("{} is a symlink", full.strip_prefix(&self.path).unwrap_or(&full).display())));
+            is_dir = self.checked_metadata(&full)?.is_dir();
+        }
+        for (index, segment) in rest.iter().enumerate() {
+            if !is_dir {
+                return Ok((full, rest[index..].to_vec()));
+            }
+            full.push(segment);
+            match self.checked_metadata(&full) {
+                Ok(meta) => is_dir = meta.is_dir(),
+                Err(DriveError::NotFound(_)) => {
+                    full.pop();
+                    return Ok((full, rest[index..].to_vec()));
+                }
+                Err(e) => return Err(e),
             }
         }
-        Ok(full)
+        Ok((full, Vec::new()))
+    }
+
+    fn checked_metadata(&self, full: &Path) -> Result<fs::Metadata, DriveError> {
+        let meta = fs::symlink_metadata(full).map_err(|e| io_error(full, e))?;
+        if meta.file_type().is_symlink() {
+            return Err(DriveError::Invalid(format!("{} is a symlink", full.strip_prefix(&self.path).unwrap_or(full).display())));
+        }
+        Ok(meta)
     }
 }
 
@@ -291,6 +320,14 @@ pub fn mime_of(path: &Path) -> &'static str {
 /// A folder or file name Drive skips: dot names and `node_modules`.
 pub fn is_hidden(name: &str) -> bool {
     is_skipped(name)
+}
+
+fn project_segments(project: &str) -> Result<Vec<&str>, DriveError> {
+    let parts = segments(project)?;
+    if !is_project(&parts) {
+        return Err(DriveError::Invalid(format!("{project:?} is not a project: use shared, workspaces/<name> or <owner>/<repo>")));
+    }
+    Ok(parts)
 }
 
 fn is_project(segments: &[&str]) -> bool {
@@ -457,6 +494,9 @@ fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
     }
     (None, text)
 }
+
+mod write;
+pub use write::{Deleted, Moved};
 
 #[cfg(test)]
 mod tests;
