@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.76] - 2026-12-06
+
+### Features
+
+- Comment in the Diff pane: drag over line numbers to comment on rows, comment on a file or the whole change, and reply under an agent's comments. Send delivers them all to the session's agent, with an optional note or to another agent or chat on the same machine. When a send fails, a toast offers Copy comments.
+- Open a diff file in your editor from the Edit button on its header, or Cmd-click a line number (Ctrl-click on Linux and Windows) to open it at that line.
+- [Backend only] Read a text file on any machine by its absolute path, in the same shape as a Drive document. Try it: `ktrl file read /etc/hosts --machine <name>`
+
+### Fixes
+
+- The agent input check no longer mistakes Claude Code's dim prompt suggestion or Codex's placeholder for typed text, so sends with --if-input-empty go through to an idle agent. Codex's "Context 98% left" is read too.
+- A control call marked as a person's is refused when the app was not started for person calls, instead of running without its confirm.
+
 ## [0.1.75] - 2026-12-06
 
 ### Features
