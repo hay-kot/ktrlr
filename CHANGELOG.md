@@ -15,7 +15,13 @@
 
 ## [0.1.94] - 2026-12-06
 
+### Features
+
+- Settings > Alerts > Unread count turns off the count on the notifications bell and keeps the bell (`notifications.badge` in settings.json).
+
 ### Improvements
+
+- The bell's count now counts only unread notifications that your notification settings let through, so events, kinds and tags you muted no longer push it up. Sessions and agents set to Always still count.
 
 - The guide your agents read explains how GitHub inbox sources share requests, how dropped items are looked up, and what a rate-limit pause looks like, and the command reference now lists `flow.open`.
 

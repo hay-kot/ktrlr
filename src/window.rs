@@ -588,9 +588,10 @@ struct Watched {
     features: Option<SystemTime>,
 }
 
-fn notifications_value() -> Value {
-    let state = crate::daemon::notification_state();
-    json!({ "unread": state.unread, "changed": state.changed })
+/// A history row's terminal as the window names it: qualified with its machine when that is not this one.
+fn row_address(row: &Value) -> Option<String> {
+    let machine = row["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(crate::daemon::LOCAL_MACHINE);
+    row["terminal"].as_str().map(|t| if machine == crate::daemon::LOCAL_MACHINE { t.to_owned() } else { crate::mirror::qualify(t, Some(machine)) })
 }
 
 /// What of the daemon's state the published model is built from: the sessions' change count and the pins' seq.
@@ -1116,7 +1117,7 @@ impl AppWindow {
             while daemon_changes.recv().await.is_ok() {
                 if this.update_in(cx, |this, window, cx| {
                     let workspaces = mods::publish_workspaces(startable_workspaces());
-                    let notifications = mods::publish_notifications(notifications_value());
+                    let notifications = mods::publish_notifications(this.notifications_value());
                     if mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list()))) || workspaces || notifications {
                         this.refresh_snapshot_mods(cx);
                     }
@@ -1688,7 +1689,9 @@ impl AppWindow {
             } else if self.publish_layout_options() {
                 self.refresh_snapshot_mods(cx);
             }
-            // features() readers, when only features changed.
+            // The bell's count follows the notification settings.
+            mods::publish_notifications(self.notifications_value());
+            // features() and notifications() readers, when only those changed.
             self.refresh_snapshot_mods(cx);
         }
         if programs_changed {
@@ -3460,7 +3463,48 @@ impl AppWindow {
     /// What settings and the item's own mode let through for one history row. The daemon keeps the
     /// row either way: this only decides how the person is told.
     fn delivery_for(&self, row: &Value, address: Option<&str>, looking: bool) -> crate::sessions::notify::Delivery {
-        use crate::sessions::notify::{self, Kind};
+        use crate::sessions::notify;
+        let (kind, mode, tags) = self.row_facts(row, address);
+        let settings = settings::get();
+        notify::delivery(
+            &settings.notifications,
+            &notify::Row { event: notify::Event::from_row(row["event"].as_str().unwrap_or_default()), needs: row["level"] == "needs", kind, mode, tags: &tags },
+            &notify::Moment { minutes: crate::ui::time::local_minutes(), window_active: self.window_active, looking, sounds: settings.sounds.enabled },
+        )
+    }
+
+    /// What the mods read as `notifications()`. The bell's `badge` counts the unread rows that the settings and the
+    /// items' own modes let through, so a muted kind or event never runs it up; `notifications.badge` off makes it 0.
+    fn notifications_value(&self) -> Value {
+        use crate::sessions::notify;
+        let state = crate::daemon::notification_state();
+        let settings = settings::get();
+        let badge = if settings.notifications.badge {
+            let rows = crate::daemon::with_unread_notifications(<[Value]>::to_vec);
+            rows.iter()
+                .filter(|row| {
+                    let address = row_address(row);
+                    let (kind, mode, tags) = self.row_facts(row, address.as_deref());
+                    let event = notify::Event::from_row(row["event"].as_str().unwrap_or_default());
+                    notify::wanted(&settings.notifications, &notify::Row { event, needs: row["level"] == "needs", kind, mode, tags: &tags })
+                })
+                .count()
+        } else {
+            0
+        };
+        json!({ "unread": state.unread, "changed": state.changed, "badge": badge })
+    }
+
+    /// An item's own mode moved, so the bell may count other rows.
+    fn republish_notifications(&mut self, cx: &mut Context<Self>) {
+        if mods::publish_notifications(self.notifications_value()) {
+            self.refresh_snapshot_mods(cx);
+        }
+    }
+
+    /// A history row's kind, the mode of the item it is about, and that item's tags.
+    fn row_facts(&self, row: &Value, address: Option<&str>) -> (Option<crate::sessions::notify::Kind>, crate::sessions::notify::Mode, Vec<String>) {
+        use crate::sessions::notify::Kind;
         let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
         let session = row["session"].as_str().map(|s| crate::mirror::qualify(s, machine));
         let item = session.as_deref().and_then(|id| crate::daemon::with_sessions(|d| d.items.get(id).cloned()));
@@ -3479,12 +3523,7 @@ impl AppWindow {
         if let Some(addr) = address {
             tags.extend(crate::daemon::with_terminal_tags(|t| t.of(addr).to_vec()));
         }
-        let settings = settings::get();
-        notify::delivery(
-            &settings.notifications,
-            &notify::Row { event: notify::Event::from_row(row["event"].as_str().unwrap_or_default()), needs: row["level"] == "needs", kind, mode, tags: &tags },
-            &notify::Moment { minutes: crate::ui::time::local_minutes(), window_active: self.window_active, looking, sounds: settings.sounds.enabled },
-        )
+        (kind, mode, tags)
     }
 
     fn root_agent(&self, addr: &str) -> String {
@@ -4144,7 +4183,7 @@ impl AppWindow {
         let mut changed = mods::publish_machines(Value::Array(machines));
         changed |= mods::publish_daemon_machines(Value::Array(crate::daemon::with_machines(|m| m.list())));
         changed |= mods::publish_workspaces(startable_workspaces());
-        changed |= mods::publish_notifications(notifications_value());
+        changed |= mods::publish_notifications(self.notifications_value());
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         let named: Vec<usize> = (0..panes.len()).filter(|&i| panes[i].get("display").is_some()).collect();
@@ -4578,8 +4617,7 @@ impl AppWindow {
             if !row["read_at"].is_null() {
                 continue;
             }
-            let machine = row["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or(crate::daemon::LOCAL_MACHINE);
-            let address = row["terminal"].as_str().map(|t| if machine == crate::daemon::LOCAL_MACHINE { t.to_owned() } else { crate::mirror::qualify(t, Some(machine)) });
+            let address = row_address(&row);
             let alert = match (row["kind"].as_str(), row["event"].as_str()) {
                 (Some("agent"), Some("needs_you")) => Some(model::Alert::Blocked),
                 (Some("agent"), Some("finished")) => Some(model::Alert::Done),
@@ -6202,6 +6240,7 @@ impl AppWindow {
                         return self.fail(format!("no session {id:?}"));
                     }
                     Self::set_flag(crate::sessions::notify::SESSION_FLAGS, &id, mode.to_stored());
+                    self.republish_notifications(cx);
                 }
             }
             "session.open" => {
@@ -6497,6 +6536,7 @@ impl AppWindow {
                 let Some(terminal) = Self::owned(a, "terminal") else { return self.fail("agent.notify needs terminal") };
                 let Some(mode) = Self::notify_mode(a) else { return self.fail("agent.notify needs mode (default, always or mute)") };
                 Self::set_flag(crate::sessions::notify::AGENT_FLAGS, &terminal, mode.to_stored());
+                self.republish_notifications(cx);
             }
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };
@@ -13988,6 +14028,58 @@ mod tests {
                 assert!(this.run_as("session.notify", args, false, window, cx)["error"].is_string(), "session.notify needs a known mode");
             }
         });
+    }
+
+    #[test]
+    fn the_bell_counts_only_wanted_unread_rows_and_the_badge_setting_hides_it() {
+        in_own_process("bell_badge_live");
+    }
+
+    /// t-9s4rh01a: the bell showed the history's whole unread count (307 for Hayden, who mutes most events). It now
+    /// counts the unread rows the settings and the items' own modes let through, and `notifications.badge` off makes
+    /// it 0 while the history's own unread count stays.
+    #[gpui::test]
+    fn bell_badge_live(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("bell_badge_live") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"main","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "chat", "kind": "chat", "state": "active", "path": "/d/c", "props": {}, "tags": [], "terminals": []}),
+            json!({"id": "s-2", "name": "code", "kind": "code", "state": "active", "path": "/d/k", "props": {}, "tags": [], "terminals": []}),
+        ]);
+        let row = |id: i64, event: &str, session: &str, terminal: Option<&str>| json!({"id": id, "machine": "local", "kind": "agent", "level": if event == "needs_you" { "needs" } else { "info" }, "event": event, "session": session, "terminal": terminal, "read_at": null});
+        crate::daemon::set_unread_notifications_for_test(vec![
+            row(4, "needs_you", "s-1", Some("t1")),
+            row(3, "finished", "s-1", Some("t1")),
+            row(2, "finished", "s-2", None),
+            row(1, "stopped", "s-2", None),
+        ]);
+        // In the app the daemon's change wakes the window, which publishes; the test setter wakes nobody.
+        view.update(cx, |this, cx| this.republish_notifications(cx));
+        let write = |text: &str| std::fs::write(crate::settings::path(), text).unwrap();
+        let bell = |view: &gpui::Entity<super::AppWindow>, cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |this, window, cx| this.reload_config(window, cx));
+            let value = crate::mods::published_notifications();
+            (value["badge"].as_u64().unwrap(), value["unread"].as_u64().unwrap())
+        };
+        write("{}");
+        assert_eq!(bell(&view, cx), (4, 4), "everything is wanted by default");
+        write(r#"{"notifications":{"events":["needs_you"]}}"#);
+        assert_eq!(bell(&view, cx), (1, 4), "muted events do not count; the history's count stays");
+        write(r#"{"notifications":{"kinds":["code"]}}"#);
+        assert_eq!(bell(&view, cx), (2, 4), "a chat is not a wanted kind");
+        write(r#"{"notifications":{"events":[],"kinds":[]}}"#);
+        assert_eq!(bell(&view, cx), (0, 4));
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("agent.notify", json!({ "terminal": "t1", "mode": "always" }), false, window, cx);
+        });
+        assert_eq!(bell(&view, cx), (2, 4), "an agent set to Always counts whatever the filters say");
+        write(r#"{"notifications":{"badge":false}}"#);
+        assert_eq!(bell(&view, cx), (0, 4), "badge off hides the count");
+        write("{}");
+        assert_eq!(bell(&view, cx), (4, 4), "and it comes back live");
     }
 
     #[test]

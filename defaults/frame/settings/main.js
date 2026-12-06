@@ -77,6 +77,7 @@ function notificationsOf(person) {
   return {
     desktop: "background",
     dock_bounce: true,
+    badge: true,
     events: old ?? NOTIFY_EVENTS.map(([v]) => v),
     kinds: NOTIFY_KINDS.map(([v]) => v),
     do_not_disturb: false,
@@ -1168,6 +1169,7 @@ export default class Settings extends View {
       ...(window()?.platform === "macos"
         ? [this.row(t, "Bounce the Dock", "Once, when an agent needs you and Ktrlr is in the back.", this.toggle(t, "st-n-bounce", n.dock_bounce, set({ dock_bounce: !n.dock_bounce })), COLUMN)]
         : []),
+      this.row(t, "Unread count", "The count on the bell in the page bar. It counts only what the events, kinds, muted tags and each item's own setting let through.", this.toggle(t, "st-n-badge", n.badge, set({ badge: !n.badge })), COLUMN),
       this.row(t, "Events", "Which events tell you. Anything raised by a mod or ktrl notify always does.", this.checks(t, "st-n-event", NOTIFY_EVENTS, n.events, list("events")), BELOW),
       this.row(t, "Kinds", "Where they come from.", this.checks(t, "st-n-kind", NOTIFY_KINDS, n.kinds, list("kinds")), BELOW),
       this.row(t, "Do not disturb", "Only a toast, no sound, desktop notification or Dock bounce.", this.toggle(t, "st-n-dnd", n.do_not_disturb, set({ do_not_disturb: !n.do_not_disturb })), COLUMN),

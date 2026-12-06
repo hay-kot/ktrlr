@@ -1349,7 +1349,10 @@ What's about the user, never a look:
   the active window, or for an item set to `always`), `"always"` (whenever the person is
   not looking at the item) or `"never"`. `dock_bounce`: `true` (the default); the Dock
   bounces once for a row that needs the person while Ktrlr is in the back.
-  `events`: `["needs_you", "finished", "stopped"]` (the default, any of them; a row
+  `badge`: `true` (the default); `false` hides the unread count on the page bar's bell
+  and keeps the bell. The count takes only the unread rows that `events`, `kinds`,
+  `mute_tags` and each item's own mode let through. Nothing draws a Dock badge for
+  notifications. `events`: `["needs_you", "finished", "stopped"]` (the default, any of them; a row
   raised by a mod or `ktrl notify` is not filtered by it). `kinds`: `["code", "chat",
   "terminal", "remote"]` (the default): which items notify (code sessions, chats, plain
   terminals, items on another machine). `do_not_disturb`: `false`; when on, a toast is
@@ -1670,9 +1673,11 @@ only, a search, and Mark all read. The tab and Unread only are kept in shared()
 (`notifications.filter`, `notifications.unreadOnly`), so the popup opens as it was
 left. A click on the bell while the popup is open closes it, as does a click on
 any page-bar button whose popup is open. A count badge shows the unread rows
-(`BarButton`, the page bar's one counted button). A click goes to the agent or session the row
+that the notification settings let through (`BarButton`, the page bar's one counted button). A click goes to the agent or session the row
 is about and marks it read. Mods read `notifications()`, which answers
-`{ unread, changed }` (`changed` moves with every new or read row), and list the
+`{ unread, badge, changed }` (`unread` is the history's whole unread count, `badge`
+the bell's: the unread rows the notification settings let through, 0 with
+`notifications.badge` off; `changed` moves with every new or read row), and list the
 rows themselves with `daemonCall("notification.list", { limit: 200 })`.
 
 Page tabs act like tabs: the bar shows only the pages someone opened. A new

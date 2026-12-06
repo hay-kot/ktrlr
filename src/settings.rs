@@ -1587,7 +1587,8 @@ mod tests {
         use crate::sessions::notify::{Desktop, Event, Kind};
         let n = super::parse_person("{}").unwrap().notifications;
         assert_eq!(n.desktop, Desktop::Background);
-        assert!(n.dock_bounce && !n.do_not_disturb && n.quiet_hours.is_none() && n.mute_tags.is_empty());
+        assert!(n.dock_bounce && n.badge && !n.do_not_disturb && n.quiet_hours.is_none() && n.mute_tags.is_empty());
+        assert!(!super::parse_person(r#"{"notifications":{"badge":false}}"#).unwrap().notifications.badge);
         assert_eq!(n.events, [Event::NeedsYou, Event::Finished, Event::Stopped]);
         assert_eq!(n.kinds, [Kind::Code, Kind::Chat, Kind::Terminal, Kind::Remote]);
         let set = super::parse_person(r#"{"notifications":{"desktop":"never","quiet_hours":{"from":"22:00","to":"08:00"},"mute_tags":["x"]}}"#).unwrap().notifications;

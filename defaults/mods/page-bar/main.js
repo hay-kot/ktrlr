@@ -153,7 +153,8 @@ export default class PageBar extends View {
       .tooltip(`Dev build${d.session ? ` from ${d.session}` : ""}${d.commit ? ` at ${d.commit}` : ""}`)
       .child(d.label);
     // The bar's one counted button (BarButton): a mod's counted button in the status slot looks the same.
-    const unread = notifications().unread;
+    // The unread rows the notification settings let through; 0 with notifications.badge off.
+    const unread = notifications().badge;
     const bell = () => div().id("page-bell").flex_none()
       .on_mouse_down("left", stop).on_click(() => openOverlay({ mod: "notifications", kind: "popup", width: 360, height: 0.7 }))
       .child(BarButton.new("page-bell-button", { icon: "mods/page-bar/bell.svg", label: "Notifications", count: unread }));

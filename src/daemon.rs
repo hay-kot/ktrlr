@@ -668,6 +668,8 @@ struct Shared {
     notification_news: Vec<Value>,
     /// The history's unread count and how many times it was read: mods redraw on a change of either.
     notification_state: NotificationState,
+    /// The unread history rows, newest first, for the bell to count the ones the settings let through.
+    unread_notifications: Vec<Value>,
     /// This machine's daemon.json error as the daemon last said it; None while the file is good.
     config_error: Option<String>,
     /// A new daemon.json error that no toast has shown yet.
@@ -677,7 +679,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), inbox_tags: Vec::new(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_comment_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), unread_notifications: Vec::new(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -943,6 +945,11 @@ pub fn notification_state() -> NotificationState {
     shared().notification_state
 }
 
+/// Runs `f` over the newest unread history rows, newest first.
+pub fn with_unread_notifications<R>(f: impl FnOnce(&[Value]) -> R) -> R {
+    f(&shared().unread_notifications)
+}
+
 /// The notification rows appended since the last call, oldest first. Rows already in the history when the app connected are never in it.
 pub fn take_notifications() -> Vec<Value> {
     std::mem::take(&mut shared().notification_news)
@@ -959,6 +966,14 @@ pub fn push_notification_for_test(row: Value) {
 pub fn set_notification_state_for_test(unread: u64) {
     let mut s = shared();
     s.notification_state = NotificationState { unread, changed: s.notification_state.changed + 1 };
+}
+
+/// Sets the unread rows a window test's bell counts.
+#[cfg(test)]
+pub fn set_unread_notifications_for_test(rows: Vec<Value>) {
+    let mut s = shared();
+    s.notification_state = NotificationState { unread: rows.len() as u64, changed: s.notification_state.changed + 1 };
+    s.unread_notifications = rows;
 }
 
 /// The `notification.read` calls a window made, for window tests: they never reach a daemon.
@@ -1362,6 +1377,9 @@ fn request_notification_fetch() {
 /// The most rows one fetch takes. A longer gap (the daemon was away) delivers only the newest.
 const NOTIFICATION_BATCH: u32 = 50;
 
+/// The most unread rows the bell looks at: the daemon keeps 1000 history rows, so this is every unread one.
+const UNREAD_ROWS: u32 = 1000;
+
 /// Turns the daemon's `appended` events into rows for the window. The event only carries ids, so this reads
 /// `notification.list`. `delivered` is the highest row id already handed out: the first read only sets it, so
 /// history from before the app started is never delivered, and a reconnect resumes from it.
@@ -1379,9 +1397,23 @@ fn notification_loop() {
         let rows = reply["notifications"].as_array().map(Vec::as_slice).unwrap_or_default();
         let fresh = take_fresh(&mut delivered, rows);
         let unread = reply["unread"].as_u64().unwrap_or(0);
+        let unread_rows = if unread == 0 {
+            Some(Vec::new())
+        } else {
+            match call("notification.list", json!({ "unread": true, "limit": UNREAD_ROWS })) {
+                Ok(reply) => Some(reply["notifications"].as_array().cloned().unwrap_or_default()),
+                Err(e) => {
+                    tracing::info!("notification.list unread: {}", e.message);
+                    None
+                }
+            }
+        };
         change(|s| {
             s.notification_news.extend(fresh);
             s.notification_state = NotificationState { unread, changed: s.notification_state.changed + 1 };
+            if let Some(rows) = unread_rows {
+                s.unread_notifications = rows;
+            }
         });
     }
 }

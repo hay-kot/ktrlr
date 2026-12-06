@@ -804,7 +804,7 @@ pub struct Snapshot {
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), features: json!([]), spaces: json!([]), machines: json!([]), daemon_machines: json!([]), workspaces: json!([]), notifications: json!({ "unread": 0, "badge": 0, "changed": 0 }), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
     }
 }
 
@@ -855,6 +855,11 @@ pub fn publish_workspaces(v: Value) -> bool {
 }
 pub fn publish_notifications(v: Value) -> bool {
     publish("notifications", |s| (std::mem::replace(&mut s.notifications, v.clone()), v))
+}
+/// What mods read as `notifications()` now.
+#[cfg(test)]
+pub fn published_notifications() -> Value {
+    SNAPSHOT.with(|s| s.borrow().notifications.clone())
 }
 pub fn publish_spaces(v: Value) -> bool {
     publish("spaces", |s| (std::mem::replace(&mut s.spaces, v.clone()), v))

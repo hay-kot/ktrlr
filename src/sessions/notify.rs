@@ -159,6 +159,8 @@ fn minutes_of(time: &str) -> Option<u32> {
 pub struct Notifications {
     pub desktop: Desktop,
     pub dock_bounce: bool,
+    /// The unread count on the bell in the page bar.
+    pub badge: bool,
     pub events: Vec<Event>,
     pub kinds: Vec<Kind>,
     pub do_not_disturb: bool,
@@ -171,6 +173,7 @@ impl Default for Notifications {
         Notifications {
             desktop: Desktop::Background,
             dock_bounce: true,
+            badge: true,
             events: vec![Event::NeedsYou, Event::Finished, Event::Stopped],
             kinds: vec![Kind::Code, Kind::Chat, Kind::Terminal, Kind::Remote],
             do_not_disturb: false,
@@ -228,10 +231,12 @@ impl Delivery {
     }
 }
 
-pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
+/// Whether the settings and the item's own mode let the row tell the person at all, whatever the clock and the
+/// window say. The bell counts only these rows.
+pub fn wanted(n: &Notifications, row: &Row) -> bool {
     // An item's own mode beats the global filters both ways (t-x272ej8t): Mute silences it whatever they allow, and
     // Always opts it back in whatever they leave out. Quiet hours, do not disturb and the desktop setting still apply.
-    let wanted = match row.mode {
+    match row.mode {
         Mode::Mute => false,
         Mode::Always => true,
         Mode::Default => {
@@ -239,8 +244,11 @@ pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
                 && row.kind.is_none_or(|k| n.kinds.contains(&k))
                 && !row.tags.iter().any(|t| n.mute_tags.iter().any(|m| m.eq_ignore_ascii_case(t)))
         }
-    };
-    if !wanted {
+    }
+}
+
+pub fn delivery(n: &Notifications, row: &Row, at: &Moment) -> Delivery {
+    if !wanted(n, row) {
         return Delivery::default();
     }
     let toast = !at.looking;

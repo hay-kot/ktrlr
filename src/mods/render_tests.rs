@@ -774,14 +774,15 @@ fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
     assert_eq!(tree.matches("page-menu-group-").count(), 2, "one label per group, not per page: {tree}");
 }
 
-/// The page bar's bell is always there and shows the unread count as a badge.
+/// The page bar's bell is always there and shows the window's `badge` count, not the history's whole unread count:
+/// muted rows and `notifications.badge` off leave it lower or at 0 (t-9s4rh01a).
 #[gpui::test]
-fn the_page_bar_bell_shows_the_unread_count(cx: &mut TestAppContext) {
+fn the_page_bar_bell_shows_the_badge_count(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     for unread in [0, 7, 250] {
         let mut values = fixture(true, json!({}), updates("current", "current"));
-        values.insert("notifications".into(), json!({ "unread": unread, "changed": 1 }));
+        values.insert("notifications".into(), json!({ "unread": 307, "badge": unread, "changed": 1 }));
         let tree = describe_with_values(cx, &staged, "mods/page-bar", values, None).unwrap();
         assert!(tree.contains("page-bell") && tree.contains("Notifications"), "the bell never goes away: {tree}");
         assert!(tree.contains("ktrlr.BarButton \"page-bell-button\"") && tree.contains("bell.svg"), "the bar's one counted button: {tree}");
