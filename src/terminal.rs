@@ -1406,7 +1406,7 @@ impl TerminalView {
         let remote = self.address.contains('/');
         if remote || crate::wsl::active().is_none() {
             if let Some((target, _)) = self.link_at_with(pos, |path| Some(links::resolve(path, self.cwd.as_deref(), remote))) {
-                Self::open_link(target, cx);
+                self.open_link(target, cx);
                 return true;
             }
             return false;
@@ -1415,7 +1415,7 @@ impl TerminalView {
         self.link_click_resolver = None;
         if query.paths.is_empty() {
             if let Some((target, _)) = terminal {
-                Self::open_link(target, cx);
+                self.open_link(target, cx);
                 return true;
             }
             return false;
@@ -1424,7 +1424,7 @@ impl TerminalView {
             && let Some(resolved) = &self.link_cache.resolved
         {
             if let Some((target, _)) = self.link_at_with(pos, |path| resolved.get(path).cloned()) {
-                Self::open_link(target, cx);
+                self.open_link(target, cx);
                 return true;
             }
             return false;
@@ -1438,16 +1438,18 @@ impl TerminalView {
                 if current == query && current_terminal == terminal
                     && let Some((target, _)) = this.link_at_with(pos, |path| resolved.get(path).cloned())
                 {
-                    Self::open_link(target, cx);
+                    this.open_link(target, cx);
                 }
             });
         }));
         true
     }
 
-    fn open_link(target: LinkTarget, cx: &mut Context<Self>) {
+    fn open_link(&self, target: LinkTarget, cx: &mut Context<Self>) {
+        // A loopback link from another machine's terminal means that machine's port: the window forwards it first.
+        let remote_loopback = |click: &links::Click| self.address.contains('/') && matches!(&click.native, Some(links::Target::Url(url)) if links::Loopback::parse(url).is_some());
         match target {
-            LinkTarget::External(click) if !click.handlers.is_empty() => cx.emit(TerminalEvent::Link(click)),
+            LinkTarget::External(click) if !click.handlers.is_empty() || remote_loopback(&click) => cx.emit(TerminalEvent::Link(click)),
             LinkTarget::External(click) => {
                 if let Some(target) = click.native {
                     links::open(&target);

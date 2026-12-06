@@ -4103,6 +4103,36 @@ impl AppWindow {
 
     // ---- core facts --------------------------------------------------------
 
+    /// Opens a link no mod took. A loopback web link from another machine's terminal names that
+    /// machine's port: it is forwarded here first (`port.forward`), then opened on the forward.
+    fn open_native(&mut self, target: crate::links::Target, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let remote = match (&target, machine) {
+            (crate::links::Target::Url(url), Some(machine)) if machine != crate::daemon::LOCAL_MACHINE => crate::links::Loopback::parse(url).map(|l| (l, machine)),
+            _ => None,
+        };
+        let Some((loopback, machine)) = remote else {
+            crate::links::open(&target);
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let port = loopback.port;
+            let on = machine.clone();
+            let reply = cx.background_executor().spawn(async move { crate::daemon::call("port.forward", json!({ "machine": on, "port": port })) }).await;
+            match reply.map(|r| r["local_port"].as_u64().and_then(|p| u16::try_from(p).ok())) {
+                Ok(Some(local)) => crate::links::open(&crate::links::Target::Url(loopback.here(local))),
+                failed => {
+                    let body = match failed {
+                        Err(e) if e.data.hint.is_empty() => e.message,
+                        Err(e) => format!("{}\n\n{}", e.message, e.data.hint),
+                        Ok(_) => "port.forward answered no local port".to_owned(),
+                    };
+                    let _ = this.update_in(cx, |this, window, cx| this.error_notice(&format!("Couldn't open port {port} of {machine}"), &body, window, cx));
+                }
+            }
+        })
+        .detach();
+    }
+
     fn handle_link(&mut self, block: &str, address: &str, click: &crate::links::Click, window: &mut Window, cx: &mut Context<Self>) {
         let pane = block.strip_suffix(SWAP).unwrap_or(block);
         let tab = self.model.tab_of(pane);
@@ -4119,6 +4149,7 @@ impl AppWindow {
             (id.clone(), (self.folders.get(id).map(|f| f.dir.clone()), link.clone()))
         }).collect();
         let native = click.native.clone();
+        let machine = address.split_once('/').map(|(machine, _)| machine.to_owned());
         let id = mods::new_overlay_id();
         let task_id = id.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -4141,7 +4172,7 @@ impl AppWindow {
                 match result {
                     Ok(false) => {
                         if let Some(target) = native {
-                            crate::links::open(&target);
+                            this.open_native(target, machine, window, cx);
                         }
                     }
                     Ok(true) => {}

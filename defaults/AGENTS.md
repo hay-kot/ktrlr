@@ -2839,6 +2839,11 @@ its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
   shows live forwards and `ktrl port close box 3000` ends one; all end when
   this daemon stops. Only machines reached over ssh forward, not `--via`
   ones, and ssh must log in without asking.
+- Ctrl-click (Cmd-click on macOS) on a `localhost`, `127.0.0.1`, `0.0.0.0` or
+  `[::1]` web link in a terminal on the machine forwards that port first
+  (`port.forward`) and opens the link on the forward here, path kept. A link
+  handler mod that takes the link runs instead; a failed forward shows a toast
+  with ssh's reason.
 
 ## Keep in mind
 

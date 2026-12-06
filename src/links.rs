@@ -461,6 +461,49 @@ where
     Ok(false)
 }
 
+/// A web link to a loopback address (`localhost`, `127.0.0.1`, `0.0.0.0`, `[::1]`): printed in a
+/// terminal on another machine, it means that machine's port, which must be forwarded here first.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Loopback {
+    pub port: u16,
+    scheme: String,
+    rest: String,
+}
+
+impl Loopback {
+    pub fn parse(url: &str) -> Option<Loopback> {
+        let (scheme, after) = url.split_once("://")?;
+        let default_port = match scheme.to_ascii_lowercase().as_str() {
+            "http" => 80,
+            "https" => 443,
+            _ => return None,
+        };
+        let end = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let (authority, rest) = after.split_at(end);
+        let (host, port) = match authority.strip_prefix("[::1]") {
+            Some("") => ("[::1]", None),
+            Some(tail) => ("[::1]", Some(tail.strip_prefix(':')?)),
+            None => match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            },
+        };
+        if !["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].contains(&host.to_ascii_lowercase().as_str()) {
+            return None;
+        }
+        let port = match port {
+            Some(digits) => digits.parse().ok().filter(|p| *p != 0)?,
+            None => default_port,
+        };
+        Some(Loopback { port, scheme: scheme.to_owned(), rest: rest.to_owned() })
+    }
+
+    /// The same link to `local_port` on this computer.
+    pub fn here(&self, local_port: u16) -> String {
+        format!("{}://127.0.0.1:{local_port}{}", self.scheme, self.rest)
+    }
+}
+
 /// Hands the target to the system's default handler.
 pub fn open(target: &Target) {
     let arg = match target {
@@ -569,6 +612,24 @@ fn run_opener(command: &mut std::process::Command) {
         // Reaped off the UI thread so it never lingers as a zombie.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
         Err(e) => tracing::warn!("cannot run {:?}: {e}", command.get_program()),
+    }
+}
+
+#[cfg(test)]
+mod loopback_tests {
+    use super::Loopback;
+
+    #[test]
+    fn a_loopback_link_names_its_port_and_moves_to_the_forward_with_its_path() {
+        let l = Loopback::parse("http://localhost:5173/app?x=1#top").unwrap();
+        assert_eq!((l.port, l.here(49152)), (5173, "http://127.0.0.1:49152/app?x=1#top".to_owned()));
+        assert_eq!(Loopback::parse("https://127.0.0.1").unwrap().port, 443);
+        assert_eq!(Loopback::parse("http://0.0.0.0:8000").unwrap().here(8000), "http://127.0.0.1:8000");
+        assert_eq!(Loopback::parse("http://[::1]:3000/").unwrap().port, 3000);
+        assert_eq!(Loopback::parse("HTTP://LOCALHOST:3000").unwrap().port, 3000);
+        for other in ["http://example.com:3000", "http://localhost.evil.com/", "ftp://localhost:21", "http://user@localhost:3000", "http://localhost:0", "http://localhost:x", "file:///tmp/a"] {
+            assert_eq!(Loopback::parse(other), None, "{other}");
+        }
     }
 }
 
