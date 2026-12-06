@@ -732,6 +732,24 @@ fn tag_ops_edit_and_replace_a_sessions_tags_and_list_them() {
 }
 
 #[test]
+fn a_task_created_from_a_session_takes_its_repo_unless_the_call_names_one() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("app");
+    git(Path::new(&folder), &["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    let created = create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(created["repo"], "acme/app");
+
+    let mut agent = conn_as(&h, Some(&h.caller_token(&id)), None);
+    let repo_of = |conn: &mut Conn, params: Value| conn.call("task.create", params).unwrap()["repo"].as_str().unwrap().to_owned();
+    assert_eq!(repo_of(&mut agent, json!({"title": "e", "type": "epic"})), "acme/app");
+    assert_eq!(repo_of(&mut agent, json!({"title": "e", "type": "epic", "repo": "other/tool"})), "other/tool", "an explicit repo wins");
+    assert_eq!(repo_of(&mut agent, json!({"title": "e", "type": "epic", "repo": ""})), "", "an explicit empty repo means none");
+    assert_eq!(repo_of(&mut conn, json!({"title": "e", "type": "epic"})), "", "a caller with no session has no repo to give");
+}
+
+#[test]
 fn recycling_a_folder_ends_its_terminals_and_never_resets_it() {
     let h = Harness::start();
     let mut conn = h.conn();

@@ -49,7 +49,7 @@ pub struct TaskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub machine: Option<String>,
-    /// The repository the task belongs to, as owner/repo, if it belongs to one.
+    /// The repository the task belongs to, as owner/repo. Default: the calling session's repo. An empty value means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub repo: Option<String>,
@@ -95,7 +95,7 @@ impl Op for TaskCreate {
                    `task next` walks the tree and hands out only leaf tasks, \
                    and a parent task resolves when its children are done. \
                    Set assign to take the task yourself. \
-                   repo is optional: set it when the task belongs to a repository (owner/repo). \
+                   repo (owner/repo) defaults to the repo of the calling session (KTRLR_SESSION), never to the working directory; give repo to choose another, or an empty repo for none. \
                    An item lives on one machine. machine, or the machine part of parent_id, picks it; the id of an item on another machine starts with its name (box/t-1a2b). \
                    The parent and the new item share a machine, and assign is for the local machine only.",
     };

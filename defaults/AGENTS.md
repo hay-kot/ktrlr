@@ -2209,6 +2209,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl task next <epic> --assign`, `ktrl task prune [--older-than 7d]
   [--dry-run]` (finished items, whole epics only when all of it is
   finished). `ktrl task <verb> --help` for the rest.
+- A task created from a session's terminal takes that session's repo
+  (`owner/repo`), wherever ktrl runs; `--repo` picks another, `--repo ""` none.
 - `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`
   (`<machine_id>/<session id>` in a session's terminal; any other string is
   stored as given). Without it, assign fails, and a session of another machine

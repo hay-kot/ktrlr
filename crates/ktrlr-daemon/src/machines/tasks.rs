@@ -25,7 +25,7 @@ use crate::{Caller, Inner};
 pub(super) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: Value) -> Routed {
     match method {
         "task.list" => list(inner, caller, params),
-        "task.create" => forward_single(inner, method, "parent_id", params),
+        "task.create" => forward_single(inner, method, "parent_id", with_caller_repo(inner, caller, params)),
         "task.next" => forward_single(inner, method, "epic_id", params),
         "task.show" | "task.update" | "task.delete" | "task.comment" => by_id(inner, method, params),
         _ => Routed::Here(params),
@@ -75,6 +75,20 @@ fn assign_is_local_only(params: &Value, machine: &str) -> Result<(), RpcError> {
         return Err(RpcError::new(ErrorKind::Invalid, format!("assign is for tasks on the local machine; {machine} cannot tell which session on this machine is the caller")).hint("name the session instead: task update <id> --assign-session <session>"));
     }
     Ok(())
+}
+
+/// A create without `repo` takes the calling session's repo. The hub fills it in before it forwards, because only this
+/// machine knows its own sessions; a present `repo`, even an empty one, is the caller's choice and stays.
+fn with_caller_repo(inner: &Inner, caller: Option<&Caller>, mut params: Value) -> Value {
+    let Some(caller) = caller.filter(|caller| caller.foreign_machine.is_none()) else { return params };
+    if params.get("repo").is_some_and(|repo| !repo.is_null()) {
+        return params;
+    }
+    let repo = inner.state().sessions.get(&caller.id).map(|session| session.repo).unwrap_or_default();
+    if !repo.is_empty() {
+        params["repo"] = json!(repo);
+    }
+    params
 }
 
 /// A create or a next: its machine comes from `machine` or from the one reference `key`, and that reference reaches the machine as its own.
