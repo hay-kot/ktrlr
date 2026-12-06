@@ -65,7 +65,7 @@
               "id": "scope",
               "type": "block",
               "size": {
-                "px": 34
+                "px": 40
               },
               "content": {
                 "view": "scope"

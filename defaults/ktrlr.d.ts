@@ -659,7 +659,8 @@ export function placement(): {
  *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
  *  (the bar on the row the keys act on, and what is selected), info (a plain notice, from ansi4),
  *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
- *  shadow (a popover's drop shadow). Use the role, not a base color, so mods and views match.
+ *  shadow (a popover's drop shadow), tab_selected and tab_hover (a page or pane tab, selected or
+ *  under the pointer). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 
@@ -667,6 +668,11 @@ export function theme(): Record<string, string>;
  *  such as "ansi4", or "#rrggbb"). The one contrast rule the app uses, so a mark's letter or a
  *  tile's label reads on every theme's colors. */
 export function inkOn(color: string): string;
+
+/** The window's shell, the same on every page: `bar` is the height of the page bar and of every
+ *  bar right under it (a sidebar's top row, a pane's tab bar), so their lines meet across the
+ *  sidebar divider; `tab` is the size of a page or pane tab. Use it for a bar or a tab a mod draws. */
+export function shell(): { bar: number; tab: { height: number; radius: number } };
 
 /** The app's own components, drawn by Ktrlr in the theme's tokens, so a mod looks like the
  *  views around it. Each is a leaf: wrap it in a div for clicks or layout.

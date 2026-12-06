@@ -2,7 +2,7 @@
 // (its program's icon, its name, its status), and + to start a shell or an agent.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme } from "ktrlr";
+import { spaces, panes, run, openOverlay, theme, shell } from "ktrlr";
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
@@ -57,9 +57,9 @@ export default class SessionTabs extends View {
       // A tab that is one view pane (Tasks) goes by the view, as the + menu names it.
       const name = c.view && !c.named ? c.view.title : label(c, lead);
       return this.reorder.tab(h_flex().id(`stab-${c.id}`), c.id, plan)
-        .h(28).pl(10).pr(6).gap(7).flex_none().items_center().rounded(7).text_size(12.5)
-        .text_color(ink).when(shown, el => el.bg(t.raised))
-        .when(!shown, el => el.hover(s => s.bg(t.hover).text_color(t.foreground)))
+        .h(shell().tab.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(shell().tab.radius).text_size(12.5)
+        .text_color(ink).when(shown, el => el.bg(t.tab_selected))
+        .when(!shown, el => el.hover(s => s.bg(t.tab_hover).text_color(t.foreground)))
         .on_hover(hover(c.id))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();

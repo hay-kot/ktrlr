@@ -8,7 +8,7 @@
 // the page its own name back.
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { pages, layout, notifications, shared, setShared, run, openOverlay, theme, window, settings, nextCommand } from "ktrlr";
+import { pages, layout, notifications, shared, setShared, run, openOverlay, theme, shell, window, settings, nextCommand } from "ktrlr";
 import { Reorder } from "./reorder.js";
 import { Rename } from "./rename.js";
 
@@ -111,11 +111,13 @@ export default class PageBar extends View {
 
     const tab = p => {
       const editing = this.rename.editing(p.id);
-      return this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(28).pl(10).pr(6).gap(7).flex_none().items_center().rounded(8)
-        .border_1().border_color(this.reorder.held(p.id) ? t.drag : p.active ? t.border : "#00000000").text_size(13)
+      // The pane tabs' shape and fill (session-tabs), from the one shell spec.
+      const { tab: size } = shell();
+      return this.reorder.tab(h_flex().id(`page-${p.id}`), p.id, plan).h(size.height).pl(10).pr(6).gap(7).flex_none().items_center().rounded(size.radius)
+        .border_1().border_color(this.reorder.held(p.id) ? t.drag : "#00000000").text_size(13)
         .text_color(p.active ? t.foreground : t.muted)
-        .when(p.active, el => el.bg(t.background))
-        .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.hover).text_color(t.foreground)))
+        .when(p.active, el => el.bg(t.tab_selected))
+        .when(!p.active, el => el.cursor_pointer().hover(s => s.bg(t.tab_hover).text_color(t.foreground)))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           if (editing) return;

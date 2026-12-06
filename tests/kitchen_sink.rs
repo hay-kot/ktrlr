@@ -278,6 +278,7 @@ fn build_ktrlr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("theme", json!({ "background": "#111827", "foreground": "#f8fafc" })),
         ("themes", json!([{ "name": "graphite", "light": false, "colors": { "background": "#111827" } }])),
         ("inkOn", json!("#ffffff")),
+        ("shell", json!({ "bar": 40, "tab": { "height": 28, "radius": 8 } })),
         ("fonts", json!(["Monospace", "Sans"])),
         (
             "updates",

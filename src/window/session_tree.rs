@@ -7,7 +7,7 @@
 //! clicks and keys into the window's own commands.
 
 use super::row_window;
-use super::section_size::SECTION_HEADER;
+use super::section_size::{self, SECTION_HEADER};
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
 use crate::sessions::tree::{Action, Key, LooseTerminal, NodeId, Row};
@@ -294,7 +294,7 @@ impl AppWindow {
                     };
                     d.child(empty_hint(empty))
                 }), cx))
-            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
+            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).when(!rows.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
 
@@ -399,7 +399,7 @@ impl AppWindow {
             .child(self.measured(format!("{block}#head"), div().flex().flex_col()
                 .when(!narrow, |d| d.child(self.tree_heading(block, pins.len(), Section::Pinned, cx)))
                 .when(loaded && pins.is_empty() && !narrow, |d| d.child(empty_hint(PINNED_EMPTY))), cx))
-            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
+            .child(div().id("pinned-tree-rows").flex_1().min_h_0().overflow_y_scroll().when(!pins.is_empty(), |d| d.pt(z(section_size::ROWS_TOP))).pb(z(section_size::ROWS_PAD)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
     }
 

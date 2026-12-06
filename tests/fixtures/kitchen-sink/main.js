@@ -146,6 +146,7 @@ import {
   theme as ktrlrTheme,
   themes,
   inkOn,
+  shell,
   fonts,
   updates,
   presentUpdateNotes,
@@ -494,6 +495,7 @@ export default class KitchenSink extends View {
     void ktrlrTheme();
     void themes();
     void inkOn("ansi4");
+    void shell();
     void fonts();
     void updates();
     presentUpdateNotes(["0.1.18"]);

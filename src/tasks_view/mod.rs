@@ -714,7 +714,7 @@ impl TasksView {
             .items_center()
             .gap(z(8.0))
             .px(z(12.0))
-            .h(z(48.0))
+            .h(z(crate::ui::shell::BAR))
             .border_b_1()
             .border_color(c("border"))
             .child(

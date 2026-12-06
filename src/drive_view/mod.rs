@@ -33,7 +33,7 @@ pub const VIEW: &str = "drive";
 
 const ROW_HEIGHT: f32 = 26.0;
 /// The reader's top bar; the tree's picker row is the same height, so the two lines up.
-const TOP_BAR_HEIGHT: f32 = 44.0;
+const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
 const NOTE_ROW_HEIGHT: f32 = 30.0;
 /// How many files the tree's Recent section lists.

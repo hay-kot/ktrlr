@@ -10,8 +10,12 @@ use super::*;
 /// The most an auto section grows to, as a share of the sections column.
 pub(super) const AUTO_CAP: f32 = 0.4;
 
-/// What is left under a section's header and help line: the scroll area's bottom padding.
+/// What is left under a section's last row: the scroll area's bottom padding.
 pub(super) const ROWS_PAD: f32 = 8.0;
+/// Above a section's first row, on top of the row's own 4 px gap: together the
+/// same 8 px as under its last row, so every section has one rhythm (t-ax8lu2ht).
+/// Only when there are rows: an empty section's help line keeps its own spacing.
+pub(super) const ROWS_TOP: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Height {
@@ -89,7 +93,8 @@ impl AppWindow {
         let reported = self.section_content.borrow();
         reported.get(block).copied().or_else(|| {
             let (head, rows) = (reported.get(&format!("{block}#head"))?, reported.get(&format!("{block}#rows"))?);
-            Some(head + rows + f32::from(settings::z(ROWS_PAD)))
+            let pad = ROWS_PAD + if *rows > 0.0 { ROWS_TOP } else { 0.0 };
+            Some(head + rows + f32::from(settings::z(pad)))
         })
     }
 

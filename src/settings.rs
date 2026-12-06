@@ -532,6 +532,9 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("info", "ansi4"),
     // Errors and destructive actions: the palette's red.
     ("danger", "ansi1"),
+    // A selected page or pane tab, and a tab under the pointer: one tab style for both bars (ui::shell).
+    ("tab_selected", "raised"),
+    ("tab_hover", "hover"),
 ];
 
 /// The theme token every drag affordance uses: a resizable edge under the

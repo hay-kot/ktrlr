@@ -1870,7 +1870,11 @@ Rules:
   not a base color: `primary`/`primary_foreground` for a row's one filled
   action, `secondary`/`secondary_foreground` for its other buttons, `focus`
   for the bar on the row the keys act on and what is selected, `info` for a
-  plain notice, `label` for a section heading.
+  plain notice, `label` for a section heading, `tab_selected`/`tab_hover`
+  for a tab.
+- A bar or a tab a mod draws takes its size from `shell()`: `bar` is the
+  height of the page bar and of every bar right under it, `tab` the height
+  and radius of a page or pane tab, so a mod's bar lines up with the app's.
   `Badge.new(id, { count })`, `Chip.new(id, { label })` and
   `SectionLabel.new(id, { text })` from `ktrlr` are the app's own count
   badge, quiet chip and sentence-case heading; wrap one in a div for clicks.

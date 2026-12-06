@@ -4,6 +4,8 @@ import { div } from "gpui-kit";
 // src/window/session_tree.rs): square, full bleed, 4 px above each row, text
 // inset 14 px. Keep the two in step.
 export const ROW_GAP = 4;
+// Above a section's first row, on top of ROW_GAP: 8 px under the header, as under the last row.
+export const ROW_TOP = 4;
 export const ROW_INSET = 14;
 export const ROW_RIGHT = 12;
 export const GROUP_HEIGHT = 30;
