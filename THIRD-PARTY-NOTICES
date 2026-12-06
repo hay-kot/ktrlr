@@ -2,8 +2,8 @@ Ktrlr third-party notices
 =========================
 Regenerate with just notices. See licenses/README.md.
 
-Input-SHA256: d8a42a374a6c34604de5d396df0ab98ad83be12ea29b97483127bac4a33a9151 Cargo.lock
-Input-SHA256: b30fb6d0b1f12677dd87dc47eb2162f28e0dd05ecb6e916f32a794134a1260dc Cargo.toml
+Input-SHA256: 57190bcfb0e46285dee49f5b6f37070e5ad2186c7d4cb3134ed88b03ce2a6539 Cargo.lock
+Input-SHA256: 29368b093ab55639a55305f30bdbc60b4e621e6e7682904ec68904837af5d97a Cargo.toml
 Input-SHA256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 LICENSE
 Input-SHA256: e58cb0de2dde300bcda769ca993fde2737f42c0274082f038621ab22975a49e2 about.toml
 Input-SHA256: 84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847 assets/fonts/LICENSE-SymbolsNerdFont.txt
@@ -716,7 +716,10 @@ Apache License 2.0 (Apache-2.0)
   ctutils 0.4.8 — https://github.com/RustCrypto/utils
   encoding_rs 0.8.35 — https://github.com/hsivonen/encoding_rs
   halfbrown 0.4.0 — https://github.com/Licenser/halfbrown
+  htmlize 1.1.0 — https://github.com/danielparks/htmlize
   kurbo 0.13.1 — https://github.com/linebender/kurbo
+  merman-core 0.12.1 — https://github.com/Latias94/merman
+  merman-markup 0.12.1 — https://github.com/Latias94/merman
   polycool 0.4.0 — https://github.com/linebender/kurbo
   raw-window-metal 1.1.0 — https://github.com/rust-windowing/raw-window-metal
   simd-json 0.18.1 — https://github.com/simd-lite/simd-json
@@ -2969,6 +2972,30 @@ Apache License 2.0 (Apache-2.0)
   ktrlr 0.1.55
   codespan-reporting 0.13.1 — https://github.com/brendanzab/codespan
   crypto-primes 0.7.2 — https://github.com/entropyxyz/crypto-primes
+  dugong-graphlib 0.12.1 — https://github.com/Latias94/merman
+  dugong 0.12.1 — https://github.com/Latias94/merman
+  manatee 0.12.1 — https://github.com/Latias94/merman
+  merman-core-flow 0.12.1 — https://github.com/Latias94/merman
+  merman-core-graph 0.12.1 — https://github.com/Latias94/merman
+  merman-core-preprocess 0.12.1 — https://github.com/Latias94/merman
+  merman-core-sequence 0.12.1 — https://github.com/Latias94/merman
+  merman-core-structured 0.12.1 — https://github.com/Latias94/merman
+  merman-core 0.12.1 — https://github.com/Latias94/merman
+  merman-markup 0.12.1 — https://github.com/Latias94/merman
+  merman-model 0.12.1 — https://github.com/Latias94/merman
+  merman-render-charts 0.12.1 — https://github.com/Latias94/merman
+  merman-render-core 0.12.1 — https://github.com/Latias94/merman
+  merman-render-core 0.12.1 — https://github.com/Latias94/merman
+  merman-render-flow 0.12.1 — https://github.com/Latias94/merman
+  merman-render-graph 0.12.1 — https://github.com/Latias94/merman
+  merman-render-sequence 0.12.1 — https://github.com/Latias94/merman
+  merman-render-structured 0.12.1 — https://github.com/Latias94/merman
+  merman-render 0.12.1 — https://github.com/Latias94/merman
+  merman-render 0.12.1 — https://github.com/Latias94/merman
+  merman-theme-contract 0.12.1 — https://github.com/Latias94/merman
+  merman-unicode-linebreak 0.12.1 — https://github.com/Latias94/merman
+  merman-unicode-linebreak 0.12.1 — https://github.com/Latias94/merman
+  merman 0.12.0 — https://github.com/Latias94/merman
   self_cell 1.3.0 — https://github.com/Voultapher/self_cell
   sys-locale 0.3.2 — https://github.com/1Password/sys-locale
   unarray 0.1.4 — https://github.com/cameron1024/unarray
@@ -3804,6 +3831,7 @@ Apache License 2.0 (Apache-2.0)
 Apache License 2.0 (Apache-2.0)
   bit_field 0.10.3 — https://github.com/phil-opp/rust-bit-field
   notify-rust 4.18.0 — https://github.com/hoodie/notify-rust
+  unicode-general-category 1.1.0 — https://github.com/yeslogic/unicode-general-category
   winapi 0.3.9 — https://github.com/retep998/winapi-rs
   wio 0.2.2 — https://github.com/retep998/wio-rs
 
@@ -7576,10 +7604,12 @@ Apache License 2.0 (Apache-2.0)
   autocfg 1.5.1 — https://github.com/cuviper/autocfg
   backtrace 0.3.76 — https://github.com/rust-lang/backtrace-rs
   base64 0.22.1 — https://github.com/marshallpierce/rust-base64
+  base64 0.23.1 — https://github.com/marshallpierce/rust-base64
   bitflags 1.3.2 — https://github.com/bitflags/bitflags
   bitflags 2.13.1 — https://github.com/bitflags/bitflags
   blocking 1.7.0 — https://github.com/smol-rs/blocking
   bumpalo 3.20.3 — https://github.com/fitzgen/bumpalo
+  by_address 1.2.1 — https://github.com/mbrubeck/by_address
   cap-primitives 4.0.3 — https://github.com/bytecodealliance/cap-std
   cap-std 4.0.3 — https://github.com/bytecodealliance/cap-std
   cc 1.2.67 — https://github.com/rust-lang/cc-rs
@@ -7633,11 +7663,12 @@ Apache License 2.0 (Apache-2.0)
   heck 0.5.0 — https://github.com/withoutboats/heck
   hermit-abi 0.5.3 — https://github.com/hermit-os/hermit-rs
   html5ever 0.27.0 — https://github.com/servo/html5ever
+  html5ever 0.40.1 — https://github.com/servo/html5ever
   httparse 1.10.1 — https://github.com/seanmonstar/httparse
   hyper-rustls 0.27.9 — https://github.com/rustls/hyper-rustls
   idna 1.1.0 — https://github.com/servo/rust-url/
   idna_adapter 1.2.2 — https://github.com/hsivonen/idna_adapter
-  indexmap 2.14.1 — https://github.com/indexmap-rs/indexmap
+  indexmap 2.14.2 — https://github.com/indexmap-rs/indexmap
   io-extras 0.19.0 — https://github.com/sunfishcode/io-extras
   io-lifetimes 2.0.4 — https://github.com/sunfishcode/io-lifetimes
   io-lifetimes 3.0.1 — https://github.com/sunfishcode/io-lifetimes
@@ -7651,6 +7682,7 @@ Apache License 2.0 (Apache-2.0)
   lock_api 0.4.14 — https://github.com/Amanieu/parking_lot
   log 0.4.34 — https://github.com/rust-lang/log
   markup5ever 0.12.1 — https://github.com/servo/html5ever
+  markup5ever 0.40.0 — https://github.com/servo/html5ever
   markup5ever_rcdom 0.3.0 — https://github.com/servo/html5ever
   mime 0.3.17 — https://github.com/hyperium/mime
   num-bigint-dig 0.9.1 — https://github.com/dignifiedquire/num-bigint
@@ -7667,6 +7699,9 @@ Apache License 2.0 (Apache-2.0)
   once_cell 1.21.4 — https://github.com/matklad/once_cell
   openssl-probe 0.2.1 — https://github.com/rustls/openssl-probe
   ordered-stream 0.2.0 — https://github.com/danieldg/ordered-stream
+  palette 0.7.7 — https://github.com/Ogeon/palette
+  palette_derive 0.7.7 — https://github.com/Ogeon/palette
+  palette_math 0.7.7 — https://github.com/Ogeon/palette
   parking 2.2.1 — https://github.com/smol-rs/parking
   parking_lot 0.12.5 — https://github.com/Amanieu/parking_lot
   parking_lot_core 0.9.12 — https://github.com/Amanieu/parking_lot
@@ -7711,17 +7746,21 @@ Apache License 2.0 (Apache-2.0)
   smol_str 0.3.6 — https://github.com/rust-lang/rust-analyzer/tree/master/lib/smol_str
   socket2 0.6.5 — https://github.com/rust-lang/socket2
   stable_deref_trait 1.2.1 — https://github.com/storyyeller/stable_deref_trait
+  string_cache 0.11.0 — https://github.com/servo/string-cache
   string_cache 0.8.9 — https://github.com/servo/string-cache
+  string_cache_codegen 0.11.2 — https://github.com/servo/string-cache
   string_cache_codegen 0.5.4 — https://github.com/servo/string-cache
-  svgtypes 0.16.1 — https://github.com/linebender/svgtypes
+  svgtypes 0.16.2 — https://github.com/linebender/svgtypes
   swash 0.2.10 — https://github.com/dfrg/swash
   system-configuration-sys 0.6.0 — https://github.com/mullvad/system-configuration-rs
   system-configuration 0.6.1 — https://github.com/mullvad/system-configuration-rs
   tempfile 3.27.0 — https://github.com/Stebalien/tempfile
   tendril 0.4.3 — https://github.com/servo/tendril
+  tendril 0.5.1 — https://github.com/servo/html5ever
   thread_local 1.1.10 — https://github.com/Amanieu/thread_local-rs
   ttf-parser 0.25.1 — https://github.com/harfbuzz/ttf-parser
   tungstenite 0.29.0 — https://github.com/snapview/tungstenite-rs
+  ucd-trie 0.1.8 — https://github.com/BurntSushi/ucd-generate
   unicase 2.9.0 — https://github.com/seanmonstar/unicase
   unicode-bidi-mirroring 0.4.0 — https://github.com/RazrFalcon/unicode-bidi-mirroring
   unicode-bidi 0.3.18 — https://github.com/servo/unicode-bidi
@@ -7730,7 +7769,7 @@ Apache License 2.0 (Apache-2.0)
   unicode-properties 0.1.3 — https://github.com/unicode-rs/unicode-properties
   unicode-segmentation 1.13.3 — https://github.com/unicode-rs/unicode-segmentation
   unicode-vo 0.1.0 — https://github.com/RazrFalcon/unicode-vo
-  unicode-width 0.2.2 — https://github.com/unicode-rs/unicode-width
+  unicode-width 0.2.3 — https://github.com/unicode-rs/unicode-width
   url 2.5.9 — https://github.com/servo/rust-url
   uuid 1.26.0 — https://github.com/uuid-rs/uuid
   version_check 0.9.5 — https://github.com/SergioBenitez/version_check
@@ -7745,6 +7784,7 @@ Apache License 2.0 (Apache-2.0)
   wasm-bindgen 0.2.130 — https://github.com/wasm-bindgen/wasm-bindgen
   wasm_thread 0.3.3 — https://github.com/chemicstry/wasm_thread
   web-sys 0.3.107 — https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys
+  web_atoms 0.3.0 — https://github.com/servo/html5ever
   wit-bindgen 0.57.1 — https://github.com/bytecodealliance/wit-bindgen
   xml5ever 0.18.1 — https://github.com/servo/html5ever
   zed-font-kit 0.14.1-zed — https://github.com/servo/font-kit
@@ -8636,7 +8676,7 @@ Apache License 2.0 (Apache-2.0)
   sha1 0.10.7 — https://github.com/RustCrypto/hashes
   sha1 0.11.0 — https://github.com/RustCrypto/hashes
   sha2 0.10.9 — https://github.com/RustCrypto/hashes
-  sha2 0.11.0 — https://github.com/RustCrypto/hashes
+  sha2 0.11.3 — https://github.com/RustCrypto/hashes
   signature 3.0.0 — https://github.com/RustCrypto/traits
   spki 0.8.0 — https://github.com/RustCrypto/formats
   universal-hash 0.6.1 — https://github.com/RustCrypto/traits
@@ -12006,6 +12046,7 @@ Apache License 2.0 (Apache-2.0)
   allocator-api2 0.2.21 — https://github.com/zakarumych/allocator-api2
   android_system_properties 0.1.6 — https://github.com/nical/android_system_properties
   anyhow 1.0.104 — https://github.com/dtolnay/anyhow
+  arraydeque 0.5.1 — https://github.com/andylokandy/arraydeque
   async-trait 0.1.92 — https://github.com/dtolnay/async-trait
   cranelift-bitset 0.116.1 — https://github.com/bytecodealliance/wasmtime
   cranelift-isle 0.116.1 — https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/isle
@@ -12014,6 +12055,7 @@ Apache License 2.0 (Apache-2.0)
   dirs 5.0.1 — https://github.com/soc/dirs-rs
   dispatch2 0.3.1 — https://github.com/madsmtm/objc2
   document-features 0.2.12 — https://github.com/slint-ui/document-features
+  dtoa 1.0.11 — https://github.com/dtolnay/dtoa
   dunce 1.0.5 — https://gitlab.com/kornelski/dunce
   dyn-clone 1.0.20 — https://github.com/dtolnay/dyn-clone
   enumn 0.1.14 — https://github.com/dtolnay/enumn
@@ -12021,6 +12063,7 @@ Apache License 2.0 (Apache-2.0)
   fdeflate 0.3.7 — https://github.com/image-rs/fdeflate
   fiat-crypto 0.3.0 — https://github.com/mit-plv/fiat-crypto
   gl_generator 0.14.0 — https://github.com/brendanzab/gl-rs/
+  granit-parser 2.2.0 — https://github.com/bourumir-wyngs/granit-parser
   half 2.7.1 — https://github.com/VoidStarKat/half-rs
   ident_case 1.0.1 — https://github.com/TedDriggs/ident_case
   image-webp 0.2.4 — https://github.com/image-rs/image-webp
@@ -12060,6 +12103,7 @@ Apache License 2.0 (Apache-2.0)
   objc2-user-notifications 0.3.2 — https://github.com/madsmtm/objc2
   objc2-web-kit 0.3.2 — https://github.com/madsmtm/objc2
   paste 1.0.15 — https://github.com/dtolnay/paste
+  pastey 0.1.1 — https://github.com/as1100k/pastey
   pathfinder_geometry 0.5.1 — https://github.com/servo/pathfinder
   pathfinder_simd 0.5.6 — https://github.com/servo/pathfinder
   pin-project-internal 1.1.13 — https://github.com/taiki-e/pin-project
@@ -12086,6 +12130,7 @@ Apache License 2.0 (Apache-2.0)
   resvg 0.46.0 — https://github.com/linebender/resvg
   rustc-hash 2.1.3 — https://github.com/rust-lang/rustc-hash
   rustversion 1.0.23 — https://github.com/dtolnay/rustversion
+  ryu-js 1.0.4 — https://github.com/boa-dev/ryu-js
   ryu 1.0.23 — https://github.com/dtolnay/ryu
   semver 1.0.28 — https://github.com/dtolnay/semver
   serde 1.0.229 — https://github.com/serde-rs/serde
@@ -12093,7 +12138,8 @@ Apache License 2.0 (Apache-2.0)
   serde_core 1.0.229 — https://github.com/serde-rs/serde
   serde_derive 1.0.229 — https://github.com/serde-rs/serde
   serde_derive_internals 0.30.0 — https://github.com/serde-rs/serde
-  serde_json 1.0.151 — https://github.com/serde-rs/json
+  serde_json 1.0.154 — https://github.com/serde-rs/json
+  serde_path_to_error 0.1.20 — https://github.com/dtolnay/path-to-error
   serde_repr 0.1.21 — https://github.com/dtolnay/serde-repr
   serde_urlencoded 0.7.1 — https://github.com/nox/serde_urlencoded
   serde_yaml 0.9.34+deprecated — https://github.com/dtolnay/serde-yaml
@@ -12108,9 +12154,9 @@ Apache License 2.0 (Apache-2.0)
   sync_wrapper 1.0.2 — https://github.com/Actyx/sync_wrapper
   tauri-winrt-notification 0.7.3 — https://github.com/tauri-apps/winrt-notification
   thiserror-impl 1.0.69 — https://github.com/dtolnay/thiserror
-  thiserror-impl 2.0.20 — https://github.com/dtolnay/thiserror
+  thiserror-impl 2.0.21 — https://github.com/dtolnay/thiserror
   thiserror 1.0.69 — https://github.com/dtolnay/thiserror
-  thiserror 2.0.20 — https://github.com/dtolnay/thiserror
+  thiserror 2.0.21 — https://github.com/dtolnay/thiserror
   time-core 0.1.9 — https://github.com/time-rs/time
   time 0.3.55 — https://github.com/time-rs/time
   unicode-ident 1.0.24 — https://github.com/dtolnay/unicode-ident
@@ -16566,6 +16612,34 @@ SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
+  roughr-merman 0.12.7 — https://github.com/Latias94/merman
+
+MIT License
+
+Copyright (c) 2022 Orhan Balci
+Copyright (c) 2019 Preet Shihn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+----------------------------------------------------------------------
+MIT License (MIT)
   reborrow 0.5.5 — https://github.com/sarah-ek/reborrow/
 
 MIT License
@@ -16671,6 +16745,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+----------------------------------------------------------------------
+MIT License (MIT)
+  json5 1.3.8 — https://github.com/callum-oakley/json5-rs
+
+MIT License
+
+Copyright (c) 2025 Callum Oakley
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 
 ----------------------------------------------------------------------
 MIT License (MIT)
@@ -16965,6 +17066,33 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------------------------------------
 MIT License (MIT)
+  pulldown-cmark 0.13.6 — https://github.com/raphlinus/pulldown-cmark
+
+The MIT License
+
+Copyright 2015 Google Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+----------------------------------------------------------------------
+MIT License (MIT)
   fancy-regex 0.16.2 — https://github.com/fancy-regex/fancy-regex
   fancy-regex 0.19.2 — https://github.com/fancy-regex/fancy-regex
 
@@ -17106,6 +17234,8 @@ MIT License (MIT)
   phf 0.13.1 — https://github.com/rust-phf/rust-phf
   phf 0.14.0 — https://github.com/rust-phf/rust-phf
   phf_codegen 0.11.3 — https://github.com/rust-phf/rust-phf
+  phf_codegen 0.13.1 — https://github.com/rust-phf/rust-phf
+  phf_codegen 0.14.0 — https://github.com/rust-phf/rust-phf
   phf_generator 0.11.3 — https://github.com/rust-phf/rust-phf
   phf_generator 0.13.1 — https://github.com/rust-phf/rust-phf
   phf_generator 0.14.0 — https://github.com/rust-phf/rust-phf
@@ -17308,6 +17438,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+----------------------------------------------------------------------
+MIT License (MIT)
+  quick-xml 0.42.0 — https://github.com/tafia/quick-xml
+
+The MIT License (MIT)
+
+Copyright (c) 2016 Johann Tuffe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 
 ----------------------------------------------------------------------
@@ -17820,6 +17979,7 @@ THE SOFTWARE.
 ----------------------------------------------------------------------
 Mozilla Public License 2.0 (MPL-2.0)
   cbindgen 0.28.0 — https://github.com/mozilla/cbindgen
+  dtoa-short 0.3.5 — https://github.com/upsuper/dtoa-short
 
 Mozilla Public License Version 2.0
 ==================================
@@ -17859,6 +18019,386 @@ Mozilla Public License Version 2.0
 
 1.7. "Larger Work"
     means a work that combines Covered Software with other material, in
+    a separate file or files, that is not Covered Software.
+
+1.8. "License"
+    means this document.
+
+1.9. "Licensable"
+    means having the right to grant, to the maximum extent possible,
+    whether at the time of the initial grant or subsequently, any and
+    all of the rights conveyed by this License.
+
+1.10. "Modifications"
+    means any of the following:
+
+    (a) any file in Source Code Form that results from an addition to,
+        deletion from, or modification of the contents of Covered
+        Software; or
+
+    (b) any new file in Source Code Form that contains any Covered
+        Software.
+
+1.11. "Patent Claims" of a Contributor
+    means any patent claim(s), including without limitation, method,
+    process, and apparatus claims, in any patent Licensable by such
+    Contributor that would be infringed, but for the grant of the
+    License, by the making, using, selling, offering for sale, having
+    made, import, or transfer of either its Contributions or its
+    Contributor Version.
+
+1.12. "Secondary License"
+    means either the GNU General Public License, Version 2.0, the GNU
+    Lesser General Public License, Version 2.1, the GNU Affero General
+    Public License, Version 3.0, or any later versions of those
+    licenses.
+
+1.13. "Source Code Form"
+    means the form of the work preferred for making modifications.
+
+1.14. "You" (or "Your")
+    means an individual or a legal entity exercising rights under this
+    License. For legal entities, "You" includes any entity that
+    controls, is controlled by, or is under common control with You. For
+    purposes of this definition, "control" means (a) the power, direct
+    or indirect, to cause the direction or management of such entity,
+    whether by contract or otherwise, or (b) ownership of more than
+    fifty percent (50%) of the outstanding shares or beneficial
+    ownership of such entity.
+
+2. License Grants and Conditions
+--------------------------------
+
+2.1. Grants
+
+Each Contributor hereby grants You a world-wide, royalty-free,
+non-exclusive license:
+
+(a) under intellectual property rights (other than patent or trademark)
+    Licensable by such Contributor to use, reproduce, make available,
+    modify, display, perform, distribute, and otherwise exploit its
+    Contributions, either on an unmodified basis, with Modifications, or
+    as part of a Larger Work; and
+
+(b) under Patent Claims of such Contributor to make, use, sell, offer
+    for sale, have made, import, and otherwise transfer either its
+    Contributions or its Contributor Version.
+
+2.2. Effective Date
+
+The licenses granted in Section 2.1 with respect to any Contribution
+become effective for each Contribution on the date the Contributor first
+distributes such Contribution.
+
+2.3. Limitations on Grant Scope
+
+The licenses granted in this Section 2 are the only rights granted under
+this License. No additional rights or licenses will be implied from the
+distribution or licensing of Covered Software under this License.
+Notwithstanding Section 2.1(b) above, no patent license is granted by a
+Contributor:
+
+(a) for any code that a Contributor has removed from Covered Software;
+    or
+
+(b) for infringements caused by: (i) Your and any other third party's
+    modifications of Covered Software, or (ii) the combination of its
+    Contributions with other software (except as part of its Contributor
+    Version); or
+
+(c) under Patent Claims infringed by Covered Software in the absence of
+    its Contributions.
+
+This License does not grant any rights in the trademarks, service marks,
+or logos of any Contributor (except as may be necessary to comply with
+the notice requirements in Section 3.4).
+
+2.4. Subsequent Licenses
+
+No Contributor makes additional grants as a result of Your choice to
+distribute the Covered Software under a subsequent version of this
+License (see Section 10.2) or under the terms of a Secondary License (if
+permitted under the terms of Section 3.3).
+
+2.5. Representation
+
+Each Contributor represents that the Contributor believes its
+Contributions are its original creation(s) or it has sufficient rights
+to grant the rights to its Contributions conveyed by this License.
+
+2.6. Fair Use
+
+This License is not intended to limit any rights You have under
+applicable copyright doctrines of fair use, fair dealing, or other
+equivalents.
+
+2.7. Conditions
+
+Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
+in Section 2.1.
+
+3. Responsibilities
+-------------------
+
+3.1. Distribution of Source Form
+
+All distribution of Covered Software in Source Code Form, including any
+Modifications that You create or to which You contribute, must be under
+the terms of this License. You must inform recipients that the Source
+Code Form of the Covered Software is governed by the terms of this
+License, and how they can obtain a copy of this License. You may not
+attempt to alter or restrict the recipients' rights in the Source Code
+Form.
+
+3.2. Distribution of Executable Form
+
+If You distribute Covered Software in Executable Form then:
+
+(a) such Covered Software must also be made available in Source Code
+    Form, as described in Section 3.1, and You must inform recipients of
+    the Executable Form how they can obtain a copy of such Source Code
+    Form by reasonable means in a timely manner, at a charge no more
+    than the cost of distribution to the recipient; and
+
+(b) You may distribute such Executable Form under the terms of this
+    License, or sublicense it under different terms, provided that the
+    license for the Executable Form does not attempt to limit or alter
+    the recipients' rights in the Source Code Form under this License.
+
+3.3. Distribution of a Larger Work
+
+You may create and distribute a Larger Work under terms of Your choice,
+provided that You also comply with the requirements of this License for
+the Covered Software. If the Larger Work is a combination of Covered
+Software with a work governed by one or more Secondary Licenses, and the
+Covered Software is not Incompatible With Secondary Licenses, this
+License permits You to additionally distribute such Covered Software
+under the terms of such Secondary License(s), so that the recipient of
+the Larger Work may, at their option, further distribute the Covered
+Software under the terms of either this License or such Secondary
+License(s).
+
+3.4. Notices
+
+You may not remove or alter the substance of any license notices
+(including copyright notices, patent notices, disclaimers of warranty,
+or limitations of liability) contained within the Source Code Form of
+the Covered Software, except that You may alter any license notices to
+the extent required to remedy known factual inaccuracies.
+
+3.5. Application of Additional Terms
+
+You may choose to offer, and to charge a fee for, warranty, support,
+indemnity or liability obligations to one or more recipients of Covered
+Software. However, You may do so only on Your own behalf, and not on
+behalf of any Contributor. You must make it absolutely clear that any
+such warranty, support, indemnity, or liability obligation is offered by
+You alone, and You hereby agree to indemnify every Contributor for any
+liability incurred by such Contributor as a result of warranty, support,
+indemnity or liability terms You offer. You may include additional
+disclaimers of warranty and limitations of liability specific to any
+jurisdiction.
+
+4. Inability to Comply Due to Statute or Regulation
+---------------------------------------------------
+
+If it is impossible for You to comply with any of the terms of this
+License with respect to some or all of the Covered Software due to
+statute, judicial order, or regulation then You must: (a) comply with
+the terms of this License to the maximum extent possible; and (b)
+describe the limitations and the code they affect. Such description must
+be placed in a text file included with all distributions of the Covered
+Software under this License. Except to the extent prohibited by statute
+or regulation, such description must be sufficiently detailed for a
+recipient of ordinary skill to be able to understand it.
+
+5. Termination
+--------------
+
+5.1. The rights granted under this License will terminate automatically
+if You fail to comply with any of its terms. However, if You become
+compliant, then the rights granted under this License from a particular
+Contributor are reinstated (a) provisionally, unless and until such
+Contributor explicitly and finally terminates Your grants, and (b) on an
+ongoing basis, if such Contributor fails to notify You of the
+non-compliance by some reasonable means prior to 60 days after You have
+come back into compliance. Moreover, Your grants from a particular
+Contributor are reinstated on an ongoing basis if such Contributor
+notifies You of the non-compliance by some reasonable means, this is the
+first time You have received notice of non-compliance with this License
+from such Contributor, and You become compliant prior to 30 days after
+Your receipt of the notice.
+
+5.2. If You initiate litigation against any entity by asserting a patent
+infringement claim (excluding declaratory judgment actions,
+counter-claims, and cross-claims) alleging that a Contributor Version
+directly or indirectly infringes any patent, then the rights granted to
+You by any and all Contributors for the Covered Software under Section
+2.1 of this License shall terminate.
+
+5.3. In the event of termination under Sections 5.1 or 5.2 above, all
+end user license agreements (excluding distributors and resellers) which
+have been validly granted by You or Your distributors under this License
+prior to termination shall survive termination.
+
+************************************************************************
+*                                                                      *
+*  6. Disclaimer of Warranty                                           *
+*  -------------------------                                           *
+*                                                                      *
+*  Covered Software is provided under this License on an "as is"       *
+*  basis, without warranty of any kind, either expressed, implied, or  *
+*  statutory, including, without limitation, warranties that the       *
+*  Covered Software is free of defects, merchantable, fit for a        *
+*  particular purpose or non-infringing. The entire risk as to the     *
+*  quality and performance of the Covered Software is with You.        *
+*  Should any Covered Software prove defective in any respect, You     *
+*  (not any Contributor) assume the cost of any necessary servicing,   *
+*  repair, or correction. This disclaimer of warranty constitutes an   *
+*  essential part of this License. No use of any Covered Software is   *
+*  authorized under this License except under this disclaimer.         *
+*                                                                      *
+************************************************************************
+
+************************************************************************
+*                                                                      *
+*  7. Limitation of Liability                                          *
+*  --------------------------                                          *
+*                                                                      *
+*  Under no circumstances and under no legal theory, whether tort      *
+*  (including negligence), contract, or otherwise, shall any           *
+*  Contributor, or anyone who distributes Covered Software as          *
+*  permitted above, be liable to You for any direct, indirect,         *
+*  special, incidental, or consequential damages of any character      *
+*  including, without limitation, damages for lost profits, loss of    *
+*  goodwill, work stoppage, computer failure or malfunction, or any    *
+*  and all other commercial damages or losses, even if such party      *
+*  shall have been informed of the possibility of such damages. This   *
+*  limitation of liability shall not apply to liability for death or   *
+*  personal injury resulting from such party's negligence to the       *
+*  extent applicable law prohibits such limitation. Some               *
+*  jurisdictions do not allow the exclusion or limitation of           *
+*  incidental or consequential damages, so this exclusion and          *
+*  limitation may not apply to You.                                    *
+*                                                                      *
+************************************************************************
+
+8. Litigation
+-------------
+
+Any litigation relating to this License may be brought only in the
+courts of a jurisdiction where the defendant maintains its principal
+place of business and such litigation shall be governed by laws of that
+jurisdiction, without reference to its conflict-of-law provisions.
+Nothing in this Section shall prevent a party's ability to bring
+cross-claims or counter-claims.
+
+9. Miscellaneous
+----------------
+
+This License represents the complete agreement concerning the subject
+matter hereof. If any provision of this License is held to be
+unenforceable, such provision shall be reformed only to the extent
+necessary to make it enforceable. Any law or regulation which provides
+that the language of a contract shall be construed against the drafter
+shall not be used to construe this License against a Contributor.
+
+10. Versions of the License
+---------------------------
+
+10.1. New Versions
+
+Mozilla Foundation is the license steward. Except as provided in Section
+10.3, no one other than the license steward has the right to modify or
+publish new versions of this License. Each version will be given a
+distinguishing version number.
+
+10.2. Effect of New Versions
+
+You may distribute the Covered Software under the terms of the version
+of the License under which You originally received the Covered Software,
+or under the terms of any subsequent version published by the license
+steward.
+
+10.3. Modified Versions
+
+If you create software not governed by this License, and you want to
+create a new license for such software, you may create and use a
+modified version of this License if you rename the license and remove
+any references to the name of the license steward (except to note that
+such modified license differs from this License).
+
+10.4. Distributing Source Code Form that is Incompatible With Secondary
+Licenses
+
+If You choose to distribute Source Code Form that is Incompatible With
+Secondary Licenses under the terms of this version of the License, the
+notice described in Exhibit B of this License must be attached.
+
+Exhibit A - Source Code Form License Notice
+-------------------------------------------
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+If it is not possible or desirable to put the notice in a particular
+file, then You may include the notice in a location (such as a LICENSE
+file in a relevant directory) where a recipient would be likely to look
+for such a notice.
+
+You may add additional accurate notices of copyright ownership.
+
+Exhibit B - "Incompatible With Secondary Licenses" Notice
+---------------------------------------------------------
+
+  This Source Code Form is "Incompatible With Secondary Licenses", as
+  defined by the Mozilla Public License, v. 2.0.
+
+
+----------------------------------------------------------------------
+Mozilla Public License 2.0 (MPL-2.0)
+  cssparser-macros 0.7.1 — https://github.com/servo/rust-cssparser
+  cssparser 0.38.0 — https://github.com/servo/rust-cssparser
+
+Mozilla Public License Version 2.0
+==================================
+
+1. Definitions
+--------------
+
+1.1. "Contributor"
+    means each individual or legal entity that creates, contributes to
+    the creation of, or owns Covered Software.
+
+1.2. "Contributor Version"
+    means the combination of the Contributions of others (if any) used
+    by a Contributor and that particular Contributor's Contribution.
+
+1.3. "Contribution"
+    means Covered Software of a particular Contributor.
+
+1.4. "Covered Software"
+    means Source Code Form to which the initial Contributor has attached
+    the notice in Exhibit A, the Executable Form of such Source Code
+    Form, and Modifications of such Source Code Form, in each case
+    including portions thereof.
+
+1.5. "Incompatible With Secondary Licenses"
+    means
+
+    (a) that the initial Contributor has attached the notice described
+        in Exhibit B to the Covered Software; or
+
+    (b) that the Covered Software was made available under the terms of
+        version 1.1 or earlier of the License, but not also under the
+        terms of a Secondary License.
+
+1.6. "Executable Form"
+    means any form of the work other than Source Code Form.
+
+1.7. "Larger Work"
+    means a work that combines Covered Software with other material, in 
     a separate file or files, that is not Covered Software.
 
 1.8. "License"

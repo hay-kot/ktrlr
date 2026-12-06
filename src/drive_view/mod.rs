@@ -9,6 +9,7 @@ mod browser;
 pub mod data;
 pub mod fences;
 pub mod icons;
+mod mermaid;
 pub mod reader;
 mod resize;
 pub mod web;
