@@ -432,6 +432,16 @@ mod tests {
         }
     }
 
+    /// A machine and releases that install it: one of this platform, which gets this build with no download. A Windows
+    /// daemon has no machine of its own platform (ktrl builds remotes for macOS and Linux only), so there it is a Linux
+    /// machine with a release to fetch.
+    fn installable() -> (&'static str, FakeReleases) {
+        match own_platform() {
+            Some(_) => (own_uname(), FakeReleases::default()),
+            None => ("Linux x86_64", release_with("linux-x86_64", b"ktrl", None)),
+        }
+    }
+
     fn release_with(platform: &str, build: &[u8], sha: Option<&str>) -> FakeReleases {
         let url = format!("fake://releases/download/v{VERSION}/ktrl-{platform}");
         let manifest = serde_json::json!({"version": VERSION, "targets": {}, "ktrl": {platform: {"url": url, "sha256": sha.map_or_else(|| sha256(build), str::to_owned)}}});
@@ -449,6 +459,7 @@ mod tests {
         (outcome, releases, log.into_inner().unwrap())
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_machine_of_the_same_platform_gets_this_build_through_core_and_no_download() {
         let machine = FakeMachine::new(own_uname());
@@ -502,29 +513,33 @@ mod tests {
         let error = install(&machine, FakeReleases::default()).0.unwrap_err();
         assert!(error.message.contains("which has no ktrl build"), "{}", error.message);
 
-        let machine = Arc::new(FakeMachine { uname: own_uname().into(), present: Mutex::new(true), ..Default::default() });
-        install(&machine, FakeReleases::default()).0.unwrap();
+        let (uname, releases) = installable();
+        let machine = Arc::new(FakeMachine { uname: uname.into(), present: Mutex::new(true), ..Default::default() });
+        install(&machine, releases).0.unwrap();
         assert_eq!(machine.calls.lock().unwrap().as_slice()[1..], [LINK_CORE.to_owned()], "an installed ktrl still gets hc beside it");
     }
 
     /// hc-2ya1sqfz: a ktrl daemon takes its core from the folder ktrl is in, so the install links hc there.
     #[test]
     fn the_install_links_hc_beside_ktrl_and_fails_when_the_machine_has_no_core() {
-        let machine = Arc::new(FakeMachine { uname: own_uname().into(), present: Mutex::new(true), ..Default::default() });
-        let (result, _, lines) = install(&machine, FakeReleases::default());
+        let (uname, releases) = installable();
+        let machine = Arc::new(FakeMachine { uname: uname.into(), present: Mutex::new(true), ..Default::default() });
+        let (result, _, lines) = install(&machine, releases);
         result.unwrap();
         assert!(lines.iter().any(|l| l == "hc on box: linked /home/can/.local/bin/herdr-core"), "{lines:?}");
 
-        let machine = Arc::new(FakeMachine { uname: own_uname().into(), present: Mutex::new(true), no_core: true, ..Default::default() });
-        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        let (uname, releases) = installable();
+        let machine = Arc::new(FakeMachine { uname: uname.into(), present: Mutex::new(true), no_core: true, ..Default::default() });
+        let error = install(&machine, releases).0.unwrap_err();
         assert!(error.message.contains("cannot link hc beside ktrl on box"), "{}", error.message);
         assert_eq!(error.data.detail.as_ref().unwrap()["reason"], "install_failed");
     }
 
     #[test]
     fn a_failed_piece_removes_the_part_file_and_installs_nothing() {
-        let machine = Arc::new(FakeMachine { uname: own_uname().into(), fail_piece: Some(1), ..Default::default() });
-        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        let (uname, releases) = installable();
+        let machine = Arc::new(FakeMachine { uname: uname.into(), fail_piece: Some(1), ..Default::default() });
+        let error = install(&machine, releases).0.unwrap_err();
         assert!(error.message.contains("copying ktrl to box failed") && !error.message.contains("is left on"), "{}", error.message);
         let calls = machine.calls.lock().unwrap();
         assert!(calls.last().unwrap().starts_with(&format!("rm -f \"{}.part-", remote_ktrl())), "{calls:?}");
@@ -533,16 +548,18 @@ mod tests {
 
     #[test]
     fn a_part_file_that_cannot_be_removed_is_named_in_the_error() {
-        let machine = Arc::new(FakeMachine { uname: own_uname().into(), fail_piece: Some(1), rm_fails: true, ..Default::default() });
-        let error = install(&machine, FakeReleases::default()).0.unwrap_err();
+        let (uname, releases) = installable();
+        let machine = Arc::new(FakeMachine { uname: uname.into(), fail_piece: Some(1), rm_fails: true, ..Default::default() });
+        let error = install(&machine, releases).0.unwrap_err();
         assert!(error.message.contains(&format!("{}.part-", remote_ktrl())) && error.message.ends_with("is left on box"), "{}", error.message);
         assert_eq!(error.data.detail.as_ref().unwrap()["reason"], "install_failed");
     }
 
     #[test]
     fn two_installs_for_one_machine_upload_once() {
-        let machine = FakeMachine::new(own_uname());
-        let installer = Arc::new(CoreInstaller::new(machine.clone(), Arc::new(FakeReleases::default())));
+        let (uname, releases) = installable();
+        let machine = FakeMachine::new(uname);
+        let installer = Arc::new(CoreInstaller::new(machine.clone(), Arc::new(releases)));
         let threads: Vec<_> = (0..2).map(|_| {
             let installer = Arc::clone(&installer);
             std::thread::spawn(move || installer.install("box", &|_| {}))
