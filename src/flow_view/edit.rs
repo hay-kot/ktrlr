@@ -2,10 +2,10 @@
 //! which wires there are, and the graph object `inbox_sheet.put` takes. Node fields and anything
 //! else of the sheet come through from the graph the daemon last answered.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Number, Value, json};
 
 use super::geometry::Point;
-use super::sheet::{Graph, Wire};
+use super::sheet::{FieldKind, FieldSpec, Graph, Wire};
 
 /// What the person has made of the sheet on the canvas. It starts as the sheet reads: saved
 /// places, and the automatic layout's for a node that has none.
@@ -13,6 +13,8 @@ use super::sheet::{Graph, Wire};
 pub struct Draft {
     pub places: Vec<Point>,
     pub wires: Vec<Wire>,
+    /// Each node's fields, by node index.
+    pub fields: Vec<Map<String, Value>>,
 }
 
 /// Why a wire cannot be added.
@@ -25,13 +27,38 @@ pub enum Refused {
 
 impl Draft {
     pub fn new(graph: &Graph) -> Draft {
-        Draft { places: graph.places(), wires: graph.wires.clone() }
+        Draft { places: graph.places(), wires: graph.wires.clone(), fields: graph.nodes.iter().map(|n| n.fields.clone()).collect() }
     }
 
     pub fn move_node(&mut self, index: usize, to: Point) {
         if let Some(place) = self.places.get_mut(index) {
             *place = to;
         }
+    }
+
+    /// What a field shows in its input: the value as text, empty when the node has none.
+    pub fn field_text(&self, node: usize, name: &str) -> String {
+        match self.fields.get(node).and_then(|f| f.get(name)) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        }
+    }
+
+    /// Sets a field from what was typed. Empty text takes the key out, so the file keeps its default.
+    /// A number field keeps text that is no number as a string: the daemon refuses it at Save and says so.
+    pub fn set_field(&mut self, node: usize, field: &FieldSpec, text: &str) {
+        let Some(fields) = self.fields.get_mut(node) else { return };
+        if text.trim().is_empty() && field.kind != FieldKind::Code || text.is_empty() {
+            fields.remove(&field.name);
+            return;
+        }
+        let value = match field.kind {
+            FieldKind::Number => number(text.trim()).unwrap_or_else(|| Value::String(text.to_owned())),
+            FieldKind::Text => Value::String(text.trim().to_owned()),
+            FieldKind::Code => Value::String(text.to_owned()),
+        };
+        fields.insert(field.name.clone(), value);
     }
 
     /// Whether `from`'s output `out` may be wired to the input of `to`.
@@ -71,6 +98,9 @@ impl Draft {
             for (node, place) in nodes.iter_mut().zip(&self.places) {
                 node["pos"] = json!([place.0.round(), place.1.round()]);
             }
+            for (node, fields) in nodes.iter_mut().zip(&self.fields) {
+                node["fields"] = Value::Object(fields.clone());
+            }
         }
         let wires: Vec<Value> = self
             .wires
@@ -86,6 +116,13 @@ impl Draft {
         out["wires"] = Value::Array(wires);
         out
     }
+}
+
+fn number(text: &str) -> Option<Value> {
+    if let Ok(whole) = text.parse::<i64>() {
+        return Some(Value::from(whole));
+    }
+    text.parse::<f64>().ok().and_then(Number::from_f64).map(Value::Number)
 }
 
 #[cfg(test)]
@@ -144,6 +181,54 @@ mod tests {
         assert_eq!(draft.wires.len(), 2);
         assert_eq!(draft.add_wire(&graph, 1, 1, 3), Ok(()));
         assert_eq!(draft.wires.last(), Some(&Wire { from: 1, out: 1, to: 3 }));
+    }
+
+    fn spec(name: &str, kind: FieldKind) -> FieldSpec {
+        FieldSpec { name: name.into(), kind, required: false, default: None }
+    }
+
+    #[test]
+    fn a_field_edit_makes_the_draft_differ_and_typing_the_old_text_back_makes_it_clean() {
+        let (graph, _) = sheet();
+        let mut draft = Draft::new(&graph);
+        let saved = draft.clone();
+        let query = spec("query", FieldKind::Text);
+        assert_eq!(draft.field_text(0, "query"), "is:open");
+        draft.set_field(0, &query, "is:closed");
+        assert_ne!(draft, saved);
+        draft.set_field(0, &query, "is:open");
+        assert_eq!(draft, saved);
+    }
+
+    #[test]
+    fn a_number_field_is_a_number_and_text_that_is_no_number_stays_text() {
+        let (graph, raw) = sheet();
+        let mut draft = Draft::new(&graph);
+        let saved = draft.clone();
+        let outputs = spec("outputs", FieldKind::Number);
+        draft.set_field(1, &outputs, "3");
+        assert_eq!(draft.fields[1]["outputs"], json!(3));
+        draft.set_field(1, &outputs, "2");
+        assert_eq!(draft, saved, "2 typed back is the saved 2");
+        draft.set_field(1, &outputs, "2.5");
+        assert_eq!(draft.fields[1]["outputs"], json!(2.5));
+        draft.set_field(1, &outputs, "two");
+        assert_eq!(draft.to_graph(&raw, &graph)["nodes"][1]["fields"]["outputs"], json!("two"));
+    }
+
+    #[test]
+    fn empty_text_takes_the_key_out_and_code_keeps_its_whitespace() {
+        let (graph, raw) = sheet();
+        let mut draft = Draft::new(&graph);
+        draft.set_field(0, &spec("query", FieldKind::Text), "  ");
+        assert!(draft.fields[0].is_empty());
+        draft.set_field(1, &spec("code", FieldKind::Code), "  return msg;\n");
+        assert_eq!(draft.fields[1]["code"], json!("  return msg;\n"));
+        draft.set_field(1, &spec("code", FieldKind::Code), "");
+        assert!(!draft.fields[1].contains_key("code"));
+        assert_eq!(draft.field_text(1, "outputs"), "2");
+        draft.set_field(99, &spec("x", FieldKind::Text), "y");
+        assert_eq!(draft.to_graph(&raw, &graph)["nodes"][0]["fields"], json!({}));
     }
 
     #[test]

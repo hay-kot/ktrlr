@@ -1,7 +1,7 @@
 //! An inbox sheet as the flow view reads it: the `inbox_sheet.get` answer cut down to what the
 //! canvas draws. The daemon owns the shapes (`InboxSheetGetOut` in `ktrlr-ops`).
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::geometry::{NodeShape, Point};
 
@@ -39,6 +39,33 @@ pub struct Node {
     pub node_type: String,
     pub kind: Kind,
     pub shape: NodeShape,
+    /// The fields as the file wrote them: defaults are not filled in.
+    pub fields: Map<String, Value>,
+}
+
+/// How a field is typed into the drawer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    /// One line of text. Durations (`30s`) are text too: the daemon reads them.
+    Text,
+    Number,
+    /// A script's source: several lines, monospace.
+    Code,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldSpec {
+    pub name: String,
+    pub kind: FieldKind,
+    pub required: bool,
+    pub default: Option<Value>,
+}
+
+/// One entry of the daemon's node catalog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeType {
+    pub name: String,
+    pub fields: Vec<FieldSpec>,
 }
 
 /// A wire between two nodes, by their index in `Graph::nodes`.
@@ -53,9 +80,16 @@ pub struct Wire {
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
+    pub types: Vec<NodeType>,
 }
 
 impl Graph {
+    /// The catalog's fields of a node's type, in the catalog's order.
+    pub fn field_specs(&self, node: usize) -> &[FieldSpec] {
+        let Some(node) = self.nodes.get(node) else { return &[] };
+        self.types.iter().find(|t| t.name == node.node_type).map_or(&[], |t| t.fields.as_slice())
+    }
+
     /// Each node's top-left corner: its saved place, else the automatic layout's.
     pub fn places(&self) -> Vec<Point> {
         let shapes: Vec<NodeShape> = self.nodes.iter().map(|n| n.shape.clone()).collect();
@@ -114,7 +148,8 @@ fn graph(reply: &Value) -> Graph {
                     let count = |key: &str, default: usize| ports[key].as_u64().map_or(default, |n| n as usize);
                     let pos = node["pos"].as_array().and_then(|p| Some((p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32)));
                     let shape = NodeShape { pos, inputs: count("inputs", usize::from(kind != Kind::Source)), outputs: count("outputs", usize::from(kind != Kind::Inbox)) };
-                    Node { id, node_type, kind, shape }
+                    let fields = node["fields"].as_object().cloned().unwrap_or_default();
+                    Node { id, node_type, kind, shape, fields }
                 })
                 .collect()
         })
@@ -133,7 +168,29 @@ fn graph(reply: &Value) -> Graph {
                 .collect()
         })
         .unwrap_or_default();
-    Graph { nodes, wires }
+    Graph { nodes, wires, types: types(reply) }
+}
+
+fn types(reply: &Value) -> Vec<NodeType> {
+    let field = |field: &Value| {
+        let kind = match field["kind"].as_str() {
+            Some("number") => FieldKind::Number,
+            Some("code") => FieldKind::Code,
+            _ => FieldKind::Text,
+        };
+        Some(FieldSpec {
+            name: field["name"].as_str()?.to_owned(),
+            kind,
+            required: field["required"].as_bool().unwrap_or(false),
+            default: Some(field["default"].clone()).filter(|d| !d.is_null()),
+        })
+    };
+    reply["types"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| Some(NodeType { name: t["type"].as_str()?.to_owned(), fields: t["fields"].as_array().into_iter().flatten().filter_map(field).collect() }))
+        .collect()
 }
 
 #[cfg(test)]
@@ -180,6 +237,25 @@ mod tests {
         assert_eq!(graph.nodes[1].shape.pos, None);
         assert_eq!((graph.nodes[1].shape.inputs, graph.nodes[1].shape.outputs), (1, 2));
         assert_eq!(graph.nodes[1].node_type, "script");
+    }
+
+    #[test]
+    fn the_catalog_gives_each_type_its_fields_and_a_node_keeps_the_fields_it_has() {
+        let mut reply = reply();
+        reply["types"][0]["fields"] = json!([
+            { "name": "query", "kind": "string", "required": true, "default": null },
+            { "name": "limit", "kind": "number", "required": false, "default": 50 },
+            { "name": "interval", "kind": "duration", "required": false, "default": "60s" }
+        ]);
+        reply["types"][1]["fields"] = json!([{ "name": "code", "kind": "code", "required": true, "default": null }]);
+        let graph = Sheet::from_reply(&reply).graph.unwrap();
+        let kinds: Vec<(&str, FieldKind, bool)> = graph.field_specs(0).iter().map(|f| (f.name.as_str(), f.kind, f.required)).collect();
+        assert_eq!(kinds, [("query", FieldKind::Text, true), ("limit", FieldKind::Number, false), ("interval", FieldKind::Text, false)]);
+        assert_eq!(graph.field_specs(0)[1].default, Some(json!(50)));
+        assert_eq!(graph.field_specs(0)[0].default, None);
+        assert_eq!(graph.field_specs(1)[0].kind, FieldKind::Code);
+        assert_eq!(graph.nodes[1].fields["outputs"], json!(2));
+        assert!(graph.field_specs(9).is_empty());
     }
 
     #[test]

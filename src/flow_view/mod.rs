@@ -2,11 +2,13 @@
 //! (`{ "view": "flow", "props": { "sheet": "<machine>/<sheet>" } }`) from `flow.open` or a click
 //! on a sheet's heading in the Inbox panel. The daemon owns the sheet: the view reads
 //! `inbox_sheet.get` and reads again when an `inbox.*` event moves `daemon::inbox_changes`. The
-//! person moves nodes and draws or removes wires on a local draft, and Save sends the whole graph
-//! through `inbox_sheet.put`.
+//! person moves nodes, draws or removes wires and edits a node's fields in a drawer on a local draft,
+//! and Save sends the whole graph through `inbox_sheet.put`. Preview runs the saved sheet through
+//! `inbox.preview` and shows what each node took in and sent on.
 
 pub mod edit;
 pub mod geometry;
+pub mod preview;
 pub mod sheet;
 
 use std::cell::Cell;
@@ -14,16 +16,23 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_base::input::{InputEvent, InputState, TextareaState};
 use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::settings::{self, color as c, z};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Button, ButtonKind, Icon};
 use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
 use edit::Draft;
-use sheet::{Graph, Sheet};
+use preview::Preview;
+use sheet::{FieldKind, FieldSpec, Graph, Sheet};
 
 pub const VIEW: &str = "flow";
+
+const DRAWER: Spec = Spec { key: "flow.drawer", side: Side::Right, default: Size::Px(360.0), min: 280.0, max_share: 0.6 };
+const CODE_FIELD_HEIGHT: f32 = 220.0;
+const SAMPLE_HEIGHT: f32 = 160.0;
 
 const GRID_SPACING: f32 = 24.0;
 /// A grid that would be closer than this on screen is left out: it turns to noise.
@@ -38,6 +47,14 @@ const WHEEL_ZOOM_PIXELS: f32 = 100.0;
 const DISABLED_OPACITY: f32 = 0.4;
 const SELECTED_WIRE_WIDTH: f32 = 2.5;
 const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "\u{2318}S" } else { "Ctrl+S" };
+
+fn default_text(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+}
+
+fn mono() -> SharedString {
+    settings::get().font_family.clone().into()
+}
 
 /// A sheet is `<machine>/<sheet>`, or a bare `<sheet>` for this machine. Answers the first form.
 pub fn normalize_sheet(sheet: &str) -> Result<String, String> {
@@ -105,7 +122,42 @@ pub struct FlowView {
     fit_pending: bool,
     pointer: Pointer,
     events_seen: u64,
+    /// The node whose fields the drawer shows.
+    selected_node: Option<usize>,
+    drawer: Option<Drawer>,
+    /// The drawer's inputs no longer match the draft (a revert, a new read): build them again at the next paint.
+    drawer_stale: bool,
+    drawer_width: SideWidth,
+    /// The last preview, shown while the draft is the saved sheet and the sheet is unchanged.
+    preview: Option<Preview>,
+    previewing: bool,
+    preview_error: Option<String>,
+    /// The name last told to the tab.
+    titled: Option<String>,
     _watch: Task<()>,
+}
+
+/// The tab asks to be named after the sheet once it is read.
+pub enum FlowViewEvent {
+    Titled(String),
+}
+
+impl EventEmitter<FlowViewEvent> for FlowView {}
+
+enum FieldInput {
+    Line(Entity<InputState>),
+    Area(Entity<TextareaState>),
+}
+
+struct DrawerField {
+    spec: FieldSpec,
+    input: FieldInput,
+}
+
+struct Drawer {
+    node: usize,
+    fields: Vec<DrawerField>,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// The canvas's top-left corner in window px, for the wheel's anchor.
@@ -149,6 +201,14 @@ impl FlowView {
             fit_pending: true,
             pointer: Pointer::Idle,
             events_seen: daemon::inbox_changes(),
+            selected_node: None,
+            drawer: None,
+            drawer_stale: false,
+            drawer_width: SideWidth::load(DRAWER),
+            preview: None,
+            previewing: false,
+            preview_error: None,
+            titled: None,
             _watch: watch,
         };
         view.load(cx);
@@ -172,9 +232,11 @@ impl FlowView {
         match result {
             Ok(sheet) => {
                 self.read_error = None;
+                self.name_the_tab(&sheet, cx);
                 if std::mem::take(&mut self.own_write) && self.dirty() {
                     self.saved = sheet.graph.as_ref().map(Draft::new).unwrap_or_default();
                     self.changed_on_disk = None;
+                    self.preview = None;
                     self.load = Load::Ready(sheet);
                 } else if self.dirty() || self.saving {
                     if !matches!(&self.load, Load::Ready(current) if *current == sheet) {
@@ -191,14 +253,37 @@ impl FlowView {
         cx.notify();
     }
 
+    /// Tells the tab the sheet's name, once per change, so a rename the person made stays until the sheet's own name moves.
+    fn name_the_tab(&mut self, sheet: &Sheet, cx: &mut Context<Self>) {
+        let title = sheet.title().to_owned();
+        if self.titled.as_ref() != Some(&title) {
+            self.titled = Some(title.clone());
+            cx.emit(FlowViewEvent::Titled(title));
+        }
+    }
+
     /// Shows `sheet` and drops every edit.
     fn adopt(&mut self, sheet: Sheet) {
+        let unchanged = matches!(&self.load, Load::Ready(current) if *current == sheet);
+        let selected = self.selected_node.and_then(|i| Some((i, self.graph()?.nodes.get(i)?.id.clone())));
         self.draft = sheet.graph.as_ref().map(Draft::new).unwrap_or_default();
         self.saved = self.draft.clone();
         self.selected_wire = None;
         self.changed_on_disk = None;
         self.load = Load::Ready(sheet);
+        self.selected_node = selected.and_then(|(i, id)| (self.graph()?.nodes.get(i)?.id == id).then_some(i));
+        self.drawer_stale = true;
+        if !unchanged {
+            self.preview = None;
+            self.preview_error = None;
+        }
         self.fit_if_pending();
+    }
+
+    /// A window test seeds the state it wants, and there is no daemon to ask.
+    #[cfg(test)]
+    pub fn seed(&mut self, reply: &Value, cx: &mut Context<Self>) {
+        self.apply(Ok(Sheet::from_reply(reply)), cx);
     }
 
     fn dirty(&self) -> bool {
@@ -219,6 +304,7 @@ impl FlowView {
             None => {
                 self.draft = self.saved.clone();
                 self.selected_wire = None;
+                self.drawer_stale = true;
             }
         }
         self.edited(cx);
@@ -257,6 +343,38 @@ impl FlowView {
             });
         })
         .detach();
+    }
+
+    /// Runs the saved sheet on each source's last poll. `inbox.preview` takes the sheet's text, not a
+    /// graph, so a draft with edits has nothing to run until it is saved.
+    fn run_preview(&mut self, cx: &mut Context<Self>) {
+        if self.dirty() || self.saving || self.previewing || self.graph().is_none() {
+            return;
+        }
+        self.previewing = true;
+        self.preview_error = None;
+        cx.notify();
+        if cfg!(test) {
+            return;
+        }
+        let sheet = self.sheet.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { daemon::call("inbox.preview", json!({ "sheet": sheet })) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.previewing = false;
+                match result {
+                    Ok(reply) => this.preview = Some(Preview::from_reply(&reply)),
+                    Err(e) => this.preview_error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The preview, while it still describes what is on the canvas.
+    fn shown_preview(&self) -> Option<&Preview> {
+        self.preview.as_ref().filter(|_| !self.dirty())
     }
 
     fn graph(&self) -> Option<&Graph> {
@@ -382,12 +500,72 @@ impl FlowView {
             let world = self.viewport.to_world(at);
             let place = self.draft.places[index];
             self.selected_wire = None;
+            if self.selected_node != Some(index) {
+                self.selected_node = Some(index);
+                self.drawer_stale = true;
+            }
             self.pointer = Pointer::Node { index, grab: (world.0 - place.0, world.1 - place.1) };
         } else {
             self.selected_wire = geometry::wire_at(&self.wire_curves(&graph), at, geometry::WIRE_HIT);
+            self.close_drawer();
             self.pointer = Pointer::Pan(position);
         }
         cx.notify();
+    }
+
+    fn close_drawer(&mut self) {
+        self.selected_node = None;
+        self.drawer = None;
+        self.drawer_stale = false;
+    }
+
+    /// Builds the drawer's inputs from the draft: one per field of the node's type.
+    fn sync_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drawer_stale = false;
+        self.drawer = None;
+        let Some(node) = self.selected_node else { return };
+        let Some(graph) = self.graph().cloned() else { return };
+        let (mut fields, mut subscriptions) = (Vec::new(), Vec::new());
+        for spec in graph.field_specs(node) {
+            let text = self.draft.field_text(node, &spec.name);
+            let placeholder = SharedString::from(spec.default.as_ref().map(default_text).unwrap_or_default());
+            let input = if spec.kind == FieldKind::Code {
+                let state = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).rows(10));
+                state.update(cx, |s, cx| {
+                    s.set_editor_style(ui::input_style());
+                    s.set_value(text, window, cx);
+                });
+                let field = spec.clone();
+                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, _, cx| {
+                    if let InputEvent::Change = event {
+                        let typed = state.read(cx).value().to_string();
+                        this.field_typed(node, &field, &typed, cx);
+                    }
+                }));
+                FieldInput::Area(state)
+            } else {
+                let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+                state.update(cx, |s, cx| {
+                    s.set_editor_style(ui::input_style());
+                    s.set_value(text, window, cx);
+                });
+                let field = spec.clone();
+                subscriptions.push(cx.subscribe_in(&state, window, move |this, state, event: &InputEvent, _, cx| {
+                    if let InputEvent::Change = event {
+                        let typed = state.read(cx).value().to_string();
+                        this.field_typed(node, &field, &typed, cx);
+                    }
+                }));
+                FieldInput::Line(state)
+            };
+            fields.push(DrawerField { spec: spec.clone(), input });
+        }
+        self.drawer = Some(Drawer { node, fields, _subscriptions: subscriptions });
+    }
+
+    fn field_typed(&mut self, node: usize, spec: &FieldSpec, text: &str, cx: &mut Context<Self>) {
+        self.draft.set_field(node, spec, text);
+        self.edited(cx);
     }
 
     fn drag_to(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
@@ -438,7 +616,8 @@ impl FlowView {
         true
     }
 
-    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    /// `canvas_focused`: the keyboard is on the canvas, not in one of the drawer's inputs.
+    fn key(&mut self, event: &KeyDownEvent, canvas_focused: bool, cx: &mut Context<Self>) -> bool {
         let key = &event.keystroke;
         if key.modifiers.secondary(cx) && key.key == "s" {
             self.save(cx);
@@ -448,7 +627,7 @@ impl FlowView {
             return false;
         }
         match key.key.as_str() {
-            "backspace" | "delete" => self.delete_selected_wire(cx),
+            "backspace" | "delete" if canvas_focused => self.delete_selected_wire(cx),
             "escape" if !matches!(self.pointer, Pointer::Idle) => {
                 self.pointer = Pointer::Idle;
                 cx.notify();
@@ -458,12 +637,23 @@ impl FlowView {
                 cx.notify();
                 true
             }
+            "escape" if self.selected_node.is_some() => {
+                self.close_drawer();
+                cx.notify();
+                true
+            }
             _ => false,
         }
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> Div {
         let dirty = self.dirty();
+        let can_preview = !dirty && !self.saving && !self.previewing && self.graph().is_some();
+        let saving = self.saving;
+        let pick = |on: &'static str, off: &'static str| if saving { "Saving" } else if dirty { on } else { off };
+        let revert_tip = pick("Drop the unsaved changes", "No changes");
+        let save_tip = pick("Save the sheet", "No changes");
+        let preview_tip = if dirty { "Save to preview" } else if self.previewing { "Running the sheet" } else if self.graph().is_none() { "There is nothing to run" } else { "Run the sheet on each source's last poll, without saving" };
         let (title, machine) = match &self.load {
             Load::Ready(sheet) => (sheet.title().to_owned(), sheet.machine.clone()),
             _ => {
@@ -492,11 +682,12 @@ impl FlowView {
                     .opacity(if dirty { 1.0 } else { 0.0 })
                     .child(if self.saving { "Saving..." } else { "Unsaved changes" }),
             )
-            .child(self.bar_button("flow-revert", "Revert", ButtonKind::Secondary, None, "Drop the unsaved changes", dirty && !self.saving, |this, cx| this.revert(cx), cx))
-            .child(self.bar_button("flow-save", "Save", ButtonKind::Primary, Some(SAVE_KEYS), "Save the sheet", dirty && !self.saving, |this, cx| this.save(cx), cx))
+            .child(self.bar_button("flow-preview", "Preview", ButtonKind::Secondary, None, preview_tip, can_preview, |this, cx| this.run_preview(cx), cx))
+            .child(self.bar_button("flow-revert", "Revert", ButtonKind::Secondary, None, revert_tip, dirty && !self.saving, |this, cx| this.revert(cx), cx))
+            .child(self.bar_button("flow-save", "Save", ButtonKind::Primary, Some(SAVE_KEYS), save_tip, dirty && !self.saving, |this, cx| this.save(cx), cx))
     }
 
-    /// A bar button that stays put and fades when there is nothing to do ("No changes").
+    /// A bar button that stays put and fades when there is nothing to do; its tooltip says why.
     #[allow(clippy::too_many_arguments)]
     fn bar_button(
         &self,
@@ -504,12 +695,11 @@ impl FlowView {
         label: &'static str,
         kind: ButtonKind,
         keys: Option<&'static str>,
-        tip: &'static str,
+        tooltip: &'static str,
         enabled: bool,
         act: fn(&mut Self, &mut Context<Self>),
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tooltip = if enabled { tip } else if self.saving { "Saving" } else { "No changes" };
         let button = Button::new(id, label, kind).compact().disabled(!enabled).on_click(cx.listener(move |this, _, _, cx| act(this, cx)));
         let button = match keys {
             Some(keys) => button.kbd(keys),
@@ -630,6 +820,8 @@ impl FlowView {
                 .border_color(if hot { c(settings::DRAG) } else { c("surface") })
         };
         let drop_target = matches!(self.pointer, Pointer::Wire { target: Some(t), .. } if t == index);
+        let selected = self.selected_node == Some(index);
+        let run = self.shown_preview().and_then(|p| p.of(&node.id));
         let inputs = (0..node.shape.inputs).map(|i| port(0.0, geometry::port_offset(i, node.shape.inputs, height), drop_target));
         let outputs = (0..node.shape.outputs).map(|i| port(NODE_WIDTH, geometry::port_offset(i, node.shape.outputs, height), false));
         div()
@@ -639,9 +831,9 @@ impl FlowView {
             .w(z(NODE_WIDTH * k))
             .h(z(height * k))
             .rounded(z(NODE_RADIUS * k))
-            .bg(c("raised"))
+            .bg(if selected { c("row_step") } else { c("raised") })
             .border_1()
-            .border_color(c("border"))
+            .border_color(if selected { c("focus") } else { c("border") })
             .child(div().absolute().left_0().top_0().bottom_0().w(z(KIND_EDGE * k)).rounded_l(z(NODE_RADIUS * k)).bg(tint))
             .child(
                 div()
@@ -653,11 +845,87 @@ impl FlowView {
                     .pl(z(14.0 * k))
                     .pr(z(12.0 * k))
                     .overflow_hidden()
-                    .child(div().truncate().text_size(z(12.5 * k)).text_color(c("foreground")).child(node.id.clone()))
-                    .child(div().truncate().text_size(z(11.0 * k)).text_color(c("dim")).child(node.node_type.clone())),
+                    .child(div().truncate().text_size(z(12.5 * k)).text_color(if selected { c("focus") } else { c("foreground") }).child(node.id.clone()))
+                    .child(div().truncate().text_size(z(11.0 * k)).text_color(c("dim")).child(node.node_type.clone()))
+                    .children(run.map(|run| {
+                        let color = if run.error.is_some() { c("danger") } else { c("muted") };
+                        div().truncate().text_size(z(10.5 * k)).text_color(color).child(run.summary())
+                    })),
             )
             .children(inputs)
             .children(outputs)
+    }
+
+    /// The drawer of the selected node: its fields, then what the last preview made of it.
+    fn drawer(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let drawer = self.drawer.as_ref()?;
+        let graph = self.graph()?;
+        let node = graph.nodes.get(drawer.node)?;
+        let run = self.shown_preview().and_then(|p| p.of(&node.id));
+        let fields = drawer.fields.iter().map(|field| {
+            let label = field.spec.name.clone();
+            let optional = !field.spec.required;
+            match &field.input {
+                FieldInput::Line(state) => ui::form::text_field(label, optional, state, state.read(cx).focus_handle(cx).is_focused(window)),
+                FieldInput::Area(state) => {
+                    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+                    ui::form::text_area_field(label, optional, state, focused, CODE_FIELD_HEIGHT).font_family(mono())
+                }
+            }
+        });
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(ui::shell::BAR))
+            .pl(z(16.0))
+            .pr(z(8.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(div().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).child(node.id.clone()))
+            .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(node.node_type.clone()))
+            .child(div().flex_1())
+            .child(ui::icon_button("flow-drawer-close", Icon::Close, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Close".into())).into()).on_click(cx.listener(|this, _, _, cx| {
+                this.close_drawer();
+                cx.notify();
+            })));
+        let body = div()
+            .id("flow-drawer-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(z(14.0))
+            .p(z(16.0))
+            .children(fields)
+            .children(run.map(Self::run_section));
+        Some(self.drawer_width.panel("flow-drawer-edge", |v: &mut Self| &mut v.drawer_width, cx).flex().flex_col().bg(c("chrome")).child(header).child(body))
+    }
+
+    /// What the preview says about one node: errors, logs and the messages it sent on.
+    fn run_section(run: &preview::NodeRun) -> Div {
+        let label = |text: &'static str| div().flex().text_size(z(12.0)).text_color(c("muted")).child(text);
+        let block = |id: String, text: String, color: Hsla| {
+            div().id(SharedString::from(id)).max_h(z(SAMPLE_HEIGHT)).overflow_y_scroll().px(z(10.0)).py(z(8.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("canvas")).font_family(mono()).text_size(z(11.5)).text_color(color).whitespace_normal().child(text)
+        };
+        let samples = |port: usize, (count, sample): &(usize, Vec<Value>)| {
+            let text = if sample.is_empty() { "none".to_owned() } else { serde_json::to_string_pretty(sample).unwrap_or_default() };
+            div().flex().flex_col().gap(z(6.0)).child(label("Sent").child(format!(" (output {}, {count})", port + 1))).child(block(format!("flow-run-sent-{port}"), text, c("foreground")))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(14.0))
+            .pt(z(12.0))
+            .border_t_1()
+            .border_color(c("border"))
+            .child(div().text_size(z(12.0)).text_color(c("dim")).child(run.summary()))
+            .children(run.error.clone().map(|e| div().flex().flex_col().gap(z(6.0)).child(label("Error")).child(block("flow-run-error".into(), e, c("danger")))))
+            .when(!run.logs.is_empty(), |d| d.child(div().flex().flex_col().gap(z(6.0)).child(label("Logs")).child(block("flow-run-logs".into(), run.logs.join("\n"), c("foreground")))))
+            .children(run.emitted.iter().enumerate().map(|(i, port)| samples(i, port)))
+            .when(!run.items.is_empty(), |d| d.child(div().flex().flex_col().gap(z(6.0)).child(label("Items")).child(block("flow-run-items".into(), run.items.join("\n"), c("foreground")))))
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> Div {
@@ -713,7 +981,10 @@ impl FlowView {
 }
 
 impl Render for FlowView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.drawer_stale {
+            self.sync_drawer(window, cx);
+        }
         let error = match &self.load {
             Load::Ready(sheet) => sheet.error.clone().map(|e| format!("The newest text of this sheet was refused, so the last good one runs: {e}")),
             _ => None,
@@ -723,18 +994,21 @@ impl Render for FlowView {
         let notes = [
             self.changed_on_disk.is_some().then(|| "This sheet changed on disk. Your edits are kept, and Save overwrites the file.".to_owned()),
             self.save_error.clone().map(|e| format!("Could not save the sheet: {e}")),
+            self.preview_error.clone().filter(|_| !self.dirty()).map(|e| format!("Could not preview the sheet: {e}")),
         ];
         let cursor = match self.pointer {
             Pointer::Pan(_) => CursorStyle::ClosedHand,
             Pointer::Node { .. } | Pointer::Wire { .. } => CursorStyle::Crosshair,
             Pointer::Idle => CursorStyle::OpenHand,
         };
+        let drawer = self.drawer(window, cx);
         let canvas = div()
             .id("flow-canvas")
             .debug_selector(|| "flow-canvas".into())
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
+            .h_full()
             .overflow_hidden()
             .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.press(event.position, window, cx)))
@@ -764,8 +1038,9 @@ impl Render for FlowView {
             .id("flow-view")
             .debug_selector(|| "flow-view".into())
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if this.key(event, cx) {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let canvas_focused = this.focus.is_focused(window);
+                if this.key(event, canvas_focused, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -779,7 +1054,8 @@ impl Render for FlowView {
             .children(error.map(Self::band))
             .children(notes.into_iter().flatten().map(Self::band))
             .children(read_error.map(Self::band))
-            .child(canvas)
+            .child(div().flex().flex_1().min_h_0().child(canvas).children(drawer))
+            .when(self.drawer_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.drawer_width, cx)))
     }
 }
 

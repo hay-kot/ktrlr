@@ -1901,15 +1901,34 @@ impl AppWindow {
     }
 
     /// Each flow pane in a tab gets its own view of its sheet.
-    fn sync_flow(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panes = self.view_blocks(crate::flow_view::VIEW);
         self.flow_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
         for (pane, props) in panes {
             if !self.flow_views.contains_key(&pane) {
                 let view = cx.new(|cx| crate::flow_view::FlowView::from_props(&props, cx));
+                let titled = pane.clone();
+                cx.subscribe_in(&view, window, move |this, _, event: &crate::flow_view::FlowViewEvent, window, cx| {
+                    let crate::flow_view::FlowViewEvent::Titled(name) = event;
+                    this.flow_titled(&titled, name, window, cx);
+                })
+                .detach();
                 self.flow_views.insert(pane, view);
             }
         }
+    }
+
+    /// The flow tab takes its sheet's name once the sheet is read: `open_flow` knows only the id.
+    fn flow_titled(&mut self, pane: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
+        let Some(tab) = self.model.tab_mut(&tab) else { return };
+        if name.is_empty() || tab.name == name {
+            return;
+        }
+        tab.name = name.to_owned();
+        self.flush_documents(false, window, cx);
+        self.publish_model(cx);
+        cx.notify();
     }
 
     /// The inbox panel exists while the feature is on, and each inbox pane in a tab gets its own view.
@@ -2016,7 +2035,7 @@ impl AppWindow {
             self.model.select_tab(&tab);
             return Ok(json!({ "tab": tab, "pane": pane }));
         }
-        let name = sheet.rsplit('/').next().unwrap_or(&sheet).to_owned();
+        let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).sheet_name_of(&sheet)).unwrap_or_else(|| sheet.rsplit('/').next().unwrap_or(&sheet).to_owned());
         let space = self.tab_target(None)?;
         let space_machine = self.machine_of(&space);
         self.require_document(space_machine.as_deref())?;
@@ -8812,7 +8831,7 @@ impl AppWindow {
         if let Some(v) = veil {
             body = body.child(veil_layer(v));
         }
-        let Some(h) = &f.header else { return finish(el.child(body)) };
+        let Some(h) = f.header.as_ref().filter(|_| !draws_own_header(n)) else { return finish(el.child(body)) };
         let mut head = div().flex_none().h(settings::z(pane_size::header_height(h))).w_full().flex();
         if matches!(n.content(), Some(Content::View { .. })) {
             head = head.on_mouse_down(MouseButton::Right, self.pane_context_menu(&n.id, cx));
@@ -8957,7 +8976,7 @@ impl AppWindow {
                 }
             }
         };
-        let row = frame.and_then(|f| f.style.header.as_ref()).filter(|h| !h.bottom() && !h.hover()).map(pane_size::header_height);
+        let row = frame.and_then(|f| f.style.header.as_ref()).filter(|h| !h.bottom() && !h.hover() && !draws_own_header(n)).map(pane_size::header_height);
         let el = el.children(self.render_floats(n, cx)).children(self.pane_grip(&n.id, row, cx));
         match own_cover {
             Some(cover) => cover.wrap(el),
@@ -10124,6 +10143,12 @@ fn float_mod(id: &str, name: &str, props: &Value) -> (String, Instance) {
     let mut props = if props.is_object() { props.clone() } else { json!({}) };
     props["float"] = json!(id);
     (floats::slot(id), Instance { name: name.to_owned(), props })
+}
+
+/// A view that has its own top row, so the frame's pane header would be a second one above it.
+fn draws_own_header(n: &Node) -> bool {
+    let Some(content @ Content::View { .. }) = n.content() else { return false };
+    crate::features::view_kind_of(&crate::features::views(), content).is_some_and(|kind| kind.own_header)
 }
 
 /// A pane header's slot and copy, told which pane it sits on (a mod pane has no terminal).
@@ -14609,6 +14634,15 @@ mod tests {
             assert!(this.run_as("flow.open", json!({ "sheet": "a/b/c" }), false, window, cx)["error"].is_string());
             assert!(this.run_as("flow.open", json!({}), false, window, cx)["error"].is_string());
             assert_eq!(this.flow_views.len(), 2);
+            let pane = flow["pane"].as_str().unwrap().to_owned();
+            let sheet = json!({ "id": "work", "machine": "box", "text": "", "error": null, "graph": { "name": "Triage", "nodes": [], "wires": [] }, "ports": {}, "types": [] });
+            this.flow_views[&pane].update(cx, |view, cx| view.seed(&sheet, cx));
+        });
+        // The tab is renamed when the view's event is delivered, after the update that raised it.
+        view.update_in(cx, |this, _, _| {
+            let named = |this: &super::AppWindow, sheet: &str| this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "flow" && props["sheet"] == sheet))).map(|t| t.name.clone());
+            assert_eq!(named(this, "box/work").as_deref(), Some("Triage"), "the flow tab shows the sheet's name, not its id");
+            assert_eq!(named(this, "local/work").as_deref(), Some("work"), "a sheet that was not read keeps its id");
         });
     }
 

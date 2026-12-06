@@ -86,6 +86,9 @@ pub struct SessionView {
     /// needs a workspace or a create flow, so a bare one from the + menu would be empty).
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<String>,
+    /// The view draws its own header row, so its pane frame draws none: one row above the content, not two.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_header: bool,
 }
 
 /// The view kind a pane shows: a view by its kind, a mod pane by the kind its mod declares.

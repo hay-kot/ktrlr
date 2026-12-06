@@ -3227,8 +3227,11 @@ sheet the daemon refused shows its error under its heading, not as a toast
   with Cmd (Ctrl off macOS) and the scroll wheel or the +/- buttons; Fit shows
   the whole graph. A sheet the daemon refused shows its error in a band under
   the top bar, over the last good graph. It reads again when the sheet changes
-  (`inbox_sheet.get`). It edits the layout and the wiring, not the nodes'
-  fields: drag a node card to move it (its wires follow), drag from an output
+  (`inbox_sheet.get`). The tab is named after the sheet's `name` once it is
+  read. The view has one header row (name, machine, "Unsaved changes",
+  Preview, Revert, Save) and no pane header above it. It edits the layout,
+  the wiring and the nodes' fields (not their ids, and it adds or removes no
+  node): drag a node card to move it (its wires follow), drag from an output
   port to an input port to add a wire (the `drag` color shows the wire and the
   port it would land on; a wire into the node's own node or a copy of one is
   refused, and a drop elsewhere cancels), click a wire to select it and press
@@ -3238,6 +3241,17 @@ sheet the daemon refused shows its error under its heading, not as a toast
   edits. While there are edits, the top bar says "Unsaved changes"; a change on
   disk meanwhile is not drawn over them (a note says so, and Save overwrites
   it). A failed save shows the daemon's message and keeps the edits.
+  A click on a node selects it and opens a drawer on the right (drag its left
+  edge to resize it; Esc or a click on the empty canvas closes it) with the
+  node's fields from the daemon's type catalog: text, number and, for a
+  script's `code`, a monospace text area; "(optional)" marks the optional ones
+  and the default is the placeholder. An edit is unsaved until Save, which
+  sends it in `graph.nodes[].fields`. Preview runs `inbox.preview` on the saved
+  sheet (it takes text, not a graph, so with unsaved edits the button is faded
+  with "Save to preview"): each card gets a count line (`3 in · 2/1 out · 0
+  dropped` for a script, items for an inbox), and the drawer of the selected
+  node shows its logs, error and the messages it sent on. Any edit or a new
+  read of the sheet clears the results.
 - `inbox.tags {id, kind?}` opens Edit for the tags of an inbox (`kind` `inbox`,
   `id` `<machine>/<sheet>/<node>`) or of a folder (`kind` `folder`, `id`
   `<machine>/<sheet>/<folder>` as `inbox.list` shows it). A right-click on an

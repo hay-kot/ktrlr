@@ -319,6 +319,11 @@ impl InboxPanel {
         self.listing.as_ref().map(Listing::sheet_ids).unwrap_or_default()
     }
 
+    /// A sheet's name from the listing, for `<machine>/<sheet>`.
+    pub fn sheet_name_of(&self, sheet: &str) -> Option<String> {
+        self.listing.as_ref()?.sheets.iter().find(|s| format!("{}/{}", s.machine, s.id) == sheet).map(|s| s.name.clone()).filter(|n| !n.is_empty())
+    }
+
     pub fn title_of(&self, inbox: &str) -> Option<String> {
         self.listing.as_ref()?.inboxes.iter().find(|i| i.id == inbox).map(|i| i.title.clone())
     }

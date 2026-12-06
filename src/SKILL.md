@@ -187,7 +187,7 @@ on an inbox's or its folder's tags, `machine:`, title words): a Code view `kind:
 oldest, unread) and keys `j k o enter e r shift-a / esc` (`inbox.next|prev|open_url|seen|escape`). An inbox counts as read
 after its tab has been open for about two seconds (`ktrlr do inbox.open --inbox local/work/mine`).
 `flow.open {sheet}` opens a sheet (`<machine>/<sheet>`, or `<sheet>` for this machine) as a graph; drag the canvas to pan, Cmd/Ctrl and
-scroll to zoom. Drag nodes, ports (to wire) and click a wire and Delete; Save (Cmd/Ctrl+S) writes `inbox_sheet.put`, Revert drops edits.
+scroll to zoom. Drag nodes and ports (to wire), click a wire and Delete, click a node for its fields drawer. Preview counts each node of the saved sheet; Save (Cmd/Ctrl+S) writes `inbox_sheet.put`, Revert drops edits. The tab is named after the sheet.
 
 `diff.open {session?}` shows a coding session's diff as a tab in its space
 (default: the shown space's session): what it compares, a changed-files rail,
