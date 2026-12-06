@@ -72,6 +72,24 @@ pub struct DetectedProfile {
     pub default: bool,
 }
 
+/// Whether sessions get the ktrl MCP server and the ktrl-* skills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct WiringFlags {
+    pub mcp: bool,
+    pub skills: bool,
+}
+
+/// What ktrlr can give an agent's sessions, and what it gives now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct AgentWiringInfo {
+    /// The agent can take the ktrl MCP server.
+    pub mcp: bool,
+    /// The agent can take the ktrl-* skills.
+    pub skills: bool,
+    /// What this machine's `agent_wiring` gives its sessions now.
+    pub current: WiringFlags,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DetectedAgent {
     pub command: String,
@@ -84,6 +102,9 @@ pub struct DetectedAgent {
     /// The machine's existing profile for this command. None: it has none.
     #[serde(default)]
     pub profile: Option<DetectedProfile>,
+    /// What `agent.wire` can set for this agent and what is set now.
+    #[serde(default)]
+    pub wiring: AgentWiringInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -104,7 +125,7 @@ impl Op for AgentDetect {
         summary: "Find which agent programs are installed on a machine",
         guidance: "Looks for every program in one login shell on that machine, as a session's terminal there would find it. \
                    found is None for a program that is not installed. Use it to offer only the agents a machine can run. \
-                   Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default).",
+                   Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set.",
     };
     type In = AgentDetectIn;
     type Out = AgentDetectOut;

@@ -3,7 +3,7 @@
   "ops": [
     {
       "effect": "read",
-      "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run. Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default).",
+      "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run. Each answer also lists the permission levels the agent has with their flags, and the profile that machine's daemon.json already has for it (with its level and whether it is the default). wiring says whether it can take the ktrl tools (mcp) and skills, and what agent.wire has set.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -50,6 +50,29 @@
             ],
             "type": "object"
           },
+          "AgentWiringInfo": {
+            "description": "What ktrlr can give an agent's sessions, and what it gives now.",
+            "properties": {
+              "current": {
+                "$ref": "#/$defs/WiringFlags",
+                "description": "What this machine's `agent_wiring` gives its sessions now."
+              },
+              "mcp": {
+                "description": "The agent can take the ktrl MCP server.",
+                "type": "boolean"
+              },
+              "skills": {
+                "description": "The agent can take the ktrl-* skills.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "mcp",
+              "skills",
+              "current"
+            ],
+            "type": "object"
+          },
           "DetectedAgent": {
             "properties": {
               "command": {
@@ -82,6 +105,18 @@
                 ],
                 "default": null,
                 "description": "The machine's existing profile for this command. None: it has none."
+              },
+              "wiring": {
+                "$ref": "#/$defs/AgentWiringInfo",
+                "default": {
+                  "current": {
+                    "mcp": false,
+                    "skills": false
+                  },
+                  "mcp": false,
+                  "skills": false
+                },
+                "description": "What `agent.wire` can set for this agent and what is set now."
               }
             },
             "required": [
@@ -122,6 +157,22 @@
               "command",
               "flags",
               "default"
+            ],
+            "type": "object"
+          },
+          "WiringFlags": {
+            "description": "Whether sessions get the ktrl MCP server and the ktrl-* skills.",
+            "properties": {
+              "mcp": {
+                "type": "boolean"
+              },
+              "skills": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "mcp",
+              "skills"
             ],
             "type": "object"
           }

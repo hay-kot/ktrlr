@@ -693,6 +693,14 @@ fn two_machines_agent_detect() {
     machines.local.json(&["agent", "set", "claude", "--level", "auto", "--default", "--machine", REMOTE]);
     let after = machines.local.json(&["agent", "detect", "claude", "--machine", REMOTE]);
     assert_eq!(after["agents"][0]["profile"], json!({"name": "claude", "command": "claude", "flags": ["--permission-mode", "acceptEdits"], "level": "auto", "default": true}), "{after}");
+    let wired = machines.local.json(&["agent", "detect", "claude", "codex", "pi", "--machine", REMOTE]);
+    assert_eq!(wired["agents"][1]["wiring"], json!({"mcp": true, "skills": false, "current": {"mcp": false, "skills": false}}), "{wired}");
+    assert_eq!(wired["agents"][2]["wiring"]["mcp"], false, "{wired}");
+    machines.local.json(&["agent", "wire", "codex", "--mcp", "true", "--machine", REMOTE]);
+    let wired = machines.local.json(&["agent", "detect", "codex", "--machine", REMOTE]);
+    assert_eq!(wired["agents"][0]["wiring"]["current"], json!({"mcp": true, "skills": false}), "{wired}");
+    let local_wired = machines.local.json(&["agent", "detect", "codex"]);
+    assert_eq!(local_wired["agents"][0]["wiring"]["current"]["mcp"], false, "wiring is per machine: {local_wired}");
     let local_after = machines.local.json(&["agent", "detect", "claude"]);
     assert!(local_after["agents"][0]["profile"].is_null(), "the profile is on that machine only: {local_after}");
 

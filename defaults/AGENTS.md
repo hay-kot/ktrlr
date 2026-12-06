@@ -2237,7 +2237,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   what applies and which rules matched. `ktrl hive import` brings a Hive setup in (see below).
 - `ktrl agent detect claude codex pi [--machine box]` says which agent
   programs that machine's login shell finds, with each one's permission levels
-  and flags and the profile that machine's `daemon.json` already has for it.
+  and flags the profile that machine's `daemon.json` already has for it, and what
+  `agent wire` can give it (`wiring`: `mcp`, `skills`, `current`).
   `ktrl agent set claude --level full
   [--default] [--command PATH] [--machine box]` writes the profile into that
   machine's `daemon.json` (levels `ask`, `auto`, `full` for claude and codex

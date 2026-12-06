@@ -1,6 +1,6 @@
 //! `agent.detect` and `agent.set`: the agents this machine can run, and their profiles in its daemon.json.
 
-use ktrlr_ops::agent::agents::{AgentDetect, AgentDetectIn, AgentDetectOut, AgentLevel, AgentSet, DetectedProfile, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, DetectedAgent};
+use ktrlr_ops::agent::agents::{AgentDetect, AgentDetectIn, AgentDetectOut, AgentLevel, AgentSet, AgentWiringInfo, WiringFlags, DetectedProfile, AgentSetIn, AgentSetOut, AgentWire, AgentWireIn, AgentWireOut, DetectedAgent};
 use ktrlr_ops::agent::rules::{AgentProfile, AgentsConfig};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -35,11 +35,21 @@ fn profile_for(agents: &AgentsConfig, command: &str) -> Option<DetectedProfile> 
     })
 }
 
+fn wiring_of(wiring: &std::collections::BTreeMap<String, config::AgentWiring>, command: &str) -> AgentWiringInfo {
+    let program = crate::agent_sessions::agent_name(command);
+    let can = config::WIRABLE.iter().find(|(name, _)| *name == program).map(|(_, can)| *can);
+    let current = wiring.get(&program).copied().unwrap_or_default();
+    AgentWiringInfo { mcp: can.is_some_and(|c| c.mcp), skills: can.is_some_and(|c| c.skills), current: WiringFlags { mcp: current.mcp, skills: current.skills } }
+}
+
 fn detect(inner: &Inner, input: AgentDetectIn) -> Result<AgentDetectOut, RpcError> {
     this_machine(&input.machine)?;
     let found = crate::machines::which_all(&input.commands).map_err(|e| RpcError::new(ErrorKind::Unavailable, e))?;
-    let agents = lock(&inner.config).agents.clone();
-    let agents = input.commands.into_iter().zip(found).map(|(command, found)| DetectedAgent { levels: levels_of(&command), profile: profile_for(&agents, &command), command, found }).collect();
+    let (agents, wiring) = {
+        let config = lock(&inner.config);
+        (config.agents.clone(), config.agent_wiring.clone())
+    };
+    let agents = input.commands.into_iter().zip(found).map(|(command, found)| DetectedAgent { levels: levels_of(&command), profile: profile_for(&agents, &command), wiring: wiring_of(&wiring, &command), command, found }).collect();
     Ok(AgentDetectOut { machine: LOCAL.to_owned(), agents })
 }
 
@@ -131,6 +141,17 @@ mod tests {
         assert!(profile_for(&agents, "pi").is_none());
         assert_eq!(levels_of("claude").iter().map(|l| l.level.as_str()).collect::<Vec<_>>(), ["ask", "auto", "full"]);
         assert!(levels_of("pi").is_empty());
+    }
+
+    #[test]
+    fn detect_reports_what_an_agent_can_take_and_what_is_wired() {
+        let mut wiring = std::collections::BTreeMap::new();
+        wiring.insert("codex".to_owned(), config::AgentWiring { mcp: true, skills: false });
+        let codex = wiring_of(&wiring, "codex");
+        assert_eq!((codex.mcp, codex.skills, codex.current.mcp), (true, false, true));
+        let pi = wiring_of(&wiring, "pi");
+        assert_eq!((pi.mcp, pi.skills, pi.current.skills), (false, true, false));
+        assert_eq!(wiring_of(&wiring, "cursor"), AgentWiringInfo::default());
     }
 
     #[test]
