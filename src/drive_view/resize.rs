@@ -14,7 +14,7 @@ use crate::settings::{self, color as c, z};
 
 const KEY: &str = "drive.tree";
 const HANDLE: f32 = 6.0;
-pub(super) const DEFAULT: f32 = 260.0;
+pub(super) const DEFAULT: f32 = crate::ui::shell::SIDEBAR;
 /// Narrower than this and the project picker clips its name.
 pub(super) const MIN: f32 = 180.0;
 /// The reader keeps at least this share of the view.

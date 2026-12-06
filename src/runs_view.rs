@@ -364,8 +364,8 @@ impl Render for RunsView {
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            // The list keeps 380 px when the pane has room and shrinks with a narrow pane.
-            .child(div().flex().flex_col().flex_shrink(1.0).min_w_0().w(z(380.0)).h_full().border_r_1().border_color(c("border")).child(filters).child(list))
+            // The list keeps the sidebar width when the pane has room and shrinks with a narrow pane.
+            .child(div().flex().flex_col().flex_shrink(1.0).min_w_0().w(z(ui::shell::SIDEBAR)).h_full().border_r_1().border_color(c("border")).child(filters).child(list))
             .child(div().flex_1().min_w_0().h_full().child(right))
             .children(self.render_menu(&statuses, &kinds, cx))
     }

@@ -13,6 +13,9 @@ use crate::settings::{color as c, z};
 
 /// The page bar, and every bar under it that starts a column.
 pub const BAR: f32 = 40.0;
+/// A page's sidebar by default: the Code sidebar (`code.json`, `DEFAULT_SIDEBAR_WIDTH` in sheet-side), Drive's tree
+/// and the Runs list, so the divider sits in one place as you change pages.
+pub const SIDEBAR: f32 = 268.0;
 /// Every bar along the window's bottom edge (the sidebar footer, a session's status bar), so their top lines meet
 /// across the sidebar divider as the bars under the page bar do.
 pub const FOOTER: f32 = 32.0;
@@ -112,7 +115,7 @@ fn badge_text(count: usize) -> String {
 mod tests {
     use serde_json::Value;
 
-    use super::{BAR, FOOTER, badge_text};
+    use super::{BAR, FOOTER, SIDEBAR, badge_text};
 
     #[test]
     fn a_badge_shows_up_to_two_digits_then_99_plus() {
@@ -131,6 +134,21 @@ mod tests {
         for child in node.get("children").and_then(Value::as_array).into_iter().flatten() {
             bars(child, out);
         }
+    }
+
+    #[test]
+    fn the_code_sidebar_and_the_sheet_side_default_are_the_shell_sidebar() {
+        let code: Value = serde_json::from_str(include_str!("../../defaults/layouts/code.json")).unwrap();
+        fn find<'a>(node: &'a Value, id: &str) -> Option<&'a Value> {
+            if node.get("id").and_then(Value::as_str) == Some(id) {
+                return Some(node);
+            }
+            node.get("children").and_then(Value::as_array)?.iter().find_map(|c| find(c, id))
+        }
+        let px = find(&code, "sidebar").and_then(|s| s.pointer("/size/px")).and_then(Value::as_f64).unwrap();
+        assert_eq!(px as f32, SIDEBAR, "code.json sidebar");
+        let js = include_str!("../../defaults/mods/sheet-side/sidebar.js");
+        assert!(js.contains(&format!("DEFAULT_SIDEBAR_WIDTH = {SIDEBAR};")), "sheet-side's DEFAULT_SIDEBAR_WIDTH is {SIDEBAR}");
     }
 
     #[test]
