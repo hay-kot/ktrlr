@@ -6374,7 +6374,7 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
         (Some("local/fresh"), Some("local"), json!(true)),
         "{made}"
     );
-    // Applied at once: the sheet is listed when the call returns, and nothing waits for the watcher.
+    // Applied at once: the workflow is listed when the call returns, and nothing waits for the watcher.
     assert_eq!(
         conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["id"],
         "local/fresh"
@@ -6399,7 +6399,7 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
             "{got}"
         );
     }
-    wait_until("the new sheet to fill", || {
+    wait_until("the new workflow to fill", || {
         inbox_count(&mut conn, &fresh_inbox) == 1
     });
     let again = conn
@@ -6410,7 +6410,7 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
         .unwrap();
     assert_eq!(again["created"], false);
 
-    for (sheet, body) in [
+    for (workflow, body) in [
         ("..", text.as_str()),
         ("fresh", "nodes: ["),
         (
@@ -6419,9 +6419,9 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
         ),
     ] {
         let refused = conn
-            .call("workflow.put", json!({"workflow": sheet, "text": body}))
+            .call("workflow.put", json!({"workflow": workflow, "text": body}))
             .unwrap_err();
-        assert_eq!(kind(&refused), "invalid", "{sheet} {body}: {refused}");
+        assert_eq!(kind(&refused), "invalid", "{workflow} {body}: {refused}");
     }
     assert_eq!(
         conn.call("workflow.get", json!({"workflow": "fresh"}))
@@ -6437,7 +6437,7 @@ fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_ther
 }
 
 #[test]
-fn a_preview_runs_a_sheet_on_the_last_poll_and_commits_nothing() {
+fn a_preview_runs_a_workflow_on_the_last_poll_and_commits_nothing() {
     let h = Harness::start();
     let mut conn = h.conn();
     let (app, other) = start_split(&h, &mut conn, SPLIT_BY_REPO);
@@ -6479,7 +6479,7 @@ fn a_preview_runs_a_sheet_on_the_last_poll_and_commits_nothing() {
         assert_eq!(node(&run, "app")["items"], json!(["acme/app#50", "acme/app#51"]));
     }
 
-    // Nothing landed: the inboxes and the stored sheet are as they were, and the real poll still sees an empty kv.
+    // Nothing landed: the inboxes and the stored workflow are as they were, and the real poll still sees an empty kv.
     assert_eq!(
         (inbox_count(&mut conn, &app), inbox_count(&mut conn, &other)),
         (2, 1)
@@ -6560,7 +6560,7 @@ fn a_preview_runs_a_sheet_on_the_last_poll_and_commits_nothing() {
 }
 
 #[test]
-fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
+fn a_workflow_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
     let h = Harness::start();
     let mut conn = h.conn();
     fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
@@ -6627,7 +6627,7 @@ fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
     let standard = format!("name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n  - id: by-repo\n    type: script\n    code: |\n      return msg.repo === 'acme/app' ? [msg, null] : [null, msg];\n    outputs: 2\n  - id: app\n    type: deliver\n    inbox: {app}\n  - id: other\n    type: deliver\n    inbox: {other}\nwires:\n  - {{ from: prs, to: by-repo }}\n  - {{ from: by-repo, to: app }}\n  - {{ from: by-repo, out: 1, to: other }}\n");
     assert_eq!(once["text"], standard);
 
-    // Moving nodes is a put: positions are written inline, and the sheet keeps running.
+    // Moving nodes is a put: positions are written inline, and the workflow keeps running.
     let mut moved = once["graph"].clone();
     moved["nodes"][0]["pos"] = json!([80.0, 120.5]);
     conn.call("workflow.put", json!({"workflow": "work", "graph": moved}))

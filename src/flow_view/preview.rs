@@ -68,7 +68,7 @@ mod tests {
     use super::*;
 
     fn reply() -> Value {
-        json!({ "machine": "local", "sheet": "work", "nodes": [
+        json!({ "machine": "local", "workflow": "work", "nodes": [
             { "id": "prs", "kind": "github", "received": 0, "emitted": [{ "count": 3, "sample": [{ "id": "a#1" }] }], "dropped": 0, "logs": [], "error": null, "items": [] },
             { "id": "split", "kind": "script", "received": 3, "emitted": [{ "count": 2, "sample": [] }, { "count": 1, "sample": [] }], "dropped": 0, "logs": ["hi"], "error": "boom", "items": [] },
             { "id": "mine", "kind": "deliver", "received": 2, "emitted": [], "dropped": 0, "logs": [], "error": null, "items": ["a#1", "a#2"] }

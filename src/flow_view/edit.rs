@@ -1,16 +1,16 @@
-//! The edits the flow view makes to a sheet's graph, with no GPUI types: where each node sits,
+//! The edits the flow view makes to a workflow's graph, with no GPUI types: where each node sits,
 //! which wires there are, and the graph object `workflow.put` takes. Node fields and anything
-//! else of the sheet come through from the graph the daemon last answered.
+//! else of the workflow come through from the graph the daemon last answered.
 
 use serde_json::{Map, Number, Value, json};
 
 use super::geometry::Point;
-use super::sheet::{FieldKind, FieldSpec, Graph, Kind, Wire};
+use super::graph::{FieldKind, FieldSpec, Graph, Kind, Wire};
 
 /// The most outputs a script may have. The daemon refuses more (`flows::MAX_OUTPUTS`).
 const MAX_SCRIPT_OUTPUTS: u64 = 16;
 
-/// What the person has made of the sheet on the canvas. It starts as the sheet reads: saved
+/// What the person has made of the workflow on the canvas. It starts as the workflow reads: saved
 /// places, and the automatic layout's for a node that has none.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
@@ -158,7 +158,7 @@ fn number(text: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::sheet::Sheet;
+    use super::super::graph::Workflow;
     use super::*;
 
     fn reply() -> Value {
@@ -179,14 +179,14 @@ mod tests {
         })
     }
 
-    fn sheet() -> (Graph, Value) {
-        let sheet = Sheet::from_reply(&reply());
-        (sheet.graph.clone().unwrap(), sheet.raw_graph)
+    fn workflow() -> (Graph, Value) {
+        let workflow = Workflow::from_reply(&reply());
+        (workflow.graph.clone().unwrap(), workflow.raw_graph)
     }
 
     #[test]
-    fn a_new_draft_matches_the_sheet_and_a_move_changes_only_that_node() {
-        let (graph, _) = sheet();
+    fn a_new_draft_matches_the_workflow_and_a_move_changes_only_that_node() {
+        let (graph, _) = workflow();
         let mut draft = Draft::new(&graph);
         let saved = draft.clone();
         assert_eq!(draft.places[0], (10.0, 20.0));
@@ -202,7 +202,7 @@ mod tests {
 
     #[test]
     fn a_wire_is_refused_into_its_own_node_twice_over_or_to_a_port_that_is_not_there() {
-        let (graph, _) = sheet();
+        let (graph, _) = workflow();
         let mut draft = Draft::new(&graph);
         assert_eq!(draft.add_wire(&graph, 1, 0, 1), Err(Refused::OwnNode));
         assert_eq!(draft.add_wire(&graph, 1, 0, 2), Err(Refused::Duplicate));
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_field_edit_makes_the_draft_differ_and_typing_the_old_text_back_makes_it_clean() {
-        let (graph, _) = sheet();
+        let (graph, _) = workflow();
         let mut draft = Draft::new(&graph);
         let saved = draft.clone();
         let query = spec("query", FieldKind::Text);
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_number_field_is_a_number_and_text_that_is_no_number_stays_text() {
-        let (graph, raw) = sheet();
+        let (graph, raw) = workflow();
         let mut draft = Draft::new(&graph);
         let saved = draft.clone();
         let outputs = spec("outputs", FieldKind::Number);
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn empty_text_takes_the_key_out_and_code_keeps_its_whitespace() {
-        let (graph, raw) = sheet();
+        let (graph, raw) = workflow();
         let mut draft = Draft::new(&graph);
         draft.set_field(0, &spec("query", FieldKind::Text), "  ");
         assert!(draft.fields[0].is_empty());
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_scripts_ports_follow_its_outputs_field_and_wires_past_the_last_one_dangle() {
-        let (graph, _) = sheet();
+        let (graph, _) = workflow();
         let mut draft = Draft::new(&graph);
         draft.add_wire(&graph, 1, 1, 3).unwrap();
         let outputs = spec("outputs", FieldKind::Number);
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_wire_goes_away_by_index() {
-        let (graph, _) = sheet();
+        let (graph, _) = workflow();
         let mut draft = Draft::new(&graph);
         assert!(draft.remove_wire(0));
         assert_eq!(draft.wires, [Wire { from: 1, out: 0, to: 2 }]);
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn the_put_graph_keeps_fields_writes_every_place_and_the_edited_wires() {
-        let (graph, raw) = sheet();
+        let (graph, raw) = workflow();
         let mut draft = Draft::new(&graph);
         draft.move_node(0, (11.4, 20.6));
         draft.add_wire(&graph, 1, 1, 3).unwrap();

@@ -122,8 +122,8 @@ CREATE TABLE notifications (
   target_session TEXT, target_terminal TEXT, target_task TEXT, read_at INTEGER);
 CREATE INDEX notifications_unread ON notifications (read_at) WHERE read_at IS NULL;
 ",
-// Tags on inboxes and the folders of their sheets. SQLite cannot change a CHECK, so the table is rebuilt.
-// The inbox itself lives in `inbox.db`: a tag stays here when its sheet or node goes, so a file that comes back finds its tags.
+// Tags on inboxes and the folders of their workflows. SQLite cannot change a CHECK, so the table is rebuilt.
+// The inbox itself lives in `inbox.db`: a tag stays here when its workflow or node goes, so a file that comes back finds its tags.
 "
 CREATE TABLE item_tags_next (
   machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal','inbox','folder')), target TEXT NOT NULL,

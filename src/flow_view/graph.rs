@@ -1,11 +1,11 @@
-//! An inbox sheet as the flow view reads it: the `workflow.get` answer cut down to what the
-//! canvas draws. The daemon owns the shapes (`InboxSheetGetOut` in `ktrlr-ops`).
+//! An inbox workflow as the flow view reads it: the `workflow.get` answer cut down to what the
+//! canvas draws. The daemon owns the shapes (`WorkflowGetOut` in `ktrlr-ops`).
 
 use serde_json::{Map, Value};
 
 use super::geometry::{NodeShape, Point};
 
-/// What a node does in the sheet. It picks the tint of the node's edge.
+/// What a node does in the workflow. It picks the tint of the node's edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Source,
@@ -101,7 +101,7 @@ impl Graph {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Sheet {
+pub struct Workflow {
     pub id: String,
     pub machine: String,
     pub name: Option<String>,
@@ -114,15 +114,15 @@ pub struct Sheet {
     pub raw_graph: Value,
 }
 
-impl Sheet {
-    /// What the sheet is called in the top bar: its name in the file, else its id.
+impl Workflow {
+    /// What the workflow is called in the top bar: its name in the file, else its id.
     pub fn title(&self) -> &str {
         self.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&self.id)
     }
 
-    pub fn from_reply(reply: &Value) -> Sheet {
+    pub fn from_reply(reply: &Value) -> Workflow {
         let text = |key: &str| reply[key].as_str().map(str::to_owned);
-        Sheet {
+        Workflow {
             id: text("id").unwrap_or_default(),
             machine: text("machine").unwrap_or_default(),
             name: reply["graph"]["name"].as_str().map(str::to_owned),
@@ -231,9 +231,9 @@ mod tests {
 
     #[test]
     fn a_reply_becomes_nodes_with_kinds_ports_and_places() {
-        let sheet = Sheet::from_reply(&reply());
-        assert_eq!((sheet.title(), sheet.machine.as_str(), sheet.error.as_deref()), ("Work", "box", None));
-        let graph = sheet.graph.unwrap();
+        let workflow = Workflow::from_reply(&reply());
+        assert_eq!((workflow.title(), workflow.machine.as_str(), workflow.error.as_deref()), ("Work", "box", None));
+        let graph = workflow.graph.unwrap();
         let kinds: Vec<Kind> = graph.nodes.iter().map(|n| n.kind).collect();
         assert_eq!(kinds, [Kind::Source, Kind::Script, Kind::Deliver, Kind::Deliver]);
         assert_eq!(graph.nodes[0].shape.pos, Some((10.0, 20.0)));
@@ -251,7 +251,7 @@ mod tests {
             { "name": "interval", "kind": "duration", "required": false, "default": "60s" }
         ]);
         reply["types"][1]["fields"] = json!([{ "name": "code", "kind": "code", "required": true, "default": null }]);
-        let graph = Sheet::from_reply(&reply).graph.unwrap();
+        let graph = Workflow::from_reply(&reply).graph.unwrap();
         let kinds: Vec<(&str, FieldKind, bool)> = graph.field_specs(0).iter().map(|f| (f.name.as_str(), f.kind, f.required)).collect();
         assert_eq!(kinds, [("query", FieldKind::Text, true), ("limit", FieldKind::Number, false), ("interval", FieldKind::Text, false)]);
         assert_eq!(graph.field_specs(0)[1].default, Some(json!(50)));
@@ -263,20 +263,20 @@ mod tests {
 
     #[test]
     fn a_wire_to_a_missing_node_is_left_out_and_the_output_port_defaults_to_the_first() {
-        let graph = Sheet::from_reply(&reply()).graph.unwrap();
+        let graph = Workflow::from_reply(&reply()).graph.unwrap();
         assert_eq!(graph.wires, [Wire { from: 0, out: 0, to: 1 }, Wire { from: 1, out: 0, to: 2 }, Wire { from: 1, out: 1, to: 3 }]);
     }
 
     #[test]
-    fn a_sheet_with_no_graph_keeps_its_error_and_titles_itself_by_id() {
-        let sheet = Sheet::from_reply(&json!({ "id": "work", "machine": "box", "text": "x: [", "error": "bad yaml", "graph": null, "ports": {}, "types": [] }));
-        assert!(sheet.graph.is_none());
-        assert_eq!((sheet.title(), sheet.error.as_deref()), ("work", Some("bad yaml")));
+    fn a_workflow_with_no_graph_keeps_its_error_and_titles_itself_by_id() {
+        let workflow = Workflow::from_reply(&json!({ "id": "work", "machine": "box", "text": "x: [", "error": "bad yaml", "graph": null, "ports": {}, "types": [] }));
+        assert!(workflow.graph.is_none());
+        assert_eq!((workflow.title(), workflow.error.as_deref()), ("work", Some("bad yaml")));
     }
 
     #[test]
     fn places_keep_saved_positions_and_lay_out_the_rest_in_columns() {
-        let graph = Sheet::from_reply(&reply()).graph.unwrap();
+        let graph = Workflow::from_reply(&reply()).graph.unwrap();
         let places = graph.places();
         assert_eq!(places[0], (10.0, 20.0));
         assert!(places[2].0 > places[1].0 && places[1].0 > 0.0 - 1.0, "script then inboxes, left to right");

@@ -3363,9 +3363,9 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   and output ports on its right. A node with no saved place goes in a column
   by its longest path from a source. The canvas pans by dragging it and zooms
   with Cmd (Ctrl off macOS) and the scroll wheel or the +/- buttons; Fit shows
-  the whole graph. A sheet the daemon refused shows its error in a band under
-  the top bar, over the last good graph. It reads again when the sheet changes
-  (`workflow.get`). The tab is named after the sheet's `name` once it is
+  the whole graph. A workflow the daemon refused shows its error in a band under
+  the top bar, over the last good graph. It reads again when the workflow changes
+  (`workflow.get`). The tab is named after the workflow's `name` once it is
   read. The view has one header row (name, machine, "Unsaved changes",
   Preview, Revert, Save) and no pane header above it. It edits the layout,
   the wiring and the nodes' fields (not their ids, and it adds or removes no
@@ -3387,14 +3387,14 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   title, makes the inbox on that machine and picks it; an id that names no listed inbox stays shown as it is. "(optional)" marks the optional ones
   and the default is the placeholder. An edit is unsaved until Save, which
   sends it in `graph.nodes[].fields`. Preview runs `workflow.preview` on the saved
-  sheet (it takes text, not a graph, so with unsaved edits the button is faded
+  workflow (it takes text, not a graph, so with unsaved edits the button is faded
   with "Save to preview"): each card gets a count line (`3 in · 2/1 out · 0
   dropped` for a script, items for an inbox), and the drawer of the selected
   node shows its logs, error and the messages it sent on. Any edit or a new
-  read of the sheet clears the results.
+  read of the workflow clears the results.
 - `inbox.tags {id, kind?}` opens Edit for the tags of an inbox (`kind` `inbox`,
-  `id` `<machine>/<sheet>/<node>`) or of a folder (`kind` `folder`, `id`
-  `<machine>/<sheet>/<folder>` as `inbox.list` shows it). A right-click on an
+  `id` `<machine>/<workflow>/<node>`) or of a folder (`kind` `folder`, `id`
+  `<machine>/<workflow>/<folder>` as `inbox.list` shows it). A right-click on an
   inbox or a folder heading opens a menu with the same Edit tags. Rows show
   the tag mark that session rows show, with the tags as its tooltip, and the
   tag suggestions of every Edit dialog include them.
@@ -3403,7 +3403,7 @@ The section follows the Code tab's filter, the one that lists sessions
 (`page.filter`): it shows only the inboxes the filter matches (`tag:` takes an
 inbox's own tags or its folder's, `machine:` its machine, other words its
 title, `kind:inbox` keeps them and `kind:session` hides them), and a machine,
-sheet or folder heading with none left goes too. A machine or sheet that
+workflow or folder heading with none left goes too. A machine or workflow that
 reports a problem stays while the filter lets inboxes through, so the reason
 is not hidden. There is no saved view of its own for inboxes: a Code view
 whose query is `kind:inbox tag:work` and whose `sections` is `["inbox"]` opens

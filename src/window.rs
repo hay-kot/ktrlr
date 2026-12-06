@@ -6052,7 +6052,7 @@ impl AppWindow {
         Ok(())
     }
 
-    /// Edit for an inbox or a folder of the Inbox panel: its tags only, since a sheet file names it.
+    /// Edit for an inbox or a folder of the Inbox panel: its tags only, since a workflow file names it.
     fn open_inbox_tags(&mut self, kind: &str, id: String, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         if self.item_edit.is_some() {
             self.close_item_edit(window, cx);
@@ -14962,8 +14962,8 @@ mod tests {
             assert!(this.run_as("flow.open", json!({ "workflow": "wf-work" }), false, window, cx)["error"].is_string(), "the old name is gone");
             assert_eq!(this.flow_views.len(), 2);
             let pane = flow["pane"].as_str().unwrap().to_owned();
-            let sheet = json!({ "id": "wf-work", "machine": "box", "text": "", "error": null, "graph": { "name": "Triage", "nodes": [], "wires": [] }, "ports": {}, "types": [] });
-            this.flow_views[&pane].update(cx, |view, cx| view.seed(&sheet, cx));
+            let workflow = json!({ "id": "wf-work", "machine": "box", "text": "", "error": null, "graph": { "name": "Triage", "nodes": [], "wires": [] }, "ports": {}, "types": [] });
+            this.flow_views[&pane].update(cx, |view, cx| view.seed(&workflow, cx));
         });
         // The tab is renamed when the view's event is delivered, after the update that raised it.
         view.update_in(cx, |this, _, _| {
@@ -14992,14 +14992,14 @@ mod tests {
             let pane = opened["pane"].as_str().unwrap_or_else(|| panic!("a pane: {opened}")).to_owned();
             this.flow_views[&pane].clone()
         });
-        let sheet = json!({
+        let workflow = json!({
             "id": "work", "machine": "box", "text": "", "error": null,
             "graph": { "name": "Work", "nodes": [{ "id": "split", "type": "script", "pos": [0, 0], "fields": { "outputs": 2 } }], "wires": [] },
             "ports": { "split": { "inputs": 1, "outputs": 2 } },
             "types": [{ "type": "script", "kind": "script", "inputs": 1, "outputs": 1, "fields": [{ "name": "code", "kind": "code", "required": true, "default": null }, { "name": "outputs", "kind": "number", "required": false, "default": 1 }] }]
         });
         cx.update(|window, cx| flow.update(cx, |flow, cx| {
-            flow.seed(&sheet, cx);
+            flow.seed(&workflow, cx);
             flow.select_node(0, window, cx);
         }));
         cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -15032,7 +15032,7 @@ mod tests {
             let pane = opened["pane"].as_str().unwrap_or_else(|| panic!("a pane: {opened}")).to_owned();
             this.flow_views[&pane].clone()
         });
-        let sheet = json!({
+        let workflow = json!({
             "id": "wf-work", "machine": "box", "text": "", "error": null,
             "graph": { "name": "Work", "nodes": [{ "id": "out", "type": "deliver", "pos": [0, 0], "fields": { "inbox": "in-gone" } }, { "id": "mail", "type": "deliver", "pos": [300, 0], "fields": {} }], "wires": [] },
             "ports": { "out": { "inputs": 1, "outputs": 0 }, "mail": { "inputs": 1, "outputs": 0 } },
@@ -15044,7 +15044,7 @@ mod tests {
             {"id": "local/in-l", "machine": "local", "title": "Local only", "folder": null}],
             "folders": [{"id": "box/fo-1", "machine": "box", "name": "Pull requests"}]}"#).unwrap();
         cx.update(|window, cx| flow.update(cx, |flow, cx| {
-            flow.seed(&sheet, cx);
+            flow.seed(&workflow, cx);
             flow.seed_inboxes(&inboxes, cx);
             flow.select_node(0, window, cx);
         }));

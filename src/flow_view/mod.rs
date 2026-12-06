@@ -1,9 +1,9 @@
 //! The workflow view: one workflow as a graph of nodes and wires. It opens as a tab
 //! (`{ "view": "workflow", "props": { "workflow": "<machine>/<id>" } }`) from `workflow.open` or a click
-//! on a row of the Workflows panel. The daemon owns the sheet: the view reads
+//! on a row of the Workflows panel. The daemon owns the workflow: the view reads
 //! `workflow.get` and reads again when an `inbox.*` event moves `daemon::inbox_changes`. The
 //! person moves nodes, draws or removes wires and edits a node's fields in a drawer on a local draft,
-//! and Save sends the whole graph through `workflow.put`. Preview runs the saved sheet through
+//! and Save sends the whole graph through `workflow.put`. Preview runs the saved workflow through
 //! `workflow.preview` and shows what each node took in and sent on.
 
 pub mod edit;
@@ -11,7 +11,7 @@ pub mod geometry;
 pub mod inbox_pick;
 pub mod panel;
 pub mod preview;
-pub mod sheet;
+pub mod graph;
 
 use crate::ui::tokens;
 use std::cell::Cell;
@@ -30,7 +30,7 @@ use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent};
 use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
 use edit::Draft;
 use preview::Preview;
-use sheet::{FieldKind, FieldSpec, Graph, Sheet};
+use graph::{FieldKind, FieldSpec, Graph, Workflow};
 
 pub const VIEW: &str = "workflow";
 /// The sidebar section id of the Workflows panel, and the content id its view answers to.
@@ -70,22 +70,22 @@ pub fn normalize_workflow(workflow: &str) -> Result<String, String> {
 
 enum Load {
     Loading,
-    Ready(Sheet),
+    Ready(Workflow),
     NotFound,
     Failed(String),
 }
 
-/// What a read of the sheet answers.
-type Fetched = Result<Sheet, Missing>;
+/// What a read of the workflow answers.
+type Fetched = Result<Workflow, Missing>;
 
 enum Missing {
     NotFound,
     Failed(String),
 }
 
-fn fetch(sheet: &str) -> Fetched {
-    match daemon::call("workflow.get", json!({ "workflow": sheet })) {
-        Ok(reply) => Ok(Sheet::from_reply(&reply)),
+fn fetch(workflow: &str) -> Fetched {
+    match daemon::call("workflow.get", json!({ "workflow": workflow })) {
+        Ok(reply) => Ok(Workflow::from_reply(&reply)),
         Err(e) if e.data.kind == ktrlr_proto::ErrorKind::NotFound => Err(Missing::NotFound),
         Err(e) => Err(Missing::Failed(e.message)),
     }
@@ -101,7 +101,7 @@ enum Pointer {
 }
 
 pub struct FlowView {
-    sheet: String,
+    workflow: String,
     load: Load,
     /// Why the last read failed while the last good answer still shows.
     read_error: Option<String>,
@@ -114,7 +114,7 @@ pub struct FlowView {
     own_write: bool,
     save_error: Option<String>,
     /// A newer answer that came while there were unsaved edits: kept aside, not drawn.
-    changed_on_disk: Option<Sheet>,
+    changed_on_disk: Option<Workflow>,
     focus: FocusHandle,
     viewport: Viewport,
     /// The canvas as the last paint saw it, in design px.
@@ -130,7 +130,7 @@ pub struct FlowView {
     /// The drawer's inputs no longer match the draft (a revert, a new read): build them again at the next paint.
     drawer_stale: bool,
     drawer_width: SideWidth,
-    /// The last preview, shown while the draft is the saved sheet and the sheet is unchanged.
+    /// The last preview, shown while the draft is the saved workflow and the workflow is unchanged.
     preview: Option<Preview>,
     previewing: bool,
     preview_error: Option<String>,
@@ -142,7 +142,7 @@ pub struct FlowView {
 }
 
 pub enum FlowViewEvent {
-    /// The tab asks to be named after the sheet once it is read.
+    /// The tab asks to be named after the workflow once it is read.
     Titled(String),
     /// The person chose "New inbox..." in the deliver node `node`: the window asks for a title, makes the inbox on `machine` and
     /// answers with `inbox_made`.
@@ -174,10 +174,10 @@ type Point2 = gpui::Point<Pixels>;
 
 impl FlowView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
-        let sheet = props["workflow"].as_str().unwrap_or_default().to_owned();
+        let workflow = props["workflow"].as_str().unwrap_or_default().to_owned();
         let watch = daemon::watch_view(cx, daemon::on_counter(daemon::inbox_changes, |v: &mut Self| &mut v.events_seen, |this, cx| this.load(cx)));
         let view = FlowView {
-            sheet,
+            workflow,
             load: Load::Loading,
             read_error: None,
             draft: Draft::default(),
@@ -214,9 +214,9 @@ impl FlowView {
         if cfg!(test) {
             return;
         }
-        let (sheet, machine) = (self.sheet.clone(), self.machine());
+        let (workflow, machine) = (self.workflow.clone(), self.machine());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { fetch(&sheet) }).await;
+            let result = cx.background_executor().spawn(async move { fetch(&workflow) }).await;
             let _ = this.update(cx, |this, cx| this.apply(result, cx));
             // A failed read leaves the last list: a node that names an inbox still shows it.
             let wanted = machine.clone();
@@ -231,8 +231,8 @@ impl FlowView {
     /// The machine the workflow lives on: its read says, until then its id does.
     fn machine(&self) -> String {
         match &self.load {
-            Load::Ready(sheet) if !sheet.machine.is_empty() => sheet.machine.clone(),
-            _ => self.sheet.split_once('/').map_or_else(|| "local".to_owned(), |(machine, _)| machine.to_owned()),
+            Load::Ready(workflow) if !workflow.machine.is_empty() => workflow.machine.clone(),
+            _ => self.workflow.split_once('/').map_or_else(|| "local".to_owned(), |(machine, _)| machine.to_owned()),
         }
     }
 
@@ -267,20 +267,20 @@ impl FlowView {
 
     fn apply(&mut self, result: Fetched, cx: &mut Context<Self>) {
         match result {
-            Ok(sheet) => {
+            Ok(workflow) => {
                 self.read_error = None;
-                self.name_the_tab(&sheet, cx);
+                self.name_the_tab(&workflow, cx);
                 if std::mem::take(&mut self.own_write) && self.dirty() {
-                    self.saved = sheet.graph.as_ref().map(Draft::new).unwrap_or_default();
+                    self.saved = workflow.graph.as_ref().map(Draft::new).unwrap_or_default();
                     self.changed_on_disk = None;
                     self.preview = None;
-                    self.load = Load::Ready(sheet);
+                    self.load = Load::Ready(workflow);
                 } else if self.dirty() || self.saving {
-                    if !matches!(&self.load, Load::Ready(current) if *current == sheet) {
-                        self.changed_on_disk = Some(sheet);
+                    if !matches!(&self.load, Load::Ready(current) if *current == workflow) {
+                        self.changed_on_disk = Some(workflow);
                     }
                 } else {
-                    self.adopt(sheet);
+                    self.adopt(workflow);
                 }
             }
             Err(Missing::NotFound) => self.load = Load::NotFound,
@@ -290,24 +290,24 @@ impl FlowView {
         cx.notify();
     }
 
-    /// Tells the tab the sheet's name, once per change, so a rename the person made stays until the sheet's own name moves.
-    fn name_the_tab(&mut self, sheet: &Sheet, cx: &mut Context<Self>) {
-        let title = sheet.title().to_owned();
+    /// Tells the tab the workflow's name, once per change, so a rename the person made stays until the workflow's own name moves.
+    fn name_the_tab(&mut self, workflow: &Workflow, cx: &mut Context<Self>) {
+        let title = workflow.title().to_owned();
         if self.titled.as_ref() != Some(&title) {
             self.titled = Some(title.clone());
             cx.emit(FlowViewEvent::Titled(title));
         }
     }
 
-    /// Shows `sheet` and drops every edit.
-    fn adopt(&mut self, sheet: Sheet) {
-        let unchanged = matches!(&self.load, Load::Ready(current) if *current == sheet);
+    /// Shows `workflow` and drops every edit.
+    fn adopt(&mut self, workflow: Workflow) {
+        let unchanged = matches!(&self.load, Load::Ready(current) if *current == workflow);
         let selected = self.selected_node.and_then(|i| Some((i, self.graph()?.nodes.get(i)?.id.clone())));
-        self.draft = sheet.graph.as_ref().map(Draft::new).unwrap_or_default();
+        self.draft = workflow.graph.as_ref().map(Draft::new).unwrap_or_default();
         self.saved = self.draft.clone();
         self.selected_wire = None;
         self.changed_on_disk = None;
-        self.load = Load::Ready(sheet);
+        self.load = Load::Ready(workflow);
         self.selected_node = selected.and_then(|(i, id)| (self.graph()?.nodes.get(i)?.id == id).then_some(i));
         self.drawer_stale = true;
         if !unchanged {
@@ -320,7 +320,7 @@ impl FlowView {
     /// A window test seeds the state it wants, and there is no daemon to ask.
     #[cfg(test)]
     pub fn seed(&mut self, reply: &Value, cx: &mut Context<Self>) {
-        self.apply(Ok(Sheet::from_reply(reply)), cx);
+        self.apply(Ok(Workflow::from_reply(reply)), cx);
     }
 
     #[cfg(test)]
@@ -403,7 +403,7 @@ impl FlowView {
             return;
         }
         match self.changed_on_disk.take() {
-            Some(sheet) => self.adopt(sheet),
+            Some(workflow) => self.adopt(workflow),
             None => {
                 self.draft = self.saved.clone();
                 self.selected_wire = None;
@@ -414,14 +414,14 @@ impl FlowView {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let Load::Ready(sheet) = &self.load else { return };
-        let Some(graph) = &sheet.graph else { return };
+        let Load::Ready(workflow) = &self.load else { return };
+        let Some(graph) = &workflow.graph else { return };
         if !self.dirty() || self.saving {
             return;
         }
-        let put = self.draft.to_graph(&sheet.raw_graph, graph);
+        let put = self.draft.to_graph(&workflow.raw_graph, graph);
         let sent = self.draft.clone();
-        let sheet_id = self.sheet.clone();
+        let workflow_id = self.workflow.clone();
         self.saving = true;
         self.save_error = None;
         cx.notify();
@@ -430,7 +430,7 @@ impl FlowView {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { daemon::call("workflow.put", json!({ "workflow": sheet_id, "graph": put })) }).await;
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.put", json!({ "workflow": workflow_id, "graph": put })) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
@@ -448,7 +448,7 @@ impl FlowView {
         .detach();
     }
 
-    /// Runs the saved sheet on each source's last poll. `workflow.preview` takes the sheet's text, not a
+    /// Runs the saved workflow on each source's last poll. `workflow.preview` takes the workflow's text, not a
     /// graph, so a draft with edits has nothing to run until it is saved.
     fn run_preview(&mut self, cx: &mut Context<Self>) {
         if self.dirty() || self.saving || self.previewing || self.graph().is_none() {
@@ -460,9 +460,9 @@ impl FlowView {
         if cfg!(test) {
             return;
         }
-        let sheet = self.sheet.clone();
+        let workflow = self.workflow.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { daemon::call("workflow.preview", json!({ "workflow": sheet })) }).await;
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.preview", json!({ "workflow": workflow })) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.previewing = false;
                 match result {
@@ -480,10 +480,10 @@ impl FlowView {
         self.preview.as_ref().filter(|_| !self.dirty())
     }
 
-    /// The sheet as the canvas draws it: the daemon's graph with the draft's script ports.
+    /// The workflow as the canvas draws it: the daemon's graph with the draft's script ports.
     fn graph(&self) -> Option<Graph> {
         match &self.load {
-            Load::Ready(sheet) => sheet.graph.as_ref().filter(|g| !g.nodes.is_empty()).map(|g| self.draft.shaped(g)),
+            Load::Ready(workflow) => workflow.graph.as_ref().filter(|g| !g.nodes.is_empty()).map(|g| self.draft.shaped(g)),
             _ => None,
         }
     }
@@ -801,12 +801,12 @@ impl FlowView {
         let saving = self.saving;
         let pick = |on: &'static str, off: &'static str| if saving { "Saving" } else if dirty { on } else { off };
         let revert_tip = pick("Drop the unsaved changes", "No changes");
-        let save_tip = pick("Save the sheet", "No changes");
-        let preview_tip = if dirty { "Save to preview" } else if self.previewing { "Running the sheet" } else if self.graph().is_none() { "There is nothing to run" } else { "Run the sheet on each source's last poll, without saving" };
+        let save_tip = pick("Save the workflow", "No changes");
+        let preview_tip = if dirty { "Save to preview" } else if self.previewing { "Running the workflow" } else if self.graph().is_none() { "There is nothing to run" } else { "Run the workflow on each source's last poll, without saving" };
         let (title, machine) = match &self.load {
-            Load::Ready(sheet) => (sheet.title().to_owned(), sheet.machine.clone()),
+            Load::Ready(workflow) => (workflow.title().to_owned(), workflow.machine.clone()),
             _ => {
-                let (machine, name) = self.sheet.split_once('/').unwrap_or(("", &self.sheet));
+                let (machine, name) = self.workflow.split_once('/').unwrap_or(("", &self.workflow));
                 (name.to_owned(), machine.to_owned())
             }
         };
@@ -868,11 +868,11 @@ impl FlowView {
 
     fn message(&self) -> Option<String> {
         match &self.load {
-            Load::Loading => Some("Loading the sheet...".to_owned()),
-            Load::NotFound => Some(format!("There is no sheet {:?}.", self.sheet)),
-            Load::Failed(e) => Some(format!("Could not read the sheet: {e}")),
-            Load::Ready(sheet) if sheet.graph.is_none() => Some("This sheet does not parse, so there is no graph to show.".to_owned()),
-            Load::Ready(_) if self.graph().is_none() => Some("This sheet has no nodes.".to_owned()),
+            Load::Loading => Some("Loading the workflow...".to_owned()),
+            Load::NotFound => Some(format!("There is no workflow {:?}.", self.workflow)),
+            Load::Failed(e) => Some(format!("Could not read the workflow: {e}")),
+            Load::Ready(workflow) if workflow.graph.is_none() => Some("This workflow does not parse, so there is no graph to show.".to_owned()),
+            Load::Ready(_) if self.graph().is_none() => Some("This workflow has no nodes.".to_owned()),
             Load::Ready(_) => None,
         }
     }
@@ -1143,15 +1143,15 @@ impl Render for FlowView {
             self.sync_drawer(window, cx);
         }
         let error = match &self.load {
-            Load::Ready(sheet) => sheet.error.clone().map(|e| format!("The newest text of this sheet was refused, so the last good one runs: {e}")),
+            Load::Ready(workflow) => workflow.error.clone().map(|e| format!("The newest text of this workflow was refused, so the last good one runs: {e}")),
             _ => None,
         };
         let read_error = self.read_error.clone().map(|e| format!("Inbox is not reachable: {e}"));
         let graph = self.graph();
         let notes = [
-            self.changed_on_disk.is_some().then(|| "This sheet changed on disk. Your edits are kept, and Save overwrites the file.".to_owned()),
-            self.save_error.clone().map(|e| format!("Could not save the sheet: {e}")),
-            self.preview_error.clone().filter(|_| !self.dirty()).map(|e| format!("Could not preview the sheet: {e}")),
+            self.changed_on_disk.is_some().then(|| "This workflow changed on disk. Your edits are kept, and Save overwrites the file.".to_owned()),
+            self.save_error.clone().map(|e| format!("Could not save the workflow: {e}")),
+            self.preview_error.clone().filter(|_| !self.dirty()).map(|e| format!("Could not preview the workflow: {e}")),
             graph.as_ref().map(|g| self.draft.dangling(g).len()).filter(|n| *n > 0).map(|n| match n {
                 1 => "A red wire leaves an output its script no longer has. Raise outputs again or remove the wire before Save.".to_owned(),
                 n => format!("{n} red wires leave outputs their script no longer has. Raise outputs again or remove them before Save."),

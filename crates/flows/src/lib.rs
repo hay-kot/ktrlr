@@ -1,6 +1,6 @@
-//! The script runtime of the inbox sheets. A `script` node holds the body of `function (msg, node, state, kv) { ... }`.
+//! The script runtime of the inbox workflows. A `script` node holds the body of `function (msg, node, state, kv) { ... }`.
 //! This crate compiles those bodies once, calls them one message at a time under a timeout and a memory cap, and turns what
-//! they return into messages on output ports. It knows nothing of sheets, GitHub or the daemon: `kv` reaches its storage
+//! they return into messages on output ports. It knows nothing of workflows, GitHub or the daemon: `kv` reaches its storage
 //! through the `KvBackend` the caller gives.
 //!
 //! A runtime is not `Send`: it lives on the thread that made it. Values cross into and out of JavaScript as JSON text,
@@ -20,7 +20,7 @@ pub const MAX_KV_KEY_BYTES: usize = 512;
 pub const MAX_KV_VALUE_BYTES: usize = 4096;
 /// The most output ports a script node has.
 pub const MAX_OUTPUTS: usize = 16;
-/// How much memory one sheet's runtime may use.
+/// How much memory one workflow's runtime may use.
 pub const MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MIN_TIMEOUT: Duration = Duration::from_millis(100);

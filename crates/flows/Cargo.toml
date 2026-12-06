@@ -1,7 +1,7 @@
 [package]
 name = "ktrlr-flows"
 version = "0.1.0"
-description = "The QuickJS runtime behind the script nodes of inbox sheets: compile, call with a timeout and a memory cap, kv, and the return contract."
+description = "The QuickJS runtime behind the script nodes of inbox workflows: compile, call with a timeout and a memory cap, kv, and the return contract."
 license.workspace = true
 publish.workspace = true
 edition.workspace = true

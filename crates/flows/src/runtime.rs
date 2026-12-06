@@ -99,13 +99,13 @@ pub struct CallOutput {
     pub error: Option<String>,
 }
 
-/// The compiled script nodes of one sheet and the JavaScript state they keep between calls. Drop it and make a new one to reset `state`.
+/// The compiled script nodes of one workflow and the JavaScript state they keep between calls. Drop it and make a new one to reset `state`.
 /// It is bound to the thread that made it.
 pub struct ScriptRuntime {
     _runtime: Runtime,
     context: Context,
     specs: BTreeMap<String, ScriptSpec>,
-    sheet: String,
+    workflow: String,
     clock: Instant,
     deadline_nanos: Arc<AtomicU64>,
     timed_out: Arc<AtomicBool>,
@@ -115,7 +115,7 @@ const NO_DEADLINE: u64 = u64::MAX;
 
 impl ScriptRuntime {
     /// Compiles every script. The error names the first node whose code does not parse.
-    pub fn new(sheet: &str, specs: Vec<ScriptSpec>) -> Result<Self, String> {
+    pub fn new(workflow: &str, specs: Vec<ScriptSpec>) -> Result<Self, String> {
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
         let clock = Instant::now();
@@ -147,7 +147,7 @@ impl ScriptRuntime {
                 ctx.globals().set("__nodes", nodes).map_err(|e| e.to_string())?;
                 Ok(())
             })?;
-        Ok(Self { _runtime: runtime, context, specs: specs.into_iter().map(|spec| (spec.node.clone(), spec)).collect(), sheet: sheet.to_owned(), clock, deadline_nanos, timed_out })
+        Ok(Self { _runtime: runtime, context, specs: specs.into_iter().map(|spec| (spec.node.clone(), spec)).collect(), workflow: workflow.to_owned(), clock, deadline_nanos, timed_out })
     }
 
     pub fn outputs(&self, node: &str) -> Option<usize> {
@@ -188,7 +188,7 @@ impl ScriptRuntime {
             let message = ctx.json_parse(msg.to_string())?;
             let node_info = Object::new(ctx.clone())?;
             node_info.set("id", spec.node.as_str())?;
-            node_info.set("sheet", self.sheet.as_str())?;
+            node_info.set("workflow", self.workflow.as_str())?;
 
             let console = console_object(ctx, logs)?;
             globals.set("console", console)?;
@@ -439,8 +439,8 @@ mod tests {
 
     #[test]
     fn node_info_and_console_reach_the_script() {
-        let out = run("console.log('hi', {a: 1}, 2); console.warn('careful'); return {id: node.id, sheet: node.sheet};", 1, json!({}));
-        assert_eq!(out.ports[0][0], json!({"id": "n", "sheet": "s"}));
+        let out = run("console.log('hi', {a: 1}, 2); console.warn('careful'); return {id: node.id, workflow: node.workflow};", 1, json!({}));
+        assert_eq!(out.ports[0][0], json!({"id": "n", "workflow": "s"}));
         assert_eq!(out.logs, vec!["hi {\"a\":1} 2", "warn: careful"]);
         let failing = run("console.log('before'); throw new Error('x');", 1, json!({}));
         assert_eq!(failing.logs, vec!["before"], "logs survive an error");

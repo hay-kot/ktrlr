@@ -32,7 +32,7 @@ impl PinKind {
 }
 
 /// What a tag sits on: the two kinds a pin points at (a chat is a session), and an inbox or a folder of one, which the inbox
-/// keeps by `<sheet>/<node>` and `<sheet>/<folder>`.
+/// keeps by `<workflow>/<node>` and `<workflow>/<folder>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {

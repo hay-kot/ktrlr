@@ -390,7 +390,7 @@ mod tests {
     use super::*;
     use crate::workflow::{MAX_LIMIT, MAX_OUTPUTS};
 
-    const SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n    limit: 30\n    interval: 2m\n    pos: [80, 120]\n  - id: split\n    type: script\n    code: |\n      if (msg.draft) return null;\n\n      return [msg, null];\n    outputs: 2\n    timeout: 500ms\n  - id: mine\n    type: deliver\n    inbox: in-3k9x0abq\nwires:\n  - { from: prs, to: split }\n  - { from: split, out: 1, to: mine }\n";
+    const WORKFLOW: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n    limit: 30\n    interval: 2m\n    pos: [80, 120]\n  - id: split\n    type: script\n    code: |\n      if (msg.draft) return null;\n\n      return [msg, null];\n    outputs: 2\n    timeout: 500ms\n  - id: mine\n    type: deliver\n    inbox: in-3k9x0abq\nwires:\n  - { from: prs, to: split }\n  - { from: split, out: 1, to: mine }\n";
 
     #[test]
     fn rename_text_changes_only_the_name_value() {
@@ -436,17 +436,17 @@ mod tests {
 
     #[test]
     fn a_workflow_text_is_a_graph_and_the_graph_writes_the_same_text_back() {
-        let graph = from_text("work", SHEET).unwrap();
+        let graph = from_text("work", WORKFLOW).unwrap();
         assert_eq!(graph["name"], "Work");
         assert_eq!(graph["nodes"][0], json!({"id": "prs", "type": "github", "pos": [80, 120], "fields": {"query": "is:open is:pr", "limit": 30, "interval": "2m"}}));
         assert_eq!(graph["nodes"][1]["pos"], Value::Null);
         assert_eq!(graph["wires"][1], json!({"from": "split", "out": 1, "to": "mine"}));
         let text = to_text(&graph).unwrap();
-        assert_eq!(text, SHEET);
+        assert_eq!(text, WORKFLOW);
         assert_eq!(from_text("work", &text).unwrap(), graph, "{text}");
         assert_eq!(
             workflow::parse("work", &text).unwrap(),
-            workflow::parse("work", SHEET).unwrap()
+            workflow::parse("work", WORKFLOW).unwrap()
         );
         assert_eq!(
             to_text(&from_text("work", &text).unwrap()).unwrap(),
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn ports_follow_the_node_kind_and_the_scripts_outputs() {
-        let workflow = workflow::parse("work", SHEET).unwrap();
+        let workflow = workflow::parse("work", WORKFLOW).unwrap();
         assert_eq!(
             ports(&workflow),
             json!({"prs": {"inputs": 0, "outputs": 1}, "split": {"inputs": 1, "outputs": 2}, "mine": {"inputs": 1, "outputs": 0}})
@@ -587,7 +587,7 @@ mod tests {
     fn comments_are_told_from_hashes_in_text() {
         assert!(has_comments("# top\nnodes: []\n"));
         assert!(has_comments("nodes: [] # trailing\n"));
-        assert!(!has_comments(SHEET));
+        assert!(!has_comments(WORKFLOW));
         assert!(!has_comments("nodes:\n  - id: a\n    type: github\n    query: \"label:#x\"\n"));
         assert!(!has_comments("nodes:\n  - id: a\n    type: script\n    code: |\n      // # not a comment\n      return msg;\n"));
         assert!(has_comments("nodes:\n  - id: a\n    type: script\n    code: |\n      return msg;\n    # after the block\n"));

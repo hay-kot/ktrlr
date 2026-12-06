@@ -1,4 +1,4 @@
-//! The inbox: a sidebar panel that lists the inboxes of every machine's sheets (`panel`) and a
+//! The inbox: a sidebar panel that lists the inboxes of every machine's workflows (`panel`) and a
 //! view tab per inbox (`{ "view": "inbox", "props": { "inbox": "<machine>/<id>" } }`) with its items and
 //! the selected item's detail. The daemon owns everything: both only read through `inbox.*` ops
 //! and read again when an `inbox.*` event moves `daemon::inbox_changes`.
@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn an_inbox_id_names_its_machine_sheet_and_node() {
+    fn an_inbox_id_names_its_machine_workflow_and_node() {
         assert!(check_inbox("local/in-3k9x0abq").is_ok());
         assert!(check_inbox("in-3k9x0abq").is_err() && check_inbox("local/work/mine").is_err() && check_inbox("local/").is_err());
     }

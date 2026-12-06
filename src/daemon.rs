@@ -779,7 +779,7 @@ impl Shared {
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
         } else if kind == "config.invalid" || kind == "config.changed" {
-            // Other config files (an inbox sheet) send the same events with their own `file`; the sheet's error shows in the inbox panel.
+            // Other config files (an inbox workflow) send the same events with their own `file`; the workflow's error shows in the inbox panel.
             if data["file"] == DAEMON_CONFIG_FILE {
                 self.note_config_error(data["error"].as_str());
             }
@@ -1515,7 +1515,7 @@ pub const LOCAL_MACHINE: &str = "local";
 /// The `file` of the config events that are about the hub's own `daemon.json`.
 const DAEMON_CONFIG_FILE: &str = "daemon.json";
 
-/// How many `inbox.*` events the app has seen. It moves when an inbox, an item or a sheet changed.
+/// How many `inbox.*` events the app has seen. It moves when an inbox, an item or a workflow changed.
 pub fn inbox_changes() -> u64 {
     shared().inbox_changes
 }
@@ -1836,11 +1836,11 @@ mod tests {
         let mut s = Shared::new();
         let event = |seq: u64, kind: &str, data: Value| Event { seq, machine: LOCAL_MACHINE.into(), kind: kind.into(), data };
         s.apply_event(event(1, "config.invalid", json!({"file": "workflows/work.yaml", "error": "bad wire"})));
-        assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None), "a sheet's error is for the inbox panel, not a toast");
+        assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None), "a workflow's error is for the inbox panel, not a toast");
         s.apply_event(event(2, "config.invalid", json!({"file": "daemon.json", "error": "bad"})));
         assert_eq!(s.config_error_news.take().as_deref(), Some("bad"));
         s.apply_event(event(3, "config.changed", json!({"file": "workflows/work.yaml", "error": null})));
-        assert_eq!(s.config_error.as_deref(), Some("bad"), "a good sheet does not clear the daemon.json error");
+        assert_eq!(s.config_error.as_deref(), Some("bad"), "a good workflow does not clear the daemon.json error");
         assert_eq!(s.inbox_changes, 0);
         s.apply_event(event(4, "inbox.changed", json!({"inbox": "local/in-mine"})));
         s.apply_event(event(5, "workflow.changed", json!({"workflow": "work"})));

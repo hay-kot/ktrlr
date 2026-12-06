@@ -22,7 +22,7 @@ pub enum EditKind {
     /// An empty name gives the terminal its automatic one back.
     Terminal,
     Task,
-    /// An inbox or a folder of the Inbox panel. Its name comes from a sheet file, so only its tags change.
+    /// An inbox or a folder of the Inbox panel. Its name comes from a workflow file, so only its tags change.
     Inbox,
     Folder,
 }
