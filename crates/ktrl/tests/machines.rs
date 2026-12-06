@@ -1,6 +1,6 @@
 #![cfg(unix)]
 //! The hub's links to other machines and the `machine.*` ops. The local daemon
-//! reads its machine list from a fake `hc` (`common::FAKE_HC`) and reaches the
+//! reads its machine list from a fake `hc` (`common::FAKE`) and reaches the
 //! machine `box` through `machines.box.argv` in `daemon.json`: a second daemon
 //! behind `ktrl daemon stdio` (the relay ssh runs), or a shell script that
 //! plays a misbehaving daemon.

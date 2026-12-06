@@ -10,6 +10,15 @@ edition.workspace = true
 name = "ktrl"
 path = "src/main.rs"
 
+# The fakes the integration tests copy into a scratch folder as `hc`, `ssh`, `gh`, `env` and a hostile relay,
+# so the tests need no shell or Python. It sits outside `tests/` and `src/bin/` so cargo finds it only through
+# this entry, and scripts/package copies only `ktrl` and `ktrlr`, so it never ships.
+[[bin]]
+name = "ktrl-test-fake"
+path = "testing/fake.rs"
+test = false
+doc = false
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }

@@ -15,133 +15,57 @@ pub const KTRL: &str = env!("CARGO_BIN_EXE_ktrl");
 /// A scratch home with its own daemon. Dropping it stops that daemon, also
 /// when the test panics.
 pub struct Scratch {
-    // Short and under /tmp: the socket path must fit sun_path.
     pub dir: TempDir,
 }
 
-/// A stand-in for `hc` that answers only `hc machine ...`, from files in the scratch folder:
+/// The fakes are one binary (`testing/fake.rs`) that `install_tool` copies into the scratch folder under the name of the program it stands in for.
+///
+/// `hc` answers only `hc machine ...`, from files in the scratch folder:
 /// `machines.json` is what `machine ls` prints, `after-<verb>.json` replaces it once that verb has run,
 /// `fail-<verb>.json` is printed on stderr with exit 1 instead, and `hc-calls.log` records every call.
 /// Without it a test daemon would read the real core's machines and link to them.
 /// A terminal command (`read`, `send`, ...) prints `hc-stdout.txt` and `hc-stderr.txt` when they exist and exits with the number in `hc-code.txt` (0 without it).
-/// `hc connect` runs `fake-core.py`, a core with the terminals of `terminals.json`, none without it.
-const FAKE_HC: &str = r#"#!/bin/sh
-d=$(dirname "$0")
-if [ "$1" = connect ]; then exec python3 "$d/fake-core.py"; fi
-echo "$*" >> "$d/hc-calls.log"
-case "$1 $2" in
-  "machine ls") cat "$d/machines.json" ;;
-  "machine add"|"machine rm"|"machine update"|"machine rename")
-    if [ -f "$d/fail-$2.json" ]; then cat "$d/fail-$2.json" >&2; exit 1; fi
-    if [ -f "$d/after-$2.json" ]; then cp "$d/after-$2.json" "$d/machines.json"; fi
-    echo '{}' ;;
-  "read "*|"send "*|"keys "*|"get "*|"wait "*|"interrupt "*|"kill "*|"rm "*|"label "*|"keep "*|"put "*)
-    if [ -f "$d/hc-stdout.txt" ]; then cat "$d/hc-stdout.txt"; fi
-    if [ -f "$d/hc-stderr.txt" ]; then cat "$d/hc-stderr.txt" >&2; fi
-    if [ -f "$d/hc-code.txt" ]; then exit "$(cat "$d/hc-code.txt")"; fi ;;
-  *) echo "fake hc: $*" >&2; exit 2 ;;
-esac
-"#;
-
-/// A herdr-core that holds no terminals unless the scratch folder has `terminals.json` (a list of terminals, which `terminal.list` answers
-/// narrowed by the `labels` it is given): it answers hello, then `terminal.list` with the list and every other call with an error.
+/// `hc connect` is a herdr-core with the terminals of `terminals.json` (none without it): it answers hello, then `terminal.list`
+/// with the list narrowed by the `labels` it is given, and every other call with an error.
 /// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails,
 /// unless the scratch folder holds a file named `allow-run`: then `terminal.run` answers the address t1, starts nothing,
 /// and appends its params as one JSON line to `runs.log`.
-const FAKE_CORE: &str = r#"import json, os, struct, sys
-here = os.path.dirname(os.path.abspath(__file__))
-marker = os.path.join(here, "allow-run")
-out, src = sys.stdout.buffer, sys.stdin.buffer
-src.readline()
-out.write(b'{"jsonrpc":"2.0","id":0,"result":{"version":"fake"}}\n')
-out.flush()
-while True:
-    header = src.read(9)
-    if len(header) < 9:
-        break
-    channel, kind, size = struct.unpack("<IBI", header[:4] + header[4:5] + header[5:9])
-    payload = src.read(size)
-    if channel != 0 or kind != 0:
-        continue
-    request = json.loads(payload)
-    if request.get("method") == "terminal.list":
-        held = []
-        if os.path.exists(os.path.join(here, "terminals.json")):
-            with open(os.path.join(here, "terminals.json")) as listed:
-                held = json.load(listed)
-        wanted = (request.get("params") or {}).get("labels") or {}
-        held = [t for t in held if all(t.get("labels", {}).get(k) == v for k, v in wanted.items())]
-        reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": held}}
-    elif request.get("method") == "terminal.run" and os.path.exists(marker):
-        with open(os.path.join(here, "runs.log"), "a") as log:
-            log.write(json.dumps(request.get("params")) + "\n")
-        reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"address": "t1"}}
-    else:
-        reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": "the fake core holds no terminals"}}
-    body = json.dumps(reply).encode()
-    out.write(struct.pack("<IBI", 0, 0, len(body)) + body)
-    out.flush()
-"#;
-
-/// A stand-in for `ssh` in `port.forward`: it records its arguments in `ssh-calls.log` and its pid in `ssh-pids.log`, then
+///
+/// `ssh` serves `port.forward`: it records its arguments in `ssh-calls.log` and its pid in `ssh-pids.log`, then
 /// listens where `-L 127.0.0.1:<local>:localhost:<port>` says and relays each connection to
 /// 127.0.0.1:<port> here, which plays the machine's localhost. A host with `refuse` in its name
 /// fails as ssh does on a refused login.
-const FAKE_SSH: &str = r#"#!/usr/bin/env python3
-import os, socket, sys, threading
-here = os.path.dirname(os.path.abspath(__file__))
-with open(os.path.join(here, "ssh-calls.log"), "a") as log:
-    log.write(" ".join(sys.argv[1:]) + "\n")
-with open(os.path.join(here, "ssh-pids.log"), "a") as log:
-    log.write(str(os.getpid()) + "\n")
-if "refuse" in sys.argv[-1]:
-    sys.stderr.write(sys.argv[-1] + ": Permission denied (publickey).\n")
-    sys.exit(255)
-spec = sys.argv[sys.argv.index("-L") + 1]
-_, local, _, port = spec.split(":")
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", int(local)))
-server.listen(16)
-def pipe(a, b):
-    try:
-        while True:
-            data = a.recv(65536)
-            if not data:
-                break
-            b.sendall(data)
-    except OSError:
-        pass
-    finally:
-        for s in (a, b):
-            try: s.shutdown(socket.SHUT_RDWR)
-            except OSError: pass
-def relay(client):
-    try:
-        upstream = socket.create_connection(("127.0.0.1", int(port)))
-    except OSError:
-        client.close()
-        return
-    threading.Thread(target=pipe, args=(client, upstream), daemon=True).start()
-    pipe(upstream, client)
-while True:
-    client, _ = server.accept()
-    threading.Thread(target=relay, args=(client,), daemon=True).start()
-"#;
+///
+/// `gh` (in `bin/`, see `install_gh`) logs its arguments to `gh-args.log` beside it, prints `gh-lookup.json` for an `issueOrPullRequest` lookup
+/// and `gh-answer.json` for everything else.
+///
+/// `run-env` is `env`: `-u NAME` and `KEY=VAL` arguments, then the program to replace itself with. `hostile-relay` is described in `hostile.rs`.
+const FAKE: &str = env!("CARGO_BIN_EXE_ktrl-test-fake");
 
 impl Scratch {
     pub fn new() -> Self {
         let scratch = Scratch {
             dir: tempfile::Builder::new()
                 .prefix("ktrl-")
-                .tempdir_in("/tmp")
+                .tempdir_in(scratch_base())
                 .unwrap(),
         };
-        scratch.write_executable("hc", FAKE_HC);
-        scratch.write_executable("ssh", FAKE_SSH);
-        scratch.write_file("fake-core.py", FAKE_CORE);
+        scratch.install_tool("hc");
+        scratch.install_tool("ssh");
+        scratch.install_tool("run-env");
         scratch.write_file("machines.json", r#"{"machines":[]}"#);
         scratch
+    }
+
+    /// Puts the fake binary at `relative` under the scratch folder, with the platform's executable suffix, and returns where it is.
+    /// A hard link when the folder allows one: macOS scans each new executable file at its first start, which
+    /// costs 0.2 s to 0.4 s per copy and made the suite three times slower. A copy keeps the exec mode on Unix.
+    pub fn install_tool(&self, relative: &str) -> std::path::PathBuf {
+        let target = self.path(&format!("{relative}{}", std::env::consts::EXE_SUFFIX));
+        if std::fs::hard_link(FAKE, &target).is_err() {
+            std::fs::copy(FAKE, &target).unwrap();
+        }
+        target
     }
 
     pub fn path(&self, name: &str) -> std::path::PathBuf {
@@ -152,6 +76,7 @@ impl Scratch {
         std::fs::write(self.path(name), text).unwrap();
     }
 
+    #[cfg(unix)]
     pub fn write_executable(&self, name: &str, text: &str) {
         use std::os::unix::fs::PermissionsExt;
         self.write_file(name, text);
@@ -171,11 +96,11 @@ impl Scratch {
         std::env::join_paths(paths).unwrap()
     }
 
-    /// A `gh` that logs each call's arguments to `bin/gh-args.log` and prints `answer`, so a daemon of this home polls no real GitHub.
+    /// The `gh` fake in `bin`, printing `answer`, so a daemon of this home polls no real GitHub.
     /// `set_gh_answer` changes what it prints.
     pub fn install_gh(&self, answer: &str) {
         std::fs::create_dir_all(self.path("bin")).unwrap();
-        self.write_executable("bin/gh", "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/gh-args.log\"\ncase \"$*\" in *issueOrPullRequest*) if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\ncat \"$d/gh-answer.json\"\n");
+        self.install_tool("bin/gh");
         self.set_gh_answer(answer);
     }
 
@@ -205,8 +130,8 @@ impl Scratch {
             .env("KTRLR_DATA_HOME", root.join("data"))
             .env("KTRLR_APP_HOME", root.join("config"))
             .env("KTRLR_SOCKET", root.join("s.sock"))
-            .env("KTRLR_HC", root.join("hc"))
-            .env("KTRLR_SSH", root.join("ssh"))
+            .env("KTRLR_HC", self.path(&format!("hc{}", std::env::consts::EXE_SUFFIX)))
+            .env("KTRLR_SSH", self.path(&format!("ssh{}", std::env::consts::EXE_SUFFIX)))
             .env("PATH", self.path_with_bin())
             .env("KTRLR_HC_SESSION", "ktrl-test")
             // The daemon marks a claude chat's folder trusted in Claude Code's config; keep that off the real ~/.claude.json.
@@ -245,12 +170,13 @@ impl Scratch {
     /// The argv that reaches this daemon's protocol on stdin and stdout, the
     /// same relay a remote machine runs as `ssh <host> ktrl daemon stdio`. A
     /// test hands it to the local daemon as a machine's transport, so a second
-    /// machine needs no ssh: `env` keeps it free of a shell.
+    /// machine needs no ssh: `run-env` keeps it free of a shell.
     pub fn stdio_argv(&self) -> Vec<String> {
         let root: &Path = self.dir.path();
+        let hc = self.path(&format!("hc{}", std::env::consts::EXE_SUFFIX));
         let var = |key: &str, value: &Path| format!("{key}={}", value.display());
         vec![
-            "env".into(),
+            self.path(&format!("run-env{}", std::env::consts::EXE_SUFFIX)).display().to_string(),
             "-u".into(),
             "XDG_RUNTIME_DIR".into(),
             "-u".into(),
@@ -258,7 +184,7 @@ impl Scratch {
             var("KTRLR_DATA_HOME", &root.join("data")),
             var("KTRLR_APP_HOME", &root.join("config")),
             var("KTRLR_SOCKET", &root.join("s.sock")),
-            var("KTRLR_HC", &root.join("hc")),
+            var("KTRLR_HC", &hc),
             var("CLAUDE_CONFIG_DIR", &root.join("claude")),
             "KTRLR_HC_SESSION=ktrl-test".into(),
             format!("PATH={}", self.path_with_bin().to_string_lossy()),
@@ -351,6 +277,11 @@ impl Scratch {
     pub fn wait_for_link(&self, name: &str, state: &str) {
         wait_for(&format!("{name} to be {state}"), || self.link_state(name) == state);
     }
+}
+
+/// Short and under /tmp on Unix: the socket path must fit sun_path.
+fn scratch_base() -> std::path::PathBuf {
+    if cfg!(unix) { "/tmp".into() } else { std::env::temp_dir() }
 }
 
 pub fn wait_for(what: &str, mut probe: impl FnMut() -> bool) {
