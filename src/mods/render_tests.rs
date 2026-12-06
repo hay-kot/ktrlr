@@ -739,7 +739,8 @@ fn the_machine_picker_shows_the_tabs_machine_scope(cx: &mut TestAppContext) {
     }
 }
 
-/// hc-bsqvyci8, hc-ql3lreiy: the + menu lists each page's saved views under it, with the query.
+/// hc-bsqvyci8, hc-ql3lreiy: the + menu lists each page's saved views under it. t-nw9jcpju: a view hangs
+/// on a tree guide in the icon column, not a second indented icon, and its query is a tooltip, not text.
 #[gpui::test]
 fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
@@ -749,7 +750,8 @@ fn the_page_menu_lists_saved_views_under_their_page(cx: &mut TestAppContext) {
     let tree = describe_with_values(cx, &staged, "mods/page-menu", values, None).unwrap();
     let at = |text: &str| tree.find(&format!("\"{text}\"")).unwrap_or_else(|| panic!("{text} missing: {tree}"));
     assert!(at("Code") < at("Watched Sessions") && at("Watched Sessions") < at("Tasks") && at("Tasks") < at("Orchestrator Backlog"), "{tree}");
-    assert!(tree.contains("page-menu-view-tasks-orch") && tree.contains("tag:orchestrator"), "{tree}");
+    assert!(tree.contains("page-menu-view-tasks-orch") && tree.contains("Filter: tag:orchestrator"), "{tree}");
+    assert!(!tree.contains("\"tag:orchestrator\"") && !tree.contains("filter.svg"), "the query only in the tooltip, and no filter icon: {tree}");
     assert!(at("Work") < at("Code") && at("Orchestrator Backlog") < at("Activity") && at("Activity") < at("Runs"), "a label over each group: {tree}");
     assert_eq!(tree.matches("page-menu-group-").count(), 2, "one label per group, not per page: {tree}");
 }

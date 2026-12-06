@@ -1,6 +1,6 @@
 // The page bar's + menu: every page there is (pageKinds()), under its group
 // (Work, Docs, Activity, ..., Mods: the order pageKinds() gives), each followed
-// by its saved views (views()), so the bar shows only what the person opened,
+// by its saved views (views()) on a tree guide, so the bar shows only what the person opened,
 // then Settings, and turning on more pages. With
 // `props.sidebar`, the sidebar button's menu instead: hide it, move it.
 import { View, div, svg } from "gpui-kit";
@@ -18,17 +18,18 @@ export default class PageMenu extends View {
     this.at = 0;
   }
   // Rows register their action as they render, in order, so the arrows and Enter walk the same list.
-  row(id, path, name, action, query) {
+  // `lead` fills the icon column every row shares, so names line up down the menu.
+  row(id, lead, name, action, tip) {
     const t = theme();
     const i = this.actions.push(action) - 1;
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
       .text_color(t.foreground).cursor_pointer()
       .when(i === this.at, el => el.bg(t.selected))
       .when(i !== this.at, el => el.hover(s => s.bg(t.hover)))
+      .when(Boolean(tip), el => el.tooltip(tip))
       .on_click(() => { closeOverlay(props().overlay); action(); })
-      .child(svg(path).size(14).flex_none().text_color(t.muted)).child(div().flex_grow(1).min_w(0).truncate().child(name))
-      // The query gives way first: the name is what someone picks by.
-      .when(Boolean(query), el => el.child(div().max_w(120).min_w(0).flex_shrink(8).truncate().text_size(11.5).text_color(t.dim).child(query ?? "")));
+      .child(typeof lead === "string" ? svg(lead).size(14).flex_none().text_color(t.muted) : lead)
+      .child(div().flex_grow(1).min_w(0).truncate().child(name));
   }
   // A group's name over its pages: small and quiet, so the pages stay what you read.
   groupLabel(name) {
@@ -36,10 +37,14 @@ export default class PageMenu extends View {
     return h_flex().id(`page-menu-group-${name}`).h(GROUP_H).px(9).items_end().pb(3).flex_none()
       .text_size(11).text_color(t.dim).child(name);
   }
-  // A saved view sits under its page, indented, with its query to the right.
-  viewRow(kind, v) {
-    return this.row(`page-menu-view-${kind}-${v.id}`, "mods/page-bar/filter.svg", v.name, () => run("view.open", { kind, id: v.id }), v.query)
-      .pl(33);
+  // A saved view hangs from its page on a tree guide in the icon column, as terminals do from
+  // their session in the sidebar; its name lines up with the page names. The query is its tooltip.
+  viewRow(kind, v, last) {
+    const line = theme().dim;
+    const guide = div().relative().w(14).h_full().flex_none()
+      .child(div().absolute().left(6).top(0).w(1).h(last ? 15 : 31).bg(line))
+      .child(div().absolute().left(6).top(15).w(8).h(1).bg(line));
+    return this.row(`page-menu-view-${kind}-${v.id}`, guide, v.name, () => run("view.open", { kind, id: v.id }), v.query && `Filter: ${v.query}`);
   }
   keys(el, cx) {
     return el.on_key_down((e) => {
@@ -79,7 +84,7 @@ export default class PageMenu extends View {
       .children(kinds.flatMap((k, i) => [
         ...(i === 0 || kinds[i - 1].group !== k.group ? [this.groupLabel(k.group)] : []),
         this.row(`page-menu-${k.layout}`, icon(k.icon), k.title, () => run("page.open", { kind: k.layout, new: true })),
-        ...viewsOf(k).map(v => this.viewRow(k.layout, v)),
+        ...viewsOf(k).map((v, j, all) => this.viewRow(k.layout, v, j === all.length - 1)),
       ]))
       .when(kinds.length > 0, el => el.child(div().h(1).mx(4).my(4).bg(t.border)))
       .child(this.row("page-menu-settings", "mods/page-bar/settings.svg", "Settings", () => run("app.settings", {})))
