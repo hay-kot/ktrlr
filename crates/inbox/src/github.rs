@@ -9,11 +9,8 @@ use crate::Observation;
 
 pub const DEFAULT_HOST: &str = "github.com";
 
-/// The GraphQL document. `$q` is the search text and `$first` the page size; one page is all a source reads.
-pub const SEARCH_QUERY: &str = "query($q: String!, $first: Int!) {
-  search(query: $q, type: ISSUE, first: $first) {
-    nodes {
-      __typename
+/// What a search asks of each item it returns: an alias's `nodes { ... }` selection.
+pub const NODE_FIELDS: &str = "__typename
       ... on PullRequest {
         number title url state body isDraft updatedAt additions deletions headRefName reviewDecision
         author { login }
@@ -26,20 +23,7 @@ pub const SEARCH_QUERY: &str = "query($q: String!, $first: Int!) {
         author { login }
         repository { nameWithOwner }
         labels(first: 20) { nodes { name } }
-      }
-    }
-  }
-}";
-
-/// The `gh` arguments of one search. `host` is the account's host, None for github.com.
-pub fn search_args(query: &str, limit: usize, host: Option<&str>) -> Vec<String> {
-    let mut args = vec!["api".to_owned(), "graphql".to_owned()];
-    if let Some(host) = host {
-        args.extend(["--hostname".to_owned(), host.to_owned()]);
-    }
-    args.extend(["-f".to_owned(), format!("query={SEARCH_QUERY}"), "-f".to_owned(), format!("q={query}"), "-F".to_owned(), format!("first={limit}")]);
-    args
-}
+      }";
 
 /// A pull request or issue as `gh` can look it up: the parts of a key `owner/repo#7`. None for a key of another shape, or one whose
 /// owner or repository holds a character GitHub does not allow (the lookup puts them into a GraphQL string).
@@ -81,18 +65,10 @@ pub fn parse_lookup(answer: &str, count: usize) -> Result<Vec<Option<String>>, S
     Ok((0..count).map(|index| data.pointer(&format!("/a{index}/issueOrPullRequest/state")).and_then(Value::as_str).map(str::to_lowercase)).collect())
 }
 
-/// The items in a search answer. A node of another type (a search can return others) and a node missing its number or repository are skipped.
-/// An answer that carries GraphQL errors and no data is an error.
-pub fn parse_search(answer: &str, scope: &str) -> Result<Vec<Observation>, String> {
-    let root: Value = serde_json::from_str(answer).map_err(|e| format!("gh printed something else than JSON: {e}"))?;
-    let nodes = match root.pointer("/data/search/nodes").and_then(Value::as_array) {
-        Some(nodes) => nodes,
-        None => {
-            let message = root.pointer("/errors/0/message").and_then(Value::as_str).unwrap_or("the answer has no search results");
-            return Err(message.to_owned());
-        }
-    };
-    Ok(nodes.iter().filter_map(|node| observation(node, scope)).collect())
+/// The items among a search's `nodes`. A node of another type (a search can return others), a null node (one the token may not
+/// read, such as a pull request in an organization that enforces SAML SSO) and a node missing its number or repository are skipped.
+pub fn parse_nodes(nodes: &[Value], scope: &str) -> Vec<Observation> {
+    nodes.iter().filter_map(|node| observation(node, scope)).collect()
 }
 
 fn observation(node: &Value, scope: &str) -> Option<Observation> {
@@ -183,7 +159,8 @@ mod tests {
 
     #[test]
     fn a_search_answer_becomes_items_with_hives_fields() {
-        let items = parse_search(&answer(), "github.com").unwrap();
+        let root: Value = serde_json::from_str(&answer()).unwrap();
+        let items = parse_nodes(root["data"]["search"]["nodes"].as_array().unwrap(), "github.com");
         assert_eq!(items.len(), 3, "other node types are skipped");
         let pr = &items[0];
         assert_eq!((pr.key_kind.as_str(), pr.key_scope.as_str(), pr.key_id.as_str(), pr.kind.as_str(), pr.state.as_str()), ("github", "github.com", "acme/app#7", "pr", "open"));
@@ -212,13 +189,6 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_with_errors_and_no_data_is_an_error_with_the_message() {
-        let error = parse_search(&json!({"errors": [{"message": "Bad credentials"}]}).to_string(), "github.com").unwrap_err();
-        assert_eq!(error, "Bad credentials");
-        assert!(parse_search("not json", "github.com").is_err());
-    }
-
-    #[test]
     fn a_lookup_names_each_item_by_alias_and_reads_the_states_back() {
         assert_eq!(parse_key("acme/app#7"), Some(("acme", "app", 7)));
         assert_eq!(parse_key("acme/app#x"), None);
@@ -235,22 +205,14 @@ mod tests {
     #[test]
     fn a_node_forbidden_by_saml_is_skipped_and_the_rest_of_the_answer_counts() {
         let pr = json!({"__typename": "PullRequest", "number": 7, "title": "Open", "url": "u", "state": "OPEN", "updatedAt": "2026-12-05T10:00:00Z", "repository": {"nameWithOwner": "acme/app"}});
-        let answer = json!({"data": {"search": {"nodes": [pr, null]}},
+        let answer = json!({"data": {"search": {"nodes": [pr.clone(), null]}},
             "errors": [{"type": "FORBIDDEN", "path": ["search", "nodes", 1], "extensions": {"saml_failure": true}, "message": "Resource protected by organization SAML enforcement."}]})
         .to_string();
         assert!(has_data(&answer));
-        assert_eq!(parse_search(&answer, "github.com").unwrap().iter().map(|item| item.key_id.as_str()).collect::<Vec<_>>(), ["acme/app#7"]);
+        let nodes = [pr, Value::Null];
+        assert_eq!(parse_nodes(&nodes, "github.com").iter().map(|item| item.key_id.as_str()).collect::<Vec<_>>(), ["acme/app#7"]);
         assert!(!has_data(&json!({"errors": [{"message": "Bad credentials"}]}).to_string()));
         assert!(!has_data(&json!({"data": null, "errors": []}).to_string()));
         assert!(!has_data("gh: not json"));
-    }
-
-    #[test]
-    fn the_arguments_name_the_host_only_for_an_enterprise_server() {
-        let plain = search_args("is:pr", 25, None);
-        assert_eq!(&plain[..2], ["api", "graphql"]);
-        assert!(plain.contains(&"q=is:pr".to_owned()) && plain.contains(&"first=25".to_owned()) && !plain.contains(&"--hostname".to_owned()));
-        let enterprise = search_args("is:pr", 25, Some("git.example.com"));
-        assert_eq!(&enterprise[2..4], ["--hostname", "git.example.com"]);
     }
 }

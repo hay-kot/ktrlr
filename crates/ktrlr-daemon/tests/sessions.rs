@@ -4716,7 +4716,13 @@ fn search_answer(nodes: &[(u32, &str, &str)]) -> String {
             "additions": 4, "deletions": 1, "headRefName": format!("feat/{num}"), "reviewDecision": "REVIEW_REQUIRED", "author": {"login": "hay"}, "repository": {"nameWithOwner": "acme/app"},
             "labels": {"nodes": [{"name": "inbox"}]}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}}))
         .collect();
-    json!({"data": {"search": {"nodes": nodes}}}).to_string()
+    search_data(nodes)
+}
+
+/// A batched search answer that gives `nodes`, one page, to each alias a request can carry.
+fn search_data(nodes: Vec<Value>) -> String {
+    let page = json!({"pageInfo": {"endCursor": null, "hasNextPage": false}, "nodes": nodes});
+    json!({"data": {"s0": page, "s1": page}}).to_string()
 }
 
 /// A `gh` that logs its arguments to `gh-args.log` and one line per call to `gh-calls.log` (`search` or `lookup`), and prints
@@ -4786,7 +4792,7 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
     assert!(source["last_poll_at"].as_i64().unwrap() > 0);
 
     let args = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
-    assert!(args.starts_with("api graphql -f query=") && args.contains("q=is:open is:pr author:@me") && args.contains("first=30"), "{args}");
+    assert!(args.starts_with("api graphql -f query=") && args.contains("q0=is:open is:pr author:@me sort:updated-desc") && args.contains("first: 25"), "{args}");
 
     let items = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap();
     let rows = items["items"].as_array().unwrap();
@@ -4900,7 +4906,7 @@ fn state_answer(prs: &[(u32, &str, &str, &[&str])]) -> String {
                 "labels": {"nodes": labels.iter().map(|l| json!({"name": l})).collect::<Vec<_>>()}, "commits": {"nodes": []}})
         })
         .collect();
-    json!({"data": {"search": {"nodes": nodes}}}).to_string()
+    search_data(nodes)
 }
 
 fn set_lookup_answer(h: &Harness, states: &[Option<&str>]) {
@@ -5140,7 +5146,7 @@ fn repo_answer(nodes: &[(&str, u32, &str)]) -> String {
             "additions": 4, "deletions": 1, "headRefName": format!("feat/{num}"), "reviewDecision": "REVIEW_REQUIRED", "author": {"login": "hay"}, "repository": {"nameWithOwner": repo},
             "labels": {"nodes": []}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}}))
         .collect();
-    json!({"data": {"search": {"nodes": nodes}}}).to_string()
+    search_data(nodes)
 }
 
 fn split_sheet(code: &str) -> String {
@@ -5475,30 +5481,52 @@ fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_i
     assert_eq!(kind(&named), "invalid");
 }
 
+fn last_polls(conn: &mut Conn) -> Vec<i64> {
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    listed["sources"].as_array().unwrap().iter().map(|source| source["last_poll_at"].as_i64().unwrap_or(0)).collect()
+}
+
+/// Refreshes every source and waits until each has polled again.
+fn refresh_all(conn: &mut Conn) {
+    let before = last_polls(conn);
+    conn.call("inbox.refresh", json!({})).unwrap();
+    wait_until("every source to poll again", || last_polls(conn).iter().zip(&before).all(|(now, then)| now > then));
+}
+
 #[test]
-fn github_sources_cost_one_search_each_per_poll_and_one_lookup_each_for_what_drops_out() {
+fn identical_github_searches_share_one_request_and_dropped_items_cost_one_lookup_per_source() {
     let h = Harness::start();
     fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z"), (8, "Fix poll", "2026-12-05T11:00:00Z")]));
     let mut conn = h.conn();
     write_sheet(&h, "a", &sheet_into("A", "is:open is:pr author:@me"));
-    write_sheet(&h, "b", &sheet_into("B", "is:open is:pr author:@me"));
+    write_sheet(&h, "b", &sheet_into("B", "is:open  is:pr author:@me"));
     write_sheet(&h, "c", &sheet_into("C", "is:open assignee:@me"));
     let inboxes = ["a/mine", "b/mine", "c/mine"];
     wait_until("every inbox to fill", || inboxes.iter().all(|inbox| inbox_count(&mut conn, inbox) == 2));
-    assert_eq!(take_gh_calls(&h), (3, 0), "one search per source, two of them the same");
+    let (searches, _) = take_gh_calls(&h);
+    assert!((1..=2).contains(&searches), "a sheet that loads after another finds its search answered: {searches}");
+
+    // Before the shared client every source asked on its own: 3 searches.
+    refresh_all(&mut conn);
+    assert_eq!(take_gh_calls(&h), (1, 0), "two searches in one request, the third the same as the first");
+
+    let preview = conn.call("inbox.preview", json!({"sheet": "d", "text": sheet_into("D", "is:open assignee:@me")})).unwrap();
+    let landed = preview["nodes"].as_array().unwrap().iter().find(|node| node["id"] == "mine").unwrap()["items"].as_array().unwrap().len();
+    assert_eq!(landed, 2, "{preview}");
+    assert_eq!(take_gh_calls(&h), (0, 0), "a preview of a search a source asked takes its answer");
 
     set_search_answer(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
-    conn.call("inbox.refresh", json!({})).unwrap();
+    refresh_all(&mut conn);
     wait_until("the dropped item to leave every inbox", || inboxes.iter().all(|inbox| inbox_count(&mut conn, inbox) == 1));
-    assert_eq!(take_gh_calls(&h), (3, 3), "a search and a lookup per source, all for the same item");
+    assert_eq!(take_gh_calls(&h), (1, 3), "one search request, and a lookup per source for the same item");
 }
 
 #[test]
 fn a_search_answer_with_a_saml_forbidden_node_still_fills_the_inbox() {
     let h = Harness::start();
     let mut answer: Value = serde_json::from_str(&search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")])).unwrap();
-    answer["data"]["search"]["nodes"].as_array_mut().unwrap().push(Value::Null);
-    answer["errors"] = json!([{"type": "FORBIDDEN", "path": ["search", "nodes", 1], "extensions": {"saml_failure": true}, "message": "Resource protected by organization SAML enforcement."}]);
+    answer["data"]["s0"]["nodes"].as_array_mut().unwrap().push(Value::Null);
+    answer["errors"] = json!([{"type": "FORBIDDEN", "path": ["s0", "nodes", 1], "extensions": {"saml_failure": true}, "message": "Resource protected by organization SAML enforcement."}]);
     fake_search_gh(&h, &answer.to_string());
     // `gh` exits 1 for any answer that carries errors.
     std::fs::write(h.paths.data_home.join("gh-exit"), "1").unwrap();

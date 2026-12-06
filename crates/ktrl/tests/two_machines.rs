@@ -3017,7 +3017,8 @@ fn pr_answer(prs: &[(u32, &str)]) -> String {
         .map(|(num, title)| json!({"__typename": "PullRequest", "number": num, "title": title, "url": format!("https://github.com/acme/app/pull/{num}"), "state": "OPEN", "isDraft": false, "updatedAt": format!("2026-12-05T10:0{num}:00Z"),
             "additions": 1, "deletions": 0, "headRefName": "feat", "reviewDecision": "APPROVED", "author": {"login": "hay"}, "repository": {"nameWithOwner": "acme/app"}, "labels": {"nodes": []}, "commits": {"nodes": []}}))
         .collect();
-    json!({"data": {"search": {"nodes": nodes}}}).to_string()
+    let page = json!({"pageInfo": {"endCursor": null, "hasNextPage": false}, "nodes": nodes});
+    json!({"data": {"s0": page, "s1": page}}).to_string()
 }
 
 /// Writes the sheet, the stub `gh` and the stored item `i-same0001` before the daemon of `scratch` starts.
@@ -3030,7 +3031,8 @@ fn seed_inbox(scratch: &Scratch, title: &str) {
     let database = scratch.path("data/inbox.db");
     {
         let mut store = inbox::InboxStore::open(&database).unwrap();
-        let seen = inbox::github::parse_search(&answer, "github.com").unwrap();
+        let root: Value = serde_json::from_str(&answer).unwrap();
+        let seen = inbox::github::parse_nodes(root["data"]["s0"]["nodes"].as_array().unwrap(), "github.com");
         let (id, _) = store.upsert(&seen[0], 1).unwrap();
         store.replace_source("work/prs", &["work/mine".to_owned()], &[id], &[]).unwrap();
     }

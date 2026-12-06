@@ -17,6 +17,7 @@ mod events;
 mod file_watch;
 mod forge;
 mod forwards;
+mod github;
 mod herdr_labels;
 mod inbox;
 mod item_tags;
@@ -205,6 +206,7 @@ struct Inner {
     watching: AtomicBool,
     herdr_labels: herdr_labels::HerdrLabels,
     inbox: inbox::Runtime,
+    github: github::Github,
     started_at: Timestamp,
     stopping: AtomicBool,
     /// `stop` notifies it, so a loop that naps holds no `Arc<Inner>` past the stop.
@@ -282,6 +284,7 @@ impl Daemon {
             watching: AtomicBool::new(false),
             herdr_labels: Default::default(),
             inbox: Default::default(),
+            github: Default::default(),
             options,
             started_at: Timestamp::now(),
             stopping: AtomicBool::new(false),

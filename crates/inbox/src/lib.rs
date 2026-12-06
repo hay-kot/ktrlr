@@ -5,6 +5,7 @@
 pub mod classify;
 pub mod exec;
 pub mod github;
+pub mod github_client;
 pub mod graph;
 pub mod route;
 pub mod sheet;

@@ -15,9 +15,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ::inbox::github_client::SearchKey;
 use ::inbox::graph;
 use ::inbox::route::{self, NodeReport};
-use ::inbox::sheet::{self, Exec, Github, Node, NodeKind, Sheet, Source};
+use ::inbox::sheet::{self, Exec, Node, NodeKind, Sheet, Source};
 use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
 use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxPreview, InboxPreviewIn, InboxPreviewOut, InboxSheetGet, InboxSheetGetIn, InboxSheetGetOut, NodePorts, NodeTypeRow, SheetGraph, InboxSheetPut, InboxSheetPutIn, InboxSheetPutOut, PreviewNode, PreviewPort, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, FolderRow, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
@@ -36,9 +37,6 @@ pub(crate) const DIR: &str = "inbox";
 const SHEET_EXTENSION: &str = "yaml";
 /// Editors save in several steps; one reload after the burst is enough.
 const DEBOUNCE: Duration = Duration::from_millis(100);
-const POLL_TIMEOUT: Duration = Duration::from_secs(20);
-/// A page of a hundred pull requests with labels is a few hundred KiB; a larger answer is not a search result.
-const MAX_ANSWER: usize = 4 << 20;
 /// The poller looks again at least this often, so it notices a stop, and the sheet folder appearing, without a wake.
 const LONGEST_NAP: Duration = Duration::from_secs(1);
 const SHORTEST_NAP: Duration = Duration::from_millis(50);
@@ -126,6 +124,8 @@ struct SourceStatus {
     started: Option<Instant>,
     error: Option<String>,
     force: bool,
+    /// Set with `force` by `inbox.refresh`: the poll asks the source again even when another source just did.
+    refresh: bool,
 }
 
 /// What `Inner` holds for the inbox: the poller's wake and the sheet folder's watch.
@@ -323,6 +323,7 @@ fn refresh(inner: &Arc<Inner>, input: &InboxRefreshIn) -> Result<InboxRefreshOut
     for address in &wanted {
         if let Some(status) = inbox.sources.get_mut(address) {
             status.force = true;
+            status.refresh = true;
         }
     }
     drop(state);
@@ -569,7 +570,7 @@ fn preview(inner: &Arc<Inner>, input: &InboxPreviewIn) -> Result<InboxPreviewOut
                 match cached {
                     Some(messages) => messages,
                     // Nothing polled yet, or the unsaved text changed the source: ask once and keep the answer to this call.
-                    None => match fetch(&inner.options.gh_program, source) {
+                    None => match fetch(inner, source, source.interval(), Instant::now()) {
                         Ok(messages) => messages,
                         Err(error) => {
                             source_errors.insert(node.id.clone(), error);
@@ -697,6 +698,8 @@ struct Job {
     generation: u64,
     inboxes: Vec<String>,
     signature: String,
+    /// `inbox.refresh` asked for it: no earlier answer counts.
+    refresh: bool,
 }
 
 /// Brings the source statuses in line with the sheets: a source that is new or whose settings or wiring changed polls at once, and
@@ -719,7 +722,7 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
                 status.force = true;
             }
             let generation = inbox.generations.get(&sheet.id).copied().unwrap_or_default();
-            jobs.push(Job { address, source: source.clone(), sheet: sheet.clone(), node: node.id.clone(), generation, inboxes, signature });
+            jobs.push(Job { address, source: source.clone(), sheet: sheet.clone(), node: node.id.clone(), generation, inboxes, signature, refresh: false });
         }
     }
     inbox.sources.retain(|address, _| jobs.iter().any(|job| job.address == *address));
@@ -731,10 +734,11 @@ fn due(state: &mut State) -> (Vec<Job>, Duration) {
     let now = Instant::now();
     let mut wait = LONGEST_NAP;
     let mut due = Vec::new();
-    for job in sync_sources(&mut state.inbox) {
+    for mut job in sync_sources(&mut state.inbox) {
         let status = state.inbox.sources.get_mut(&job.address).expect("sync_sources made the status");
         let ready = status.force || status.started.is_none_or(|started| now.duration_since(started) >= job.source.interval());
         if ready {
+            job.refresh = std::mem::take(&mut status.refresh);
             status.force = false;
             status.started = Some(now);
             wait = wait.min(job.source.interval());
@@ -766,12 +770,14 @@ pub(crate) fn start(inner: &Arc<Inner>) {
             }
             follow_folder(&inner);
             expire(&inner, &mut next_retention);
+            let tick = Instant::now();
             let (jobs, wait) = due(&mut inner.state());
+            prefetch(&inner, &jobs, tick);
             for job in &jobs {
                 if inner.stopping.load(Ordering::SeqCst) {
                     return;
                 }
-                poll(&inner, job, &mut runtimes);
+                poll(&inner, job, &mut runtimes, tick);
             }
             runtimes.retain(|id, _| inner.state().inbox.sheets.contains_key(id));
             drop(inner);
@@ -918,8 +924,8 @@ fn route_snapshot(inner: &Arc<Inner>, job: &Job, runtime: &ScriptRuntime, messag
     Routed { items, routes, run }
 }
 
-fn poll(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>) {
-    let answer = fetch(&inner.options.gh_program, &job.source);
+fn poll(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) {
+    let answer = fetch(inner, &job.source, max_age(job), now);
     let answered: Vec<String> = answer.iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
     let routed = match answer {
         Ok(messages) => compiled(runtimes, job).map(|runtime| {
@@ -1000,7 +1006,7 @@ fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation],
         return HashMap::new();
     }
     let parts: Vec<(&str, &str, u64)> = refs.iter().map(|(_, parts)| *parts).collect();
-    let states = gh_graphql(&inner.options.gh_program, ::inbox::github::lookup_args(&parts, github.account.as_deref())).and_then(|text| ::inbox::github::parse_lookup(&text, parts.len()));
+    let states = crate::github::graphql(&inner.options.gh_program, ::inbox::github::lookup_args(&parts, github.account.as_deref())).and_then(|text| ::inbox::github::parse_lookup(&text, parts.len()));
     match states {
         Ok(states) => refs.iter().zip(states).map(|((id, _), state)| ((*id).to_owned(), state)).collect(),
         Err(error) => {
@@ -1010,35 +1016,34 @@ fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation],
     }
 }
 
-/// Asks a source for its items, as the messages its answer holds.
-pub(crate) fn fetch(gh: &Path, source: &Source) -> Result<Vec<Value>, String> {
+/// Asks a source for its items, as the messages its answer holds. A github search answered no longer than `max_age` before `now`,
+/// for any source, is not asked again.
+fn fetch(inner: &Inner, source: &Source, max_age: Duration, now: Instant) -> Result<Vec<Value>, String> {
     match source {
-        Source::Github(github) => Ok(fetch_github(gh, github)?.into_iter().map(|observation| observation.payload).collect()),
+        Source::Github(github) => {
+            let answer = inner.github.search(&inner.options.gh_program, &SearchKey::of(github), max_age, now)?;
+            Ok(answer.into_iter().map(|observation| observation.payload).collect())
+        }
         Source::Exec(exec) => fetch_exec(exec),
     }
 }
 
-fn fetch_github(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
-    let answer = gh_graphql(gh, ::inbox::github::search_args(&github.query, github.limit, github.account.as_deref()))?;
-    ::inbox::github::parse_search(&answer, github.scope())
+/// How old a github answer a poll accepts: half the interval, so an answer another source asked for counts at most that late, and
+/// none after an `inbox.refresh`.
+fn max_age(job: &Job) -> Duration {
+    if job.refresh { Duration::ZERO } else { job.source.interval() / 2 }
 }
 
-/// Runs one `gh api graphql` call and returns the answer it printed.
-///
-/// `gh` exits 1 whenever the answer carries `errors`, even next to full `data`: a search that matches a pull request in an
-/// organization that enforces SAML SSO gets a FORBIDDEN error for that one node, and a lookup of a deleted repository a NOT_FOUND
-/// for its alias. An answer with `data` is still an answer, and the parsers skip the parts the errors name.
-fn gh_graphql(gh: &Path, args: Vec<String>) -> Result<String, String> {
-    let mut command = Command::new(gh);
-    command.args(args).env("GH_PROMPT_DISABLED", "1");
-    let answer = capture_command_capped(command, None, POLL_TIMEOUT, MAX_ANSWER).map_err(|e| format!("gh did not run: {e}"))?;
-    let stdout = String::from_utf8_lossy(&answer.stdout).into_owned();
-    if answer.code == 0 || ::inbox::github::has_data(&stdout) {
-        return Ok(stdout);
-    }
-    let stderr = String::from_utf8_lossy(&answer.stderr);
-    let reason = stderr.trim().lines().next().unwrap_or_default();
-    Err(if reason.is_empty() { format!("gh exited with code {}", answer.code) } else { format!("gh: {reason}") })
+/// Asks every github search due now in one go, before the jobs read their answers.
+fn prefetch(inner: &Inner, jobs: &[Job], now: Instant) {
+    let wanted: Vec<(SearchKey, Duration)> = jobs
+        .iter()
+        .filter_map(|job| match &job.source {
+            Source::Github(github) => Some((SearchKey::of(github), max_age(job))),
+            Source::Exec(_) => None,
+        })
+        .collect();
+    inner.github.prefetch(&inner.options.gh_program, &wanted, now);
 }
 
 /// Runs an exec source's command on this machine, in the daemon's environment plus the node's `env`. A run fails whole: a
