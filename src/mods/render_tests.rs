@@ -1289,7 +1289,7 @@ fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     for platform in ["linux", "windows"] {
-        for (width, sidebar, panels) in [(640, 268, true), (530, 268, false), (420, 268, false), (420, 44, true)] {
+        for (width, sidebar, panels) in [(660, 268, true), (530, 268, false), (420, 268, false), (420, 44, true)] {
             let mut values = fixture(true, props(), updates("current", "current"));
             values.insert("checking".into(), json!(true));
             values.insert("window".into(), json!({"platform":platform,"buttons":true,"maximized":true}));
@@ -1302,6 +1302,24 @@ fn ktrlr_tabs_keep_window_controls_and_the_active_tab_in_narrow_windows(cx: &mut
             }
             assert_eq!(tree.contains("mods/files/file.svg"), panels, "{tree}");
             assert_eq!(tree.contains("mods/changes/changes.svg"), panels, "{tree}");
+            assert_eq!(tree.contains("mods/page-bar/diff.svg"), panels, "{tree}");
+        }
+    }
+}
+
+/// The Diff button sits next to Changes in both tab rows; in a plain terminals space it stays, faded, with why.
+#[gpui::test]
+fn tab_rows_fade_the_diff_button_where_there_is_no_session(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for module in ["mods/sheet-tabs", "mods/tabs"] {
+        for plain in [true, false] {
+            let mut values = fixture(true, props(), updates("current", "current"));
+            values.insert("spaces".into(), json!([{"id":"s-1","index":1,"name":"api","folder":"/code/api","machine":null,"plain":plain,"branch":"main","active":true,"status":null,"tabs":[]}]));
+            let tree = describe_with_values(cx, &staged, module, values, None).unwrap();
+            let line = tree.lines().find(|l| l.contains("open-diff")).unwrap_or_else(|| panic!("{module}: no Diff button: {tree}"));
+            assert_eq!(line.contains("opacity"), plain, "{module}, plain {plain}: {line}");
+            assert_eq!(line.contains("Terminals have no session to diff"), plain, "{module}, plain {plain}: {line}");
         }
     }
 }

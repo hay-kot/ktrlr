@@ -155,6 +155,9 @@ export class SidebarMenu {
     return [
       ...setupFailed,
       this.sessionState() ? command("Edit...", "square-pen", "session.edit") : command("Rename", "square-pen", "space.rename"),
+      // A chat has no checkout to diff.
+      ...(this.sessionState() && this.options.chat !== true
+        ? [{ label: "Open diff", icon: "git-compare", action: () => { closeOverlay(props().overlay); run("diff.open", { session: id }); } }] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; this.notifyOpen = false; } },
       { label: "Notify me", icon: "bell", action: () => { this.notifyOpen = !this.notifyOpen; this.colors = false; this.colorAt = -1; } },
       // The tree row says whether it is pinned, since the spaces list has no entry for a stopped session or chat.

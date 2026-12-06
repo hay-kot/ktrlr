@@ -62,6 +62,7 @@ const NAMED = [
   ["session.open", { terminal: "agent" }, "Session", "Start agent in session", "coding terminal launch resume"],
   ["session.open", { terminal: "shell" }, "Session", "New terminal in session", "coding shell launch"],
   ["session.tasks", {}, "Session", "Session tasks", "coding issues repository"],
+  ["diff.open", {}, "Session", "Open diff", "coding review changes compare git branch"],
   ["session.stop", {}, "Session", "Stop session", "coding pause end terminals"],
   ["session.start", {}, "Session", "Start session", "coding resume stopped"],
   ["session.recycle", {}, "Session", "Recycle session", "coding checkout end finish free"],

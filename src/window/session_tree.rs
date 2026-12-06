@@ -31,8 +31,8 @@ pub(super) const SECTIONS: &str = "sidebar-lists";
 /// starts under the session name's first letter and the icon follows it.
 const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
-/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Rename, Color (and its swatches), Notify me, Tags, Pin, Stop or Start, Recycle, Delete.
-const SESSION_MENU_HEIGHT: f32 = 340.0;
+/// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Edit, Open diff, Color (and its swatches), Notify me, Pin, Stop or Start, Recycle, Delete.
+const SESSION_MENU_HEIGHT: f32 = 372.0;
 /// The room one more item takes in the session menu (Dismiss setup failure).
 const MENU_ROW_HEIGHT: f32 = 32.0;
 
