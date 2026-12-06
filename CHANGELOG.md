@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.82] - 2026-12-06
+
+### Features
+
+- The Diff pane's Overview has a Summarize button: the session's own agent reads the branch and writes a summary of the change, with no extra model call. The Overview shows when a summary is outdated, and Refresh summary writes a new one.
+- Send a Drive document's comments to an agent from the reader with Send or Cmd-Enter. Agents on any machine can take them, because the text carries each quote.
+
+### Fixes
+
+- A page of your own with a pane area keeps the session or chat it shows when you come back to it, also after a restart.
+- The title bar's top-right slot no longer shows a drag edge between two mods.
+
+### Improvements
+
+- The session status bar is now the one place to open the diff: the Diff button is gone from every tab row, and the Main layout gets the status bar under its panes.
+
 ## [0.1.81] - 2026-12-06
 
 ### Features
