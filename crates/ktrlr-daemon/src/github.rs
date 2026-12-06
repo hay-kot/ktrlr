@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ::inbox::Observation;
-use ::inbox::github_client::{Client, Request, SearchKey};
+use ::inbox::github_client::{Client, ItemRef, Lookup, Request, SearchKey};
 
 use crate::lock;
 use crate::machines::capture_command_capped;
@@ -37,6 +37,13 @@ impl Github {
         let mut client = lock(&self.client);
         client.prefetch(&[(key.clone(), max_age)], now, &mut |request: &Request| graphql(gh, request.gh_args()));
         client.search(key).unwrap_or_else(|| Err("the search was not asked".to_owned()))
+    }
+}
+
+impl Github {
+    /// The state of each item on one host (`Client::lookup`).
+    pub(crate) fn lookup(&self, gh: &Path, host: Option<&str>, refs: &[ItemRef]) -> Lookup {
+        lock(&self.client).lookup(host, refs, &mut |request: &Request| graphql(gh, request.gh_args()))
     }
 }
 

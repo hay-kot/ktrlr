@@ -18,6 +18,8 @@ use crate::sheet::Github;
 
 /// Items per search page.
 pub const PAGE_SIZE: usize = 25;
+/// Items per state lookup request.
+pub const LOOKUPS_PER_REQUEST: usize = 100;
 /// Searches per request.
 pub const SEARCHES_PER_REQUEST: usize = 2;
 /// An answer no source asked for in this long is dropped.
@@ -50,6 +52,32 @@ impl SearchKey {
     fn search_text(&self) -> String {
         if self.query.split_whitespace().any(|term| term.starts_with("sort:")) { self.query.clone() } else { format!("{} sort:updated-desc", self.query) }
     }
+}
+
+/// A pull request or issue by repository and number, as a lookup asks for it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ItemRef {
+    pub owner: String,
+    pub name: String,
+    pub number: u64,
+}
+
+impl ItemRef {
+    /// The item an item key `owner/repo#7` names. None for a key of another shape.
+    pub fn parse(key_id: &str) -> Option<ItemRef> {
+        let (repo, number) = key_id.rsplit_once('#')?;
+        let (owner, name) = repo.split_once('/')?;
+        (!owner.is_empty() && !name.is_empty()).then_some(())?;
+        Some(ItemRef { owner: owner.to_owned(), name: name.to_owned(), number: number.parse().ok()? })
+    }
+}
+
+/// What a lookup learned: the lowercase state of each item GitHub answered for, None for one it has no state for (deleted, or no
+/// access). An item whose request failed has no entry, and `error` says why.
+#[derive(Debug, Default, PartialEq)]
+pub struct Lookup {
+    pub states: HashMap<ItemRef, Option<String>>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +153,25 @@ impl Client {
                 self.searches.insert(key, Cached { at, answer });
             }
         }
+    }
+
+    /// The state of each item on one host, asked once per item, `LOOKUPS_PER_REQUEST` to a request.
+    pub fn lookup(&mut self, host: Option<&str>, refs: &[ItemRef], transport: &mut Transport) -> Lookup {
+        let mut unique: Vec<&ItemRef> = Vec::new();
+        for item in refs {
+            if !unique.contains(&item) {
+                unique.push(item);
+            }
+        }
+        let mut lookup = Lookup::default();
+        for chunk in unique.chunks(LOOKUPS_PER_REQUEST) {
+            let answer = transport(&lookup_request(host, chunk)).and_then(|text| parse_lookup(&text, chunk.len()));
+            match answer {
+                Ok(states) => lookup.states.extend(chunk.iter().map(|item| (*item).clone()).zip(states)),
+                Err(error) => lookup.error = Some(error),
+            }
+        }
+        lookup
     }
 
     /// The last answer to a search, if it was ever asked.
@@ -221,6 +268,31 @@ fn alias_error(root: &Value, alias: &str) -> Option<String> {
     let about = |error: &&Value| error.pointer("/path/0").and_then(Value::as_str) == Some(alias);
     let general = |error: &&Value| error.get("path").is_none_or(Value::is_null);
     errors.iter().find(about).or_else(|| errors.iter().find(general)).and_then(|error| error["message"].as_str()).map(str::to_owned)
+}
+
+fn lookup_request(host: Option<&str>, refs: &[&ItemRef]) -> Request {
+    let mut declarations = Vec::new();
+    let mut fields = String::new();
+    let mut variables = Vec::new();
+    for (alias, item) in refs.iter().enumerate() {
+        declarations.push(format!("$o{alias}: String!, $n{alias}: String!, $i{alias}: Int!"));
+        fields.push_str(&format!("  a{alias}: repository(owner: $o{alias}, name: $n{alias}) {{ issueOrPullRequest(number: $i{alias}) {{ ... on PullRequest {{ state }} ... on Issue {{ state }} }} }}\n"));
+        variables.extend([
+            (format!("o{alias}"), Variable::String(item.owner.clone())),
+            (format!("n{alias}"), Variable::String(item.name.clone())),
+            (format!("i{alias}"), Variable::Int(item.number)),
+        ]);
+    }
+    Request { host: host.map(str::to_owned), document: format!("query({}) {{\n{fields}}}", declarations.join(", ")), variables }
+}
+
+/// The lowercase state of each of `count` looked-up items, by alias. An answer with no `data` at all is an error: nothing is known.
+fn parse_lookup(answer: &str, count: usize) -> Result<Vec<Option<String>>, String> {
+    let root: Value = serde_json::from_str(answer).map_err(|e| format!("the answer is not JSON: {e}"))?;
+    let Some(data) = root.get("data").filter(|data| data.is_object()) else {
+        return Err(root.pointer("/errors/0/message").and_then(Value::as_str).unwrap_or("the answer has no data").to_owned());
+    };
+    Ok((0..count).map(|alias| data.pointer(&format!("/a{alias}/issueOrPullRequest/state")).and_then(Value::as_str).map(str::to_lowercase)).collect())
 }
 
 #[cfg(test)]
@@ -344,6 +416,59 @@ mod tests {
         let sent = requests.borrow();
         assert_eq!(sent.iter().map(|request| request.host.as_deref()).collect::<Vec<_>>(), [None, Some("git.example.com")]);
         assert_eq!(sent[0].variables[0].1, Variable::String("total:1 sort:created-asc".to_owned()));
+    }
+
+    fn item(repo: &str, number: u64) -> ItemRef {
+        ItemRef::parse(&format!("{repo}#{number}")).unwrap()
+    }
+
+    #[test]
+    fn a_lookup_asks_each_item_once_a_hundred_to_a_request_and_reads_the_states_back() {
+        let requests = RefCell::new(Vec::new());
+        let mut answer = |request: &Request| {
+            requests.borrow_mut().push(request.clone());
+            let count = request.variables.len() / 3;
+            // The first item merged, the second has no state (a deleted repository), the rest are open.
+            let data: serde_json::Map<String, Value> = (0..count)
+                .map(|alias| {
+                    let state = match alias {
+                        0 => json!({"issueOrPullRequest": {"state": "MERGED"}}),
+                        1 => Value::Null,
+                        _ => json!({"issueOrPullRequest": {"state": "OPEN"}}),
+                    };
+                    (format!("a{alias}"), state)
+                })
+                .collect();
+            Ok(json!({"data": data, "errors": [{"type": "NOT_FOUND", "path": ["a1"], "message": "not found"}]}).to_string())
+        };
+        let mut refs: Vec<ItemRef> = (1..=250).map(|n| item("acme/app", n)).collect();
+        refs.push(item("acme/app", 1));
+        let lookup = Client::default().lookup(Some("git.example.com"), &refs, &mut answer);
+        let sent = requests.borrow();
+        assert_eq!(sent.iter().map(|request| request.variables.len() / 3).collect::<Vec<_>>(), [100, 100, 50], "250 items, the repeat asked once");
+        assert_eq!(sent[0].host.as_deref(), Some("git.example.com"));
+        assert!(sent[0].document.contains("a1: repository(owner: $o1, name: $n1) { issueOrPullRequest(number: $i1)"), "{}", sent[0].document);
+        assert_eq!(sent[0].variables[..3], [("o0".to_owned(), Variable::String("acme".to_owned())), ("n0".to_owned(), Variable::String("app".to_owned())), ("i0".to_owned(), Variable::Int(1))]);
+        assert_eq!((lookup.states.len(), lookup.error.clone()), (250, None));
+        assert_eq!(lookup.states[&item("acme/app", 1)].as_deref(), Some("merged"));
+        assert_eq!(lookup.states[&item("acme/app", 2)], None);
+        assert_eq!(lookup.states[&item("acme/app", 3)].as_deref(), Some("open"));
+        assert_eq!(lookup.states[&item("acme/app", 102)], None, "each request numbers its aliases from 0");
+    }
+
+    #[test]
+    fn a_failed_lookup_request_leaves_its_items_unanswered() {
+        let mut calls = 0;
+        let mut flaky = |_: &Request| {
+            calls += 1;
+            if calls == 1 { Err("gh: HTTP 502".to_owned()) } else { Ok(json!({"errors": [{"message": "Bad credentials"}]}).to_string()) }
+        };
+        let refs: Vec<ItemRef> = (1..=150).map(|n| item("acme/app", n)).collect();
+        let lookup = Client::default().lookup(None, &refs, &mut flaky);
+        assert_eq!((lookup.states.len(), lookup.error.as_deref()), (0, Some("Bad credentials")));
+        assert_eq!(ItemRef::parse("acme/app#x"), None);
+        assert_eq!(ItemRef::parse("app#7"), None);
+        assert_eq!(ItemRef::parse("acme/a\"pp#7").map(|item| item.name), Some("a\"pp".to_owned()), "a variable carries any name");
     }
 
     #[test]

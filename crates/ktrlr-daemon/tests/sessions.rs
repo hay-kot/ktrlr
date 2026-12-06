@@ -5494,7 +5494,7 @@ fn refresh_all(conn: &mut Conn) {
 }
 
 #[test]
-fn identical_github_searches_share_one_request_and_dropped_items_cost_one_lookup_per_source() {
+fn identical_github_searches_share_one_request_and_their_dropped_items_one_lookup() {
     let h = Harness::start();
     fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z"), (8, "Fix poll", "2026-12-05T11:00:00Z")]));
     let mut conn = h.conn();
@@ -5518,7 +5518,11 @@ fn identical_github_searches_share_one_request_and_dropped_items_cost_one_lookup
     set_search_answer(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
     refresh_all(&mut conn);
     wait_until("the dropped item to leave every inbox", || inboxes.iter().all(|inbox| inbox_count(&mut conn, inbox) == 1));
-    assert_eq!(take_gh_calls(&h), (1, 3), "one search request, and a lookup per source for the same item");
+    // Before the shared client every source looked its dropped items up on its own: 3 lookups.
+    assert_eq!(take_gh_calls(&h), (1, 1), "one search request, and one lookup for the item all three sources dropped");
+    let args = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
+    let lookup = args.split("api graphql").find(|call| call.contains("issueOrPullRequest")).unwrap();
+    assert!(lookup.contains("o0=acme") && lookup.contains("n0=app") && lookup.contains("i0=8") && !lookup.contains("a1:"), "the item is asked once: {lookup}");
 }
 
 #[test]

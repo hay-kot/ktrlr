@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ::inbox::github_client::SearchKey;
+use ::inbox::github_client::{ItemRef, SearchKey};
 use ::inbox::graph;
 use ::inbox::route::{self, NodeReport};
 use ::inbox::sheet::{self, Exec, Node, NodeKind, Sheet, Source};
@@ -42,9 +42,6 @@ const LONGEST_NAP: Duration = Duration::from_secs(1);
 const SHORTEST_NAP: Duration = Duration::from_millis(50);
 /// How often the poller deletes expired archived items and surplus events.
 const RETENTION_EVERY_MS: i64 = 5 * 60 * 1000;
-/// Items a poll asks the source about when the search no longer returns them: more would make one oversized query, and the
-/// rest wait for the next poll.
-const MAX_ABSENCE_LOOKUPS: usize = 50;
 /// The events `inbox_item.show` returns.
 const SHOWN_EVENTS: usize = 100;
 
@@ -773,12 +770,7 @@ pub(crate) fn start(inner: &Arc<Inner>) {
             let tick = Instant::now();
             let (jobs, wait) = due(&mut inner.state());
             prefetch(&inner, &jobs, tick);
-            for job in &jobs {
-                if inner.stopping.load(Ordering::SeqCst) {
-                    return;
-                }
-                poll(&inner, job, &mut runtimes, tick);
-            }
+            poll(&inner, &jobs, &mut runtimes, tick);
             runtimes.retain(|id, _| inner.state().inbox.sheets.contains_key(id));
             drop(inner);
             if !wait_for_wake(&rx, wait.clamp(SHORTEST_NAP, LONGEST_NAP)) {
@@ -924,7 +916,33 @@ fn route_snapshot(inner: &Arc<Inner>, job: &Job, runtime: &ScriptRuntime, messag
     Routed { items, routes, run }
 }
 
-fn poll(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) {
+/// What one source's poll found, before the items its answer left out are looked up.
+struct Observed {
+    routed: Result<Routed, String>,
+    /// The ids the source's answer held.
+    answered: Vec<String>,
+    /// The items, as (item id, key id), the source holds and its answer did not route to an inbox.
+    missing: Vec<(String, String)>,
+}
+
+/// Polls the due sources. Each source's answer is routed first; then the GitHub items any of them no longer returns are looked up
+/// together, once per item and host, before each source's snapshot is written.
+fn poll(inner: &Arc<Inner>, jobs: &[Job], runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) {
+    let mut observed = Vec::new();
+    for job in jobs {
+        if inner.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        observed.push(observe(inner, job, runtimes, now));
+    }
+    let looked_up = look_up_missing(inner, jobs, &observed);
+    for (job, observed) in jobs.iter().zip(observed) {
+        let verdicts = verdicts(job, &observed, &looked_up);
+        settle(inner, job, observed.routed, &verdicts);
+    }
+}
+
+fn observe(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>, now: Instant) -> Observed {
     let answer = fetch(inner, &job.source, max_age(job), now);
     let answered: Vec<String> = answer.iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
     let routed = match answer {
@@ -934,12 +952,17 @@ fn poll(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, Scri
         }),
         Err(error) => Err(error),
     };
-    let verdicts = match &routed {
-        Ok(routed) => confirm_absences(inner, job, &routed.items, &answered),
-        Err(_) => HashMap::new(),
+    let missing = match &routed {
+        Ok(routed) => missing_items(inner, job, &routed.items),
+        Err(_) => Vec::new(),
     };
+    Observed { routed, answered, missing }
+}
+
+/// Writes a poll's outcome, unless the sheet reloaded since the job was made: its answer is for settings that are gone, and the
+/// reload already queued a new poll.
+fn settle(inner: &Arc<Inner>, job: &Job, routed: Result<Routed, String>, verdicts: &HashMap<String, Option<String>>) {
     let mut state = inner.state();
-    // A sheet reloaded while `gh` ran: its answer is for settings that are gone, and the reload already queued a new poll.
     if state.inbox.sources.get(&job.address).is_none_or(|status| status.signature != job.signature) {
         return;
     }
@@ -947,7 +970,7 @@ fn poll(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, Scri
     if let Ok(routed) = &routed {
         record_scripts(&mut state.inbox, &job.sheet, &routed.run.reports, now);
     }
-    let outcome = routed.and_then(|routed| apply(&mut state, job, &routed, &verdicts, now));
+    let outcome = routed.and_then(|routed| apply(&mut state, job, &routed, verdicts, now));
     if let Err(error) = &outcome {
         tracing::warn!(source = %job.address, %error, "inbox poll failed");
     }
@@ -977,41 +1000,57 @@ fn record_scripts(inbox: &mut InboxState, sheet: &Sheet, reports: &BTreeMap<Stri
     }
 }
 
+/// The items this source holds, not archived, that `observations` leave out.
+fn missing_items(inner: &Arc<Inner>, job: &Job, observations: &[Observation]) -> Vec<(String, String)> {
+    let present: Vec<&str> = observations.iter().map(|o| o.key_id.as_str()).collect();
+    let state = inner.state();
+    if state.inbox.sources.get(&job.address).is_none_or(|status| status.signature != job.signature) {
+        return Vec::new();
+    }
+    match state.inbox.store.absent_members(&job.address, &[]) {
+        Ok(items) => items.into_iter().filter(|item| item.archived_at.is_none() && !present.contains(&item.key_id.as_str())).map(|item| (item.id, item.key_id)).collect(),
+        Err(error) => {
+            tracing::warn!(source = %job.address, %error, "cannot read the items a poll did not return");
+            Vec::new()
+        }
+    }
+}
+
+/// The GitHub state of every item a github source no longer returns, by host, from one lookup per host.
+fn look_up_missing(inner: &Inner, jobs: &[Job], observed: &[Observed]) -> HashMap<Option<String>, HashMap<ItemRef, Option<String>>> {
+    let mut wanted: Vec<(Option<String>, Vec<ItemRef>)> = Vec::new();
+    for (job, observed) in jobs.iter().zip(observed) {
+        let Source::Github(github) = &job.source else { continue };
+        let refs = observed.missing.iter().filter_map(|(_, key)| ItemRef::parse(key));
+        match wanted.iter_mut().find(|(host, _)| *host == github.account) {
+            Some((_, list)) => list.extend(refs),
+            None => wanted.push((github.account.clone(), refs.collect())),
+        }
+    }
+    wanted
+        .into_iter()
+        .filter(|(_, refs)| !refs.is_empty())
+        .map(|(host, refs)| {
+            let lookup = inner.github.lookup(&inner.options.gh_program, host.as_deref(), &refs);
+            if let Some(error) = &lookup.error {
+                tracing::warn!(host = host.as_deref().unwrap_or(::inbox::github::DEFAULT_HOST), %error, "inbox absence lookup failed");
+            }
+            (host, lookup.states)
+        })
+        .collect()
+}
+
 /// The state at the source of the items this source held and its answer no longer returns, by item id: `Some` for one the source
 /// answered for, `None` for one it could not find. An item that has no entry stays as it is until a later poll.
 ///
 /// A source that answers completely (`exec`) needs no lookup: what its answer leaves out has ended. GitHub's search returns a page of
-/// the matches, so its lookup is one `gh` call for at most `MAX_ABSENCE_LOOKUPS` items, and a failed call is no answer for any of them.
-fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation], answered: &[String]) -> HashMap<String, Option<String>> {
-    let present: Vec<String> = observations.iter().map(|o| o.key_id.clone()).collect();
-    let candidates: Vec<(String, String)> = {
-        let state = inner.state();
-        if state.inbox.sources.get(&job.address).is_none_or(|status| status.signature != job.signature) {
-            return HashMap::new();
-        }
-        match state.inbox.store.absent_members(&job.address, &[]) {
-            Ok(items) => items.into_iter().filter(|item| item.archived_at.is_none() && !present.contains(&item.key_id)).map(|item| (item.id, item.key_id)).collect(),
-            Err(error) => {
-                tracing::warn!(source = %job.address, %error, "cannot read the items a poll did not return");
-                return HashMap::new();
-            }
-        }
-    };
-    let github = match &job.source {
-        Source::Github(github) => github,
-        Source::Exec(_) => return ::inbox::exec::absence_verdicts(&candidates, answered).into_iter().collect(),
-    };
-    let refs: Vec<(&str, (&str, &str, u64))> = candidates.iter().filter_map(|(id, key)| ::inbox::github::parse_key(key).map(|parts| (id.as_str(), parts))).take(MAX_ABSENCE_LOOKUPS).collect();
-    if refs.is_empty() {
-        return HashMap::new();
-    }
-    let parts: Vec<(&str, &str, u64)> = refs.iter().map(|(_, parts)| *parts).collect();
-    let states = crate::github::graphql(&inner.options.gh_program, ::inbox::github::lookup_args(&parts, github.account.as_deref())).and_then(|text| ::inbox::github::parse_lookup(&text, parts.len()));
-    match states {
-        Ok(states) => refs.iter().zip(states).map(|((id, _), state)| ((*id).to_owned(), state)).collect(),
-        Err(error) => {
-            tracing::warn!(source = %job.address, %error, "inbox absence lookup failed");
-            HashMap::new()
+/// the matches, so the poll looks its items up, and an item whose lookup failed has no entry.
+fn verdicts(job: &Job, observed: &Observed, looked_up: &HashMap<Option<String>, HashMap<ItemRef, Option<String>>>) -> HashMap<String, Option<String>> {
+    match &job.source {
+        Source::Exec(_) => ::inbox::exec::absence_verdicts(&observed.missing, &observed.answered).into_iter().collect(),
+        Source::Github(github) => {
+            let Some(states) = looked_up.get(&github.account) else { return HashMap::new() };
+            observed.missing.iter().filter_map(|(id, key)| Some((id.clone(), states.get(&ItemRef::parse(key)?)?.clone()))).collect()
         }
     }
 }
