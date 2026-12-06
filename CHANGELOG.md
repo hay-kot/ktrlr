@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.86] - 2026-12-06
+
+### Features
+
+- The inbox view works from the keyboard (j and k to move, plus keys to open, mark seen, search, sort and refresh) and has a search box for author, repo, kind, state and unread. The sort button cycles newest, oldest and unread first, and the tab keeps its search and sort.
+- The Inbox panel follows the Code tab's filter, including `kind:inbox`, and inboxes and folders take tags from their right-click menu.
+- A code block's Copy button shows a check for a moment after a click, in the Drive reader and in diff comments.
+
+### Improvements
+
+- The Diff pane is simpler. An Overview row above the file tree (or r) opens a page with the files, every open review and comment, and your drafts. A click on a comment starts the walk on it. Summarize and the comment on the whole change are gone: use the agent's own review skills and the Send note instead.
+- The Drive view has one header row with the project picker, and machine errors show in a strip under the tree instead of moving it.
+
 ## [0.1.85] - 2026-12-06
 
 ### Features
