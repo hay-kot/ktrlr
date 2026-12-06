@@ -212,8 +212,8 @@ shown one's name. The default is `main` ("Ktrlr"). Its active tab joins
 the terminal surface, with Files and Changes beside the panes when open.
 `sheet-side` groups spaces by machine and shows agents and their helpers.
 `sheet-tabs` shows tabs, opens the new-tab menu and remembers the Files or
-Changes panel per space. The welcome sets which panels are available in
-shared `"workspace.panels"`. `sheet-pane` draws pane headers. There is no
+Changes panel per space. Shared `"workspace.panels"` (a list of `files`,
+`changes`) limits which panels it offers; unset offers both. `sheet-pane` draws pane headers. There is no
 status row; the agent count sits in the Agents heading (with how many need
 you when agents are grouped by session). Under a code session's panes,
 `session-status` draws Hive's status bar: the machine for a session on another
