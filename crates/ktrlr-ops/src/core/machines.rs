@@ -126,6 +126,11 @@ pub struct MachineView {
     /// A problem on a connected link, for example text a login shell printed before hello.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// `machine.update` would bring it to this daemon's version: its ktrl is missing or of
+    /// another protocol generation, or it is connected with another version. False while
+    /// offline or connecting, when the version is not known.
+    #[serde(default)]
+    pub outdated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

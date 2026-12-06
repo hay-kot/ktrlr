@@ -262,6 +262,15 @@ pub(crate) fn view(name: &str, entry: &Entry) -> MachineView {
         last_seen: entry.last_seen,
         error: entry.error.clone(),
         warning: [session_warning(name, entry), entry.warning.clone()].into_iter().flatten().reduce(|a, b| format!("{a}; {b}")),
+        outdated: outdated(link, entry.version.as_deref()),
+    }
+}
+
+fn outdated(link: LinkState, version: Option<&str>) -> bool {
+    match link {
+        LinkState::Incompatible | LinkState::NotInstalled => true,
+        LinkState::Connected => version.is_some_and(|v| v != env!("CARGO_PKG_VERSION")),
+        _ => false,
     }
 }
 
@@ -279,7 +288,7 @@ fn session_warning(name: &str, entry: &Entry) -> Option<String> {
 }
 
 fn local_view(inner: &Inner) -> MachineView {
-    MachineView { name: LOCAL.to_owned(), target: None, link: LinkState::Connected, core_state: None, version: Some(env!("CARGO_PKG_VERSION").to_owned()), core_version: None, machine_id: Some(inner.machines.machine_id.clone()), last_seen: None, error: None, warning: None }
+    MachineView { name: LOCAL.to_owned(), target: None, link: LinkState::Connected, core_state: None, version: Some(env!("CARGO_PKG_VERSION").to_owned()), core_version: None, machine_id: Some(inner.machines.machine_id.clone()), last_seen: None, error: None, warning: None, outdated: false }
 }
 
 /// The other machines as `machine.list` has them, for the events snapshot.

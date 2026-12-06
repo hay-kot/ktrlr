@@ -42,7 +42,9 @@ export function hc(args: string[]): Promise<ExecResult>;
  *  connected, offline, incompatible (another protocol generation: update it), identity_changed
  *  (the name now reaches another daemon: connect with `accept`), needs_login, host_key or
  *  not_installed. `core_state`, `target` and `core_version` are herdr-core's facts; `version` is
- *  the machine's ktrl. `error` says why a link is not connected. */
+ *  the machine's ktrl. `error` says why a link is not connected. `outdated`: `machine.update` would
+ *  bring it to this daemon's version (no ktrl, incompatible, or connected with another version);
+ *  false while offline or connecting. */
 export function daemonMachines(): {
   name: string;
   target?: string;
@@ -54,6 +56,7 @@ export function daemonMachines(): {
   last_seen?: string;
   error?: string;
   warning?: string;
+  outdated: boolean;
 }[];
 
 /** The agent workspaces a chat can start in now, on every machine, live from the daemon's

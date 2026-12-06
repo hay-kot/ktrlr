@@ -2327,3 +2327,21 @@ fn a_link_replaces_an_older_daemon_on_the_machine() {
     let remote = listed["machines"].as_array().unwrap().iter().find(|machine| machine["name"] == REMOTE).unwrap();
     assert_eq!(remote["version"], ktrlr_client::VERSION, "{listed}");
 }
+
+/// t-94ks92vi: the app prompts to update the machines `machine.list` marks outdated.
+#[test]
+fn a_machine_on_another_ktrl_version_lists_as_outdated_and_one_on_this_version_does_not() {
+    let outdated = |scratch: &Scratch| -> Vec<(String, bool)> {
+        let listed = scratch.json(&["machine", "list"]);
+        listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap().to_owned(), m["outdated"].as_bool().unwrap())).collect()
+    };
+    let m = Machines::new();
+    m.link(json!({}));
+    m.local.wait_for_link(REMOTE, "connected");
+    assert_eq!(outdated(&m.local), [("local".to_owned(), false), (REMOTE.to_owned(), false)]);
+
+    let local = Scratch::new();
+    local.link_to(REMOTE, &silent_remote(&local), json!({}));
+    local.wait_for_link(REMOTE, "connected");
+    assert_eq!(outdated(&local), [("local".to_owned(), false), (REMOTE.to_owned(), true)], "a connected 9.9.9 is not this hub's version");
+}

@@ -2585,6 +2585,11 @@
                 "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
                 "type": "string"
               },
+              "outdated": {
+                "default": false,
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "type": "boolean"
+              },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
                 "type": [
@@ -2769,6 +2774,11 @@
                 "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
                 "type": "string"
               },
+              "outdated": {
+                "default": false,
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "type": "boolean"
+              },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
                 "type": [
@@ -2923,6 +2933,11 @@
               "name": {
                 "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
                 "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "type": "boolean"
               },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
@@ -3137,6 +3152,11 @@
               "name": {
                 "description": "The machine's name in core's list: the first part of `box/t7`. `local` is this daemon's own machine.",
                 "type": "string"
+              },
+              "outdated": {
+                "default": false,
+                "description": "`machine.update` would bring it to this daemon's version: its ktrl is missing or of\nanother protocol generation, or it is connected with another version. False while\noffline or connecting, when the version is not known.",
+                "type": "boolean"
               },
               "target": {
                 "description": "How ssh reaches it, from core. Absent for `local`.",
