@@ -7,6 +7,7 @@ import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fon
 const I = (name) => `frame/settings/${name}.svg`;
 
 const SECTIONS = [
+  { id: "setup", title: "Setup", icon: "check" },
   { id: "look", title: "Look", icon: "palette" },
   { id: "features", title: "Features", icon: "layers" },
   ...(window()?.platform === "macos" ? [{ id: "keyboard", title: "Keyboard", icon: "keyboard" }] : []),
@@ -46,7 +47,7 @@ const DEFAULT_UI_FONT = "Geist";
 export default class Settings extends View {
   init(_props, cx) {
     const asked = props()?.section;
-    this.section = shownSections().some((s) => s.id === asked) ? asked : "look";
+    this.section = shownSections().some((s) => s.id === asked) ? asked : "setup";
     this.picking = null; // "font" | "ui_font" | "wsl" while its list is open
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
@@ -65,6 +66,7 @@ export default class Settings extends View {
     this.wslLoading = false;
     this.linger = {}; // machine -> core's facts for a machine whose agents stop at logout
     this.machineBusy = {};
+    this.setup = {}; // machine -> { checks, error, loading, token } for the Setup section
     this.machineRuns = {}; // machine -> { id, step } while its update run goes
     this.machineResults = {};
     this.machineEdit = null;
@@ -74,6 +76,7 @@ export default class Settings extends View {
     this.handle = cx.focus_handle();
     this.handle.focus();
     cx.spawn(async (cx) => {
+      if (this.section === "setup") this.runSetupChecks(cx);
       await this.load();
       if (this.section === "machines") await this.loadHostFacts();
       cx.notify();
@@ -620,6 +623,92 @@ export default class Settings extends View {
     return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
   }
 
+  // Setup ----------------------------------------------------------------
+
+  // This computer plus every machine whose link is up; the others get no call.
+  setupMachines() {
+    return ["local", ...daemonMachines().filter((m) => m.link === "connected").map((m) => m.name)];
+  }
+
+  runSetupChecks(cx) {
+    for (const machine of this.setupMachines()) this.runSetupCheck(machine, cx);
+  }
+
+  // Each check has its own deadline, so one call can take seconds. The last
+  // answer stays on screen (faded) until the new one replaces it.
+  runSetupCheck(machine, cx, before) {
+    const token = (this.setup[machine]?.token ?? 0) + 1;
+    this.setup[machine] = { ...this.setup[machine], loading: true, token };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let next;
+      try {
+        if (before) {
+          const done = await before();
+          if (!done.ok) throw new Error(done.error?.message || "It didn't work.");
+        }
+        const answer = await daemonCall("setup.check", { machine });
+        if (!answer.ok) throw new Error(answer.error?.message || "The check didn't run.");
+        next = { checks: answer.result.checks, error: null };
+      } catch (e) {
+        next = { checks: this.setup[machine]?.checks, error: String(e?.message ?? e) };
+      }
+      if (this.setup[machine]?.token !== token) return;
+      this.setup[machine] = { ...next, loading: false, token };
+      cx.notify();
+    });
+  }
+
+  setupRow(t, id, title, about, marker, control) {
+    return h_flex().id(id).w_full().min_h(52).px(16).py(12).gap(10).items_center().flex_wrap()
+      .child(div().w(7).h(7).flex_none().rounded(4).bg(marker))
+      .child(v_flex().flex_grow(1).flex_basis(130).min_w(0).gap(3)
+        .child(div().text_size(13.5).text_color(t.foreground).child(title))
+        .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about))))
+      .when(Boolean(control), (el) => el.child(div().flex_none().max_w_full().child(control)));
+  }
+
+  setupGroup(t, machine, cx) {
+    const m = daemonMachines().find((x) => x.name === machine);
+    const title = machine === "local" ? "This computer" : machine;
+    const heading = h_flex().items_center().gap(8).px(2).pb(8).text_size(13).font_semibold().text_color(t.foreground)
+      .child(title);
+    if (machine !== "local" && m?.link !== "connected") {
+      const label = LINK_LABELS[m?.link] ?? m?.link ?? "not linked";
+      return v_flex().w_full().child(heading)
+        .child(this.card(t, [this.setupRow(t, `st-setup-${machine}-link`, "Not checked", `${label}. Connect it in Machines to check it.`, t.dim)]));
+    }
+    const state = this.setup[machine];
+    const loading = !state || state.loading;
+    // The spinner's slot is always there, so the heading never moves.
+    heading.child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))));
+    const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.blocked, skip: t.dim };
+    const rows = state?.checks
+      ? state.checks.map((c) => {
+          const control = c.fix
+            ? this.button(t, `st-setup-fix-${machine}-${c.key}`, c.fix.label, (_e, cx) =>
+                this.runSetupCheck(machine, cx, () => daemonCall(c.fix.op, c.fix.input)), loading)
+            : null;
+          return this.setupRow(t, `st-setup-${machine}-${c.key}`, c.title, c.detail, colors[c.state] ?? t.dim, control).opacity(loading ? 0.5 : 1);
+        })
+      : [this.setupRow(t, `st-setup-${machine}-first`, "Checking...", null, t.dim).opacity(0.5)];
+    return v_flex().w_full().child(heading)
+      .child(this.card(t, rows))
+      .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(12.5).line_height("17px").text_color(t.blocked).child(state.error)));
+  }
+
+  setupSection(t, cx) {
+    const busy = this.setupMachines().some((m) => !this.setup[m] || this.setup[m].loading);
+    const actions = h_flex().gap(8).items_center().flex_wrap()
+      .child(this.button(t, "st-setup-again", "Check again", (_e, cx) => this.runSetupChecks(cx), busy))
+      .child(this.button(t, "st-setup-welcome", "Run onboarding again", () => { run("app.welcome"); this.close(); }));
+    return v_flex().w_full().gap(20)
+      .child(v_flex().w_full().gap(10)
+        .child(div().px(2).text_size(12).line_height("17px").text_color(t.muted).child("Whether each machine has what ktrlr needs. Pick a fix to apply it, then the checks run again."))
+        .child(actions))
+      .children(this.setupMachines().concat(daemonMachines().filter((m) => m.link !== "connected").map((m) => m.name)).map((name) => this.setupGroup(t, name, cx)));
+  }
+
   // Machines -------------------------------------------------------------
 
   // The daemon owns the machine list and each link's state (`daemonMachines()`).
@@ -1117,6 +1206,7 @@ export default class Settings extends View {
               this.picking = null;
               this.machineEdit = null;
               this.handle.focus();
+              if (s.id === "setup") this.runSetupChecks(cx);
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadHostFacts(); cx.notify(); });
               cx.notify();
             })
@@ -1190,7 +1280,9 @@ export default class Settings extends View {
                   .px(compact ? 14 : 28)
                   .py(compact ? 16 : 22)
                   .child(
-                    this.section === "look"
+                    this.section === "setup"
+                      ? this.setupSection(t, cx)
+                    : this.section === "look"
                       ? this.look(t, cx)
                       : this.section === "features"
                         ? this.featureToggles(t)

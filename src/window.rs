@@ -13801,7 +13801,7 @@ export default class TestSettings extends Settings {
 }
 "#).unwrap();
         cx.update(|window, cx| view.update(cx, |this, cx| {
-            this.run("app.settings", serde_json::json!({}), window, cx);
+            this.run("app.settings", serde_json::json!({ "section": "look" }), window, cx);
         }));
         let settings_tree = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
