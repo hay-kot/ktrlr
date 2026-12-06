@@ -494,6 +494,9 @@ struct Overlay {
     /// As designed; drawn at the current zoom. Up to 1: a share of the window.
     size: Size<f32>,
     expires: Option<Instant>,
+    /// How long an expiring toast stays up once the person can see it: its
+    /// clock starts over when the window comes back to the front.
+    lasts: Option<Duration>,
     focus: FocusHandle,
     /// Blocks instead of one mod (terminals too), ids prefixed with the overlay's.
     layout: Option<Node>,
@@ -626,6 +629,11 @@ pub struct AppWindow {
     written_seen: HashMap<String, u64>,
     /// Agents the person is looking at, and the turn they were shared as seen at.
     looked: HashMap<String, u64>,
+    /// Each terminal's process at the last listing: a new one (a core restart
+    /// resumed it) starts without a status, which is not its agent ending.
+    agent_pids: HashMap<String, u64>,
+    /// Terminals with a desktop notification up, taken back once seen.
+    notified: HashSet<String>,
     watched: Watched,
     /// Core's terminal records by address.
     live: HashMap<String, Value>,
@@ -840,6 +848,8 @@ impl AppWindow {
             written_where: HashMap::new(),
             written_seen: HashMap::new(),
             looked: HashMap::new(),
+            agent_pids: HashMap::new(),
+            notified: HashSet::new(),
             watched: Watched::default(),
             live: HashMap::new(),
             listed_once: false,
@@ -2912,6 +2922,8 @@ impl AppWindow {
         }
         if self.window_active {
             let visible = self.visible_addresses();
+            let seen: Vec<String> = visible.iter().filter(|a| self.notified.remove(*a)).cloned().collect();
+            crate::desktop_notify::clear(&seen);
             self.model.mark_seen(&visible);
             let visible_tabs = self.visible_tab_ids();
             self.model.mark_tabs_seen(&visible_tabs);
@@ -3686,7 +3698,9 @@ impl AppWindow {
             let word = rec.get("status").and_then(Value::as_str).map(str::to_owned);
             let app = rec.get("report").and_then(|r| r.get("app")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
             let looking = visible.contains(addr) && self.window_active;
-            let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
+            let pid = rec.get("pid").and_then(Value::as_u64);
+            let same_process = pid.is_some() && self.agent_pids.get(addr) == pid.as_ref();
+            let prev = self.model.agents.get(addr).and_then(|a| a.word.clone()).filter(|_| same_process);
             let child = rec.get("parent").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
             if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
                 alerts.push((addr.clone(), alert, looking));
@@ -3697,6 +3711,8 @@ impl AppWindow {
             changed |= self.model.set_turn(addr, turn, label.max(self.written_seen.get(addr).copied()));
         }
         self.written_seen.retain(|a, _| self.live.contains_key(a));
+        self.agent_pids = self.live.iter().filter_map(|(a, r)| Some((a.clone(), r.get("pid")?.as_u64()?))).collect();
+        self.notified.retain(|a| self.live.contains_key(a));
         changed |= self.share_seen(cx);
         // Changes already made before Ktrlr started aren't news.
         if self.listed_once {
@@ -3726,6 +3742,10 @@ impl AppWindow {
         if settings::get().sounds.enabled {
             crate::sound::play(if alert == model::Alert::Blocked { "blocked" } else { "done" });
         }
+        // Away from the app, the Dock is all the person may see of a blocked agent.
+        if alert == model::Alert::Blocked && !self.window_active {
+            crate::desktop_notify::attention();
+        }
         // Needing the person brings a settled tab back.
         if let Some(ctx) = self.model.pane_of(&self.root_agent(addr)).and_then(|p| self.model.tab_of(&p)).map(|c| c.id.clone())
             && self.model.unsettle(&ctx)
@@ -3739,7 +3759,9 @@ impl AppWindow {
         let rec = self.live.get(addr);
         let reported = |key: &str| rec.and_then(|r| r.pointer(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
         let app = self.model.agents.get(addr).and_then(|a| a.app.clone()).or_else(|| reported("/status/app")).or_else(|| reported("/report/app"));
-        let notify = self.agent_notifies(addr) && crate::sessions::notify::event_wanted(alert, &self.person.notify_on);
+        // Away from the app a toast is not seen, so every agent notifies the
+        // desktop; the per-agent and per-session opt-in also covers the app in front.
+        let notify = (!self.window_active || self.agent_notifies(addr)) && crate::sessions::notify::event_wanted(alert, &self.person.notify_on);
         let name = rec
             .and_then(|r| r.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
             .or_else(|| app.as_deref().map(crate::programs::name))
@@ -3762,7 +3784,8 @@ impl AppWindow {
         if notify {
             let line = |k: &str| notification[k].as_str().unwrap_or_default().to_owned();
             let body = [line("body"), line("detail")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
-            crate::desktop_notify::send(&line("title"), &body);
+            crate::desktop_notify::send(addr, &line("title"), &body);
+            self.notified.insert(addr.to_owned());
         }
         notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } });
         self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
@@ -4588,6 +4611,28 @@ impl AppWindow {
     fn command_error(&mut self, name: &str, error: &str, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!("{name}: {error}");
         self.notice_error("Couldn't do that", error, window, cx);
+    }
+
+    /// Closes the toasts whose time is up. A toast nobody can see (the window
+    /// isn't active) doesn't run out: see `restart_toast_clocks`.
+    fn close_expired_toasts(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.window_active {
+            return;
+        }
+        let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
+        for id in expired {
+            self.close_overlay(&id, window, cx);
+        }
+    }
+
+    /// The window is back in front: every toast up gets its full time again, so
+    /// one that arrived while the person was away is still there to read.
+    fn restart_toast_clocks(&mut self, now: Instant) {
+        for o in &mut self.overlays {
+            if let Some(lasts) = o.lasts {
+                o.expires = Some(now + lasts);
+            }
+        }
     }
 
     /// The same error again (a key held down or pressed over and over) keeps one toast up for longer instead of stacking another.
@@ -6603,6 +6648,7 @@ impl AppWindow {
             size,
             // A sticky toast (a failed create) stays until it is dismissed.
             expires: (kind == OverlayKind::Toast && !sticky).then(|| Instant::now() + Duration::from_millis(timeout as u64)),
+            lasts: (kind == OverlayKind::Toast && !sticky).then(|| Duration::from_millis(timeout as u64)),
             focus,
             layout,
             top,
@@ -7094,15 +7140,11 @@ impl AppWindow {
             self.check_layout_file(window, cx);
             self.sync_folders(window, cx);
         }
-        let now = Instant::now();
-        let expired: Vec<String> = self.overlays.iter().filter(|o| o.expires.is_some_and(|e| e <= now)).map(|o| o.id.clone()).collect();
-        for id in expired {
-            self.close_overlay(&id, window, cx);
-        }
         let active = window.is_window_active();
         if active != self.window_active {
             self.window_active = active;
             if active {
+                self.restart_toast_clocks(Instant::now());
                 self.sync(window, cx);
             } else {
                 self.looked.clear();
@@ -7114,6 +7156,7 @@ impl AppWindow {
                 self.refresh_snapshot_mods(cx);
             }
         }
+        self.close_expired_toasts(Instant::now(), window, cx);
         let dark = is_dark(window.appearance());
         if dark != self.system_dark {
             self.system_dark = dark;
@@ -15052,6 +15095,52 @@ export default class Probe extends View {
         let blocked = seen(cx);
         assert_eq!((blocked["title"].as_str(), blocked["body"].as_str(), blocked["level"].as_str()),
             (Some("ktrlr-gate needs you"), Some("approve Bash: rm -rf target"), Some("error")), "{blocked}");
+    }
+
+    #[test]
+    fn away_from_the_app_agents_notify_the_desktop_and_toasts_wait() {
+        in_own_process_with("away_notify_window", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    /// t-7s1dqvdf: with the window in the back, every agent notifies the desktop
+    /// (in front, only the opted-in ones do), seeing the agent takes it back, and
+    /// a toast keeps its full time for when the person comes back.
+    #[gpui::test]
+    fn away_notify_window(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("away_notify_window") {
+            return;
+        }
+        let layout = json!({ "id": "root", "type": "row", "children": [] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let toasts = |this: &super::AppWindow| this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Toast).count();
+        let before = view.update(cx, |this, _| toasts(this));
+        view.update_in(cx, |this, window, cx| {
+            for addr in ["t1", "t2"] {
+                this.live.insert(addr.into(), json!({ "address": addr, "status": { "app": "claude-code", "state": "blocked" } }));
+            }
+            this.window_active = false;
+            this.alert("t1", crate::model::Alert::Blocked, false, window, cx);
+            assert!(this.notified.contains("t1"), "away: the desktop is told");
+            this.window_active = true;
+            this.alert("t2", crate::model::Alert::Done, false, window, cx);
+            assert!(!this.notified.contains("t2"), "in front and not opted in: the toast is enough");
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            let shown = toasts(this);
+            assert_eq!(shown, before + 2, "both toasts are up");
+            let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+            this.window_active = false;
+            this.close_expired_toasts(later, window, cx);
+            assert_eq!(toasts(this), shown, "nobody saw them: they stay");
+            this.window_active = true;
+            this.restart_toast_clocks(later);
+            this.close_expired_toasts(later, window, cx);
+            assert_eq!(toasts(this), shown, "back in front, each gets its full time again");
+            this.close_expired_toasts(later + std::time::Duration::from_secs(3600), window, cx);
+            assert!(this.overlays.iter().all(|o| o.lasts.is_none()), "and then runs out");
+        });
     }
 
     #[gpui::test]

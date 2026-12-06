@@ -847,8 +847,9 @@ The main ones:
   saved as one update; the row menu's Edit... and Shift-F2's rename open it too),
   `session.tags {id?, tags}` (a list or a comma-separated string: the daemon session ends up
   with exactly those tags; with no `tags` it opens Edit),
-  `session.notify {id?, on}` and `agent.notify {terminal, on}` (OS notifications, off
-  by default: turn them on for a session, so all its top-level agents notify, or for
+  `session.notify {id?, on}` and `agent.notify {terminal, on}` (OS notifications while
+  Ktrlr is in front, off by default; with Ktrlr in the back every agent notifies: turn
+  them on for a session, so all its top-level agents notify, or for
   one agent; a daemon session keeps the flag in its props as `ktrlr.notify`;
   `spaces()[i].notify` and `agents()[i].notify` give the state; the `notify_on`
   setting picks the events),
@@ -1134,11 +1135,16 @@ What's about the user, never a look:
   (path absolute or relative to `~/.config/ktrlr`). Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `notify_on`: `["blocked", "done"]` (the default; either one, or `[]`). Which
-  events send an OS notification to a session or agent that was opted in with
-  `session.notify` / `agent.notify` (or "Notify me" in its right-click menu):
-  an agent needs the person, or finished while they weren't looking at it.
-  Linux needs `notify-send`; Windows doesn't notify yet. The macOS app must
-  run from its bundle.
+  events send an OS notification: an agent needs the person, or finished (or
+  stopped mid-work) while they weren't looking at it. With Ktrlr in the back
+  every agent notifies; in front only a session or agent opted in with
+  `session.notify` / `agent.notify` (or "Notify me" in its right-click menu)
+  does. One notification per agent: a repeat replaces it, and it goes away
+  once the agent is seen. A blocked agent also bounces the Dock once while
+  Ktrlr is in the back. Toasts wait while Ktrlr is in the back and get their
+  full time when it comes to the front. Linux needs `notify-send` (its
+  notifications are not replaced or taken back); Windows doesn't notify yet.
+  The macOS app must run from its bundle.
 - `session_age_days`: `7` (the default). A session in the Code tree shows a
   small `Nd` badge once it is at least this many whole days old, counted from
   when it was created; `0` shows no badges. Changes apply live.

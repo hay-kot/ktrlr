@@ -94,6 +94,8 @@ pub enum Alert {
     Blocked,
     /// Finished while the person wasn't looking.
     Done,
+    /// Stopped while busy, without saying done: the agent program ended or crashed.
+    Exited,
 }
 
 /// What core and the user's attention say about one terminal.
@@ -679,7 +681,10 @@ impl Model {
     }
 
     /// Ktrlr's attention rule for a change of 7501 word: needing you always
-    /// alerts; finishing alerts only if the person wasn't looking.
+    /// alerts; finishing or stopping alerts only if the person wasn't looking.
+    /// A status that clears while busy is an agent that ended (the core clears
+    /// it when the shell is back in front). The caller passes no `prev` for a
+    /// terminal whose process changed (a core restart resumes it without status).
     pub fn alert(prev: Option<&str>, new: Option<&str>, looking: bool) -> Option<Alert> {
         let blocked = |w: Option<&str>| matches!(w, Some("blocked" | "error"));
         let busy = |w: Option<&str>| matches!(w, Some("working" | "blocked" | "error"));
@@ -687,6 +692,8 @@ impl Model {
             Some(Alert::Blocked)
         } else if busy(prev) && new.is_some() && !busy(new) && !looking {
             Some(Alert::Done)
+        } else if busy(prev) && new.is_none() && !looking {
+            Some(Alert::Exited)
         } else {
             None
         }
@@ -932,7 +939,10 @@ mod tests {
         assert_eq!(alert(Some("blocked"), Some("done"), false), Some(Alert::Done));
         assert_eq!(alert(Some("working"), Some("idle"), true), None);
         assert_eq!(alert(None, Some("idle"), false), None);
-        assert_eq!(alert(Some("working"), None, false), None);
+        assert_eq!(alert(Some("working"), None, false), Some(Alert::Exited), "the agent ended mid-work");
+        assert_eq!(alert(Some("blocked"), None, false), Some(Alert::Exited));
+        assert_eq!(alert(Some("working"), None, true), None, "the person saw it end");
+        assert_eq!(alert(Some("idle"), None, false), None, "an agent that was done may end quietly");
     }
 
     #[test]

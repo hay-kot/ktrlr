@@ -30,7 +30,7 @@ pub fn agent_opted_in(agent_flags: Option<&Value>, address: &str, session_opted_
 pub fn event_wanted(alert: Alert, notify_on: &[String]) -> bool {
     let name = match alert {
         Alert::Blocked => "blocked",
-        Alert::Done => "done",
+        Alert::Done | Alert::Exited => "done",
     };
     notify_on.iter().any(|n| n == name)
 }

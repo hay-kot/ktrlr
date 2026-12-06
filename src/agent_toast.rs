@@ -34,6 +34,7 @@ pub fn notification(alert: Alert, f: &Facts) -> Value {
     let (title, level, body) = match alert {
         Alert::Blocked => (format!("{who} needs you"), "error", text(f.msg).or_else(|| text(f.task))),
         Alert::Done => (format!("{who} finished"), "info", text(f.task).or_else(|| text(f.topic))),
+        Alert::Exited => (format!("{who} stopped"), "info", text(f.task).or_else(|| text(f.topic))),
     };
     let repo = f.session.and_then(|s| s["repo"].as_str()).filter(|s| !s.is_empty());
     let detail: Vec<&str> = if session.is_some() { repo.into_iter().chain([f.agent]).chain(f.machine).collect() } else { f.machine.into_iter().collect() };
@@ -81,6 +82,7 @@ mod tests {
         assert_eq!(notification(Alert::Done, &f), json!({ "title": "ktrlr-gate finished", "body": "Fix the sidebar rows", "detail": "hay-kot/ktrlr · Claude", "level": "info" }));
         let f = Facts { task: None, ..f };
         assert_eq!(notification(Alert::Done, &f)["body"], "Sidebar pass", "the conversation's title, without its glyph");
+        assert_eq!(notification(Alert::Exited, &f)["title"], "ktrlr-gate stopped", "an agent that ended mid-work");
     }
 
     #[test]

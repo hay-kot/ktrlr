@@ -1,29 +1,69 @@
-//! OS (desktop) notifications: one function, one implementation per platform.
+//! OS (desktop) notifications and the Dock's attention, one implementation per platform.
 //! Never blocks the caller; delivery problems are logged and dropped, since
 //! the in-app toast and sound already told the person.
 
-pub fn send(title: &str, body: &str) {
-    imp::send(title, body);
+/// Shows a notification for `key` (a terminal address). A later one for the
+/// same key replaces it where the platform can, so an agent that blocks again
+/// doesn't stack a second notification.
+pub fn send(key: &str, title: &str, body: &str) {
+    imp::send(key, title, body);
+}
+
+/// Takes back the notifications shown for `keys`: the person has seen those agents.
+pub fn clear(keys: &[String]) {
+    if !keys.is_empty() {
+        imp::clear(keys);
+    }
+}
+
+/// Asks for the person's attention once (the Dock icon bounces once on
+/// macOS). Only for when the app isn't active: macOS ignores it otherwise.
+pub fn attention() {
+    imp::attention();
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
     use block2::RcBlock;
     use objc2::runtime::Bool;
-    use objc2_foundation::{NSBundle, NSError, NSString};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter,
     };
     use std::sync::Once;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     static AUTHORIZE: Once = Once::new();
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    pub fn send(title: &str, body: &str) {
-        // UNUserNotificationCenter raises an exception in a process without a
-        // bundle identifier (a bare `cargo run` binary).
-        if NSBundle::mainBundle().bundleIdentifier().is_none() {
+    // UNUserNotificationCenter raises an exception in a process without a
+    // bundle identifier (a bare `cargo run` binary).
+    fn bundled() -> bool {
+        NSBundle::mainBundle().bundleIdentifier().is_some()
+    }
+
+    /// One identifier per key and process: a repeat replaces the one shown.
+    fn identifier(key: &str) -> objc2::rc::Retained<NSString> {
+        NSString::from_str(&format!("ktrlr-{}-{key}", std::process::id()))
+    }
+
+    pub fn clear(keys: &[String]) {
+        if !bundled() {
+            return;
+        }
+        let ids: Vec<_> = keys.iter().map(|k| identifier(k)).collect();
+        let refs: Vec<&NSString> = ids.iter().map(|i| &**i).collect();
+        UNUserNotificationCenter::currentNotificationCenter().removeDeliveredNotificationsWithIdentifiers(&NSArray::from_slice(&refs));
+    }
+
+    pub fn attention() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+        }
+    }
+
+    pub fn send(key: &str, title: &str, body: &str) {
+        if !bundled() {
             tracing::debug!("desktop notification skipped: not running from an app bundle");
             return;
         }
@@ -38,8 +78,7 @@ mod imp {
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
-        let id = format!("ktrlr-{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(&id), &content, None);
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&identifier(key), &content, None);
         let done = RcBlock::new(|error: *mut NSError| {
             if !error.is_null() {
                 tracing::debug!("desktop notification was not delivered");
@@ -68,7 +107,11 @@ mod imp {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod imp {
-    pub fn send(_title: &str, _body: &str) {
+    pub fn send(_key: &str, _title: &str, _body: &str) {
         tracing::debug!("desktop notifications are not supported on this platform yet");
     }
+
+    pub fn clear(_keys: &[String]) {}
+
+    pub fn attention() {}
 }
