@@ -1819,7 +1819,10 @@ impl DiffView {
             .flex()
             .flex_col()
             .gap(z(8.0))
-            .child(ui::text_area(&composer.input, format!("{keys} to save, Esc to cancel")))
+            // The text area takes focus on mouse-down, and then the press bubbles to the diff body,
+            // which takes it back for its keys: the box must keep the press to itself.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(ui::text_area(&composer.input, format!("{keys} to save, Esc to cancel")).debug_selector(|| "diff-composer-input".into()))
             .when_some(composer.error.clone(), |d, e| d.child(div().text_size(z(12.0)).text_color(ui::danger()).child(e)))
             .child(
                 div()
@@ -2687,7 +2690,7 @@ mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
     use std::sync::{Arc, Mutex};
 
-    use gpui::{AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
+    use gpui::{AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::json;
 
     use super::data::{Base, ChangedFile, Changes, CommentKind, CommentStatus, CommentWrite, CommitInfo, DiffSource, Dismiss, FileDiff, Hunk, ReviewState, Row, RowKind, SendError, SendRequest, SendTarget, SendTargets, Sent, Side, Target};
@@ -3403,6 +3406,31 @@ mod tests {
             assert_eq!(v.unplaced, [0], "a comment on the changes is listed there, not in the stream");
             assert!(!v.items.iter().any(|i| matches!(i, Item::Draft(..))));
         });
+    }
+
+    /// A click in any comment box focuses it, even when the diff had the keys: the diff body's own
+    /// mouse-down must not take focus back from the box.
+    #[gpui::test]
+    fn a_click_in_a_comment_box_gives_it_the_keys(cx: &mut TestAppContext) {
+        let (view, cx, _spare) = open_reviewed(cx, false);
+        let click_into_box = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, window, cx| v.focus.focus(window, cx));
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("diff-composer-input").expect("the box is drawn");
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            cx.update(|window, cx| assert!(view.read(cx).composer.as_ref().unwrap().input.read(cx).focus_handle(cx).is_focused(window), "the click focuses the box"));
+        };
+        act(&view, cx, "diff.comment", json!({ "kind": "review" }));
+        click_into_box(cx);
+        act(&view, cx, "diff.comment", json!({}));
+        click_into_box(cx);
+        view.update_in(cx, |v, window, cx| v.reply_to("rc-5", window, cx)).unwrap();
+        click_into_box(cx);
+        type_into_composer(&view, cx, "a draft to edit");
+        save_composer(&view, cx);
+        let id = cx.read(|cx| view.read(cx).drafts[0].id.clone());
+        view.update_in(cx, |v, window, cx| v.edit_draft(&id, window, cx)).unwrap();
+        click_into_box(cx);
     }
 
     #[gpui::test]
