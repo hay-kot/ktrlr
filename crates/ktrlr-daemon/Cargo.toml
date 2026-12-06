@@ -14,6 +14,7 @@ jiff = "1.0"
 ktrlr-gitdiff = { path = "../gitdiff" }
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
+ktrlr-reviews = { path = "../reviews" }
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-drive = { path = "../drive" }
 ktrlr-runs = { path = "../runs" }

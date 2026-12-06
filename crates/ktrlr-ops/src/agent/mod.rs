@@ -8,6 +8,7 @@ pub mod drive;
 pub mod notifications;
 pub mod pins;
 pub mod repos;
+pub mod reviews;
 pub mod rules;
 pub mod schedules;
 pub mod sessions;

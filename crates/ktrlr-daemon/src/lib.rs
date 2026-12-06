@@ -27,6 +27,7 @@ mod pins;
 mod repo_changes;
 mod repo_folders;
 mod repo_info;
+mod reviews;
 mod platform;
 mod router;
 pub mod rules;
@@ -79,6 +80,7 @@ pub fn all_handlers(router: &mut Router) {
     kv::kv_handlers(router);
     session_handlers(router);
     diff::diff_handlers(router);
+    reviews::review_handlers(router);
     run_handlers(router);
     machine_handlers(router);
     forwards::port_handlers(router);
@@ -147,6 +149,8 @@ pub struct State {
     pub hub: EventHub,
     pub sessions: SessionStore,
     pub runs: RunStore,
+    /// The reviews of this machine's sessions. In memory until the daemon opens `reviews.db`.
+    pub(crate) reviews: ::reviews::Store,
     pub(crate) live: agent_sessions::LiveSessions,
     /// The links to other machines, as the link threads report them.
     pub(crate) links: machines::LinkTable,
@@ -162,7 +166,7 @@ pub struct State {
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens") }
+        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens") }
     }
 }
 
@@ -233,6 +237,7 @@ impl Daemon {
         let hub = machines::Hub::open(&options.paths.data_home, options.machines.clone(), options.installer.clone())?;
         let mut state = State::new(tasks, sessions, runs);
         state.kv = kv::KvStore::open(&options.paths.data_home.join("kv.db"))?;
+        state.reviews = ::reviews::Store::open(&options.paths.data_home.join("reviews.db"))?;
         state.config_error = initial_error.clone();
         let inner = Inner {
             state: Mutex::new(state),

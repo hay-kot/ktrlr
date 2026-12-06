@@ -1,8 +1,9 @@
-//! `ktrl session create --input` and `ktrl task create --input`: an op's JSON input from a file or stdin.
+//! `ktrl session create --input`, `ktrl task create --input` and `ktrl review put --input`: an op's JSON input from a file or stdin.
 
 use clap::parser::ValueSource;
 use clap::{Arg, ArgMatches, Command};
 use ktrlr_ops::Validate;
+use ktrlr_ops::agent::reviews::ReviewPutIn;
 use ktrlr_ops::agent::sessions::{SessionCreateIn, validate_entries};
 use ktrlr_ops::core::tasks::TaskCreateIn;
 use ktrlr_proto::{ErrorKind, RpcError};
@@ -37,6 +38,33 @@ pub fn add_task_input_flag(create: Command) -> Command {
                 .help("Read the task as JSON from FILE, or from stdin with `-`: task.create's input, with children (each a title, an optional ref, blockers naming refs, and children of its own) to create a tree in one call"),
         )
         .mut_arg("title", |title| title.required(false).required_unless_present("input"))
+}
+
+/// The flags that describe the review. The comments come only from the JSON.
+const REVIEW_FLAGS: [&str; 4] = ["session", "author", "agent", "summary"];
+
+/// Adds `--input` to `review put`.
+pub fn add_review_input_flag(put: Command) -> Command {
+    put.arg(
+        Arg::new("input")
+            .long("input")
+            .value_name("FILE")
+            .help("Read the review as JSON from FILE, or from stdin with `-`: review.put's input, with the comments (path, start_line, end_line, start_side, kind, severity, text)"),
+    )
+}
+
+/// The `review.put` input for `--input`, checked as the daemon would check it so a mistake fails before a daemon starts.
+pub fn review_put(put: &ArgMatches, source: &str) -> Result<Value, RpcError> {
+    if let Some(flag) = REVIEW_FLAGS.iter().find(|id| put.value_source(id) == Some(ValueSource::CommandLine)) {
+        return Err(invalid(format!("--input gives the review: drop the {flag} flag, or put it in the JSON")));
+    }
+    let input: Value = serde_json::from_str(&read_source(source)?).map_err(|e| invalid(format!("the input is not JSON: {e}")))?;
+    if !input.is_object() {
+        return Err(invalid("the input is one object: review.put's input, with comments"));
+    }
+    let typed: ReviewPutIn = serde_json::from_value(input.clone()).map_err(|e| invalid(e.to_string()))?;
+    typed.validate()?;
+    Ok(input)
 }
 
 fn read_source(source: &str) -> Result<String, RpcError> {
@@ -97,6 +125,21 @@ fn check(input: Value) -> Result<Value, RpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_review_is_checked_before_any_daemon_is_asked() {
+        let put = |text: &str| {
+            let path = std::env::temp_dir().join(format!("ktrl-review-input-{}.json", std::process::id()));
+            std::fs::write(&path, text).unwrap();
+            let matches = add_review_input_flag(Command::new("put").args(REVIEW_FLAGS.map(|id| Arg::new(id).long(id)))).get_matches_from(["put", "--input", path.to_str().unwrap()]);
+            review_put(&matches, path.to_str().unwrap())
+        };
+        let good = r#"{"summary": "Verdict: fine.", "comments": [{"path": "a.rs", "start_line": 3, "text": "why"}]}"#;
+        assert_eq!(put(good).unwrap(), serde_json::from_str::<Value>(good).unwrap());
+        assert!(put(r#"{"comments": [{"path": "a.rs", "start_line": 0, "text": "why"}]}"#).unwrap_err().message.contains("lines start at 1"));
+        assert!(put(r#"{"comments": [{"path": "a.rs", "startLine": 3, "text": "why"}]}"#).unwrap_err().message.contains("startLine"));
+        assert_eq!(put("[1]").unwrap_err().kind(), ErrorKind::Invalid);
+    }
 
     #[test]
     fn a_bare_array_becomes_a_sessions_list() {

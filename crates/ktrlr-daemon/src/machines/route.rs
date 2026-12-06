@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ktrlr_ops::agent::repos::RepoListIn;
+use ktrlr_ops::agent::reviews::ReviewListIn;
 use ktrlr_ops::agent::sessions::SessionListIn;
 use ktrlr_ops::agent::tags::TagListIn;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
@@ -33,7 +34,7 @@ use crate::{Caller, Inner, State, op_ids};
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show", "diff.changes", "diff.files", "diff.context", "diff.branches"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "diff.changes", "diff.files", "diff.context", "diff.branches", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "drive.search", "kv.get", "kv.list"];
+const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "review.list", "review.state", "diff.changes", "diff.files", "diff.context", "diff.branches", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "drive.search", "kv.get", "kv.list"];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
@@ -58,6 +59,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
         "rules.resolve" | "machine.which" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "hive.inventory" | "hive.import" | "repo_folder.suggest" | "repo_folder.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "kv.list" | "session.prune" | "task.prune" => by_machine(inner, method, params),
+        _ if method.starts_with("review.") => reviews(inner, caller, method, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
@@ -312,6 +314,50 @@ fn list_runs(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Rout
 fn run_wanted(row: &Value, session: Option<&str>, batch: Option<&str>, input: &RunListIn) -> bool {
     let Ok(run) = serde_json::from_value::<Run>(row.clone()) else { return true };
     session.is_none_or(|id| run.links.session_id.as_deref() == Some(id)) && batch.is_none_or(|id| run.links.batch_id.as_deref() == Some(id)) && input.kind.as_ref().is_none_or(|kind| run.kind == *kind) && input.status.is_none_or(|status| run.status == status.status())
+}
+
+/// `review.*`: a session's reviews live on the session's machine, so the hub routes by `session`. `review.put` without a session is the caller's own,
+/// and `review.list` with a repo and no session merges the history of every machine.
+fn reviews(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: Value) -> Routed {
+    if method == "review.list" && params.get("session").is_none_or(Value::is_null) {
+        return list_reviews(inner, caller, params);
+    }
+    let Some(reference) = params.get("session").and_then(Value::as_str).map(str::to_owned) else { return Routed::Here(params) };
+    if let (Target::There(machine), _) = split(inner, &reference)
+        && let Err(e) = own_review_ids(&machine, &mut params)
+    {
+        return Routed::Done(Err(e));
+    }
+    by_reference(inner, method, "session", params)
+}
+
+/// The comment and review ids of a call for another machine's session must be that machine's: the remote knows them bare.
+fn own_review_ids(machine: &str, params: &mut Value) -> Result<(), RpcError> {
+    for key in ["comment", "review"] {
+        let Some(id) = params.get(key).and_then(Value::as_str).map(str::to_owned) else { continue };
+        match id.strip_prefix(&format!("{machine}/")).filter(|rest| !rest.is_empty() && !rest.contains('/')) {
+            Some(rest) => params[key] = json!(rest),
+            None => return Err(RpcError::new(ErrorKind::Invalid, format!("{key} {id:?} is not an id of machine {machine}, where the session is")).hint(format!("ids of {machine} start with {machine}/"))),
+        }
+    }
+    Ok(())
+}
+
+/// `review.list` with a repo: the reviews of every machine, newest first. A machine that cannot answer adds none, and `machines` says so.
+fn list_reviews(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<ReviewListIn>(params.clone()) else { return Routed::Here(params) };
+    let limit = input.limit.unwrap_or(ktrlr_ops::agent::reviews::DEFAULT_LIST_LIMIT);
+    let mut own = params;
+    own["machine"] = json!(LOCAL);
+    own["limit"] = json!(limit);
+    let keep = |_: &Value| true;
+    let how = Merge { method: "review.list", key: "reviews", qualify_row: qualify::review_row, cached: |_, _| None, keep: &keep };
+    let merged = merged(inner, caller, input.machine.as_deref(), &own, &own, &how);
+    Routed::Done(merged.map(|(mut reviews, machines)| {
+        reviews.sort_by(|a, b| (b["created_at"].as_str(), b["id"].as_str()).cmp(&(a["created_at"].as_str(), a["id"].as_str())));
+        reviews.truncate(limit);
+        json!({ "reviews": reviews, "machines": machines })
+    }))
 }
 
 /// `repo.list`: the repositories of every machine. Each machine's list is kept for when it is offline.

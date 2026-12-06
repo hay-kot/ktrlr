@@ -184,6 +184,10 @@ ktrlr do diff.open
 ktrlr do diff.open --session box/s-2
 ```
 
+An agent puts a review of the session's branch with `ktrl review put` (the review's
+comments sit on rows of the same diff); `ktrl review state <session>` and `ktrl review
+list --repo owner/repo` read them. The pane does not draw them yet.
+
 A recycle or delete a person confirms takes the session out of the tree at once,
 terminals included. A stop dims the row ("stopping..."). If the daemon fails the
 call, the row comes back marked "recycle failed", "delete failed" or "stop

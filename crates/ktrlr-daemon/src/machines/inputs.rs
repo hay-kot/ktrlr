@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 /// Input fields of session, run and task ops that hold a record id or a session reference.
-const ID_FIELDS: &[&str] = &["id", "session", "run", "parent_id", "epic_id", "session_id", "task_id", "run_id", "batch_id", "retry_of", "add_blocker", "remove_blocker", "assign_session", "item_id"];
+const ID_FIELDS: &[&str] = &["id", "session", "run", "parent_id", "epic_id", "session_id", "task_id", "run_id", "batch_id", "retry_of", "add_blocker", "remove_blocker", "assign_session", "item_id", "review", "comment"];
 /// Input fields that hold a list of them.
 const ID_LISTS: &[&str] = &["sessions", "ids"];
 
@@ -25,7 +25,7 @@ fn strip(value: &mut Value) {
 /// Makes `params` name this machine's records by their bare id. Ids of another machine (`box/s-1a2b`) stay for the router.
 pub(crate) fn normalize(method: &str, params: &mut Value) {
     let Some(object) = params.as_object_mut() else { return };
-    if ["session.", "run.", "task."].iter().any(|family| method.starts_with(family)) {
+    if ["session.", "run.", "task.", "review."].iter().any(|family| method.starts_with(family)) {
         for field in ID_FIELDS {
             if let Some(value) = object.get_mut(*field) {
                 strip(value);

@@ -982,6 +982,7 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     state.live.terminals.remove(&session.id);
     state.live.published.remove(&session.id);
     pins::forget_session(&mut state, LOCAL_MACHINE, &session.id);
+    crate::reviews::forget_session(&mut state, &session.id);
     state.hub.publish(Topic::Sessions, "session.deleted", serde_json::json!({ "id": session.id }));
     Ok(SessionDeleteOut { id: session.id, removed })
 }

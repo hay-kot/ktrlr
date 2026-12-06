@@ -1,0 +1,463 @@
+//! Reviews of a session's diff. An agent puts a review (a summary and comments on rows of the branch's diff); the person
+//! reads it inline in the diff pane, dismisses what they disagree with and sends the rest back. Each machine keeps the
+//! reviews of its own sessions.
+
+use clap::{Args, ValueEnum};
+use gitdiff::Side;
+use ktrlr_proto::{ErrorKind, RpcError};
+use reviews::{CommentKind, Review, ReviewState, ReviewStatus, Severity};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::core::machines::MachineStatus;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+pub const TOOLSET: &str = "reviews";
+
+/// The most comments one review holds, as in Hive.
+pub const MAX_COMMENTS: usize = 200;
+pub const MAX_AUTHOR: usize = 80;
+pub const MAX_AGENT: usize = 40;
+pub const MAX_TEXT: usize = 8000;
+pub const MAX_SUMMARY: usize = 8000;
+/// The most rows one comment quotes.
+pub const MAX_QUOTED_ROWS: usize = 200;
+pub const DEFAULT_LIST_LIMIT: usize = 50;
+pub const MAX_LIST_LIMIT: usize = 500;
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// One comment of an agent's review.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct CommentInput {
+    /// `lines` (default) comments on rows, `file` on a whole file and takes no lines.
+    pub kind: CommentKind,
+    /// The file, as `diff.changes` lists it. It must be in the branch's diff.
+    pub path: String,
+    /// Which version of the file `start_line` counts: `additions` (default) is the branch's file as it is now, `deletions` is the base's.
+    pub start_side: Side,
+    /// The first line of the run, from 1. It must be a row of the branch's diff: a changed line or one of its context.
+    pub start_line: u32,
+    /// Default: `start_side`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_side: Option<Side>,
+    /// The last line of the run. Default: `start_line`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// What the agent should do and why: the problem, the proof, the fix. At most 8000 characters.
+    pub text: String,
+    /// `issue`, `suggestion` (default) or `note`.
+    pub severity: Severity,
+}
+
+/// A comment with its defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NormalizedComment {
+    pub kind: CommentKind,
+    pub path: String,
+    pub text: String,
+    pub severity: Severity,
+    /// The first and last row of a `lines` comment.
+    pub span: Option<((Side, u32), (Side, u32))>,
+}
+
+impl CommentInput {
+    pub fn normalized(&self) -> NormalizedComment {
+        let span = (self.kind == CommentKind::Lines).then(|| {
+            let end = (self.end_side.unwrap_or(self.start_side), self.end_line.unwrap_or(self.start_line));
+            ((self.start_side, self.start_line), end)
+        });
+        NormalizedComment { kind: self.kind, path: self.path.trim().trim_start_matches("./").to_owned(), text: self.text.trim().to_owned(), severity: self.severity, span }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewPutIn {
+    /// The session to review: its id (`box/s-1a2b` for another machine's), name or slug. Default: the calling session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// A label for who wrote it (`claude`, `pi`, a person's name). Default: the agent's name, else `agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub author: Option<String>,
+    /// The coding agent that wrote it: `claude`, `codex`, `pi`. A caller that proved its session by `KTRLR_TOKEN` on the session's machine is named by that session, and this is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub agent: Option<String>,
+    /// What the review found, as Markdown, ending with a verdict. At most 8000 characters. A review needs a summary or a comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub summary: Option<String>,
+    /// The comments. `ktrl review put --input` reads them as JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(skip)]
+    pub comments: Vec<CommentInput>,
+}
+
+impl ReviewPutIn {
+    pub fn summary_text(&self) -> &str {
+        self.summary.as_deref().map_or("", str::trim)
+    }
+
+    pub fn author_text(&self) -> Option<&str> {
+        self.author.as_deref().map(str::trim).filter(|a| !a.is_empty())
+    }
+
+    pub fn agent_text(&self) -> String {
+        self.agent.as_deref().map(|a| a.trim().to_lowercase()).unwrap_or_default()
+    }
+}
+
+impl Validate for ReviewPutIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        let mut problems = Vec::new();
+        if self.author_text().is_some_and(|a| a.len() > MAX_AUTHOR) {
+            problems.push(format!("author is longer than {MAX_AUTHOR} characters"));
+        }
+        if self.agent_text().len() > MAX_AGENT {
+            problems.push(format!("agent is longer than {MAX_AGENT} characters"));
+        }
+        if self.summary_text().len() > MAX_SUMMARY {
+            problems.push(format!("summary is longer than {MAX_SUMMARY} characters"));
+        }
+        if self.comments.len() > MAX_COMMENTS {
+            problems.push(format!("a review holds at most {MAX_COMMENTS} comments; it has {}", self.comments.len()));
+        }
+        if self.summary_text().is_empty() && self.comments.is_empty() {
+            problems.push("a review needs a summary or at least one comment".to_owned());
+        }
+        for (index, input) in self.comments.iter().enumerate() {
+            let comment = input.normalized();
+            let mut say = |what: String| problems.push(format!("comment {} ({}): {what}", index + 1, comment.path));
+            if comment.path.is_empty() {
+                say("a comment needs a path".to_owned());
+            } else if comment.text.is_empty() {
+                say("a comment needs text".to_owned());
+            } else if comment.text.len() > MAX_TEXT {
+                say(format!("text is longer than {MAX_TEXT} characters"));
+            } else if comment.kind == CommentKind::Review {
+                say("kind is lines or file: a comment on the whole review is the person's".to_owned());
+            } else if let Some(((_, start), (_, end))) = comment.span
+                && (start < 1 || end < 1)
+            {
+                say("lines start at 1".to_owned());
+            }
+        }
+        if problems.is_empty() { Ok(()) } else { Err(invalid(problems.join("\n"))) }
+    }
+}
+
+pub struct ReviewPut;
+
+impl Op for ReviewPut {
+    const SPEC: Spec = Spec {
+        name: "review.put",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Put a review of a session's branch diff",
+        guidance: "Stores a review of the session's branch against the default branch (or its base) on the session's machine, for the person to read and act on. \
+                   Every put adds a review: a later put never replaces an earlier one, so put the whole review once. \
+                   Each comment names a file in the branch diff (see diff.changes) and, unless kind is file, the lines: start_line and optionally end_line, \
+                   numbered as the branch's file has them, or as the base had them with start_side deletions. The lines must be rows of the diff: changed lines or their context. \
+                   Write text for the agent that will act on it: the problem, the proof, the fix. severity is issue, suggestion (default) or note. \
+                   A refused review stores nothing and lists every comment to fix; put again. \
+                   The review is of the calling session unless session names another. A session on the default branch has no branch diff and is refused. \
+                   From the command line, give the review as JSON on a file or stdin: `ktrl review put --input - <<'EOF'\n{\"summary\":\"Verdict: REQUEST CHANGES.\",\"comments\":[{\"path\":\"src/auth.rs\",\"start_line\":45,\"severity\":\"issue\",\"text\":\"The error is swallowed.\"}]}\nEOF`. \
+                   Limits: 200 comments per review, 8000 characters in each comment's text and in the summary, 200 rows in a comment's run of lines.",
+    };
+    type In = ReviewPutIn;
+    type Out = Review;
+}
+
+/// A review's status, as `review.list` filters by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusFilter {
+    /// A person's unsent comments.
+    Draft,
+    /// An agent's review that waits for the person.
+    Open,
+    /// Its comments went to the agent.
+    Sent,
+    Dismissed,
+}
+
+impl StatusFilter {
+    pub fn status(self) -> ReviewStatus {
+        match self {
+            StatusFilter::Draft => ReviewStatus::Draft,
+            StatusFilter::Open => ReviewStatus::Open,
+            StatusFilter::Sent => ReviewStatus::Sent,
+            StatusFilter::Dismissed => ReviewStatus::Dismissed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewListIn {
+    /// Only this session's reviews: its id (`box/s-1a2b` for another machine's), name or slug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub session: Option<String>,
+    /// Only reviews of this repository (`owner/repo`), also after the session is gone. Needs no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// With repo: only this machine's reviews. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Only reviews with this status. Repeat for more. Default: every status.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "status", value_enum)]
+    pub status: Vec<StatusFilter>,
+    /// Only reviews with this author label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub author: Option<String>,
+    /// The most reviews to return. Default: 50. At most 500.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub limit: Option<usize>,
+}
+
+impl Validate for ReviewListIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.session.is_none() && self.repo.is_none() {
+            return Err(invalid("give a session or a repo"));
+        }
+        if self.session.is_some() && self.machine.is_some() {
+            return Err(invalid("a session names its machine: leave machine out"));
+        }
+        match self.limit {
+            Some(n) if n == 0 || n > MAX_LIST_LIMIT => Err(invalid(format!("limit is between 1 and {MAX_LIST_LIMIT}"))),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewListOut {
+    /// Newest first, each with its comments. Every id names its machine: `local/rv-1a2b3c4d` here, `box/rv-1a2b3c4d` on another machine.
+    pub reviews: Vec<Review>,
+    /// Every machine the list asked, so a machine that is missing never looks like no rows. Empty for a list of one session.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct ReviewList;
+
+impl Op for ReviewList {
+    const SPEC: Spec = Spec {
+        name: "review.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List reviews of a session or a repository",
+        guidance: "Reviews stay after they are dismissed, cleared or sent, so this is the history: \
+                   `ktrl review list --repo owner/repo --status sent` lists what was sent to agents, also after the session is deleted. \
+                   With a session, the session's machine answers. With a repo, every linked machine answers and machines says which did. \
+                   Each review has its comments with a status of open, sent, accepted or dismissed.",
+    };
+    type In = ReviewListIn;
+    type Out = ReviewListOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewStateIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for ReviewStateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+fn need_session(session: &str) -> Result<(), RpcError> {
+    if session.trim().is_empty() {
+        return Err(invalid("give the session"));
+    }
+    Ok(())
+}
+
+pub struct ReviewStateOp;
+
+impl Op for ReviewStateOp {
+    const SPEC: Spec = Spec {
+        name: "review.state",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Read what waits in a session's reviews",
+        guidance: "Answers the agent reviews of the session that are still open, oldest first, each with all its comments, the files the person marked as viewed, \
+                   and unseen: an open agent review is newer than the last time the person looked.",
+    };
+    type In = ReviewStateIn;
+    type Out = ReviewState;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewClearIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// Clear only the reviews with this author label. Default: every open agent review of the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub author: Option<String>,
+}
+
+impl Validate for ReviewClearIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ReviewClearOut {
+    pub machine: String,
+    pub session: String,
+    /// The open reviews that were dismissed.
+    pub cleared: u32,
+}
+
+pub struct ReviewClear;
+
+impl Op for ReviewClear {
+    const SPEC: Spec = Spec {
+        name: "review.clear",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Dismiss a session's open agent reviews",
+        guidance: "Marks the session's open agent reviews, or only one author's, as dismissed, with their open comments. Nothing is deleted: review.list still has them.",
+    };
+    type In = ReviewClearIn;
+    type Out = ReviewClearOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewDismissIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// Dismiss this comment, by its id (`box/rc-1a2b3c4d` for another machine's). A review ends once none of its comments is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub comment: Option<String>,
+    /// Dismiss this review and its open comments, by its id (`box/rv-1a2b3c4d` for another machine's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub review: Option<String>,
+}
+
+impl Validate for ReviewDismissIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        if self.comment.is_some() == self.review.is_some() {
+            return Err(invalid("give exactly one of comment and review"));
+        }
+        Ok(())
+    }
+}
+
+pub struct ReviewDismiss;
+
+impl Op for ReviewDismiss {
+    const SPEC: Spec = Spec {
+        name: "review.dismiss",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Dismiss one comment or one review of a session",
+        guidance: "Marks a comment, or a whole review with its open comments, as dismissed and answers the session's state. Nothing is deleted. \
+                   The id must belong to the session; a dismissed one stays dismissed.",
+    };
+    type In = ReviewDismissIn;
+    type Out = ReviewState;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(json: serde_json::Value) -> ReviewPutIn {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn a_comment_gets_its_defaults() {
+        let comment: CommentInput = serde_json::from_value(serde_json::json!({"path": "./a.rs", "start_line": 4, "text": " why "})).unwrap();
+        assert_eq!(
+            comment.normalized(),
+            NormalizedComment { kind: CommentKind::Lines, path: "a.rs".into(), text: "why".into(), severity: Severity::Suggestion, span: Some(((Side::Additions, 4), (Side::Additions, 4))) }
+        );
+        let range: CommentInput = serde_json::from_value(serde_json::json!({"path": "a.rs", "start_side": "deletions", "start_line": 4, "end_line": 6, "text": "x"})).unwrap();
+        assert_eq!(range.normalized().span, Some(((Side::Deletions, 4), (Side::Deletions, 6))));
+        let file: CommentInput = serde_json::from_value(serde_json::json!({"kind": "file", "path": "a.rs", "start_line": 9, "text": "x"})).unwrap();
+        assert_eq!(file.normalized().span, None);
+    }
+
+    #[test]
+    fn a_misspelled_comment_field_is_refused_by_name() {
+        let error = serde_json::from_value::<ReviewPutIn>(serde_json::json!({"comments": [{"path": "a.rs", "startLine": 4, "text": "x"}]})).unwrap_err().to_string();
+        assert!(error.contains("startLine"), "{error}");
+    }
+
+    #[test]
+    fn every_problem_is_listed_at_once() {
+        let error = put(serde_json::json!({"comments": [
+            {"path": "a.rs", "start_line": 1, "text": "ok"},
+            {"path": "", "start_line": 1, "text": "x"},
+            {"path": "b.rs", "start_line": 1, "text": "  "},
+            {"path": "c.rs", "start_line": 0, "text": "x"},
+            {"path": "d.rs", "kind": "review", "text": "x"},
+        ]}))
+        .validate()
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Invalid);
+        let lines: Vec<&str> = error.message.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "comment 2 (): a comment needs a path",
+                "comment 3 (b.rs): a comment needs text",
+                "comment 4 (c.rs): lines start at 1",
+                "comment 5 (d.rs): kind is lines or file: a comment on the whole review is the person's"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_review_needs_a_summary_or_a_comment_and_stays_within_limits() {
+        assert!(put(serde_json::json!({})).validate().unwrap_err().message.contains("needs a summary or at least one comment"));
+        assert!(put(serde_json::json!({"summary": "  "})).validate().is_err());
+        assert!(put(serde_json::json!({"summary": "Verdict: fine."})).validate().is_ok());
+        let many = vec![serde_json::json!({"path": "a.rs", "start_line": 1, "text": "x"}); MAX_COMMENTS + 1];
+        assert!(put(serde_json::json!({"comments": many})).validate().unwrap_err().message.contains("at most 200 comments"));
+        let long = "x".repeat(MAX_TEXT + 1);
+        assert!(put(serde_json::json!({"comments": [{"path": "a.rs", "kind": "file", "text": long}]})).validate().unwrap_err().message.contains("text is longer than 8000"));
+        assert!(put(serde_json::json!({"summary": "s", "author": "a".repeat(MAX_AUTHOR + 1)})).validate().is_err());
+    }
+
+    #[test]
+    fn a_list_names_a_session_or_a_repo_and_dismiss_names_one_thing() {
+        let list = |json: serde_json::Value| serde_json::from_value::<ReviewListIn>(json).unwrap().validate();
+        assert!(list(serde_json::json!({})).is_err());
+        assert!(list(serde_json::json!({"repo": "a/b", "machine": "box"})).is_ok());
+        assert!(list(serde_json::json!({"session": "s-1", "machine": "box"})).is_err());
+        assert!(list(serde_json::json!({"repo": "a/b", "limit": 0})).is_err());
+        let dismiss = |json: serde_json::Value| serde_json::from_value::<ReviewDismissIn>(json).unwrap().validate();
+        assert!(dismiss(serde_json::json!({"session": "s-1"})).is_err());
+        assert!(dismiss(serde_json::json!({"session": "s-1", "comment": "rc-1", "review": "rv-1"})).is_err());
+        assert!(dismiss(serde_json::json!({"session": "s-1", "comment": "rc-1"})).is_ok());
+    }
+}

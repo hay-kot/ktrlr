@@ -331,6 +331,174 @@ fn two_machines_diff_changes() {
     assert!(there["unavailable"].as_str().is_some_and(|why| why.contains("no git repository")), "the seeded folder is no repository: {there}");
 }
 
+/// A clone of a bare origin on a branch of its own, with `keep.txt` changed: the folder both daemons' seeded sessions point at.
+fn branch_checkout() -> (tempfile::TempDir, String) {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", "init.defaultBranch")
+            .env("GIT_CONFIG_VALUE_0", "main")
+            .env("GIT_CONFIG_KEY_1", "commit.gpgsign")
+            .env("GIT_CONFIG_VALUE_1", "false")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let root = tempfile::Builder::new().prefix("ktrl-review-").tempdir_in("/tmp").unwrap();
+    let base = root.path().canonicalize().unwrap();
+    let seed = base.join("seed");
+    std::fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "-q"]);
+    std::fs::write(seed.join("keep.txt"), "one\ntwo\nthree\n").unwrap();
+    git(&seed, &["add", "."]);
+    git(&seed, &["commit", "-qm", "base"]);
+    git(&base, &["clone", "-q", "--bare", seed.to_str().unwrap(), base.join("origin.git").to_str().unwrap()]);
+    let work = base.join("work");
+    git(&base, &["clone", "-q", base.join("origin.git").to_str().unwrap(), work.to_str().unwrap()]);
+    git(&work, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(work.join("keep.txt"), "one\nTWO\nthree\n").unwrap();
+    git(&work, &["commit", "-qam", "change"]);
+    let path = work.to_string_lossy().into_owned();
+    (root, path)
+}
+
+/// Both daemons hold session `s-same0001` of repo `hay-kot/ktrlr` on the same branch checkout.
+struct ReviewFixture {
+    machines: Machines,
+    _checkout: tempfile::TempDir,
+}
+
+impl ReviewFixture {
+    fn new() -> Self {
+        let machines = Machines::new();
+        let (checkout, path) = branch_checkout();
+        for scratch in [&machines.local, &machines.remote] {
+            scratch.seed_session_of(SAME_ID, SAME_NAME, &path, "git@github.com:hay-kot/ktrlr.git", State::Active);
+        }
+        machines.link(json!({}));
+        ReviewFixture { machines, _checkout: checkout }
+    }
+
+    /// Puts a review of the remote's session through the hub: one comment on line 2 of keep.txt.
+    fn put_on_box(&self, summary: &str) -> Value {
+        let mut hub = Relay::spawn(&self.machines.local.stdio_argv());
+        hub.call("hello", json!({"generation": 1}));
+        let reply = hub.call(
+            "review.put",
+            json!({"session": Fixture::qualified(), "author": "claude", "summary": summary, "comments": [{"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"}]}),
+        );
+        assert!(reply["error"].is_null(), "{reply}");
+        reply["result"].clone()
+    }
+
+    fn box_state(&self) -> Value {
+        self.machines.remote.json(&["review", "state", SAME_ID])
+    }
+
+    fn here_state(&self) -> Value {
+        self.machines.local.json(&["review", "state", &format!("local/{SAME_ID}")])
+    }
+}
+
+#[test]
+fn two_machines_review_put() {
+    let f = ReviewFixture::new();
+    let mut hub = Relay::spawn(&f.machines.local.stdio_argv());
+    hub.call("hello", json!({"generation": 1}));
+    let refused = hub.call(
+        "review.put",
+        json!({"session": Fixture::qualified(), "summary": "s", "comments": [{"path": "keep.txt", "start_line": 2, "text": "ok"}, {"path": "keep.txt", "start_line": 99, "text": "bad"}, {"path": "nope.txt", "start_line": 1, "text": "bad"}]}),
+    );
+    assert_eq!(refused["error"]["data"]["kind"], "invalid", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("not in the branch diff") && !message.contains("comment 1"), "{message}");
+    assert_eq!(f.box_state()["open"].as_array().unwrap().len(), 0, "a refused review stores nothing");
+
+    let put = f.put_on_box("Verdict: REQUEST CHANGES.");
+    assert!(put["id"].as_str().unwrap().starts_with("box/rv-"), "{put}");
+    assert_eq!((put["session"].as_str(), put["machine"].as_str(), put["repo"].as_str()), (Some("box/s-same0001"), Some(REMOTE), Some("hay-kot/ktrlr")), "{put}");
+    let comment = &put["comments"][0];
+    assert!(comment["id"].as_str().unwrap().starts_with("box/rc-") && comment["review"] == put["id"], "{put}");
+    assert_eq!((comment["quote"].as_str(), comment["status"].as_str()), (Some("+TWO"), Some("open")), "the quote reads the rows");
+    assert_eq!(put["author_session"], Value::Null, "a forwarded put carries no verified caller");
+
+    let there = f.box_state();
+    assert_eq!(there["open"].as_array().unwrap().len(), 1, "{there}");
+    assert!(there["open"][0]["id"].as_str().unwrap().starts_with("local/rv-"), "the machine's own daemon names its records local");
+    assert_eq!(f.here_state()["open"].as_array().unwrap().len(), 0, "the local session with the same id has no review");
+
+    f.put_on_box("Second look.");
+    assert_eq!(f.box_state()["open"].as_array().unwrap().len(), 2, "a later put adds a review");
+}
+
+#[test]
+fn two_machines_review_list() {
+    let f = ReviewFixture::new();
+    f.put_on_box("one");
+    let by_session = f.machines.local.json(&["review", "list", "--session", &Fixture::qualified()]);
+    assert_eq!(by_session["reviews"].as_array().unwrap().len(), 1, "{by_session}");
+    assert!(by_session["reviews"][0]["session"] == "box/s-same0001", "{by_session}");
+    let history = f.machines.local.json(&["review", "list", "--repo", "hay-kot/ktrlr"]);
+    let rows: Vec<(&str, &str)> = history["reviews"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["session"].as_str().unwrap())).collect();
+    assert_eq!(rows, [(REMOTE, "box/s-same0001")], "{history}");
+    let machines: Vec<&str> = history["machines"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(machines, ["local", REMOTE], "{history}");
+    let only_here = f.machines.local.json(&["review", "list", "--repo", "hay-kot/ktrlr", "--machine", "local"]);
+    assert!(only_here["reviews"].as_array().unwrap().is_empty(), "{only_here}");
+    let other_repo = f.machines.local.json(&["review", "list", "--repo", "a/b"]);
+    assert!(other_repo["reviews"].as_array().unwrap().is_empty(), "{other_repo}");
+}
+
+#[test]
+fn two_machines_review_state() {
+    let f = ReviewFixture::new();
+    let put = f.put_on_box("one");
+    let state = f.machines.local.json(&["review", "state", &Fixture::qualified()]);
+    assert_eq!((state["machine"].as_str(), state["session"].as_str(), state["unseen"].as_bool()), (Some(REMOTE), Some("box/s-same0001"), Some(true)), "{state}");
+    assert_eq!(state["open"][0]["id"], put["id"]);
+    assert_eq!(f.here_state()["unseen"], false, "{}", f.here_state());
+}
+
+#[test]
+fn two_machines_review_clear() {
+    let f = ReviewFixture::new();
+    f.put_on_box("one");
+    f.put_on_box("two");
+    let cleared = f.machines.local.json(&["review", "clear", &Fixture::qualified()]);
+    assert_eq!((cleared["cleared"].as_u64(), cleared["session"].as_str(), cleared["machine"].as_str()), (Some(2), Some("box/s-same0001"), Some(REMOTE)), "{cleared}");
+    assert!(f.box_state()["open"].as_array().unwrap().is_empty());
+    let kept = f.machines.remote.json(&["review", "list", "--session", SAME_ID]);
+    assert_eq!(kept["reviews"].as_array().unwrap().len(), 2, "clear changes the status and keeps the rows: {kept}");
+    assert!(kept["reviews"].as_array().unwrap().iter().all(|r| r["status"] == "dismissed"));
+}
+
+#[test]
+fn two_machines_review_dismiss() {
+    let f = ReviewFixture::new();
+    let put = f.put_on_box("one");
+    let other = f.put_on_box("two");
+    let comment = put["comments"][0]["id"].as_str().unwrap().to_owned();
+    let state = f.machines.local.json(&["review", "dismiss", &Fixture::qualified(), "--comment", &comment]);
+    assert_eq!(state["open"].as_array().unwrap().len(), 1, "the only comment ended its review: {state}");
+    assert_eq!(state["open"][0]["id"], other["id"]);
+
+    let wrong_machine = f.machines.local.run(&["review", "dismiss", &Fixture::qualified(), "--review", "local/rv-whatever"]);
+    assert_eq!(wrong_machine.status.code(), Some(2), "{}", String::from_utf8_lossy(&wrong_machine.stderr));
+    let state = f.machines.local.json(&["review", "dismiss", &Fixture::qualified(), "--review", other["id"].as_str().unwrap()]);
+    assert!(state["open"].as_array().unwrap().is_empty(), "{state}");
+    let history = f.machines.remote.json(&["review", "list", "--session", SAME_ID]);
+    assert!(history["reviews"].as_array().unwrap().iter().all(|r| r["status"] == "dismissed" && r["comments"][0]["status"] == "dismissed"), "{history}");
+}
+
 #[test]
 fn two_machines_session_delete() {
     let f = Fixture::new(State::Stopped, State::Stopped);

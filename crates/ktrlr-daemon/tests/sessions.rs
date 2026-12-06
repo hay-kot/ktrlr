@@ -4270,3 +4270,211 @@ fn a_raised_notification_is_listed_announced_and_cleared_by_a_read() {
     assert!(conn.call("notification.read", json!({})).is_err(), "a read needs a way to choose rows");
     assert!(conn.call("notification.raise", json!({"title": " "})).is_err());
 }
+
+/// A clone of a bare origin on a branch of its own: `keep.txt` is changed, `new.txt` is added and `blob.bin` is binary.
+fn review_checkout(h: &Harness) -> String {
+    let run = |dir: &Path, args: &[&str]| {
+        let status = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).status().unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    let root = h.dir.path().canonicalize().unwrap().join("review");
+    let seed = root.join("seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    run(&seed, &["init", "-q", "-b", "main"]);
+    std::fs::write(seed.join("keep.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    run(&seed, &["add", "."]);
+    run(&seed, &["commit", "-qm", "base"]);
+    let origin = root.join("origin.git");
+    run(&root, &["clone", "-q", "--bare", seed.to_str().unwrap(), origin.to_str().unwrap()]);
+    let work = root.join("work");
+    run(&root, &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()]);
+    run(&work, &["remote", "set-url", "origin", "git@github.com:hay-kot/ktrlr.git"]);
+    run(&work, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(work.join("keep.txt"), "one\nTWO\nthree\nfour\nfive\n").unwrap();
+    std::fs::write(work.join("new.txt"), "a\nb\n").unwrap();
+    std::fs::write(work.join("blob.bin"), [0u8, 159, 146, 150, 0]).unwrap();
+    run(&work, &["add", "."]);
+    run(&work, &["commit", "-qm", "change"]);
+    work.to_string_lossy().into_owned()
+}
+
+fn reviewed_session(h: &Harness, conn: &mut Conn) -> String {
+    let folder = review_checkout(h);
+    let view = create(conn, json!({"name": "Reviewed", "path": folder, "agent": "claude"})).unwrap();
+    assert_eq!(view["repo"], "hay-kot/ktrlr", "{view}");
+    view["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn review_put_refuses_every_bad_comment_at_once_and_stores_nothing() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let refused = conn
+        .call(
+            "review.put",
+            json!({"session": id, "summary": "s", "comments": [
+                {"path": "keep.txt", "start_line": 2, "text": "fine"},
+                {"path": "missing.txt", "start_line": 1, "text": "not in the diff"},
+                {"path": "gone.txt", "start_line": 1, "text": "not in the diff either"},
+            ]}),
+        )
+        .unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    let message = refused["message"].as_str().unwrap();
+    assert!(message.contains("comment 2 (missing.txt): the file is not in the branch diff against main"), "{message}");
+    assert!(message.contains("comment 3 (gone.txt): the file is not in the branch diff against main"), "{message}");
+    assert!(!message.contains("comment 1"), "{message}");
+
+    let pure = conn.call("review.put", json!({"session": id, "comments": [{"path": "keep.txt", "start_line": 0, "text": "no line 0"}, {"path": "keep.txt", "start_line": 2, "text": ""}]})).unwrap_err();
+    assert_eq!(kind(&pure), "invalid", "{pure}");
+    assert_eq!(pure["message"], "comment 1 (keep.txt): lines start at 1\ncomment 2 (keep.txt): a comment needs text");
+
+    let rows = conn
+        .call(
+            "review.put",
+            json!({"session": id, "summary": "s", "comments": [
+                {"path": "keep.txt", "start_line": 99, "text": "past the end"},
+                {"path": "blob.bin", "start_line": 1, "text": "binary has no rows"},
+                {"path": "keep.txt", "start_line": 3, "end_line": 1, "text": "backwards"},
+                {"path": "keep.txt", "kind": "file", "text": "fine"},
+            ]}),
+        )
+        .unwrap_err();
+    let message = rows["message"].as_str().unwrap();
+    assert!(message.contains("comment 1 (keep.txt): L99 is not a run of rows in the branch diff"), "{message}");
+    assert!(message.contains("comment 2 (blob.bin): git shows no text diff for this file; comment on the whole file with kind file"), "{message}");
+    assert!(message.contains("comment 3 (keep.txt): L3-1 is not a run of rows"), "{message}");
+    assert!(!message.contains("comment 4"), "{message}");
+
+    let state = conn.call("review.state", json!({"session": id})).unwrap();
+    assert_eq!((state["open"].as_array().unwrap().len(), state["unseen"].as_bool()), (0, Some(false)), "nothing was stored: {state}");
+}
+
+#[test]
+fn review_put_on_the_default_branch_is_refused() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = review_checkout(&h);
+    git(Path::new(&folder), &["checkout", "-q", "main"]);
+    let view = create(&mut conn, json!({"name": "On main", "path": folder, "agent": "claude"})).unwrap();
+    let refused = conn.call("review.put", json!({"session": view["id"], "summary": "s"})).unwrap_err();
+    assert_eq!(kind(&refused), "invalid", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("no branch to compare against main"), "{refused}");
+}
+
+#[test]
+fn every_put_adds_a_review_with_quoted_rows_and_publishes_review_changed() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let mut sub = h.conn();
+    let snapshot = sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    assert_eq!(snapshot["snapshot"]["reviews"], json!([]));
+
+    let comments = json!([
+        {"path": "keep.txt", "start_line": 2, "severity": "issue", "text": "why TWO?"},
+        {"path": "keep.txt", "start_side": "deletions", "start_line": 2, "end_side": "additions", "end_line": 2, "text": "the whole swap"},
+        {"path": "keep.txt", "start_line": 1, "end_line": 3, "text": "context counts", "severity": "note"},
+        {"path": "new.txt", "kind": "file", "text": "needs a test"},
+    ]);
+    let put = conn.call("review.put", json!({"session": id, "author": "reviewer", "summary": "Verdict: REQUEST CHANGES.", "comments": comments})).unwrap();
+    assert!(put["id"].as_str().unwrap().starts_with("local/rv-"), "{put}");
+    assert_eq!((put["session"].as_str(), put["repo"].as_str(), put["status"].as_str(), put["author"].as_str(), put["author_kind"].as_str()), (Some(id.as_str()), Some("hay-kot/ktrlr"), Some("open"), Some("reviewer"), Some("agent")));
+    assert_eq!(put["target"]["base"], "branch");
+    assert_eq!(put["head"].as_str().unwrap().len(), 40);
+    let quotes: Vec<(&str, &str, u64)> = put["comments"].as_array().unwrap().iter().map(|c| (c["quote"].as_str().unwrap(), c["status"].as_str().unwrap(), c["end_line"].as_u64().unwrap())).collect();
+    assert_eq!(quotes, [("+TWO", "open", 2), ("-two\n+TWO", "open", 2), (" one\n-two\n+TWO\n three", "open", 3), ("", "open", 0)]);
+    assert_eq!(put["comments"][0]["version"].as_str().unwrap().len(), 64, "the version is the file diff's hash");
+    assert!(put["comments"][3]["version"].as_str().unwrap().is_empty());
+    assert_eq!(put["comments"][0]["severity"], "issue");
+    assert_eq!(put["comments"][1]["severity"], "suggestion");
+
+    let event = sub.event_until(|kind, _| kind == "review.changed");
+    assert_eq!(event, json!({"machine": "local", "session": id, "review": put["id"], "open": 4, "unseen": true}));
+
+    let second = conn.call("review.put", json!({"session": id, "summary": "A second look."})).unwrap();
+    assert_ne!(second["id"], put["id"]);
+    let state = conn.call("review.state", json!({"session": id})).unwrap();
+    let ids: Vec<&Value> = state["open"].as_array().unwrap().iter().map(|r| &r["id"]).collect();
+    assert_eq!(ids, [&put["id"], &second["id"]], "a later put adds a review, oldest first");
+    assert_eq!(state["unseen"], true);
+
+    let snapshot = h.conn().call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    assert_eq!(snapshot["snapshot"]["reviews"], json!([{"machine": "local", "session": id, "open": 4, "unseen": true}]));
+}
+
+#[test]
+fn a_caller_that_proved_its_session_signs_the_review_and_others_must_name_one() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let token = token_of(&h, &id);
+
+    let anonymous = conn.call("review.put", json!({"summary": "s"})).unwrap_err();
+    assert_eq!(kind(&anonymous), "invalid", "{anonymous}");
+    let claimed = conn_as(&h, Some(&id), None).call("review.put", json!({"summary": "s"})).unwrap_err();
+    assert_eq!(kind(&claimed), "invalid", "a claim without the token is not enough: {claimed}");
+
+    let put = conn_as(&h, Some(&id), Some(&token)).call("review.put", json!({"summary": "from inside", "agent": "someone-else"})).unwrap();
+    assert_eq!((put["agent"].as_str(), put["author"].as_str(), put["author_session"].as_str(), put["session"].as_str()), (Some("claude"), Some("claude"), Some(bare(&id)), Some(id.as_str())), "{put}");
+
+    let named = conn.call("review.put", json!({"session": id, "summary": "from outside", "agent": "Pi"})).unwrap();
+    assert_eq!((named["agent"].as_str(), named["author"].as_str(), named.get("author_session")), (Some("pi"), Some("pi"), None), "{named}");
+}
+
+#[test]
+fn dismiss_and_clear_change_a_status_and_keep_the_rows() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    let two = json!([{"path": "keep.txt", "start_line": 2, "text": "a"}, {"path": "keep.txt", "start_line": 3, "text": "b"}]);
+    let first = conn.call("review.put", json!({"session": id, "author": "claude", "comments": two})).unwrap();
+    let second = conn.call("review.put", json!({"session": id, "author": "codex", "comments": [{"path": "new.txt", "kind": "file", "text": "c"}]})).unwrap();
+    sub.event_until(|_, data| data["review"] == second["id"]);
+
+    let state = conn.call("review.dismiss", json!({"session": id, "comment": first["comments"][0]["id"]})).unwrap();
+    assert_eq!(state["open"].as_array().unwrap().len(), 2);
+    assert_eq!(state["open"][0]["comments"][0]["status"], "dismissed");
+    let event = sub.event_until(|kind, _| kind == "review.changed");
+    assert_eq!((event["open"].as_u64(), event["review"].clone()), (Some(2), Value::Null));
+
+    let state = conn.call("review.dismiss", json!({"session": id, "review": second["id"]})).unwrap();
+    assert_eq!(state["open"].as_array().unwrap().len(), 1);
+    assert_eq!(sub.event_until(|kind, _| kind == "review.changed")["review"], second["id"]);
+
+    let cleared = conn.call("review.clear", json!({"session": id, "author": "claude"})).unwrap();
+    assert_eq!((cleared["cleared"].as_u64(), cleared["session"].as_str(), cleared["machine"].as_str()), (Some(1), Some(id.as_str()), Some("local")));
+    assert_eq!(sub.event_until(|kind, _| kind == "review.changed")["open"], 0);
+    assert_eq!(conn.call("review.clear", json!({"session": id})).unwrap()["cleared"], 0);
+
+    let history = conn.call("review.list", json!({"session": id})).unwrap();
+    let rows: Vec<(&str, &str)> = history["reviews"].as_array().unwrap().iter().map(|r| (r["author"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
+    assert_eq!(rows, [("codex", "dismissed"), ("claude", "dismissed")], "newest first, nothing deleted: {history}");
+
+    let missing = conn.call("review.dismiss", json!({"session": id, "comment": "rc-nope0000"})).unwrap_err();
+    assert_eq!(kind(&missing), "not_found", "{missing}");
+    assert_eq!(kind(&conn.call("review.dismiss", json!({"session": id})).unwrap_err()), "invalid");
+}
+
+#[test]
+fn reviews_stay_listable_by_repo_after_the_session_is_deleted() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let put = conn.call("review.put", json!({"session": id, "author": "claude", "comments": [{"path": "keep.txt", "start_line": 2, "text": "a"}]})).unwrap();
+    conn.call("review.dismiss", json!({"session": id, "review": put["id"]})).unwrap();
+    assert_eq!(kind(&conn.call("review.list", json!({})).unwrap_err()), "invalid", "a list names a session or a repo");
+
+    conn.call("session.delete", json!({"session": id, "force": true})).unwrap();
+    let history = conn.call("review.list", json!({"repo": "hay-kot/ktrlr", "status": ["dismissed"]})).unwrap();
+    assert_eq!(history["reviews"].as_array().unwrap().len(), 1, "{history}");
+    assert_eq!(history["reviews"][0]["comments"].as_array().unwrap().len(), 1);
+    assert_eq!(history["machines"][0]["name"], "local");
+    assert!(conn.call("review.list", json!({"repo": "hay-kot/ktrlr", "status": ["open"]})).unwrap()["reviews"].as_array().unwrap().is_empty());
+    assert_eq!(kind(&conn.call("review.state", json!({"session": id})).unwrap_err()), "not_found", "a deleted session has no state");
+    let snapshot = h.conn().call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    assert_eq!(snapshot["snapshot"]["reviews"], json!([]));
+}

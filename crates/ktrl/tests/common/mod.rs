@@ -249,9 +249,14 @@ impl Scratch {
     /// Writes a session record before this daemon starts, as an earlier daemon would have left it.
     /// Its launch starts no terminals, so start, stop and recycle need no core.
     pub fn seed_session(&self, id: &str, name: &str, path: &str, state: sessions::State) {
+        self.seed_session_of(id, name, path, "", state);
+    }
+
+    /// Like `seed_session`, for a session cloned from `remote`, so it has a repo.
+    pub fn seed_session_of(&self, id: &str, name: &str, path: &str, remote: &str, state: sessions::State) {
         std::fs::create_dir_all(self.path("data")).unwrap();
         let mut store = sessions::SessionStore::open(&self.path("data/sessions.db")).unwrap();
-        let mut session = sessions::new_session(id.into(), name.into(), path.into(), String::new(), false, Default::default(), sessions::Timestamp::now());
+        let mut session = sessions::new_session(id.into(), name.into(), path.into(), remote.into(), false, Default::default(), sessions::Timestamp::now());
         session.state = state;
         session.launch = sessions::Launch { agent: None, terminals: Vec::new(), commands: Default::default() };
         store.save(&session).unwrap();

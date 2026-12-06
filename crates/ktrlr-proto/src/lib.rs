@@ -245,10 +245,12 @@ pub enum Topic {
     /// Notification history: `notification {machine, op, ids}` after rows are appended (`op` is `appended`) or marked read (`read`).
     /// It only says the history changed; a client reads `notification.list` again.
     Notifications,
+    /// Reviews of sessions' diffs: `review.changed {machine, session, review, open, unseen}` after any review write, with the counts the session tree shows.
+    Reviews,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -295,6 +297,9 @@ pub struct Snapshot {
     /// The tagged terminals, each as a `tag.changed` event carries it: `{kind, id, tags}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tags: Option<Vec<Value>>,
+    /// The sessions with something waiting in their reviews, each as `{machine, session, open, unseen}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviews: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

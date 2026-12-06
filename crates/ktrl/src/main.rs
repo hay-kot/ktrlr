@@ -41,7 +41,7 @@ fn root() -> Command {
                     Arg::new("topic")
                         .long("topic")
                         .action(clap::ArgAction::Append)
-                        .value_parser(["tasks", "sessions", "config", "runs", "machines", "pins", "workspaces", "drive", "tags", "notifications"])
+                        .value_parser(["tasks", "sessions", "config", "runs", "machines", "pins", "workspaces", "drive", "tags", "notifications", "reviews"])
                         .help("Only this topic; repeat for more (default: every topic)"),
                 ),
         )
@@ -78,6 +78,7 @@ fn root() -> Command {
         .fold(cli::command(&catalog, root), |root, path| with_op_id(root, &path))
         .mut_subcommand("session", |session| session.mut_subcommand("create", input::add_input_flag))
         .mut_subcommand("task", |task| task.mut_subcommand("create", input::add_task_input_flag))
+        .mut_subcommand("review", |review| review.mut_subcommand("put", input::add_review_input_flag))
         .mut_subcommand("run", |run| {
         run.mut_subcommand("logs", |logs| {
             logs.arg(
@@ -215,6 +216,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         let input = with_key(input::task_create(create, source)?, matches);
         return connect(&paths, caller)?.call("task.create", input).map(Some);
+    }
+    if let Some(("review", review)) = matches.subcommand()
+        && let Some(("put", put)) = review.subcommand()
+        && let Some(source) = put.get_one::<String>("input")
+    {
+        let input = with_key(input::review_put(put, source)?, matches);
+        return connect(&paths, caller)?.call("review.put", input).map(Some);
     }
     let (op, mut input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;

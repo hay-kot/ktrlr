@@ -2578,6 +2578,34 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   files <session> <path>...` gives each file's `state` and `hunks` of rows with old and new
   line numbers; `ktrl diff context <session> <path> --from n --to m` adds the lines between
   hunks; `ktrl diff branches <session>` lists refs for `--against`.
+- `ktrl review put` stores a review of a session's branch diff for the person to read and act
+  on. Every put adds a review: a later one never replaces an earlier
+  one, so put the whole review once. It reviews the calling session (an agent in its own
+  terminal) unless `--session <session>` names another, on any machine
+  (`box/s-1a2b`). The session must be on a branch of its own, because the lines count
+  against the default branch. Give the review as JSON with `--input <file>` or `--input -`
+  (stdin):
+  ```sh
+  ktrl review put --input - <<'EOF'
+  {"author": "claude", "summary": "Verdict: REQUEST CHANGES.",
+   "comments": [{"path": "src/auth.rs", "start_line": 45, "end_line": 47,
+                 "severity": "issue", "text": "The error is swallowed. Fix: return it."}]}
+  EOF
+  ```
+  A comment names a `path` from `ktrl diff changes` and, unless `"kind": "file"`,
+  `start_line` (and `end_line`), numbered as the branch's file has them. For removed code
+  add `"start_side": "deletions"` and use the base's numbers. The lines must be rows of the
+  diff: changed lines or their context. `severity` is `issue`, `suggestion` (default) or
+  `note`. `author` is a free label (default: the agent's name); a caller that proved its
+  session with `KTRLR_TOKEN` is named by it, and `agent` names the agent otherwise.
+  Limits: 200 comments, 8000 characters in a comment's text and in the summary, 200 rows in
+  a run of lines. A review that breaks a rule stores nothing and lists every comment to fix.
+  `ktrl review state <session>` reads what waits (open reviews, `unseen`). `ktrl review
+  list --session <s>` or `--repo owner/repo [--status sent] [--author a]` lists reviews
+  with their comments, newest first, across machines: dismissed, cleared and sent reviews
+  stay, also after the session is deleted. `ktrl review dismiss <session> --comment <id>`
+  or `--review <id>` and `ktrl review clear <session> [--author a]` change a status and
+  delete nothing. Ids carry their machine (`box/rv-1a2b3c4d`, `box/rc-1a2b3c4d`).
 - A run is one piece of background work the daemon does, with steps and a
   line log of stdout, stderr and `system` lines (an outcome, a failure).
   `ktrl run exec [--title t] [--cwd dir] <program> [args...]` starts a command

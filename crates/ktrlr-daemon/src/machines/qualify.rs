@@ -293,6 +293,13 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             }
         }
         "tag.changed" => tag_item(machine, data),
+        "review.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "session");
+            qualify_id_field(machine, data, "review");
+        }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -302,7 +309,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
 }
 
 /// Fields of a machine's answers that hold a record id, or lists of them.
-const REMOTE_ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted"];
+const REMOTE_ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "review", "parent"];
 
 /// What a linked machine sends, in the form the hub keeps: that machine's own ids bare, as an older ktrl sends them. Its daemon
 /// names them `local/<id>`; the hub's caches, pins and filters compare the bare id, and `qualify` adds the machine's name on
@@ -336,7 +343,7 @@ fn strip_own(field: &mut Value) {
 
 /// A linked machine's snapshot in the form the hub keeps, as `from_remote`.
 pub(crate) fn snapshot_from_remote(snapshot: &mut ktrlr_proto::Snapshot) {
-    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags].into_iter().flatten() {
+    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags, &mut snapshot.reviews].into_iter().flatten() {
         rows.iter_mut().for_each(from_remote);
     }
 }
@@ -347,6 +354,7 @@ pub(crate) fn own_snapshot(snapshot: &mut ktrlr_proto::Snapshot) {
     snapshot.tasks.iter_mut().flatten().for_each(|row| task_item(LOCAL, row));
     snapshot.runs.iter_mut().flatten().for_each(|row| run_detail(LOCAL, row));
     snapshot.workspaces.iter_mut().flatten().for_each(|row| workspace_row(LOCAL, row));
+    snapshot.reviews.iter_mut().flatten().for_each(|row| review_summary(LOCAL, row));
 }
 
 /// An event line on its way to a client. Events of another machine were qualified when the hub took them in.
@@ -361,6 +369,7 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    "review.clear", "review.dismiss", "review.list", "review.put", "review.state",
     "diff.branches", "diff.changes", "diff.context", "diff.files", "drive.projects", "drive.search", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
@@ -383,6 +392,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
             set_machine(&mut entry["machine"], machine);
         }
+    } else if method.starts_with("review.") {
+        review_reply(machine, method, reply);
     } else if method.starts_with("diff.") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
@@ -399,6 +410,64 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
     } else {
         session_reply(machine, method, reply);
     }
+}
+
+fn review_reply(machine: &str, method: &str, reply: &mut Value) {
+    match method {
+        "review.put" => review_view(machine, reply),
+        "review.list" => {
+            for row in reply.get_mut("reviews").and_then(Value::as_array_mut).into_iter().flatten() {
+                review_view(machine, row);
+            }
+        }
+        "review.state" | "review.dismiss" => review_state(machine, reply),
+        _ => {
+            if let Some(slot) = reply.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, reply, "session");
+        }
+    }
+}
+
+/// A review with its comments, as `review.put` and `review.list` have it.
+fn review_view(machine: &str, review: &mut Value) {
+    if let Some(slot) = review.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    qualify_field(machine, review, "id");
+    qualify_field(machine, review, "session");
+    for comment in review.get_mut("comments").and_then(Value::as_array_mut).into_iter().flatten() {
+        qualify_field(machine, comment, "id");
+        qualify_field(machine, comment, "review");
+        qualify_id_field(machine, comment, "parent");
+    }
+}
+
+/// A review row of `review.list`, for a merged list.
+pub(crate) fn review_row(machine: &str, row: &mut Value) {
+    review_view(machine, row);
+}
+
+fn review_state(machine: &str, state: &mut Value) {
+    if let Some(slot) = state.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    qualify_field(machine, state, "session");
+    if let Some(draft) = state.get_mut("draft").filter(|d| d.is_object()) {
+        review_view(machine, draft);
+    }
+    for review in state.get_mut("open").and_then(Value::as_array_mut).into_iter().flatten() {
+        review_view(machine, review);
+    }
+}
+
+/// A row of the `reviews` snapshot.
+pub(crate) fn review_summary(machine: &str, row: &mut Value) {
+    if let Some(slot) = row.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    qualify_field(machine, row, "session");
 }
 
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
