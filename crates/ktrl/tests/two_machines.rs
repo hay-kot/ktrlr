@@ -1655,6 +1655,21 @@ fn two_machines_task_update() {
 }
 
 #[test]
+fn a_task_moves_under_a_parent_of_its_own_machine_only() {
+    let f = Tasks::new(Status::Open, Status::Open);
+    let parent = f.machines.local.json(&["task", "create", "New parent", "--parent-id", &Tasks::qualified(SAME_EPIC)]);
+    let parent_id = parent["id"].as_str().unwrap().to_owned();
+    let moved = f.machines.local.json(&["task", "update", &Tasks::qualified(SAME_TASK), "--parent-id", &parent_id]);
+    assert_eq!((moved["id"].as_str(), moved["parent_id"].as_str(), moved["depth"].as_u64()), (Some("box/t-same0001"), Some(parent_id.as_str()), Some(2)), "{moved}");
+    assert_eq!(f.there()["task"]["parent_id"], parent_id.replacen("box/", "local/", 1));
+    assert_eq!(f.here()["task"]["parent_id"], format!("local/{SAME_EPIC}"), "the local task must not move");
+
+    let across = f.machines.local.run(&["task", "update", &Tasks::qualified(SAME_TASK), "--parent-id", &format!("local/{SAME_EPIC}")]);
+    assert_eq!(across.status.code(), Some(2), "{}", stderr(&across));
+    assert_eq!(f.there()["task"]["parent_id"], parent_id.replacen("box/", "local/", 1), "a refused move changes nothing");
+}
+
+#[test]
 fn two_machines_task_delete() {
     let f = Tasks::new(Status::Open, Status::Open);
     let deleted = f.machines.local.json(&["task", "delete", &Tasks::qualified(SAME_TASK)]);

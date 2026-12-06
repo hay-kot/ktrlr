@@ -102,7 +102,7 @@ Items form a tree: an epic holds tasks, and a task can hold tasks. `repo` and `s
 | `task.restore` | Bring an archived item back, with everything under it and every archived item above it |
 | `task.list` | List items. The default status filter is `open`, and `status: "all"` lists everything |
 | `task.show` | One item with its comments, oldest first |
-| `task.update` | Status, title, description, assignment, tags, blockers, props: all in one transaction |
+| `task.update` | Status, title, description, assignment, tags, blockers, parent, props: all in one transaction. `parent_id` moves a task and its subtree under another epic or task of the same machine, keeping ids and comments; `depth` and `epic_id` follow. An epic cannot move, a parent inside the task's own subtree is `conflict`, and a parent on another machine is `invalid` |
 | `task.delete` | Delete an item, its comments and its blocker links. An item with tasks under it is `invalid`. Answers `{id}` |
 | `task.prune` | Delete every item whose status is in `status` (`done` and `cancelled` by default) and that was not updated for `older_than` (`90s`, `30m`, `12h`, `7d`; default `7d`), with its comments. An epic or parent goes only when every item under it goes too, and then after them; one with an item that stays stays itself. `dry_run` answers the list and deletes nothing. `machine` (default `local`) prunes another machine's items. Answers `{deleted, dry_run}`, children before their parent, and sends `task.deleted` for each |
 | `task.comment` | Add a comment |

@@ -12,7 +12,7 @@ pub(crate) fn task_error(error: TaskError) -> RpcError {
     match error {
         TaskError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
         TaskError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
-        TaskError::Cycle { .. } => RpcError::new(ErrorKind::Conflict, error.to_string()),
+        TaskError::Cycle { .. } | TaskError::ParentCycle { .. } => RpcError::new(ErrorKind::Conflict, error.to_string()),
         TaskError::TooNew { .. } => RpcError::new(ErrorKind::Unavailable, error.to_string()),
         TaskError::Db(cause) => {
             tracing::error!(error = %cause, "task store failed");
@@ -116,6 +116,7 @@ pub fn task_handlers(router: &mut Router) {
             remove_tags: input.remove_tag,
             add_blocker: input.add_blocker,
             remove_blocker: input.remove_blocker,
+            parent_id: input.parent_id,
             props: input.props,
         };
         let (item, changes) = ctx.state.tasks.update(&input.id, update).map_err(task_error)?;

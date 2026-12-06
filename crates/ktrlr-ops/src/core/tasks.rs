@@ -302,6 +302,10 @@ pub struct TaskUpdateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
     pub remove_blocker: Option<String>,
+    /// Move the task and everything under it under this parent, an epic or another task of the same machine. Ids and comments stay; depth and epic_id follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub parent_id: Option<String>,
     /// Remove every tag, before add_tag and remove_tag apply.
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
@@ -330,6 +334,7 @@ impl Validate for TaskUpdateIn {
             && !self.unassign
             && self.add_blocker.is_none()
             && self.remove_blocker.is_none()
+            && self.parent_id.is_none()
             && !self.clear_tags
             && self.add_tag.is_empty()
             && self.remove_tag.is_empty()
@@ -337,7 +342,7 @@ impl Validate for TaskUpdateIn {
         let assignments = [self.assign, self.assign_session.is_some(), self.unassign];
         if no_change {
             Err(invalid(
-                "give at least one of status, title, desc, assign, assign_session, unassign, add_blocker, remove_blocker, clear_tags, add_tag, remove_tag or props",
+                "give at least one of status, title, desc, assign, assign_session, unassign, add_blocker, remove_blocker, parent_id, clear_tags, add_tag, remove_tag or props",
             ))
         } else if assignments.into_iter().filter(|set| *set).count() > 1 {
             Err(invalid(
@@ -347,6 +352,8 @@ impl Validate for TaskUpdateIn {
             Err(invalid("add_blocker and remove_blocker cannot be combined"))
         } else if self.title.as_deref() == Some("") {
             Err(invalid("title cannot be empty"))
+        } else if self.parent_id.as_deref() == Some("") {
+            Err(invalid("parent_id cannot be empty: a task needs a parent"))
         } else {
             Ok(())
         }
@@ -361,11 +368,13 @@ impl Op for TaskUpdate {
         effect: Effect::Write,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Change a task's status, text, assignment, tags or blockers",
+        summary: "Change a task's status, text, assignment, tags, blockers or parent",
         guidance: "Apply the changes given and answer with the item as it is now. \
                    Setting an epic to done or cancelled sets every unfinished item under it the same way. \
                    Tag changes apply in order: clear_tags, then add_tag, then remove_tag. \
                    A blocker that would make a cycle is a conflict, and then none of the call's changes apply. \
+                   parent_id moves a task and everything under it under another epic or task, keeping its id and comments; depth and epic_id follow. \
+                   An epic stays a root and cannot move, and moving a task under itself or a task under it is a conflict. \
                    The caller is the KTRLR_SESSION of the process that runs ktrl. \
                    The id of an item on another machine starts with its name (box/t-1a2b), and the hub changes it there. \
                    Links stay on one machine: a blocker, an assigned session or a parent of another machine is invalid, and assign is for items of the local machine only.",

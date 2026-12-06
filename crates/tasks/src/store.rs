@@ -212,6 +212,10 @@ impl TaskStore {
             params![status.as_str(), session_id, title, desc, encode_tags(&item_tags), encode_props(&props), now.0, id],
         )?;
 
+        if let Some(parent) = update.parent_id.as_deref().filter(|parent| *parent != old.parent_id) {
+            move_under(&tx, &old, parent, now)?;
+        }
+
         if !status.is_terminal() && old.archived_at.is_some() {
             tx.execute(&format!("UPDATE task_items SET archived_at = 0 WHERE id IN ({ANCESTORS_AND_SELF})"), [id])?;
         }
@@ -455,6 +459,34 @@ fn insert_item(tx: &Connection, ids: &mut Box<dyn FnMut(&str) -> String + Send>,
             ],
         )
     })
+}
+
+/// Moves `item` and its subtree under `parent_id` on the same store: depth and epic_id follow the new place, ids and comments stay.
+fn move_under(tx: &Connection, item: &Item, parent_id: &str, now: Timestamp) -> Result<(), TaskError> {
+    if item.kind == ItemType::Epic {
+        return Err(TaskError::Invalid(format!("{} is an epic, and an epic stays a root item", item.id)));
+    }
+    if parent_id.is_empty() {
+        return Err(TaskError::Invalid("a task needs a parent_id".into()));
+    }
+    let parent = get_item(tx, parent_id)?;
+    let inside: bool = tx.query_row(&format!("SELECT ?2 IN ({SELF_AND_DESCENDANTS})"), params![item.id, parent.id], |row| row.get(0))?;
+    if inside {
+        return Err(TaskError::ParentCycle { item: item.id.clone(), parent: parent.id });
+    }
+    let (epic_id, depth) = if parent.kind == ItemType::Epic { (parent.id.clone(), 1) } else { (parent.epic_id.clone(), parent.depth + 1) };
+    let shift = i64::from(depth) - i64::from(item.depth);
+    let deepest: i64 = tx.query_row(&format!("SELECT MAX(depth) FROM task_items WHERE id IN ({SELF_AND_DESCENDANTS})"), [&item.id], |row| row.get(0))?;
+    if deepest + shift > i64::from(MAX_DEPTH) {
+        return Err(TaskError::Invalid(format!("depth {} is over the maximum of {MAX_DEPTH}", deepest + shift)));
+    }
+    tx.execute("UPDATE task_items SET parent_id = ?, updated_at = ? WHERE id = ?", params![parent.id, now.0, item.id])?;
+    tx.execute(&format!("UPDATE task_items SET depth = depth + ?2, epic_id = ?3 WHERE id IN ({SELF_AND_DESCENDANTS})"), params![item.id, shift, epic_id])?;
+    // An item in view brings its new parents into view, as a create under them does.
+    if item.archived_at.is_none() {
+        tx.execute(&format!("UPDATE task_items SET archived_at = 0 WHERE archived_at != 0 AND id IN ({ANCESTORS_AND_SELF})"), [&parent.id])?;
+    }
+    Ok(())
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), TaskError> {

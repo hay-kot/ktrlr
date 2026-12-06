@@ -2353,6 +2353,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl task next <epic> --assign`, `ktrl task prune [--older-than 7d]
   [--dry-run]` (finished items, whole epics only when all of it is
   finished). `ktrl task <verb> --help` for the rest.
+- `ktrl task update <id> --parent-id <epic-or-task>` moves a task with
+  everything under it, keeping ids and comments; depth and epic follow. Epics
+  stay roots, and the new parent is on the task's machine.
 - A task created from a session's terminal takes that session's repo
   (`owner/repo`), wherever ktrl runs; `--repo` picks another, `--repo ""` none.
 - Finished work is archived, never deleted by itself: `ktrl task archive <id>`

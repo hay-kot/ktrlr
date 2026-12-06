@@ -131,7 +131,7 @@ fn by_id(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
     let (target, id) = split(inner, &reference);
     params["id"] = json!(id);
     if method == "task.update" {
-        for field in ["add_blocker", "remove_blocker", "assign_session"] {
+        for field in ["add_blocker", "remove_blocker", "assign_session", "parent_id"] {
             let Some(value) = params[field].as_str().map(str::to_owned) else { continue };
             match own_link(inner, &target, field, &value) {
                 Ok(own) => params[field] = json!(own),

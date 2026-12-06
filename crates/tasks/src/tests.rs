@@ -795,3 +795,90 @@ fn archive_finished_takes_only_whole_old_finished_trees() {
     assert!(s.get(&recent.id).unwrap().archived_at.is_none());
     assert!(s.archive_finished(Timestamp(150)).unwrap().is_empty(), "nothing twice");
 }
+
+fn move_to(parent: &Item) -> ItemUpdate {
+    ItemUpdate { parent_id: Some(parent.id.clone()), ..Default::default() }
+}
+
+#[test]
+fn moving_a_task_takes_its_subtree_and_keeps_ids_and_comments() {
+    let mut s = store();
+    let first = epic(&mut s, "first");
+    let second = epic(&mut s, "second");
+    let target = task(&mut s, "target", &second);
+    let moved = task(&mut s, "moved", &first);
+    let child = task(&mut s, "child", &moved);
+    let grandchild = task(&mut s, "grandchild", &child);
+    s.comment(&moved.id, "keep me", Default::default()).unwrap();
+
+    let (after, changes) = s.update(&moved.id, move_to(&target)).unwrap();
+    assert_eq!((after.id.as_str(), after.parent_id.as_str(), after.epic_id.as_str(), after.depth), (moved.id.as_str(), target.id.as_str(), second.id.as_str(), 2));
+    let child = s.get(&child.id).unwrap();
+    assert_eq!((child.parent_id.as_str(), child.epic_id.as_str(), child.depth), (moved.id.as_str(), second.id.as_str(), 3));
+    let grandchild = s.get(&grandchild.id).unwrap();
+    assert_eq!((grandchild.epic_id.as_str(), grandchild.depth), (second.id.as_str(), 4));
+    assert_eq!(s.comments(&moved.id).unwrap().len(), 1);
+    let updated = updated_ids(&changes);
+    assert_eq!(updated[0], moved.id);
+    for id in [&child.id, &grandchild.id, &first.id, &target.id] {
+        assert!(updated.contains(id), "{id} must be in {updated:?}");
+    }
+
+    let (back, _) = s.update(&moved.id, move_to(&first)).unwrap();
+    assert_eq!((back.epic_id.as_str(), back.depth), (first.id.as_str(), 1));
+    assert_eq!(s.get(&grandchild.id).unwrap().depth, 3);
+}
+
+#[test]
+fn a_move_under_itself_or_its_subtree_is_a_cycle_and_changes_nothing() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let a = task(&mut s, "a", &e);
+    let b = task(&mut s, "b", &a);
+    for parent in [&a, &b] {
+        let refused = ItemUpdate { parent_id: Some(parent.id.clone()), title: Some("renamed".into()), ..Default::default() };
+        assert!(matches!(s.update(&a.id, refused), Err(TaskError::ParentCycle { .. })));
+    }
+    let a = s.get(&a.id).unwrap();
+    assert_eq!((a.parent_id.as_str(), a.title.as_str()), (e.id.as_str(), "a"));
+}
+
+#[test]
+fn an_epic_stays_a_root_and_a_task_keeps_a_parent() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let other = epic(&mut s, "other");
+    let t = task(&mut s, "t", &other);
+    assert!(matches!(s.update(&e.id, move_to(&t)), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.update(&t.id, ItemUpdate { parent_id: Some(String::new()), ..Default::default() }), Err(TaskError::Invalid(_))));
+    assert!(matches!(s.update(&t.id, ItemUpdate { parent_id: Some("t-missing".into()), ..Default::default() }), Err(TaskError::NotFound(_))));
+}
+
+#[test]
+fn a_move_past_the_depth_limit_is_refused() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let mut deep = task(&mut s, "1", &e);
+    for n in 2..=10 {
+        deep = task(&mut s, &n.to_string(), &deep);
+    }
+    let other = task(&mut s, "other", &e);
+    let leaf = task(&mut s, "leaf", &other);
+    assert!(matches!(s.update(&other.id, move_to(&deep)), Err(TaskError::Invalid(_))));
+    assert_eq!(s.get(&leaf.id).unwrap().depth, 2);
+}
+
+#[test]
+fn moving_open_work_under_an_archived_parent_brings_it_back_into_view() {
+    let mut s = store();
+    let done = epic(&mut s, "done");
+    let old = task(&mut s, "old", &done);
+    s.update(&old.id, status(Status::Done)).unwrap();
+    s.update(&done.id, status(Status::Done)).unwrap();
+    s.archive(&done.id).unwrap();
+    let live = epic(&mut s, "live");
+    let open = task(&mut s, "open", &live);
+    s.update(&open.id, move_to(&old)).unwrap();
+    assert!(s.get(&done.id).unwrap().archived_at.is_none());
+    assert!(s.get(&old.id).unwrap().archived_at.is_none());
+}

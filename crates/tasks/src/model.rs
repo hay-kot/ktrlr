@@ -188,6 +188,8 @@ pub enum TaskError {
     Invalid(String),
     #[error("{blocker} blocking {blocked} would make a cycle")]
     Cycle { blocker: String, blocked: String },
+    #[error("moving {item} under {parent} would make a cycle: {parent} is {item} or under it")]
+    ParentCycle { item: String, parent: String },
     #[error("database is newer than this ktrl; update ktrl")]
     TooNew { found: u32, known: u32 },
     #[error("database error: {0}")]
@@ -229,6 +231,8 @@ pub struct ItemUpdate {
     pub remove_tags: Vec<String>,
     pub add_blocker: Option<String>,
     pub remove_blocker: Option<String>,
+    /// Moves the item and everything under it under this parent, keeping ids and comments. Only a task moves: an epic stays a root.
+    pub parent_id: Option<String>,
     /// A top-level merge patch (RFC 7396): a `null` value removes its key, any other value replaces it.
     pub props: Option<Map<String, Value>>,
 }
