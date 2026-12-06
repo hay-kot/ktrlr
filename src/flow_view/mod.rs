@@ -8,6 +8,7 @@
 
 pub mod edit;
 pub mod geometry;
+pub mod inbox_pick;
 pub mod panel;
 pub mod preview;
 pub mod sheet;
@@ -24,7 +25,7 @@ use crate::daemon;
 use crate::settings::{self, color as c, z};
 use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Button, ButtonKind, Icon};
+use crate::ui::{self, Button, ButtonKind, Icon, Select, SelectEvent};
 use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
 use edit::Draft;
 use preview::Preview;
@@ -135,12 +136,17 @@ pub struct FlowView {
     preview_error: Option<String>,
     /// The name last told to the tab.
     titled: Option<String>,
+    /// The inboxes of the workflow's machine, for a deliver node's picker.
+    inboxes: Vec<inbox_pick::InboxChoice>,
     _watch: Task<()>,
 }
 
-/// The tab asks to be named after the sheet once it is read.
 pub enum FlowViewEvent {
+    /// The tab asks to be named after the sheet once it is read.
     Titled(String),
+    /// The person chose "New inbox..." in the deliver node `node`: the window asks for a title, makes the inbox on `machine` and
+    /// answers with `inbox_made`.
+    NewInbox { machine: String, node: usize },
 }
 
 impl EventEmitter<FlowViewEvent> for FlowView {}
@@ -148,6 +154,8 @@ impl EventEmitter<FlowViewEvent> for FlowView {}
 enum FieldInput {
     Line(Entity<InputState>),
     Area(Entity<TextareaState>),
+    /// A deliver node's inbox: pick one of the machine's inboxes, or make one.
+    Pick(Entity<Select>),
 }
 
 struct DrawerField {
@@ -194,6 +202,7 @@ impl FlowView {
             previewing: false,
             preview_error: None,
             titled: None,
+            inboxes: Vec::new(),
             _watch: watch,
         };
         view.load(cx);
@@ -205,12 +214,55 @@ impl FlowView {
         if cfg!(test) {
             return;
         }
-        let sheet = self.sheet.clone();
+        let (sheet, machine) = (self.sheet.clone(), self.machine());
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async move { fetch(&sheet) }).await;
             let _ = this.update(cx, |this, cx| this.apply(result, cx));
+            // A failed read leaves the last list: a node that names an inbox still shows it.
+            let wanted = machine.clone();
+            let inboxes = cx.background_executor().spawn(async move { daemon::call("inbox.list", json!({ "machine": machine })).map(|reply| inbox_pick::choices_from_reply(&reply, &wanted)) }).await;
+            if let Ok(choices) = inboxes {
+                let _ = this.update(cx, |this, cx| this.apply_inboxes(choices, cx));
+            }
         })
         .detach();
+    }
+
+    /// The machine the workflow lives on: its read says, until then its id does.
+    fn machine(&self) -> String {
+        match &self.load {
+            Load::Ready(sheet) if !sheet.machine.is_empty() => sheet.machine.clone(),
+            _ => self.sheet.split_once('/').map_or_else(|| "local".to_owned(), |(machine, _)| machine.to_owned()),
+        }
+    }
+
+    /// Takes the inboxes of the machine and gives every open picker its rows.
+    fn apply_inboxes(&mut self, choices: Vec<inbox_pick::InboxChoice>, cx: &mut Context<Self>) {
+        if self.inboxes == choices {
+            return;
+        }
+        self.inboxes = choices;
+        let machine = self.machine();
+        let Some(drawer) = &self.drawer else { return };
+        for field in &drawer.fields {
+            if let FieldInput::Pick(select) = &field.input {
+                let value = self.draft.field_text(drawer.node, &field.spec.name);
+                let (items, selected) = (inbox_pick::items(&self.inboxes), inbox_pick::selected(&value, &machine, &self.inboxes));
+                select.update(cx, |select, cx| {
+                    select.set_items(items, cx);
+                    select.set_selected(selected, cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// The window made the inbox the person asked for in a deliver node: the node names it now.
+    pub fn inbox_made(&mut self, node: usize, inbox: &str, cx: &mut Context<Self>) {
+        let Some(spec) = self.graph().and_then(|g| g.field_specs(node).iter().find(|f| inbox_pick::is_inbox_field(&g.nodes[node].node_type, &f.name)).cloned()) else { return };
+        self.draft.set_field(node, &spec, inbox);
+        self.drawer_stale = true;
+        self.edited(cx);
     }
 
     fn apply(&mut self, result: Fetched, cx: &mut Context<Self>) {
@@ -284,12 +336,52 @@ impl FlowView {
         self.drawer.as_ref()?.fields.first().map(|field| match &field.input {
             FieldInput::Line(state) => state.read(cx).focus_handle(cx),
             FieldInput::Area(state) => state.read(cx).focus_handle(cx),
+            FieldInput::Pick(select) => select.read(cx).focus_handle().clone(),
         })
     }
 
     #[cfg(test)]
     pub fn drawer_open(&self) -> bool {
         self.drawer.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn seed_inboxes(&mut self, reply: &Value, cx: &mut Context<Self>) {
+        let machine = self.machine();
+        self.apply_inboxes(inbox_pick::choices_from_reply(reply, &machine), cx);
+    }
+
+    /// The drawer's inbox picker: its rows' values, and the value it shows.
+    #[cfg(test)]
+    pub fn picker(&self, cx: &App) -> Option<(Vec<String>, Option<String>)> {
+        self.drawer.as_ref()?.fields.iter().find_map(|f| match &f.input {
+            FieldInput::Pick(select) => {
+                let select = select.read(cx);
+                Some((select.items().iter().map(|i| i.value.to_string()).collect(), select.selected().map(|i| i.value.to_string())))
+            }
+            _ => None,
+        })
+    }
+
+    /// Picks a row of the drawer's inbox picker, as a click on it does.
+    #[cfg(test)]
+    pub fn pick(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some(drawer) = &self.drawer else { return };
+        let Some((spec, select)) = drawer.fields.iter().find_map(|f| if let FieldInput::Pick(select) = &f.input { Some((f.spec.clone(), select.clone())) } else { None }) else { return };
+        let node = drawer.node;
+        let item = select.read(cx).items().iter().find(|i| i.value == value).cloned().expect("a row with that value");
+        select.update(cx, |s, cx| s.set_selected(Some(item), cx));
+        self.inbox_picked(node, &spec, &select, value, cx);
+    }
+
+    #[cfg(test)]
+    pub fn field_value(&self, node: usize, name: &str) -> String {
+        self.draft.field_text(node, name)
+    }
+
+    #[cfg(test)]
+    pub fn unsaved(&self) -> bool {
+        self.dirty()
     }
 
     #[cfg(test)]
@@ -540,10 +632,26 @@ impl FlowView {
         let Some(node) = self.selected_node else { return };
         let Some(graph) = self.graph() else { return };
         let (mut fields, mut subscriptions) = (Vec::new(), Vec::new());
+        let node_type = graph.nodes.get(node).map(|n| n.node_type.clone()).unwrap_or_default();
+        let machine = self.machine();
         for spec in graph.field_specs(node) {
             let text = self.draft.field_text(node, &spec.name);
             let placeholder = SharedString::from(spec.default.as_ref().map(default_text).unwrap_or_default());
-            let input = if spec.kind == FieldKind::Code {
+            let input = if inbox_pick::is_inbox_field(&node_type, &spec.name) {
+                let (items, selected) = (inbox_pick::items(&self.inboxes), inbox_pick::selected(&text, &machine, &self.inboxes));
+                let select = cx.new(|cx| {
+                    let mut select = Select::new("flow-inbox-pick", window, cx);
+                    select.set_leading_icon(Some(Icon::Inbox));
+                    select.set_placeholder("Pick an inbox", cx);
+                    select.searchable("Search inboxes", Some(Rc::new(inbox_pick::rows)), window, cx);
+                    select.set_items(items, cx);
+                    select.set_selected(selected, cx);
+                    select
+                });
+                let field = spec.clone();
+                subscriptions.push(cx.subscribe_in(&select, window, move |this, select, SelectEvent::Change(item), _, cx| this.inbox_picked(node, &field, select, item.value.as_ref(), cx)));
+                FieldInput::Pick(select)
+            } else if spec.kind == FieldKind::Code {
                 let state = cx.new(|cx| TextareaState::new(window, cx).placeholder(placeholder).rows(10));
                 state.update(cx, |s, cx| {
                     s.set_editor_style(ui::input_style());
@@ -574,7 +682,34 @@ impl FlowView {
             };
             fields.push(DrawerField { spec: spec.clone(), input });
         }
+        if fields.iter().any(|f| matches!(f.input, FieldInput::Pick(_))) {
+            let weak = cx.entity().downgrade();
+            subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+                if weak.update(cx, |this, cx| this.pick_key(&event.keystroke, window, cx)).unwrap_or(false) {
+                    cx.stop_propagation();
+                }
+            }));
+        }
         self.drawer = Some(Drawer { node, fields, _subscriptions: subscriptions });
+    }
+
+    /// The picker takes its keys (arrows, Enter, Esc, typing) before the canvas's own handlers see them.
+    fn pick_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(drawer) = &self.drawer else { return false };
+        let selects: Vec<Entity<Select>> = drawer.fields.iter().filter_map(|f| if let FieldInput::Pick(select) = &f.input { Some(select.clone()) } else { None }).collect();
+        selects.into_iter().any(|select| select.update(cx, |s, cx| s.handle_key(keystroke, window, cx)))
+    }
+
+    /// A row of the inbox picker: an inbox becomes the node's field, "New inbox..." asks the window for one and leaves the field as it was.
+    fn inbox_picked(&mut self, node: usize, spec: &FieldSpec, select: &Entity<Select>, value: &str, cx: &mut Context<Self>) {
+        if value != inbox_pick::NEW_INBOX {
+            self.draft.set_field(node, spec, value);
+            return self.edited(cx);
+        }
+        let machine = self.machine();
+        let before = inbox_pick::selected(&self.draft.field_text(node, &spec.name), &machine, &self.inboxes);
+        select.update(cx, |select, cx| select.set_selected(before, cx));
+        cx.emit(FlowViewEvent::NewInbox { machine, node });
     }
 
     fn field_typed(&mut self, node: usize, spec: &FieldSpec, text: &str, cx: &mut Context<Self>) {
@@ -888,6 +1023,7 @@ impl FlowView {
             let optional = !field.spec.required;
             match &field.input {
                 FieldInput::Line(state) => ui::form::text_field(label, optional, state, state.read(cx).focus_handle(cx).is_focused(window)),
+                FieldInput::Pick(select) => ui::form::form_field(label, optional, select.clone()),
                 FieldInput::Area(state) => {
                     let focused = state.read(cx).focus_handle(cx).is_focused(window);
                     ui::form::text_area_field(label, optional, state, focused, CODE_FIELD_HEIGHT).font_family(mono())

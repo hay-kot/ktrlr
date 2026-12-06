@@ -177,6 +177,11 @@ impl Select {
         self.selected.as_ref()
     }
 
+    #[cfg(test)]
+    pub fn items(&self) -> &[SelectItem] {
+        &self.items
+    }
+
     /// Sets the chosen item without emitting `Change`. It need not be in `items`
     /// (a pasted remote is not).
     pub fn set_selected(&mut self, item: Option<SelectItem>, cx: &mut Context<Self>) {

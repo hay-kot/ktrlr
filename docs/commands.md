@@ -628,11 +628,21 @@ Open a workflow as a tab: the workflow view, a graph of the workflow's nodes (so
 
 ## `workflow.new`
 
-Make an empty workflow named "New workflow" (`workflow.create` of the daemon) on machine (default: this one) and open it as `workflow.open` does. The + button of the Workflows section does the same. Needs the inbox feature.
+Make an empty workflow (`workflow.create` of the daemon) on machine (default: this one) and open it as `workflow.open` does. title names it (default: "New workflow"). A person's call without machine or title, on an app that knows other machines, opens a dialog with a name field and a machine picker (this computer first; a machine that is not connected is listed faded); with only this computer it makes the workflow at once. The + button of the Workflows section does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `machine` | no |
+| `title` | no |
+
+## `workflow.rename`
+
+Change a workflow's title (`workflow.rename` of the daemon): the file's `name:` changes, its comments and every other line stay, and its id never changes. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person's call without title opens a prompt with the current title; an agent's call needs title. A row's menu in the Workflows section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `workflow` | yes |
+| `title` | no |
 
 ## `workflow.delete`
 
@@ -641,6 +651,71 @@ Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it
 | Argument | Required |
 |---|---|
 | `workflow` | yes |
+| `confirmed` | no |
+
+## `inbox.new`
+
+Make an inbox (`inbox.create` of the daemon) on machine (default: this one; the folder's machine when folder is given) with title, in folder (`<machine>/<id>`, default none). A person's call without title opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs title. The + button of the Inbox section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `title` | no |
+| `machine` | no |
+| `folder` | no |
+
+## `inbox.rename`
+
+Change an inbox's title (`inbox.update` of the daemon); its id stays, so workflows and tags keep working. inbox is `<machine>/<id>` or a bare `<id>` for this machine. A person's call without title opens a prompt with the current title; an agent's call needs title. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `inbox` | yes |
+| `title` | no |
+
+## `inbox.move`
+
+Move an inbox into a folder (`inbox.update` of the daemon): folder is `<machine>/<id>` of a folder on the inbox's machine, or an empty text for no folder. A person's call without folder opens a menu of that machine's folders and No folder; an agent's call needs folder. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `inbox` | yes |
+| `folder` | no |
+
+## `inbox.delete`
+
+Delete an inbox (`inbox.delete` of the daemon) with its memberships, seen mark and tags, and close its tabs. inbox is `<machine>/<id>` or a bare `<id>` for this machine. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person then sees a second confirm that deletes anyway, an agent's call fails with the daemon's words unless force is true. A person confirms first unless confirmed is true. A row's menu in the Inbox section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `inbox` | yes |
+| `confirmed` | no |
+| `force` | no |
+
+## `inbox_folder.new`
+
+Make an inbox folder (`inbox_folder.create` of the daemon) named name on machine (default: this one). A person's call without name opens a dialog with a name field, and a machine picker when other machines are known and machine is not given; an agent's call needs name. The folder button of the Inbox section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `name` | no |
+| `machine` | no |
+
+## `inbox_folder.rename`
+
+Change an inbox folder's name (`inbox_folder.update` of the daemon). folder is `<machine>/<id>` or a bare `<id>` for this machine. A person's call without name opens a prompt with the current name; an agent's call needs name. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `folder` | yes |
+| `name` | no |
+
+## `inbox_folder.delete`
+
+Delete an inbox folder (`inbox_folder.delete` of the daemon): its inboxes stay, with no folder, and its tags go. folder is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Inbox section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `folder` | yes |
 | `confirmed` | no |
 
 ## `inbox.refresh`
@@ -1341,7 +1416,7 @@ Toggle a mod as the overlay its mod.json describes; calling again closes it. A p
 
 ## `overlay.close`
 
-Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.
+Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, name, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new.
 
 | Argument | Required |
 |---|---|

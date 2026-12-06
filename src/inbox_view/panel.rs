@@ -16,6 +16,9 @@ use crate::ui;
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
 
+/// The hover group of a row: its menu button shows while the row is hovered, and the tag mark and unread count give it the place.
+const ROW: &str = "inbox-panel-row";
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MachineEntry {
     pub name: String,
@@ -86,15 +89,17 @@ impl Listing {
         let non_empty = |v: &Value, key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let list = |key: &str| reply[key].as_array().into_iter().flatten().collect::<Vec<_>>();
         let tags = |v: &Value| crate::session_tags::tags_of(&v["tags"]);
+        // The app keeps this machine's ids bare (`daemon::own_ids`), but the panel's ids are `<machine>/<id>` everywhere: inbox.open, tag.edit and the tab props take that form.
+        let qualified = |v: &Value, key: &str| non_empty(v, key).map(|id| if id.contains('/') { id } else { format!("{}/{id}", text(v, "machine")) });
         Listing {
             machines: list("machines").into_iter().map(|m| MachineEntry { name: text(m, "name").to_owned(), state: text(m, "state").to_owned(), error: non_empty(m, "error") }).collect(),
             inboxes: list("inboxes")
                 .into_iter()
                 .map(|i| InboxEntry {
-                    id: text(i, "id").to_owned(),
+                    id: qualified(i, "id").unwrap_or_default(),
                     machine: text(i, "machine").to_owned(),
                     title: non_empty(i, "title").unwrap_or_else(|| text(i, "id").to_owned()),
-                    folder: non_empty(i, "folder"),
+                    folder: qualified(i, "folder"),
                     position: i["position"].as_i64().unwrap_or(0),
                     unread: i["unread"].as_u64().unwrap_or(0),
                     tags: tags(i),
@@ -103,7 +108,7 @@ impl Listing {
                 .collect(),
             folders: list("folders")
                 .into_iter()
-                .map(|f| FolderEntry { id: text(f, "id").to_owned(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), position: f["position"].as_i64().unwrap_or(0), tags: tags(f) })
+                .map(|f| FolderEntry { id: qualified(f, "id").unwrap_or_default(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), position: f["position"].as_i64().unwrap_or(0), tags: tags(f) })
                 .collect(),
         }
     }
@@ -194,8 +199,9 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
 
 pub enum PanelEvent {
     Open { inbox: String },
-    /// A right-click on an inbox (`kind` "inbox") or a folder heading ("folder"), by the id `tag.edit` takes.
-    Menu { kind: &'static str, id: String },
+    /// The menu of an inbox (`kind` "inbox") or a folder heading ("folder"), by the id `tag.edit` takes. `anchor` is the row's menu
+    /// button, which the menu hangs from; None for a right-click, which opens at the pointer.
+    Menu { kind: &'static str, id: String, anchor: Option<Bounds<Pixels>> },
 }
 
 impl EventEmitter<PanelEvent> for InboxPanel {}
@@ -206,13 +212,14 @@ pub struct InboxPanel {
     error: Option<String>,
     selected: Option<String>,
     events_seen: u64,
+    anchors: ui::Anchors,
     _watch: Task<()>,
 }
 
 impl InboxPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let watch = daemon::watch_view(cx, daemon::on_counter(daemon::inbox_changes, |v: &mut Self| &mut v.events_seen, |this, cx| this.load(cx)));
-        let panel = InboxPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), _watch: watch };
+        let panel = InboxPanel { listing: None, filter: Filter::default(), error: None, selected: None, events_seen: daemon::inbox_changes(), anchors: ui::Anchors::default(), _watch: watch };
         panel.load(cx);
         panel
     }
@@ -297,6 +304,26 @@ impl InboxPanel {
         self.listing.as_ref()?.inboxes.iter().find(|i| i.id == inbox).map(|i| i.title.clone())
     }
 
+    pub fn inbox(&self, inbox: &str) -> Option<InboxEntry> {
+        self.listing.as_ref()?.inboxes.iter().find(|i| i.id == inbox).cloned()
+    }
+
+    pub fn folder(&self, folder: &str) -> Option<FolderEntry> {
+        self.listing.as_ref()?.folders.iter().find(|f| f.id == folder).cloned()
+    }
+
+    /// The folders of one machine, in the panel's order.
+    pub fn folders_on(&self, machine: &str) -> Vec<FolderEntry> {
+        let mut folders: Vec<FolderEntry> = self.listing.iter().flat_map(|l| l.folders.iter()).filter(|f| f.machine == machine).cloned().collect();
+        folders.sort_by_key(|f| f.position);
+        folders
+    }
+
+    /// The inboxes that sit in `folder`, for the words of its delete confirm.
+    pub fn inbox_count_in(&self, folder: &str) -> usize {
+        self.listing.iter().flat_map(|l| l.inboxes.iter()).filter(|i| i.folder.as_deref() == Some(folder)).count()
+    }
+
     /// The strip's lines: the machines that do not answer, or the whole call's failure when no machine answered.
     fn strip_lines(&self) -> Vec<String> {
         if let Some(error) = &self.error {
@@ -318,16 +345,19 @@ impl InboxPanel {
                 .into_any_element(),
             PanelRow::Folder { name, id, tags } => {
                 let selector = format!("inbox-panel-folder-{id}");
+                let menu = id.clone();
                 ui::tree::SIDEBAR
                     .row(0, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
+                    .group(ROW)
                     .text_color(c("muted"))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        cx.emit(PanelEvent::Menu { kind: "folder", id: id.clone() });
+                        cx.emit(PanelEvent::Menu { kind: "folder", id: menu.clone(), anchor: None });
                     }))
-                    .child(tag_slot(&tags))
+                    .child(ui::hidden_on_hover(div().flex_none().child(tag_slot(&tags)), ROW))
+                    .child(self.more_button("folder", id, cx))
                     .into_any_element()
             }
             PanelRow::Inbox { id, title, unread, depth, tags } => {
@@ -341,21 +371,80 @@ impl InboxPanel {
                 let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("hover"))) };
                 let open = id.clone();
                 let menu = id.clone();
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected = Some(open.clone());
-                    cx.emit(PanelEvent::Open { inbox: open.clone() });
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone() });
-                }))
-                .child(tag_slot(&tags))
-                .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(unread_label(unread)))
-                .into_any_element()
+                el.group(ROW)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = Some(open.clone());
+                        cx.emit(PanelEvent::Open { inbox: open.clone() });
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone(), anchor: None });
+                    }))
+                    .child(ui::hidden_on_hover(
+                        div().flex_none().flex().items_center().gap(z(6.0)).child(tag_slot(&tags)).child(div().text_size(z(11.5)).text_color(c("dim")).child(unread_label(unread))),
+                        ROW,
+                    ))
+                    .child(self.more_button("inbox", id, cx))
+                    .into_any_element()
             }
         }
     }
+}
+
+impl InboxPanel {
+    /// The row's menu button, in the trailing slot while the row is hovered. The same menu opens from a right-click.
+    fn more_button(&self, kind: &'static str, id: String, cx: &mut Context<Self>) -> impl IntoElement {
+        let anchors = self.anchors.clone();
+        let anchor = format!("inbox-panel-more-{id}");
+        ui::hover_only(
+            div().absolute().right(z(8.0)).top_0().bottom_0().flex().items_center().child(
+                ui::sidebar_icons::row_button(SharedString::from(anchor.clone()), ui::Icon::MoreVertical)
+                    .child(self.anchors.track(anchor.clone()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(PanelEvent::Menu { kind, id: id.clone(), anchor: anchors.bounds(&anchor) });
+                    })),
+            ),
+            ROW,
+        )
+    }
+}
+
+/// One line of a row's menu: label, icon name, command, its args, and whether a rule goes above it (`session_tree::items_menu`).
+pub type MenuRow = (String, &'static str, &'static str, Value, bool);
+
+/// The right-click and ⋮ menu of an inbox. Move to folder is there only when it has somewhere to go: the machine has a folder, or the inbox sits in one.
+pub fn inbox_menu(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = vec![("Rename".to_owned(), "square-pen", "inbox.rename", json!({ "inbox": inbox.id }), false)];
+    if inbox.folder.is_some() || folders.iter().any(|f| f.machine == inbox.machine) {
+        rows.push(("Move to folder...".to_owned(), "folder", "inbox.move", json!({ "inbox": inbox.id }), false));
+    }
+    rows.push(("Edit tags...".to_owned(), "tag", "inbox.tags", json!({ "kind": "inbox", "id": inbox.id }), false));
+    rows.push(("Delete inbox".to_owned(), "x", "inbox.delete", json!({ "inbox": inbox.id }), true));
+    rows
+}
+
+/// The folders an inbox can move to, then No folder while it sits in one. The folder it is in is no choice.
+pub fn folder_choices(inbox: &InboxEntry, folders: &[FolderEntry]) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = folders
+        .iter()
+        .filter(|f| f.machine == inbox.machine && inbox.folder.as_deref() != Some(f.id.as_str()))
+        .map(|f| (f.name.clone(), "folder", "inbox.move", json!({ "inbox": inbox.id, "folder": f.id }), false))
+        .collect();
+    if inbox.folder.is_some() {
+        rows.push(("No folder".to_owned(), "x", "inbox.move", json!({ "inbox": inbox.id, "folder": "" }), !rows.is_empty()));
+    }
+    rows
+}
+
+pub fn folder_menu(folder: &FolderEntry) -> Vec<MenuRow> {
+    vec![
+        ("Rename".to_owned(), "square-pen", "inbox_folder.rename", json!({ "folder": folder.id }), false),
+        ("Edit tags...".to_owned(), "tag", "inbox.tags", json!({ "kind": "folder", "id": folder.id }), false),
+        ("Delete folder".to_owned(), "x", "inbox_folder.delete", json!({ "folder": folder.id }), true),
+    ]
 }
 
 /// The tag glyph's slot, as a session row has it: it keeps its width while the item has no tags, so a row does not shift when the first one is added.
@@ -398,7 +487,6 @@ mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
     use super::{FolderEntry, InboxEntry, InboxPanel, Listing, MachineEntry, PanelRow, rows};
     use crate::sessions::filter::Filter;
-    use gpui::AppContext as _;
     use serde_json::Value;
 
     fn inbox(machine: &str, id: &str, title: &str, folder: Option<&str>, unread: u64, position: i64) -> InboxEntry {
@@ -516,6 +604,61 @@ mod tests {
     fn the_heading_counts_every_unread_item() {
         assert_eq!(listing().total_unread(&Filter::default()), 127);
         assert_eq!(Listing::default().total_unread(&Filter::default()), 0);
+    }
+
+    fn commands(rows: &[super::MenuRow]) -> Vec<(&str, &str)> {
+        rows.iter().map(|(label, _, command, _, _)| (label.as_str(), *command)).collect()
+    }
+
+    #[test]
+    fn an_inbox_menu_has_rename_move_tags_and_delete() {
+        let l = listing();
+        let review = &l.inboxes[0];
+        let rows = super::inbox_menu(review, &l.folders);
+        assert_eq!(commands(&rows), [("Rename", "inbox.rename"), ("Move to folder...", "inbox.move"), ("Edit tags...", "inbox.tags"), ("Delete inbox", "inbox.delete")]);
+        assert_eq!(rows[0].3, serde_json::json!({ "inbox": "local/in-review" }));
+        assert_eq!(rows[2].3, serde_json::json!({ "kind": "inbox", "id": "local/in-review" }), "the tags entry keeps its command");
+        assert!(rows[3].4, "Delete sits under a rule");
+    }
+
+    #[test]
+    fn move_to_folder_shows_only_where_there_is_somewhere_to_go() {
+        let l = listing();
+        let loose = &l.inboxes[1];
+        assert!(commands(&super::inbox_menu(loose, &l.folders)).iter().any(|(_, c)| *c == "inbox.move"), "its machine has folders");
+        assert!(!commands(&super::inbox_menu(loose, &[])).iter().any(|(_, c)| *c == "inbox.move"), "no folders and not in one: nothing to move to");
+        let elsewhere = &l.inboxes[3];
+        assert!(!commands(&super::inbox_menu(elsewhere, &l.folders)).iter().any(|(_, c)| *c == "inbox.move"), "the folders are another machine's");
+        let kept = InboxEntry { folder: Some("local/fo-gone".into()), ..loose.clone() };
+        assert!(commands(&super::inbox_menu(&kept, &[])).iter().any(|(_, c)| *c == "inbox.move"), "an inbox in a folder can always leave it");
+    }
+
+    #[test]
+    fn the_folder_choices_are_the_machines_other_folders_and_no_folder_only_when_in_one() {
+        let l = listing();
+        let names = |inbox: &InboxEntry| super::folder_choices(inbox, &l.folders).iter().map(|r| (r.0.clone(), r.3["folder"].clone())).collect::<Vec<_>>();
+        assert_eq!(names(&l.inboxes[1]), [("Pull requests".to_owned(), serde_json::json!("local/fo-prs")), ("Later".to_owned(), serde_json::json!("local/fo-empty"))]);
+        assert_eq!(names(&l.inboxes[0]), [("Later".to_owned(), serde_json::json!("local/fo-empty")), ("No folder".to_owned(), serde_json::json!(""))], "not the folder it is in");
+        assert!(names(&l.inboxes[3]).is_empty(), "box has no folder");
+    }
+
+    #[test]
+    fn a_folder_menu_has_rename_tags_and_delete() {
+        let rows = super::folder_menu(&listing().folders[0]);
+        assert_eq!(commands(&rows), [("Rename", "inbox_folder.rename"), ("Edit tags...", "inbox.tags"), ("Delete folder", "inbox_folder.delete")]);
+        assert_eq!(rows[1].3, serde_json::json!({ "kind": "folder", "id": "local/fo-prs" }));
+    }
+
+    #[test]
+    fn this_machines_ids_come_back_bare_and_the_panel_keeps_them_qualified() {
+        // `daemon::call` strips `local/` from every `id`, but a row's `folder` keeps it.
+        let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [{"id": "in-a", "machine": "local", "title": "A", "folder": "local/fo-1", "position": 0, "unread": 0}, {"id": "box/in-b", "machine": "box", "title": "B", "folder": "fo-2", "position": 0, "unread": 0}], "folders": [{"id": "fo-1", "machine": "local", "name": "One", "position": 0}]}"#).unwrap();
+        let l = Listing::from_reply(&reply);
+        assert_eq!((l.inboxes[0].id.as_str(), l.inboxes[0].folder.as_deref()), ("local/in-a", Some("local/fo-1")));
+        assert_eq!((l.inboxes[1].id.as_str(), l.inboxes[1].folder.as_deref()), ("box/in-b", Some("box/fo-2")));
+        assert_eq!(l.folders[0].id, "local/fo-1");
+        let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
+        assert_eq!(&shown[..3], ["machine local", "folder One", "1 local/in-a"], "the inbox is found under its folder");
     }
 
     #[gpui::test]

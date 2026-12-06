@@ -14,6 +14,7 @@ mod pane_drag;
 mod pane_size;
 mod row_window;
 mod section_drag;
+mod section_ops;
 mod section_size;
 mod session_tree;
 mod titlebar;
@@ -807,6 +808,11 @@ pub struct AppWindow {
     risk_waiting: Option<gpui::EntityId>,
     /// The tag editor of a session (`session.tags` with no tags) with the subscription that answers it.
     item_edit: Option<(Entity<crate::item_edit::ItemEdit>, Subscription)>,
+    /// The name prompt of a create or rename in the Workflows and Inbox sections.
+    name_dialog: Option<(Entity<crate::name_dialog::NameDialog>, Subscription)>,
+    /// The daemon writes the section commands would send, which a test reads instead of reaching a daemon.
+    #[cfg(test)]
+    sent_ops: Vec<(String, Value)>,
     /// A yes/no question (`ask`) with the subscription that answers it.
     question: Option<(Entity<crate::confirm::Confirm>, Subscription)>,
     /// Stops, recycles and deletes in flight, by session id. The tree and the
@@ -872,8 +878,6 @@ pub struct AppWindow {
 
 /// The id `drive.diagram` gives the Drive page's view in its overlay id: it is no pane.
 const DRIVE_PAGE: &str = "page";
-/// What the + button of the Workflows section names a new workflow. Workflows keep their id when renamed, and the title is the file's `name:`.
-const NEW_WORKFLOW_TITLE: &str = "New workflow";
 
 /// `drive.diagrams --out`: each SVG as `diagram-<index>.svg` in `out`, which is made if missing.
 fn write_diagram_files(out: &std::path::Path, svgs: &[(usize, Arc<str>)]) -> Result<(), String> {
@@ -1030,6 +1034,9 @@ impl AppWindow {
             session_risk: None,
             risk_waiting: None,
             item_edit: None,
+            name_dialog: None,
+            #[cfg(test)]
+            sent_ops: Vec::new(),
             question: None,
             pending: HashMap::new(),
             failures: HashMap::new(),
@@ -1923,9 +1930,9 @@ impl AppWindow {
             if !self.flow_views.contains_key(&pane) {
                 let view = cx.new(|cx| crate::flow_view::FlowView::from_props(&props, cx));
                 let titled = pane.clone();
-                cx.subscribe_in(&view, window, move |this, _, event: &crate::flow_view::FlowViewEvent, window, cx| {
-                    let crate::flow_view::FlowViewEvent::Titled(name) = event;
-                    this.pane_titled(&titled, name, window, cx);
+                cx.subscribe_in(&view, window, move |this, view, event: &crate::flow_view::FlowViewEvent, window, cx| match event {
+                    crate::flow_view::FlowViewEvent::Titled(name) => this.pane_titled(&titled, name, window, cx),
+                    crate::flow_view::FlowViewEvent::NewInbox { machine, node } => this.new_inbox_for_node(view.clone(), machine.clone(), *node, window, cx),
                 })
                 .detach();
                 self.flow_views.insert(pane, view);
@@ -1956,7 +1963,7 @@ impl AppWindow {
             let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
                 match event {
                     PanelEvent::Open { inbox } => this.run("inbox.open", json!({ "inbox": inbox }), window, cx),
-                    PanelEvent::Menu { kind, id } => this.open_inbox_menu(kind, id, window, cx),
+                    PanelEvent::Menu { kind, id, anchor } => this.open_inbox_menu(kind, id, *anchor, window, cx),
                 }
             });
             let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
@@ -2069,10 +2076,15 @@ impl AppWindow {
     }
 
     /// Makes an empty workflow on `machine` (default: this one) and opens it. The daemon names it by id, the title is the file's `name:`.
-    fn new_workflow(&mut self, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut params = json!({ "title": NEW_WORKFLOW_TITLE });
+    fn new_workflow(&mut self, machine: Option<String>, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        let mut params = json!({ "title": title });
         if let Some(machine) = machine {
             params["machine"] = json!(machine);
+        }
+        self.record_op("workflow.create", &params);
+        // A window test has no daemon to ask.
+        if cfg!(test) {
+            return;
         }
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { crate::daemon::call("workflow.create", params) }).await;
@@ -2103,18 +2115,7 @@ impl AppWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_executor().spawn(async move { crate::daemon::call("workflow.delete", params) }).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => {
-                    let panes: Vec<String> = this
-                        .model
-                        .tabs()
-                        .flat_map(|t| t.root.panes())
-                        .filter(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::flow_view::VIEW && props["workflow"] == target.as_str()))
-                        .map(|n| n.id.clone())
-                        .collect();
-                    for pane in panes {
-                        this.run("pane.close", json!({ "pane": pane }), window, cx);
-                    }
-                }
+                Ok(_) => this.close_view_panes(crate::flow_view::VIEW, "workflow", &target, window, cx),
                 Err(e) => this.error_notice("Couldn't delete the workflow", &e.message, window, cx),
             });
         })
@@ -5799,7 +5800,7 @@ impl AppWindow {
         {
             return json!({ "error": "a terminal layout block is focused, not a pane; focus a pane or pass an explicit pane id" });
         }
-        if person && name.ends_with(".rename") && args.get("name").is_none_or(Value::is_null) {
+        if person && asks_name_first(name) && args.get("name").is_none_or(Value::is_null) {
             self.ask_name(name, args, window, cx);
             return json!({ "asked": "name" });
         }
@@ -6590,9 +6591,38 @@ impl AppWindow {
                 let r = self.open_workflow(&workflow, window, cx);
                 self.answer(r);
             }
-            "workflow.new" => {
-                let machine = Self::owned(a, "machine").filter(|m| !m.is_empty());
-                self.new_workflow(machine, window, cx);
+            "workflow.new" => self.workflow_new(a, person, window, cx),
+            "workflow.rename" => {
+                let r = self.workflow_rename(a, person, window, cx);
+                self.answer(r);
+            }
+            "inbox.new" => {
+                let r = self.inbox_new(a, person, window, cx);
+                self.answer(r);
+            }
+            "inbox.rename" => {
+                let r = self.inbox_rename(a, person, window, cx);
+                self.answer(r);
+            }
+            "inbox.move" => {
+                let r = self.inbox_move(a, person, window, cx);
+                self.answer(r);
+            }
+            "inbox.delete" => {
+                let r = self.inbox_delete(a, person, window, cx);
+                self.answer(r);
+            }
+            "inbox_folder.new" => {
+                let r = self.folder_new(a, person, window, cx);
+                self.answer(r);
+            }
+            "inbox_folder.rename" => {
+                let r = self.folder_rename(a, person, window, cx);
+                self.answer(r);
+            }
+            "inbox_folder.delete" => {
+                let r = self.folder_delete(a, person, window, cx);
+                self.answer(r);
             }
             "workflow.delete" => {
                 let Some(workflow) = Self::owned(a, "workflow") else { return self.fail("workflow.delete needs workflow") };
@@ -8486,6 +8516,7 @@ impl AppWindow {
                 "new_session" => self.close_new_session(window, cx),
                 "session_risk" => self.close_session_risk(window, cx),
                 "session_edit" => self.close_item_edit(window, cx),
+                "name" => self.close_name_dialog(window, cx),
                 "question" => self.close_question(window, cx),
                 _ => return false,
             }
@@ -8519,6 +8550,9 @@ impl AppWindow {
         }
         if self.item_edit.is_some() {
             open.push("session_edit");
+        }
+        if self.name_dialog.is_some() {
+            open.push("name");
         }
         if self.question.is_some() {
             open.push("question");
@@ -9778,8 +9812,14 @@ impl AppWindow {
 
 const TOAST_STACK_ID: &str = "toast-stack";
 
+/// Whether a person's rename without a name opens the rename prompt. The workflow, inbox and folder renames name their
+/// own argument (`title`, `name`) and ask on the name dialog, with the current name in it.
+fn asks_name_first(name: &str) -> bool {
+    name.ends_with(".rename") && !matches!(name, "workflow.rename" | "inbox.rename" | "inbox_folder.rename")
+}
+
 /// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
-const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close"];
+const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close", "inbox.delete", "inbox_folder.delete"];
 
 /// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
 fn inbox_side(sections: &[(String, bool)]) -> Vec<String> {
@@ -10747,6 +10787,7 @@ impl Render for AppWindow {
             .children(self.new_session.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.session_risk.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.item_edit.as_ref().map(|(dialog, _)| dialog.clone()))
+            .children(self.name_dialog.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(self.drive_dialog(cx))
             .children(tracker)
@@ -14942,6 +14983,76 @@ mod tests {
     }
 
     #[test]
+    fn a_deliver_node_picks_its_inbox_from_the_machines_list() {
+        in_own_process("deliver_picker");
+    }
+
+    /// The deliver node's `inbox` is a picker of the workflow machine's inboxes, with "New inbox..." last.
+    #[gpui::test]
+    fn deliver_picker(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("deliver_picker") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let flow = view.update_in(cx, |this, window, cx| {
+            let opened = this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
+            let pane = opened["pane"].as_str().unwrap_or_else(|| panic!("a pane: {opened}")).to_owned();
+            this.flow_views[&pane].clone()
+        });
+        let sheet = json!({
+            "id": "wf-work", "machine": "box", "text": "", "error": null,
+            "graph": { "name": "Work", "nodes": [{ "id": "out", "type": "deliver", "pos": [0, 0], "fields": { "inbox": "in-gone" } }, { "id": "mail", "type": "deliver", "pos": [300, 0], "fields": {} }], "wires": [] },
+            "ports": { "out": { "inputs": 1, "outputs": 0 }, "mail": { "inputs": 1, "outputs": 0 } },
+            "types": [{ "type": "deliver", "kind": "deliver", "fields": [{ "name": "inbox", "kind": "string", "required": true, "default": null }] }]
+        });
+        let inboxes: serde_json::Value = serde_json::from_str(r#"{"inboxes": [
+            {"id": "box/in-b", "machine": "box", "title": "Review me", "folder": "box/fo-1"},
+            {"id": "box/in-a", "machine": "box", "title": "alpha", "folder": null},
+            {"id": "local/in-l", "machine": "local", "title": "Local only", "folder": null}],
+            "folders": [{"id": "box/fo-1", "machine": "box", "name": "Pull requests"}]}"#).unwrap();
+        cx.update(|window, cx| flow.update(cx, |flow, cx| {
+            flow.seed(&sheet, cx);
+            flow.seed_inboxes(&inboxes, cx);
+            flow.select_node(0, window, cx);
+        }));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let picker = flow.read_with(cx, |flow, cx| flow.picker(cx)).expect("a deliver node's inbox is a picker");
+        assert_eq!(picker.0, ["in-a", "in-b", "\u{1}new-inbox"], "the workflow's machine's inboxes by title, then New inbox...");
+        assert_eq!(picker.1.as_deref(), Some("in-gone"), "an id that names no listed inbox stays shown");
+
+        cx.update(|_, cx| flow.update(cx, |flow, cx| flow.pick("in-b", cx)));
+        assert_eq!(flow.read_with(cx, |flow, _| (flow.field_value(0, "inbox"), flow.unsaved())), ("in-b".to_owned(), true), "the node names the bare id, unsaved until Save");
+
+        cx.update(|_, cx| flow.update(cx, |flow, cx| flow.pick("\u{1}new-inbox", cx)));
+        assert_eq!(flow.read_with(cx, |flow, _| flow.field_value(0, "inbox")), "in-b", "New inbox... leaves the field until the inbox exists");
+        view.update_in(cx, |this, _, cx| {
+            let dialog = this.name_dialog.as_ref().expect("New inbox... asks for a title").0.clone();
+            assert!(!dialog.read(cx).has_picker(), "the inbox goes on the workflow's machine: no machine to pick");
+        });
+        view.update_in(cx, |this, window, cx| {
+            let dialog = this.name_dialog.as_ref().unwrap().0.clone();
+            dialog.update(cx, |d, cx| {
+                d.type_name("Fresh", window, cx);
+                d.submit_now(cx);
+            });
+        });
+        view.update_in(cx, |this, _, _| {
+            assert_eq!(this.sent_ops.last().cloned(), Some(("inbox.create".to_owned(), json!({ "title": "Fresh", "machine": "box" }))));
+        });
+        cx.update(|_, cx| flow.update(cx, |flow, cx| flow.inbox_made(0, "in-new", cx)));
+        assert_eq!(flow.read_with(cx, |flow, _| flow.field_value(0, "inbox")), "in-new", "the made inbox is picked");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let shown = flow.read_with(cx, |flow, cx| flow.picker(cx)).unwrap().1;
+        assert_eq!(shown.as_deref(), Some("in-new"), "the rebuilt picker shows it, as its id until the list reloads");
+
+        cx.update(|window, cx| flow.update(cx, |flow, cx| flow.select_node(1, window, cx)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(flow.read_with(cx, |flow, cx| flow.picker(cx)).unwrap().1, None, "a node with no inbox shows the placeholder");
+    }
+
+    #[test]
     fn each_code_view_keeps_the_inbox_or_session_it_focused() {
         in_own_process("view_focus");
     }
@@ -15073,6 +15184,152 @@ mod tests {
             assert_eq!(this.run_as("workflow.delete", json!({ "workflow": "box/wf-nightly" }), true, window, cx), json!({ "asked": true }), "a person is asked first");
             assert!(this.question.is_some());
             assert_eq!(this.model.tabs().count(), 1, "nothing closed before the answer");
+        });
+    }
+
+    #[test]
+    fn the_section_commands_ask_a_person_and_tell_an_agent() {
+        in_own_process("section_ops");
+    }
+
+    /// The Inbox and Workflows commands: the name dialog and its machine picker, confirms, the force question, and what an agent gets.
+    #[gpui::test]
+    fn section_ops(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("section_ops") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let block = |id: &str, title: &str, view: &str| json!({ "id": id, "title": title, "type": "block", "hidden": false, "size": { "weight": 1 }, "content": { "view": view } });
+        let code = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("inbox", "Inbox", "inbox-panel"), block("workflows", "Workflows", "workflows-panel")] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
+        let listing = r#"{"machines": [{"name": "local", "state": "connected"}],
+            "inboxes": [
+                {"id": "local/in-a", "machine": "local", "title": "Alpha", "folder": null, "position": 0, "unread": 0},
+                {"id": "local/in-b", "machine": "local", "title": "Beta", "folder": "local/fo-1", "position": 1, "unread": 0}],
+            "folders": [{"id": "local/fo-1", "machine": "local", "name": "Work", "position": 0}]}"#;
+        let ops = |this: &super::AppWindow| this.sent_ops.clone();
+        view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            this.sync(window, cx);
+            let reply: serde_json::Value = serde_json::from_str(listing).unwrap();
+            let panel = this.inbox_panel.as_ref().expect("the inbox feature makes the panel").0.clone();
+            panel.update(cx, |p, cx| p.apply(Ok(crate::inbox_view::panel::Listing::from_reply(&reply)), cx));
+
+            // This computer alone: no picker, so a workflow is made at once.
+            this.run_as("workflow.new", json!({}), true, window, cx);
+            assert!(this.name_dialog.is_none());
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))));
+
+            // Renames ask a person for the title and fail for an agent that gave none; with a title they call the op.
+            assert_eq!(this.run_as("workflow.rename", json!({ "workflow": "wf-1" }), true, window, cx), json!({ "asked": "name" }));
+            assert!(this.name_dialog.as_ref().is_some_and(|(d, _)| !d.read(cx).has_picker()), "a rename never asks for a machine");
+            this.close_name_dialog(window, cx);
+            assert!(this.run_as("workflow.rename", json!({ "workflow": "wf-1" }), false, window, cx)["error"].as_str().unwrap().contains("needs title"));
+            this.run_as("workflow.rename", json!({ "workflow": "wf-1", "title": " Triage " }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.rename".to_owned(), json!({ "workflow": "local/wf-1", "title": "Triage" }))), "a bare id is this machine's, and the title is trimmed");
+            assert!(this.run_as("workflow.rename", json!({ "title": "x" }), false, window, cx)["error"].is_string(), "workflow is required");
+            this.run_as("inbox.rename", json!({ "inbox": "in-a", "title": "Renamed" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox.update".to_owned(), json!({ "inbox": "local/in-a", "title": "Renamed" }))));
+            this.run_as("inbox_folder.rename", json!({ "folder": "local/fo-1", "name": "Docs" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox_folder.update".to_owned(), json!({ "folder": "local/fo-1", "name": "Docs" }))));
+
+            // A create flow: the dialog has no machine picker with one machine.
+            assert_eq!(this.run_as("inbox.new", json!({}), true, window, cx), json!({ "asked": "name" }));
+            assert!(this.name_dialog.as_ref().is_some_and(|(d, _)| !d.read(cx).has_picker()));
+            this.close_name_dialog(window, cx);
+            assert!(this.run_as("inbox.new", json!({}), false, window, cx)["error"].as_str().unwrap().contains("needs title"));
+            this.run_as("inbox.new", json!({ "title": "Mine", "machine": "box", "folder": "box/fo-9" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox.create".to_owned(), json!({ "title": "Mine", "machine": "box", "folder": "box/fo-9" }))));
+            assert!(this.run_as("inbox_folder.new", json!({}), false, window, cx)["error"].is_string());
+            this.run_as("inbox_folder.new", json!({ "name": "Later" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox_folder.create".to_owned(), json!({ "name": "Later" }))));
+
+            // Move: an agent names the folder (empty means none), a person gets the choices.
+            assert!(this.run_as("inbox.move", json!({ "inbox": "in-a" }), false, window, cx)["error"].as_str().unwrap().contains("needs folder"));
+            this.run_as("inbox.move", json!({ "inbox": "in-b", "folder": "" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox.update".to_owned(), json!({ "inbox": "local/in-b", "folder": "" }))));
+            assert_eq!(this.run_as("inbox.move", json!({ "inbox": "in-a" }), true, window, cx), json!({ "asked": "folder" }));
+            assert!(this.run_as("inbox.move", json!({ "inbox": "box/in-z" }), true, window, cx)["error"].is_string(), "an inbox the panel does not list has no choices");
+        });
+
+        // Other machines are known: the create dialogs gain the picker, an agent's call still goes straight through.
+        crate::daemon::set_machines_for_test(vec![json!({ "name": "box", "link": "connected" }), json!({ "name": "vps", "link": "offline" })]);
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("workflow.new", json!({}), true, window, cx);
+            let dialog = this.name_dialog.as_ref().expect("a person is asked").0.clone();
+            assert!(dialog.read(cx).has_picker(), "more than this computer: the picker shows");
+            let before = ops(this).len();
+            dialog.update(cx, |d, cx| {
+                d.type_name("Nightly", window, cx);
+                d.choose_machine("box");
+                d.submit_now(cx);
+            });
+            assert_eq!(ops(this).len(), before, "nothing is made until the answer is delivered");
+        });
+        view.update_in(cx, |this, window, cx| {
+            assert!(this.name_dialog.is_none(), "the answer closes the dialog");
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "Nightly", "machine": "box" }))));
+            this.run_as("workflow.new", json!({}), false, window, cx);
+            assert!(this.name_dialog.is_none(), "an agent is never asked");
+            assert_eq!(ops(this).last().cloned(), Some(("workflow.create".to_owned(), json!({ "title": "New workflow" }))));
+            this.run_as("workflow.new", json!({ "machine": "box" }), true, window, cx);
+            assert!(this.name_dialog.is_none(), "a person who named the machine is not asked for it");
+
+            assert_eq!(this.run_as("inbox.new", json!({}), true, window, cx), json!({ "asked": "name" }));
+            assert!(this.name_dialog.as_ref().is_some_and(|(d, _)| d.read(cx).has_picker()));
+            assert_eq!(this.run_as("inbox_folder.new", json!({}), true, window, cx), json!({ "asked": "name" }));
+            assert!(this.name_dialog.as_ref().is_some_and(|(d, _)| d.read(cx).has_picker()), "folders take a machine too");
+            assert_eq!(this.run_as("inbox.new", json!({ "machine": "box" }), true, window, cx), json!({ "asked": "name" }));
+            assert!(this.name_dialog.as_ref().is_some_and(|(d, _)| !d.read(cx).has_picker()), "a machine from the caller needs no picker");
+            this.close_name_dialog(window, cx);
+        });
+
+        // Delete asks a person once. A fed inbox then asks again with the daemon's words, and that answer forces it.
+        view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.run_as("inbox.delete", json!({ "inbox": "in-a" }), true, window, cx), json!({ "asked": true }));
+            let question = this.question.as_ref().expect("a confirm").0.clone();
+            assert_eq!(question.read(cx).title(), "Delete inbox?");
+            assert!(question.read(cx).detail().starts_with("Alpha is removed from This computer"), "{}", question.read(cx).detail());
+            this.close_question(window, cx);
+            this.run_as("inbox.delete", json!({ "inbox": "in-a", "confirmed": true }), true, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox.delete".to_owned(), json!({ "inbox": "local/in-a", "force": false }))));
+            this.run_as("inbox.delete", json!({ "inbox": "in-a", "force": true }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox.delete".to_owned(), json!({ "inbox": "local/in-a", "force": true }))), "an agent deletes at once, and forces only when it says so");
+
+            let fed = ktrlr_proto::RpcError::new(ktrlr_proto::ErrorKind::Conflict, "inbox in-a is delivered to by Triage (wf-1)");
+            this.inbox_delete_answered("local/in-a", false, false, Err(fed.clone()), window, cx);
+            assert!(this.question.is_none(), "an agent is told, not asked");
+            this.inbox_delete_answered("local/in-a", true, false, Err(fed), window, cx);
+            let again = this.question.as_ref().expect("the force question").0.clone();
+            assert_eq!(again.read(cx).title(), "Delete inbox anyway?");
+            assert!(again.read(cx).detail().starts_with("inbox in-a is delivered to by Triage (wf-1)."), "the daemon's message shows");
+            again.update(cx, |_, cx| cx.emit(crate::confirm::ConfirmEvent::Confirm));
+        });
+        view.update_in(cx, |this, _, _| {
+            assert!(this.question.is_none());
+            assert_eq!(ops(this).last().cloned(), Some(("inbox.delete".to_owned(), json!({ "inbox": "local/in-a", "force": true }))), "the second answer deletes anyway");
+        });
+
+        // A deleted inbox's tab closes.
+        view.update_in(cx, |this, window, cx| {
+            this.run_as("inbox.open", json!({ "inbox": "local/in-b" }), false, window, cx);
+            let shown = |this: &super::AppWindow| this.model.tabs().flat_map(|t| t.root.panes()).any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "inbox" && props["inbox"] == "local/in-b"));
+            assert!(shown(this));
+            let tab = this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, .. }) if view == "inbox"))).map(|t| t.id.clone()).unwrap();
+            assert_eq!(this.closing_views("inbox", "inbox", "local/in-b"), [("tab.close", json!({ "id": tab, "confirmed": true }))], "a tab alone in its space closes without asking about terminals");
+            assert!(this.closing_views("inbox", "inbox", "local/in-a").is_empty(), "another inbox keeps its tab");
+
+            assert_eq!(this.run_as("inbox_folder.delete", json!({ "folder": "fo-1" }), true, window, cx), json!({ "asked": true }));
+            let question = this.question.as_ref().expect("a confirm").0.clone();
+            assert!(question.read(cx).detail().contains("Its inbox stays and moves out of the folder."), "{}", question.read(cx).detail());
+            this.close_question(window, cx);
+            this.run_as("inbox_folder.delete", json!({ "folder": "fo-1" }), false, window, cx);
+            assert_eq!(ops(this).last().cloned(), Some(("inbox_folder.delete".to_owned(), json!({ "folder": "local/fo-1" }))));
         });
     }
 

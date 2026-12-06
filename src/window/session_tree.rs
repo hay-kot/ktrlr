@@ -586,13 +586,29 @@ impl AppWindow {
         match kind {
             Section::Sessions => actions.push(self.sort_button(cx).into_any_element()),
             Section::Chats => actions.push(self.workspaces_button(cx).into_any_element()),
-            Section::Inbox => actions.push(
-                sidebar_icons::header_button("inbox-refresh-all", Icon::Retry)
-                    .tooltip(|_, cx| cx.new(|_| Tip("Refresh".into())).into())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.run("inbox.refresh", json!({}), window, cx)))
-                    .into_any_element(),
-            ),
+            Section::Inbox => {
+                actions.push(
+                    sidebar_icons::header_button("inbox-refresh-all", Icon::Retry)
+                        .tooltip(|_, cx| cx.new(|_| Tip("Refresh".into())).into())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| this.run("inbox.refresh", json!({}), window, cx)))
+                        .into_any_element(),
+                );
+                actions.push(
+                    sidebar_icons::header_button("inbox-new-folder", Icon::Folder)
+                        .tooltip(|_, cx| cx.new(|_| Tip("New folder".into())).into())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| this.run("inbox_folder.new", json!({}), window, cx)))
+                        .into_any_element(),
+                );
+                actions.push(
+                    sidebar_icons::header_button("inbox-new", Icon::Plus)
+                        .tooltip(|_, cx| cx.new(|_| Tip("New inbox".into())).into())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| this.run("inbox.new", json!({}), window, cx)))
+                        .into_any_element(),
+                );
+            }
             Section::Workflows => actions.push(
                 sidebar_icons::header_button("workflows-new", Icon::Plus)
                     .tooltip(|_, cx| cx.new(|_| Tip("New workflow".into())).into())
@@ -836,10 +852,27 @@ impl AppWindow {
         }
     }
 
-    /// The right-click menu of an inbox (`kind` "inbox") or a folder heading ("folder"): Edit tags for now.
-    pub(super) fn open_inbox_menu(&mut self, kind: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let spec = items_menu(&[("Edit tags...".to_owned(), "square-pen", "inbox.tags", json!({ "kind": kind, "id": id }), false)]);
-        self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+    /// The menu of an inbox (`kind` "inbox") or a folder heading ("folder"), from its ⋮ button (`anchor`, which the menu hangs
+    /// from) or a right-click.
+    pub(super) fn open_inbox_menu(&mut self, kind: &str, id: &str, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((panel, _)) = &self.inbox_panel else { return };
+        let panel = panel.read(cx);
+        let rows = match kind {
+            "folder" => panel.folder(id).map(|folder| crate::inbox_view::panel::folder_menu(&folder)),
+            _ => panel.inbox(id).map(|inbox| crate::inbox_view::panel::inbox_menu(&inbox, &panel.folders_on(&inbox.machine))),
+        };
+        if let Some(rows) = rows {
+            self.open_row_menu_of(&rows, anchor, window, cx);
+        }
+    }
+
+    /// A popup of `rows`, hung from `anchor` when the click came from a button.
+    pub(super) fn open_row_menu_of(&mut self, rows: &[crate::inbox_view::panel::MenuRow], anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bounds) = anchor {
+            ktrlr_shell::clicked::set(bounds);
+        }
+        let borrowed: Vec<(String, &str, &str, Value, bool)> = rows.iter().map(|(label, icon, command, args, separated)| (label.clone(), *icon, *command, args.clone(), *separated)).collect();
+        self.open_overlay(crate::mods::new_overlay_id(), items_menu(&borrowed), window, cx);
     }
 
     /// The menu of a workflow row, from its ⋮ button (`anchor`, which the menu hangs from) or a right-click.
@@ -848,6 +881,7 @@ impl AppWindow {
             ktrlr_shell::clicked::set(bounds);
         }
         let spec = items_menu(&[
+            ("Rename".to_owned(), "square-pen", "workflow.rename", json!({ "workflow": workflow }), false),
             ("Refresh".to_owned(), "rotate-ccw", "inbox.refresh", json!({ "workflow": workflow }), false),
             ("Delete workflow".to_owned(), "x", "workflow.delete", json!({ "workflow": workflow }), true),
         ]);

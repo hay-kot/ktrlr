@@ -300,7 +300,6 @@ mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
     use super::{Listing, PanelRow, WorkflowEntry, WorkflowsPanel, rows};
     use crate::inbox_view::panel::MachineEntry;
-    use gpui::AppContext as _;
     use serde_json::Value;
 
     pub(crate) fn reply() -> Value {

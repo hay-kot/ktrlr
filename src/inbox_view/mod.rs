@@ -46,6 +46,25 @@ pub fn check_inbox(inbox: &str) -> Result<(), String> {
     }
 }
 
+/// An inbox as `<machine>/<id>`, or a bare `<id>` for this machine. Answers the first form.
+pub fn normalize_inbox(inbox: &str) -> Result<String, String> {
+    qualify("inbox", inbox)
+}
+
+/// A folder as `<machine>/<id>`, or a bare `<id>` for this machine. Answers the first form.
+pub fn normalize_folder(folder: &str) -> Result<String, String> {
+    qualify("folder", folder)
+}
+
+fn qualify(kind: &str, id: &str) -> Result<String, String> {
+    let parts: Vec<&str> = id.split('/').collect();
+    match parts.as_slice() {
+        [name] if !name.is_empty() => Ok(format!("local/{name}")),
+        [machine, name] if !machine.is_empty() && !name.is_empty() => Ok(id.to_owned()),
+        _ => Err(format!("{kind} {id:?} is <machine>/<id> or <id>, as `ktrl inbox list` shows it")),
+    }
+}
+
 /// A count as the panel shows it: nothing at zero, `99+` past two digits.
 pub fn unread_label(unread: u64) -> String {
     match unread {

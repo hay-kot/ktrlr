@@ -3273,7 +3273,11 @@ sessions' sections and the Inbox and Workflows sections alone, and puts the sect
 (each Code tab keeps its own). Workflows have a section of their own beside Inbox: each machine is a label, then its
 workflows by title, and a row shows an alert mark with the error on hover when the workflow's file was refused or one of its
 nodes fails (otherwise the hover says when it last polled). Its + button makes a workflow (`workflow.new`), a click opens it, and a
-row's menu (the ⋮ button or a right-click) has Refresh and Delete. Clicking an inbox opens it as a tab in its own
+row's menu (the ⋮ button or a right-click) has Rename, Refresh and Delete. The Inbox section's header has a + button
+(`inbox.new`) and a folder button (`inbox_folder.new`). An inbox row's menu has Rename, Move to folder (only when its machine has a
+folder, or it sits in one; the choices are that machine's folders and No folder), Edit tags and Delete. A folder's menu has Rename,
+Edit tags and Delete (its inboxes stay, with no folder). When the app knows other machines, a create asks which one in the same dialog as the
+name (this computer first, a machine that is not connected is listed faded); with only this computer there is no picker. Clicking an inbox opens it as a tab in its own
 space, beside the sessions and never inside the active one: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
 each new item, an Archived group below the list (closed by default, read when
@@ -3325,10 +3329,25 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   back after a restart.
 - `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
   `show` is `inbox` or `sessions`; without it the sidebar flips.
-- `workflow.new {machine?}` makes an empty workflow called "New workflow" on `machine` (default: this one) with
-  `workflow.create` and opens it. `workflow.delete {workflow, confirmed?}` deletes a workflow (`<machine>/<id>`, or a bare
+- `workflow.new {machine?, title?}` makes an empty workflow called `title` (default "New workflow") on `machine` (default: this
+  one) with `workflow.create` and opens it. A person's call with neither, on an app that knows other machines, opens a dialog
+  with a name and a machine picker first. `workflow.rename {workflow, title?}` changes a workflow's title with the daemon's
+  `workflow.rename` (the file's `name:`; its comments and the id stay): a person's call without `title` opens a prompt with the
+  current title, and an agent's call needs it.
+  `workflow.delete {workflow, confirmed?}` deletes a workflow (`<machine>/<id>`, or a bare
   `<id>` for this machine) with `workflow.delete` of the daemon and closes its tabs; a person is asked first unless
   `confirmed` is true, and an agent's call deletes at once. The items it delivered stay in their inboxes.
+- `inbox.new {title?, machine?, folder?}` makes an inbox with `inbox.create` (on `machine`, default this one, or the folder's
+  machine; in `folder`, `<machine>/<id>`, default none). A person's call without `title` opens a dialog with a name, and a
+  machine picker when other machines are known and `machine` is not given; an agent's call needs `title`.
+  `inbox.rename {inbox, title?}` changes the title (`inbox.update`; the id stays), asking a person for it as `workflow.rename` does.
+  `inbox.move {inbox, folder?}` moves an inbox to `folder` (`<machine>/<id>` of a folder on its machine) or, with an empty
+  text, out of its folder; a person's call without `folder` opens a menu of the choices, an agent's call needs it.
+  `inbox.delete {inbox, confirmed?, force?}` deletes an inbox with `inbox.delete` and closes its tabs. A person is asked first
+  unless `confirmed` is true. The daemon refuses while a workflow still delivers to the inbox and names the workflows: a person
+  then gets a second dialog that deletes anyway, and an agent's call fails with the daemon's words unless it passed `force: true`.
+  `inbox_folder.new {name?, machine?}`, `inbox_folder.rename {folder, name?}` and `inbox_folder.delete {folder, confirmed?}` do the
+  same for folders with `inbox_folder.create|update|delete` (deleting a folder keeps its inboxes, with no folder).
 - `workflow.open {workflow}` opens a workflow as a tab in its own space (`workflow:<machine>/<id>`): the workflow view
   (view kind `workflow`, props `{ "workflow": "<machine>/<id>" }`), a graph of its
   nodes and wires. `workflow` is `<machine>/<id>` (`ktrl workflow list`),
@@ -3357,7 +3376,9 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   A click on a node selects it and opens a drawer on the right (drag its left
   edge to resize it; Esc or a click on the empty canvas closes it) with the
   node's fields from the daemon's type catalog: text, number and, for a
-  script's `code`, a monospace text area; "(optional)" marks the optional ones
+  script's `code`, a monospace text area. A deliver node's `inbox` is a searchable list of the
+  inboxes on the workflow's machine (the folder under each title), with New inbox... as its last row, which asks for a
+  title, makes the inbox on that machine and picks it; an id that names no listed inbox stays shown as it is. "(optional)" marks the optional ones
   and the default is the placeholder. An edit is unsaved until Save, which
   sends it in `graph.nodes[].fields`. Preview runs `workflow.preview` on the saved
   sheet (it takes text, not a graph, so with unsaved edits the button is faded
