@@ -138,6 +138,8 @@ Do not claim:
 
 ## Words
 
+Voice: first person singular. Hayden builds ktrlr on his own, so public copy says "I", never "we" (decided 2026-12-05).
+
 Use:
 
 - session, tab, pane, terminal, machine, task, run, workspace, chat (the app's own nouns, as the README uses them)

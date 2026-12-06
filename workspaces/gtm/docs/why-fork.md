@@ -1,6 +1,6 @@
 # Why ktrlr forked herdr
 
-Status: working draft and source notes. Hayden removed the "Built on herdr" blog draft on 2026-12-05; nothing public tells this story yet. Hayden decided on 2026-12-05 to leave Hive out of public copy for now, so the Hive reason below stays internal.
+Status: internal fact notes. The public story is `origin.md` (why ktrlr exists), not this one. Hayden removed the "Built on herdr" blog draft on 2026-12-05; nothing public tells this story yet. Hayden first decided to leave Hive out of public copy, then on 2026-12-05 decided to name it (see `origin.md`).
 
 ## The short version
 
