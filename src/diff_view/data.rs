@@ -173,6 +173,26 @@ pub struct FileDiff {
     pub error: Option<String>,
 }
 
+/// The viewed marks of a session's diff: each path and the file version it was viewed at.
+pub type ViewedMarks = std::collections::HashMap<String, String>;
+
+#[derive(Deserialize)]
+struct ReviewState {
+    viewed: Vec<Mark>,
+}
+
+#[derive(Deserialize)]
+struct Mark {
+    path: String,
+    version: String,
+}
+
+impl From<ReviewState> for ViewedMarks {
+    fn from(state: ReviewState) -> Self {
+        state.viewed.into_iter().map(|m| (m.path, m.version)).collect()
+    }
+}
+
 /// Where the view reads its diff: the daemon in the app, a fake in tests. Calls block, so the
 /// view makes them on the background executor.
 pub trait DiffSource: Send + Sync + 'static {
@@ -182,6 +202,10 @@ pub trait DiffSource: Send + Sync + 'static {
     fn context(&self, session: &str, target: &Target, path: &str, from: u32, to: u32) -> Result<Vec<Row>, String>;
     /// The checkout's branch refs, local and remote, for a branch diff's `against`.
     fn branches(&self, session: &str) -> Result<Vec<String>, String>;
+    /// The session's viewed marks (`review.state`).
+    fn viewed(&self, session: &str) -> Result<ViewedMarks, String>;
+    /// Marks a file viewed at `version`, or clears it (`review.viewed`), and answers every mark.
+    fn set_viewed(&self, session: &str, path: &str, version: &str, viewed: bool) -> Result<ViewedMarks, String>;
 }
 
 pub struct DaemonSource;
@@ -223,6 +247,14 @@ impl DiffSource for DaemonSource {
         }
         read::<Branches>("diff.branches", json!({ "session": session })).map(|b| b.refs)
     }
+
+    fn viewed(&self, session: &str) -> Result<ViewedMarks, String> {
+        read::<ReviewState>("review.state", json!({ "session": session })).map(Into::into)
+    }
+
+    fn set_viewed(&self, session: &str, path: &str, version: &str, viewed: bool) -> Result<ViewedMarks, String> {
+        read::<ReviewState>("review.viewed", json!({ "session": session, "path": path, "version": version, "viewed": viewed })).map(Into::into)
+    }
 }
 
 /// A window test's source: there is no daemon to ask.
@@ -242,6 +274,14 @@ impl DiffSource for NoDaemon {
     }
 
     fn branches(&self, _: &str) -> Result<Vec<String>, String> {
+        Err("no daemon in tests".into())
+    }
+
+    fn viewed(&self, _: &str) -> Result<ViewedMarks, String> {
+        Err("no daemon in tests".into())
+    }
+
+    fn set_viewed(&self, _: &str, _: &str, _: &str, _: bool) -> Result<ViewedMarks, String> {
         Err("no daemon in tests".into())
     }
 }

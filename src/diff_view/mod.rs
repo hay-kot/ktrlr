@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::settings::{self, color as c, z};
 use crate::ui::select::{Select, SelectEvent, SelectItem};
 use crate::ui::{self, Icon, shell};
-use data::{Base, ChangedFile, Changes, DiffSource, FileDiff, RowKind, Target};
+use data::{Base, ChangedFile, Changes, DiffSource, FileDiff, RowKind, Target, ViewedMarks};
 use stream::{Expanded, Item, Note, Opened, RailRow, Spans};
 
 pub const VIEW: &str = "diff";
@@ -61,6 +61,13 @@ pub struct DiffView {
     isolate: Option<String>,
     /// The old and new sides side by side.
     split: bool,
+    /// The session's viewed marks, as the daemon last answered or the person just set them.
+    viewed: ViewedMarks,
+    /// Marks the stream folded already, so a file the person opens again stays open.
+    folded_for: HashSet<(String, String)>,
+    hide_viewed: bool,
+    /// Why the last viewed mark did not save.
+    viewed_error: Option<String>,
     search: Entity<InputState>,
     query: String,
     matches: Vec<search::Match>,
@@ -128,8 +135,9 @@ impl DiffView {
     pub fn from_props(props: &Value, source: Arc<dyn DiffSource>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = props["session"].as_str().unwrap_or_default().to_owned();
         let mut view = Self::new(session, Target::from_props(props), source, window, cx);
-        if props["split"].as_bool() == Some(true) {
-            view.split = true;
+        view.split = props["split"].as_bool() == Some(true);
+        view.hide_viewed = props["hide_viewed"].as_bool() == Some(true);
+        if view.split || view.hide_viewed {
             view.rebuild(cx);
         }
         view
@@ -227,6 +235,10 @@ impl DiffView {
             folded: HashSet::new(),
             isolate: None,
             split: false,
+            viewed: ViewedMarks::new(),
+            folded_for: HashSet::new(),
+            hide_viewed: false,
+            viewed_error: None,
             search,
             query: String::new(),
             matches: Vec::new(),
@@ -362,6 +374,90 @@ impl DiffView {
             this.update(cx, |this, cx| this.changes_read(read, result, cx)).ok();
         })
         .detach();
+        self.read_viewed(cx);
+    }
+
+    /// A daemon without `review.state` (an older machine) leaves the pane with no marks: the diff reads on.
+    fn read_viewed(&mut self, cx: &mut Context<Self>) {
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.viewed(&session) });
+        cx.spawn(async move |this, cx| {
+            let Ok(marks) = task.await else { return };
+            this.update(cx, |this, cx| {
+                this.viewed = marks;
+                this.rebuild(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the file's diff as read is the one the person viewed. A file not read yet has no version to match.
+    fn is_viewed(&self, path: &str) -> bool {
+        self.loaded.get(path).is_some_and(|d| self.viewed.get(path) == Some(&d.version))
+    }
+
+    fn viewed_paths(&self) -> HashSet<String> {
+        self.files().iter().filter(|f| self.is_viewed(&f.path)).map(|f| f.path.clone()).collect()
+    }
+
+    /// The paths the stream and the rail leave out.
+    fn hidden(&self) -> HashSet<String> {
+        if self.hide_viewed { self.viewed_paths() } else { HashSet::new() }
+    }
+
+    /// Marks a file viewed (and folds it, then goes on to the next file not viewed) or clears its mark.
+    /// The mark shows at once; if the daemon refuses it, it goes back and the toolbar says why.
+    pub fn toggle_viewed(&mut self, file: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        let path = self.path_of(file).map(str::to_owned).ok_or("no such file")?;
+        let version = self.loaded.get(&path).filter(|d| !d.version.is_empty()).map(|d| d.version.clone()).ok_or_else(|| format!("{path} is not read yet"))?;
+        let on = !self.is_viewed(&path);
+        let before = self.viewed.clone();
+        let next = on.then(|| self.next_unviewed(file)).flatten();
+        if on {
+            self.viewed.insert(path.clone(), version.clone());
+            self.folded.insert(path.clone());
+            self.folded_for.insert((path.clone(), version.clone()));
+        } else {
+            self.viewed.remove(&path);
+            self.folded.remove(&path);
+        }
+        self.viewed_error = None;
+        self.rebuild(cx);
+        if let Some(next) = next {
+            self.reveal(next, cx);
+        }
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.set_viewed(&session, &path, &version, on) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(marks) => this.viewed = marks,
+                    Err(e) => {
+                        this.viewed = before;
+                        this.viewed_error = Some(e);
+                    }
+                }
+                this.rebuild(cx);
+            })
+            .ok();
+        })
+        .detach();
+        Ok(())
+    }
+
+    /// The first file after `file` in the stream's order that is not viewed.
+    fn next_unviewed(&self, file: usize) -> Option<usize> {
+        let order = stream::file_order(self.files(), self.tree, &HashSet::new());
+        let at = order.iter().position(|&f| f == file)?;
+        order[at + 1..].iter().copied().find(|&f| self.path_of(f).is_some_and(|p| !self.is_viewed(p)))
+    }
+
+    fn toggle_hide_viewed(&mut self, cx: &mut Context<Self>) {
+        self.hide_viewed = !self.hide_viewed;
+        self.rebuild(cx);
+        cx.emit(DiffEvent::Keep("hide_viewed", json!(self.hide_viewed)));
     }
 
     fn changes_read(&mut self, read: u64, result: Result<Changes, String>, cx: &mut Context<Self>) {
@@ -386,7 +482,7 @@ impl DiffView {
         }
         let mut windows: Vec<usize> = changes.files.iter().enumerate().filter(|(_, f)| self.loaded.contains_key(&f.path)).map(|(i, _)| i / stream::WINDOW).collect();
         // The file the stream starts with, which the rail's order may take from any window.
-        windows.extend(stream::file_order(&changes.files, self.tree).first().map(|f| f / stream::WINDOW));
+        windows.extend(stream::file_order(&changes.files, self.tree, &HashSet::new()).first().map(|f| f / stream::WINDOW));
         windows.sort_unstable();
         windows.dedup();
         self.changes = Some(changes);
@@ -480,7 +576,15 @@ impl DiffView {
         let empty = HashMap::new();
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
-        let order = stream::file_order(files, self.tree);
+        // A file viewed at its current version folds once, when the stream first sees it so (a mark read from the daemon).
+        let newly: Vec<(String, String)> = files.iter().filter(|f| self.is_viewed(&f.path)).filter_map(|f| Some((f.path.clone(), self.viewed.get(&f.path)?.clone()))).filter(|key| !self.folded_for.contains(key)).collect();
+        for (path, version) in newly {
+            self.folded.insert(path.clone());
+            self.folded_for.insert((path, version));
+        }
+        let changes = self.changes.as_ref();
+        let files = changes.map_or(&[][..], |c| c.files.as_slice());
+        let order = stream::file_order(files, self.tree, &self.hidden());
         let items = stream::items(files, &order, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split);
         let place = anchor.and_then(|(item, path)| {
             let file = files.iter().position(|f| Some(&f.path) == path.as_ref())?;
@@ -659,7 +763,7 @@ impl DiffView {
 
     /// The next (`by` 1) or previous (-1) file; in an isolated stream, the one shown instead.
     fn step_file(&mut self, by: isize, cx: &mut Context<Self>) {
-        let order = stream::file_order(self.files(), self.tree);
+        let order = stream::file_order(self.files(), self.tree, &self.hidden());
         if order.is_empty() {
             return;
         }
@@ -728,6 +832,11 @@ impl DiffView {
                 cx.notify();
             }
             "diff.split" => self.toggle_split(cx),
+            "diff.viewed" => {
+                let file = self.key_file().ok_or("the diff has no files")?;
+                self.toggle_viewed(file, cx)?;
+            }
+            "diff.hide_viewed" => self.toggle_hide_viewed(cx),
             "diff.search" => {
                 let query = args["query"].as_str().map(str::to_owned);
                 let step = args["step"].as_i64();
@@ -752,7 +861,7 @@ impl DiffView {
             }
             other => return Err(format!("no diff command {other:?}")),
         }
-        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1) }))
+        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed }))
     }
 
     fn render_item(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -831,6 +940,31 @@ impl DiffView {
                     .child(file.path.clone()),
             )
             .child(counts(file, 12.0))
+            .child(self.viewed_box(f, &file.path, cx))
+    }
+
+    /// The header's Viewed check. A file not read yet has no version to mark, so the check fades.
+    fn viewed_box(&self, f: usize, path: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ready = self.loaded.get(path).is_some_and(|d| !d.version.is_empty());
+        div()
+            .id(("diff-viewed", f))
+            .debug_selector(move || format!("diff-viewed-{f}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(6.0))
+            .pl(z(6.0))
+            .text_size(z(12.0))
+            .text_color(c("muted"))
+            .when(!ready, |d| d.opacity(0.4))
+            .when(ready, |d| d.cursor_pointer().hover(|s| s.text_color(c("foreground"))))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_viewed(f, cx).ok();
+            }))
+            .child(ui::filter::checkbox(self.is_viewed(path)))
+            .child("Viewed")
     }
 
     fn expand_row(&self, f: usize, gap: usize, file: &ChangedFile, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -942,18 +1076,36 @@ impl DiffView {
     fn rail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let files = self.files();
         let current = self.key_file();
-        let rows = stream::rail_rows(files, self.tree, &self.closed);
-        div()
+        let rows = stream::rail_rows(files, self.tree, &self.closed, &self.hidden());
+        let viewed = files.iter().filter(|f| self.is_viewed(&f.path)).count();
+        let hide = self.hide_viewed;
+        // A fixed last row: the count and Hide viewed stay where they are with or without marks.
+        let footer = div()
+            .id("diff-hide-viewed")
+            .debug_selector(|| "diff-hide-viewed".to_owned())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(32.0))
+            .px(z(10.0))
+            .border_t_1()
+            .border_color(c("border"))
+            .text_size(z(12.0))
+            .text_color(c("muted"))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_hide_viewed(cx)))
+            .child(div().flex_1().child(format!("{viewed} of {} viewed", files.len())))
+            .child(ui::filter::checkbox(hide))
+            .child("Hide viewed");
+        let rows = div()
             .id("diff-rail-rows")
             .flex()
             .flex_col()
-            .flex_none()
-            .w(z(RAIL_WIDTH))
-            .h_full()
+            .flex_1()
+            .min_h_0()
             .py(z(4.0))
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(c("border"))
             .text_size(z(12.5))
             .children(rows.into_iter().enumerate().map(|(i, row)| match row {
                 RailRow::Dir { key, label, depth, open } => div()
@@ -993,13 +1145,14 @@ impl DiffView {
                         .pr(z(10.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.reveal(file, cx)))
-                        .child(ui::icon(Icon::Document, 14.0, c("dim")))
-                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .child(if self.is_viewed(&f.path) { ui::icon(Icon::Check, 14.0, c("accent")) } else { ui::icon(Icon::Document, 14.0, c("dim")) })
+                        .child(div().flex_1().min_w_0().truncate().when(self.is_viewed(&f.path), |d| d.text_color(c("dim"))).child(name))
                         .child(counts(f, 11.5))
                         .child(div().flex_none().w(z(12.0)).text_center().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(z(11.5)).text_color(status_color(f)).child(f.letter()));
                     if current == Some(file) { ui::quiet_selection(row) } else { row.hover(|s| s.bg(c("row_step"))) }
                 }
-            }))
+            }));
+        div().id("diff-rail").flex().flex_col().flex_none().w(z(RAIL_WIDTH)).h_full().border_r_1().border_color(c("border")).child(rows).child(footer)
     }
 
     fn body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1014,14 +1167,14 @@ impl DiffView {
             return message(format!("No changes: {}.", target_label(changes).to_lowercase()));
         }
         let sticky = self.current_file().and_then(|f| Some((f, self.files().get(f)?.clone()))).map(|(f, file)| self.file_header("diff-sticky", f, &file, cx));
-        let error = self.error.clone();
+        let error = self.error.clone().map(|e| format!("Couldn't read the changes again: {e}")).or_else(|| self.viewed_error.clone().map(|e| format!("Couldn't save the viewed mark: {e}")));
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .when_some(error, |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(format!("Couldn't read the changes again: {e}"))))
+            .when_some(error, |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(e)))
             .child(
                 div()
                     .relative()
@@ -1169,6 +1322,9 @@ mod tests {
         targets: Arc<Mutex<Vec<Target>>>,
         /// `(path, from, to)` of each `diff.context` call.
         context: Arc<Mutex<Vec<(String, u32, u32)>>>,
+        /// The session's viewed marks, as review.state answers them.
+        marks: Arc<Mutex<super::data::ViewedMarks>>,
+        refuse_marks: bool,
     }
 
     impl DiffSource for Fake {
@@ -1187,6 +1343,17 @@ mod tests {
         }
         fn branches(&self, _: &str) -> Result<Vec<String>, String> {
             Ok(vec!["refs/remotes/origin/dev".into()])
+        }
+        fn viewed(&self, _: &str) -> Result<super::data::ViewedMarks, String> {
+            Ok(self.marks.lock().unwrap().clone())
+        }
+        fn set_viewed(&self, _: &str, path: &str, version: &str, viewed: bool) -> Result<super::data::ViewedMarks, String> {
+            if self.refuse_marks {
+                return Err("the store is busy".into());
+            }
+            let mut marks = self.marks.lock().unwrap();
+            if viewed { marks.insert(path.into(), version.into()) } else { marks.remove(path) };
+            Ok(marks.clone())
         }
     }
 
@@ -1401,5 +1568,54 @@ mod tests {
             v.rebuild(cx);
         });
         assert_eq!(cx.read(|cx| view.read(cx).items.first().cloned()), Some(Item::Header(0)), "flat is the list's own order");
+    }
+
+    fn headers(view: &Entity<DiffView>, cx: &mut VisualTestContext) -> Vec<usize> {
+        cx.read(|cx| view.read(cx).items.iter().filter_map(|i| if let Item::Header(f) = i { Some(*f) } else { None }).collect())
+    }
+
+    #[gpui::test]
+    fn viewed_folds_the_file_goes_on_and_hide_viewed_leaves_it_out(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(3), ..Fake::default() };
+        let marks = fake.marks.clone();
+        let (view, cx) = open(cx, fake);
+        let answer = act(&view, cx, "diff.viewed", json!({}));
+        assert_eq!((answer["viewed"].clone(), answer["file"].clone()), (json!(1), json!("src/f0001.rs")), "the next file not viewed comes up");
+        assert_eq!(marks.lock().unwrap().get("src/f0000.rs").map(String::as_str), Some("v1"), "the mark names the file's version");
+        cx.read(|cx| assert!(view.read(cx).folded.contains("src/f0000.rs")));
+        assert_eq!(act(&view, cx, "diff.hide_viewed", json!({}))["hide_viewed"], true);
+        assert_eq!(headers(&view, cx), [1, 2]);
+        assert_eq!(act(&view, cx, "diff.prev_file", json!({}))["file"], "src/f0001.rs", "the keys skip a hidden file");
+        act(&view, cx, "diff.hide_viewed", json!({}));
+        view.update(cx, |v, cx| v.toggle_viewed(0, cx)).unwrap();
+        cx.run_until_parked();
+        assert!(marks.lock().unwrap().is_empty(), "a second toggle clears the mark");
+        cx.read(|cx| assert!(!view.read(cx).folded.contains("src/f0000.rs"), "and opens the file"));
+    }
+
+    #[gpui::test]
+    fn a_mark_from_the_daemon_folds_once_and_a_new_version_is_not_viewed(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), ..Fake::default() };
+        fake.marks.lock().unwrap().extend([("src/f0000.rs".to_owned(), "v1".to_owned()), ("src/f0001.rs".to_owned(), "old".to_owned())]);
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.is_viewed("src/f0000.rs") && !v.is_viewed("src/f0001.rs"), "a mark at another version does not count");
+            assert!(v.folded.contains("src/f0000.rs") && !v.folded.contains("src/f0001.rs"));
+        });
+        view.update(cx, |v, cx| v.toggle_fold(0, cx));
+        view.update(cx, |v, cx| v.refresh(cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!view.read(cx).folded.contains("src/f0000.rs"), "a file the person opened again stays open"));
+    }
+
+    #[gpui::test]
+    fn a_refused_mark_goes_back_and_says_why(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, Fake { changes: changed(1), refuse_marks: true, ..Fake::default() });
+        assert_eq!(act(&view, cx, "diff.viewed", json!({}))["viewed"], 1, "the mark shows at once");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!((v.viewed_paths().len(), v.viewed_error.as_deref()), (0, Some("the store is busy")), "and goes back when the daemon refuses it");
+        });
     }
 }

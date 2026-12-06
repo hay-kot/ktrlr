@@ -156,9 +156,9 @@ pub fn gap_lines(hunks: &[Hunk], gap: usize, opened: Option<&Opened>) -> Option<
 }
 
 /// The files in the order the rail lists them, open folders or not, so the stream reads top to
-/// bottom as the rail does.
-pub fn file_order(files: &[ChangedFile], tree: bool) -> Vec<usize> {
-    rail_rows(files, tree, &HashSet::new()).into_iter().filter_map(|row| if let RailRow::File { file, .. } = row { Some(file) } else { None }).collect()
+/// bottom as the rail does. `hidden` paths (viewed, while viewed files are hidden) are left out.
+pub fn file_order(files: &[ChangedFile], tree: bool, hidden: &HashSet<String>) -> Vec<usize> {
+    rail_rows(files, tree, &HashSet::new(), hidden).into_iter().filter_map(|row| if let RailRow::File { file, .. } = row { Some(file) } else { None }).collect()
 }
 
 /// The stream: each shown file's header in `order`, then its hunks' rows unless it is folded.
@@ -231,13 +231,15 @@ struct Folder {
     files: Vec<usize>,
 }
 
-/// The rail as a tree (folders first, then files, by name) or flat (every path, in the list's order).
-pub fn rail_rows(files: &[ChangedFile], tree: bool, closed: &HashSet<String>) -> Vec<RailRow> {
+/// The rail as a tree (folders first, then files, by name) or flat (every path, in the list's
+/// order), without the `hidden` paths. A folder whose files are all hidden goes too.
+pub fn rail_rows(files: &[ChangedFile], tree: bool, closed: &HashSet<String>, hidden: &HashSet<String>) -> Vec<RailRow> {
+    let shown = files.iter().enumerate().filter(|(_, f)| !hidden.contains(&f.path));
     if !tree {
-        return (0..files.len()).map(|file| RailRow::File { file, depth: 0 }).collect();
+        return shown.map(|(file, _)| RailRow::File { file, depth: 0 }).collect();
     }
     let mut root = Folder::default();
-    for (i, file) in files.iter().enumerate() {
+    for (i, file) in shown {
         let mut folder = &mut root;
         let mut parts: Vec<&str> = file.path.split('/').collect();
         parts.pop();
@@ -425,10 +427,13 @@ mod tests {
     #[test]
     fn the_stream_follows_the_rails_order() {
         let files = [file("README.md"), file("src/b.rs"), file("src/a/x.rs")];
-        assert_eq!(file_order(&files, true), [2, 1, 0], "folders first, as the tree lists them");
-        assert_eq!(file_order(&files, false), [0, 1, 2]);
-        let headers: Vec<Item> = items(&files, &file_order(&files, true), &HashMap::new(), &Expanded::new(), &HashSet::new(), None, false).into_iter().filter(|i| matches!(i, Item::Header(_))).collect();
+        assert_eq!(file_order(&files, true, &HashSet::new()), [2, 1, 0], "folders first, as the tree lists them");
+        assert_eq!(file_order(&files, false, &HashSet::new()), [0, 1, 2]);
+        let headers: Vec<Item> = items(&files, &file_order(&files, true, &HashSet::new()), &HashMap::new(), &Expanded::new(), &HashSet::new(), None, false).into_iter().filter(|i| matches!(i, Item::Header(_))).collect();
         assert_eq!(headers, [Item::Header(2), Item::Header(1), Item::Header(0)]);
+        let hidden = HashSet::from(["src/a/x.rs".to_owned()]);
+        assert_eq!(file_order(&files, true, &hidden), [1, 0], "a hidden file leaves the order");
+        assert_eq!(rail_rows(&files, true, &HashSet::new(), &hidden), [RailRow::Dir { key: "src".into(), label: "src".into(), depth: 0, open: true }, RailRow::File { file: 1, depth: 1 }, RailRow::File { file: 0, depth: 0 }], "and its folder with it");
     }
 
     #[test]
@@ -455,14 +460,14 @@ mod tests {
     #[test]
     fn the_rail_tree_joins_single_folders_and_puts_folders_first() {
         let files = [file("README.md"), file("src/diff_view/data.rs"), file("src/diff_view/mod.rs"), file("src/main.rs")];
-        let rows = rail_rows(&files, true, &HashSet::new());
+        let rows = rail_rows(&files, true, &HashSet::new(), &HashSet::new());
         let dir = |key: &str, label: &str, depth| RailRow::Dir { key: key.into(), label: label.into(), depth, open: true };
         assert_eq!(rows, [dir("src", "src", 0), dir("src/diff_view", "diff_view", 1), RailRow::File { file: 1, depth: 2 }, RailRow::File { file: 2, depth: 2 }, RailRow::File { file: 3, depth: 1 }, RailRow::File { file: 0, depth: 0 }]);
         let only = [file("crates/gitdiff/src/lib.rs")];
-        assert_eq!(rail_rows(&only, true, &HashSet::new())[0], dir("crates/gitdiff/src", "crates/gitdiff/src", 0));
+        assert_eq!(rail_rows(&only, true, &HashSet::new(), &HashSet::new())[0], dir("crates/gitdiff/src", "crates/gitdiff/src", 0));
         let closed = HashSet::from(["src/diff_view".to_owned()]);
-        assert_eq!(rail_rows(&files, true, &closed).len(), 4, "a closed folder hides its files");
-        assert_eq!(rail_rows(&files, false, &HashSet::new()).len(), 4);
+        assert_eq!(rail_rows(&files, true, &closed, &HashSet::new()).len(), 4, "a closed folder hides its files");
+        assert_eq!(rail_rows(&files, false, &HashSet::new(), &HashSet::new()).len(), 4);
     }
 
     #[test]

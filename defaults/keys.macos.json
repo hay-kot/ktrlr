@@ -89,6 +89,8 @@
     "o": "diff.fold",
     "b": "diff.rail",
     "s": "diff.split",
+    "v": "diff.viewed",
+    "shift-v": "diff.hide_viewed",
     "/": "diff.search",
     "cmd-f": "diff.search"
   }

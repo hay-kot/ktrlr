@@ -922,7 +922,12 @@ The main ones:
   The toolbar's search field finds text in every file's rows (case-insensitive
   unless the text has a capital; folded and hidden files are not searched),
   marks the matches (`search_match`, `search_match_current`) and says "n of m";
-  Enter and Shift+Enter go to the next and previous match, Escape clears it. Binary, too large,
+  Enter and Shift+Enter go to the next and previous match, Escape clears it.
+  Each file header has a Viewed check (`v`, `diff.viewed`, on the file at the
+  top): a viewed file folds, the next file not viewed comes up, and the rail
+  shows a check. The mark is the session's (`ktrl review viewed`) and stops
+  counting when the file's diff changes. The rail's last row counts the viewed
+  files and has Hide viewed (`shift-v`, `diff.hide_viewed`), which the tab keeps. Binary, too large,
   reverted and unreadable files say so in place. It reads again when the
   checkout changes (the daemon's `diff.changed`), with no polling. Review only:
   no stage, unstage or commit. A chat or a session without a checkout shows why
