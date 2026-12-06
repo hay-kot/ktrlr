@@ -5689,6 +5689,15 @@ impl AppWindow {
                 self.answer(r);
                 self.sync_pane_views(window, cx);
             }
+            "session.dismiss_setup" => {
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to dismiss a setup failure of") };
+                let item = crate::daemon::with_sessions(|d| d.items.get(&id).cloned());
+                let Some(item) = item else { return self.fail(format!("no daemon session {id:?}")) };
+                let Some(run) = crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(&item, runs)) else {
+                    return self.fail(format!("{id:?} has no setup failure to dismiss"));
+                };
+                self.update_session(id, json!({ "props": { crate::sessions::SETUP_SEEN_PROP: run } }), window, cx);
+            }
             "session.edit" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no session to edit") };
                 if !self.open_session_edit(id.clone(), window, cx) {

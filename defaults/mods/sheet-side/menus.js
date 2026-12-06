@@ -144,7 +144,12 @@ export class SidebarMenu {
     } });
     // Right-click and ⋮ configure the session; the row's + starts things in it (new-menu).
     // A daemon session or chat edits its name and tags in one dialog; a plain space only has a name.
+    // An active session whose setup commands failed: the row's red note stays until someone dismisses it.
+    const setupFailed = this.options.setupFailed === true
+      ? [{ label: "Dismiss setup failure", icon: "check", action: () => { closeOverlay(props().overlay); run("session.dismiss_setup", { id }); } }]
+      : [];
     return [
+      ...setupFailed,
       this.sessionState() ? command("Edit...", "square-pen", "session.edit") : command("Rename", "square-pen", "space.rename"),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; this.notifyOpen = false; } },
       { label: "Notify me", icon: "bell", action: () => { this.notifyOpen = !this.notifyOpen; this.colors = false; this.colorAt = -1; } },

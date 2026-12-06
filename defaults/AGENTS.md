@@ -854,6 +854,10 @@ The main ones:
   `session.edit {id?}` (Edit session or Edit chat: the name and the tags in one dialog,
   and the remote of a failed create, saved as one update; the row menu's Edit... and
   Shift-F2's rename open it too, and a failed session's menu has Edit beside Retry),
+  `session.dismiss_setup {id?}` (an active session whose setup commands failed shows a red
+  "setup failed" note; this, a click on the note (which also opens the log) or the row menu's
+  Dismiss setup failure clears it everywhere, kept as `ktrlr.setup_seen` in its props; a later
+  run's failure shows again),
   `session.tags {id?, tags}` (a list or a comma-separated string: the daemon session ends up
   with exactly those tags; with no `tags` it opens Edit),
   `terminal.edit {pane?, terminal?}` (the same Edit dialog for a terminal: its pane name, empty

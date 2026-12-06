@@ -33,6 +33,8 @@ const STEM: f32 = 14.0;
 const BAND: &str = "sessions-band";
 /// Tall enough for the daemon session menu of sheet-side's `spaceItems()`: Rename, Color (and its swatches), Notify me, Tags, Pin, Stop or Start, Recycle, Delete.
 const SESSION_MENU_HEIGHT: f32 = 340.0;
+/// The room one more item takes in the session menu (Dismiss setup failure).
+const MENU_ROW_HEIGHT: f32 = 32.0;
 
 /// A popup of commands the sheet-side menu draws from `items` (label, icon, command, args, a rule above it), so the words stay on this side.
 fn items_menu(items: &[(String, &str, &str, Value, bool)]) -> Value {
@@ -739,7 +741,7 @@ impl AppWindow {
             NodeId::Session(id) => {
                 let pinned = crate::daemon::with_pins(|p| p.is_pinned(crate::daemon::PinKind::Session, id));
                 let notify = self.session_notify_mode(id).name();
-                let (state, run, offline, chat, refuses) = crate::daemon::with_sessions(|d| {
+                let (state, run, offline, chat, refuses, item) = crate::daemon::with_sessions(|d| {
                     let item = d.items.get(id);
                     (
                         item.and_then(|s| s["state"].as_str().map(str::to_owned)),
@@ -747,9 +749,11 @@ impl AppWindow {
                         item.and_then(Offline::of).map(|o| o.reason()),
                         item.is_some_and(|s| s["kind"] == "chat"),
                         item.map_or_else(|| json!([]), |s| s["refuses"].clone()),
+                        item.cloned(),
                     )
                 });
-                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses } }))
+                let setup_failed = item.is_some_and(|item| crate::daemon::with_runs(|runs| crate::sessions::unseen_setup_failure(&item, runs)).is_some());
+                Some(json!({ "mod": "sheet-side", "kind": "popup", "width": 216, "height": SESSION_MENU_HEIGHT + if setup_failed { MENU_ROW_HEIGHT } else { 0.0 }, "props": { "menu": "space", "space": id, "state": state, "run": run, "offline": offline, "chat": chat, "pinned": pinned, "notify": notify, "refuses": refuses, "setupFailed": setup_failed } }))
             }
             NodeId::Terminal { pane, .. } => Some(json!({ "mod": "menu", "kind": "popup", "width": 200, "props": self.terminal_menu(pane)? })),
             NodeId::Workspace(id) => Some(items_menu(&[
@@ -1098,6 +1102,7 @@ impl AppWindow {
             .when_some(row.note.clone(), |d, note| {
                 let tone = if note.failed { ui::danger() } else { c("dim") };
                 let run = note.run_id.clone();
+                let dismissable = note.dismissable;
                 let retry = note.retry;
                 let row_session = match &row.id {
                     NodeId::Session(id) => Some(id.clone()),
@@ -1125,8 +1130,12 @@ impl AppWindow {
                     })
                     // The note opens the run behind it: a failed create, a failed recycle.
                     .when_some(run, |d, run| {
+                        let dismiss = row_session.clone().filter(|_| dismissable);
                         d.cursor_pointer().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
+                            if let Some(id) = &dismiss {
+                                this.run("session.dismiss_setup", json!({ "id": id }), window, cx);
+                            }
                             this.run("run.open", json!({ "id": run }), window, cx);
                         }))
                     });

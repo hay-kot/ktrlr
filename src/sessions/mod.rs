@@ -122,6 +122,8 @@ pub struct Note {
     pub run_id: Option<String>,
     /// The lifecycle command a click on the note repeats: a call the machine did not answer.
     pub retry: Option<&'static str>,
+    /// A failure the session lives on with (its setup commands): a click on the note, or Dismiss in the row's menu, acknowledges it and the note goes.
+    pub dismissable: bool,
 }
 
 /// Where a daemon session keeps its color: a client prop, namespaced per
@@ -138,6 +140,22 @@ pub const CHATS_EMPTY: &str = "Chats show up here, under the workspace they talk
 
 /// Why a chat could not resume its conversation. The daemon sets it on the chat when it starts one fresh and clears it once a start resumes.
 pub const CHAT_NOTE_PROP: &str = "ktrlr.note";
+
+/// The create run whose failed setup the person acknowledged. The note stays gone for that run only, and lives with the
+/// session on its daemon, so every window and machine agrees.
+pub const SETUP_SEEN_PROP: &str = "ktrlr.setup_seen";
+
+/// The run of a session's failed setup that still needs the person, if any: an active session whose create run's setup
+/// step failed and that nobody dismissed.
+pub fn unseen_setup_failure(item: &serde_json::Value, runs: &crate::daemon::Runs) -> Option<String> {
+    let run = item["run_id"].as_str().filter(|r| !r.is_empty())?;
+    // Each hub names the run by its own view of the machine (`local/r-1` there, `box/r-1` here), so only the bare id compares.
+    let bare = |id: &str| id.rsplit('/').next().unwrap_or(id).to_owned();
+    if item["state"] != "active" || item["props"][SETUP_SEEN_PROP].as_str().map(bare) == Some(bare(run)) {
+        return None;
+    }
+    runs.steps(run).iter().any(|s| s["title"] == SETUP_STEP && s["status"] == "failed").then(|| run.to_owned())
+}
 
 /// Where a plain space (no daemon session) keeps its color: shared state,
 /// keyed by space id.
@@ -223,13 +241,13 @@ pub fn run_notes(sessions: &mut [Session], items: &std::collections::BTreeMap<St
                 Some(Note { text: "failed".into(), failed: true, tip: headline, run_id, ..Note::default() })
             }
             Some("active") if session.note.is_none() => {
-                let Some(run) = run_id else { continue };
-                let Some(step) = runs.steps(&run).iter().find(|s| s["title"] == SETUP_STEP && s["status"] == "failed") else { continue };
-                let tip = match step["exit_code"].as_i64() {
-                    Some(code) => format!("Setup commands failed with exit code {code}"),
-                    None => "Setup commands failed".to_owned(),
+                let Some(run) = unseen_setup_failure(item, runs) else { continue };
+                let code = runs.steps(&run).iter().find(|s| s["title"] == SETUP_STEP).and_then(|s| s["exit_code"].as_i64());
+                let tip = match code {
+                    Some(code) => format!("Setup commands failed with exit code {code}. Click to open the log and dismiss this."),
+                    None => "Setup commands failed. Click to open the log and dismiss this.".to_owned(),
                 };
-                Some(Note { text: "setup failed".into(), failed: true, tip: Some(tip), run_id: Some(run), ..Note::default() })
+                Some(Note { text: "setup failed".into(), failed: true, tip: Some(tip), run_id: Some(run), dismissable: true, ..Note::default() })
             }
             _ => continue,
         };
@@ -609,7 +627,14 @@ mod tests {
         assert_eq!(notes[0], Some(Note { text: "Start terminals".into(), busy: true, run_id: Some("r-1".into()), ..Note::default() }));
         assert_eq!(notes[1], Some(Note { text: "failed".into(), failed: true, tip: Some("fatal: repository not found".into()), run_id: Some("r-2".into()), ..Note::default() }));
         assert_eq!(notes[2], None);
-        assert_eq!(notes[3], Some(Note { text: "setup failed".into(), failed: true, tip: Some("Setup commands failed with exit code 7".into()), run_id: Some("r-4".into()), ..Note::default() }), "an active session still shows its failed setup");
+        assert_eq!(notes[3], Some(Note { text: "setup failed".into(), failed: true, tip: Some("Setup commands failed with exit code 7. Click to open the log and dismiss this.".into()), run_id: Some("r-4".into()), dismissable: true, ..Note::default() }), "an active session still shows its failed setup");
+        let mut seen = items.clone();
+        seen.get_mut("s-4").unwrap()["props"] = serde_json::json!({ SETUP_SEEN_PROP: "box/r-4" });
+        let mut dismissed = DaemonSessions { items: &seen, model: &m, facts: &facts, focused_pane: None }.sessions();
+        run_notes(&mut dismissed, &seen, &runs);
+        assert_eq!(dismissed[3].note, None, "a dismissed setup failure stays gone, whichever hub named its run");
+        seen.get_mut("s-4").unwrap()["props"] = serde_json::json!({ SETUP_SEEN_PROP: "r-old" });
+        assert_eq!(unseen_setup_failure(&seen["s-4"], &runs).as_deref(), Some("r-4"), "dismissing one run does not hide the next run's failure");
         assert_eq!(sessions[1].branch.as_deref(), Some("main"), "the branch is the session's own");
         let mut runless = sessions.clone();
         run_notes(&mut runless, &items, &crate::daemon::Runs::default());
