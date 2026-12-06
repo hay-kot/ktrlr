@@ -169,4 +169,21 @@ mod tests {
             }
         }
     }
+
+    /// t-5fcz3u5c: the page bar ends in the same 1 px `border` line as the sidebar edge, not a shade change,
+    /// so the bars under it (the filter row, the tab row, a page's toolbar) sit under a real line.
+    #[test]
+    fn shipped_page_layouts_draw_a_line_under_the_page_bar() {
+        let pages = [
+            ("code", include_str!("../../defaults/layouts/code.json")),
+            ("tasks", include_str!("../../defaults/layouts/tasks.json")),
+            ("drive", include_str!("../../defaults/layouts/drive.json")),
+            ("runs", include_str!("../../defaults/layouts/runs.json")),
+        ];
+        for (name, text) in pages {
+            let root: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(root["children"][0]["id"], "topbar", "{name}.json starts with the page bar");
+            assert_eq!(root["divider"], serde_json::json!({ "width": 1, "color": "border" }), "{name}.json root divider");
+        }
+    }
 }

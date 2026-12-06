@@ -1,6 +1,7 @@
 {
   "id": "root",
   "type": "column",
+  "divider": { "width": 1, "color": "border" },
   "resizable": false,
   "title": "Runs",
   "titlebar": "none",

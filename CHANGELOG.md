@@ -10,6 +10,7 @@
 
 - `ktrl session send` and `ktrl terminal send` now pass herdr-core's own send options through unchanged. `--if` takes idle or working only, and `--if done`, `--if ready` and `--if-input-empty` are gone: herdr-core already waits while a person has an unsent draft and refuses a blocked program without `--force`. Update scripts and agent prompts that use the removed options.
 - Every side panel resizes from its edge, including the Drive comments column, the task detail, and the Runs and Inbox lists. A kept task detail width resets once.
+- A line under the page bar separates it from the filter row, the tab row and each page's toolbar, on Code, Tasks, Drive and Runs.
 
 ## [0.1.83] - 2026-12-06
 
