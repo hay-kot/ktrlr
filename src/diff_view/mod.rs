@@ -173,6 +173,8 @@ pub struct DiffView {
     review_read: u64,
     /// Why the last review call failed; shown until the next one works.
     review_error: Option<String>,
+    /// The last read of the reviews failed: the next daemon news reads them again.
+    reviews_failed: bool,
     /// Open agent comments of the files in the diff, in the order a walk takes them. Empty outside the Branch comparison, where cards are not drawn.
     cards: Vec<CardInfo>,
     /// The Markdown of review summaries (`rv:<id>`) and comments (their id).
@@ -369,6 +371,7 @@ impl DiffView {
             reviews_seen: 0,
             review_read: 0,
             review_error: None,
+            reviews_failed: false,
             cards: Vec::new(),
             markdown: HashMap::new(),
             drafts: Vec::new(),
@@ -478,20 +481,22 @@ impl DiffView {
         let changes = crate::daemon::watch();
         cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
-                let alive = this.update(cx, |this, cx| {
-                    // A pane restored with the window reads before the daemon is up: a failed read tries again on its next news.
-                    if crate::daemon::diff_changes(&this.session) != this.seen || this.error.is_some() {
-                        this.refresh(cx);
-                    }
-                    if crate::daemon::review_changes(&this.session) != this.reviews_seen {
-                        this.on_review_changed(cx);
-                    }
-                });
-                if alive.is_err() {
+                if this.update(cx, |this, cx| this.on_daemon_news(cx)).is_err() {
                     break;
                 }
             }
         })
+    }
+
+    /// A pane restored with the window reads before the daemon is up: a failed read tries again on its next news, which
+    /// the daemon's answer to the app's connect is.
+    fn on_daemon_news(&mut self, cx: &mut Context<Self>) {
+        if crate::daemon::diff_changes(&self.session) != self.seen || self.error.is_some() {
+            self.refresh(cx);
+        }
+        if crate::daemon::review_changes(&self.session) != self.reviews_seen || self.reviews_failed {
+            self.on_review_changed(cx);
+        }
     }
 
     fn files(&self) -> &[ChangedFile] {
@@ -1091,8 +1096,14 @@ impl DiffView {
             this.update(cx, |this, cx| {
                 if read == this.review_read {
                     match result {
-                        Ok(state) => this.apply_state(state, cx),
-                        Err(e) => tracing::warn!("diff pane: reading reviews failed: {e}"),
+                        Ok(state) => {
+                            this.reviews_failed = false;
+                            this.apply_state(state, cx);
+                        }
+                        Err(e) => {
+                            tracing::warn!("diff pane: reading reviews failed: {e}");
+                            this.reviews_failed = true;
+                        }
                     }
                 }
             })
@@ -2904,6 +2915,8 @@ mod tests {
         refuse_marks: bool,
         /// The open reviews, as review.state answers them.
         reviews: Arc<Mutex<ReviewState>>,
+        /// review.state fails, as it does before the daemon answers.
+        no_daemon: Arc<Mutex<bool>>,
         dismissed: Arc<Mutex<Vec<Dismiss>>>,
         seen_calls: Arc<Mutex<u32>>,
         /// The target and write of each `review.comment` call.
@@ -2923,6 +2936,7 @@ mod tests {
             Fake {
                 changes: self.changes.clone(),
                 reviews: self.reviews.clone(),
+                no_daemon: self.no_daemon.clone(),
                 dismissed: self.dismissed.clone(),
                 seen_calls: self.seen_calls.clone(),
                 comments: self.comments.clone(),
@@ -2962,6 +2976,9 @@ mod tests {
             Ok(marks.clone())
         }
         fn state(&self, _: &str) -> Result<ReviewState, String> {
+            if *self.no_daemon.lock().unwrap() {
+                return Err("no ktrl daemon answers".into());
+            }
             Ok(self.reviews.lock().unwrap().clone())
         }
         fn dismiss(&self, _: &str, target: Dismiss) -> Result<ReviewState, String> {
@@ -3484,6 +3501,24 @@ mod tests {
             })
         });
         (seen, keep)
+    }
+
+    /// A pane restored with the window opens before the daemon answers. The daemon's next news (its connect) reads the
+    /// reviews again, though no review changed.
+    #[gpui::test]
+    fn reviews_read_again_when_the_daemon_answers_after_the_pane_opened(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
+        *fake.no_daemon.lock().unwrap() = true;
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| assert!(view.read(cx).cards.is_empty(), "no daemon, no cards"));
+        *spare.no_daemon.lock().unwrap() = false;
+        view.update(cx, |v, cx| v.on_daemon_news(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!((v.cards.len(), v.reviews_failed), (3, false), "the cards show once the daemon answers");
+        });
     }
 
     #[gpui::test]
