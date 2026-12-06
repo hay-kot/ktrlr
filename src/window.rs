@@ -2398,6 +2398,8 @@ impl AppWindow {
     /// The pane an editor for a session's file splits: the session's diff pane, else the focused pane when it is in the
     /// session's space, else the first pane of the space's first tab.
     fn editor_beside(&self, session: &str) -> Option<String> {
+        // The window names this machine's sessions without `local/`, as their spaces are named.
+        let session = session.strip_prefix(&format!("{}/", crate::daemon::LOCAL_MACHINE)).unwrap_or(session);
         let space = self.model.space(session)?;
         let diff = space.tabs.iter().find_map(|t| {
             t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::diff_view::VIEW && props["session"] == session)).map(|n| n.id.clone())
@@ -11561,11 +11563,11 @@ mod tests {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
-            this.run("file.edit", json!({ "session": "s-1", "path": "src/a.rs", "line": 12 }), window, cx);
+            this.run("file.edit", json!({ "session": "local/s-1", "path": "src/a.rs", "line": 12 }), window, cx);
         });
         cx.run_until_parked();
         view.update(cx, |this, _| {
-            assert_eq!(fake.calls.lock().unwrap()[0], ("diff.locate".to_owned(), json!({ "session": "s-1", "path": "src/a.rs" })));
+            assert_eq!(fake.calls.lock().unwrap()[0], ("diff.locate".to_owned(), json!({ "session": "local/s-1", "path": "src/a.rs" })));
             let opened = super::SESSION_OPENS.with_borrow(|o| o.last().cloned()).expect("a terminal in the session");
             assert_eq!((opened["terminal"].as_str(), opened["role"].as_str(), opened["tab"].as_str()), (Some("editor"), Some("shell"), Some("a")), "{opened}");
             let argv: Vec<&str> = opened["argv"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
