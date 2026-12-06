@@ -1775,6 +1775,240 @@
       "toolset": "drive"
     },
     {
+      "effect": "read",
+      "guidance": "Answer with the Markdown and HTML documents whose title or text holds every word of the query, best match first; a title match counts most. The query is plain words: quotes and operators are ordinary text, the last word matches as a prefix, and an empty query has no hits. Each hit has its project id, path, title, a plain-text snippet around the match and the character ranges of the snippet that matched. Other file types are not searched. Folders that start with a dot, node_modules and symlinks are left out, and so is a document over 2 MiB. Each machine keeps its own index and ranks its own hits: without project the search asks every machine and joins the answers, this daemon's hits first. --machine limits that to one machine. With project the call runs on that project's machine. limit counts hits per machine. indexing is true while the daemon still builds its first index after a start, and then hits can be missing.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "limit": {
+            "description": "Hits per machine. Default 20, at most 100.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "Only this machine's projects: local, or a machine's name from machine.list. Ignored with project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "description": "A project's id from drive.projects: the search runs on its machine and covers that project only. Default: every project of every machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "description": "The words to find. Every word must be in the document's title or text, and the last one matches as a prefix.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "title": "DriveSearchIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.search",
+      "output_schema": {
+        "$defs": {
+          "DriveHit": {
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/EntryKind"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "modified": {
+                "description": "RFC 3339, UTC.",
+                "type": "string"
+              },
+              "path": {
+                "description": "Relative to the project, with `/` separators.",
+                "type": "string"
+              },
+              "project": {
+                "description": "`<machine>/drive/<project>`, as drive.projects gives it. Pass it with `path` to drive.read.",
+                "type": "string"
+              },
+              "ranges": {
+                "description": "Character ranges of `snippet` that matched, `[start, end)`.",
+                "items": {
+                  "items": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "snippet": {
+                "description": "Plain text around the best match, `…` where it was cut.",
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "project",
+              "machine",
+              "path",
+              "kind",
+              "snippet",
+              "ranges",
+              "modified"
+            ],
+            "type": "object"
+          },
+          "EntryKind": {
+            "enum": [
+              "dir",
+              "markdown",
+              "html",
+              "other"
+            ],
+            "type": "string"
+          },
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "hits": {
+            "description": "Best match first within a machine: this daemon's own hits first, then each linked machine's.",
+            "items": {
+              "$ref": "#/$defs/DriveHit"
+            },
+            "type": "array"
+          },
+          "indexing": {
+            "description": "True while this daemon's first index build after it started has not finished: hits can be missing. Only this daemon's state shows in a search that merges machines.",
+            "type": "boolean"
+          },
+          "machines": {
+            "default": [],
+            "description": "Every machine the search asked, so a machine that is missing never looks like no hits. Empty for a search of one project.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "query": {
+            "description": "As given.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "hits"
+        ],
+        "title": "DriveSearchOut",
+        "type": "object"
+      },
+      "summary": "Search the documents of Drive by their words",
+      "toolset": "drive"
+    },
+    {
       "effect": "write",
       "guidance": "Check that the document exists in the session's machine's Drive, then ask the ktrlr apps to open it beside the session. session defaults to the calling session (KTRLR_SESSION); from another machine's session, name one with session. project defaults to the session's own: owner/repo for a session of a repo, workspaces/<name> for a chat in a workspace folder of the Drive. A session with no repo or no workspace needs project, and the project must be on the session's machine. Every running ktrlr app connected to that machine adds the document as a background tab in the session, marked unseen, when it shows that session. An app that is not running, or that has no tab of that session, never shows it: nothing is queued. An app with the drive feature off ignores the request. A document that the session's Drive pane already shows is marked unseen again instead of opening twice. Any session state works, active or stopped. An HTML document opens with the reader's note that it needs a web view. The path errors are those of drive.read: invalid, not found, or a folder. The call answers when the request is sent, not when an app shows it.",
       "input_schema": {

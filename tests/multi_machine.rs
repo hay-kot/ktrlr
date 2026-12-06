@@ -147,7 +147,10 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("task_comments", "comments on a task item"),
 ];
 
-const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[];
+const TABLES_WITHOUT_MACHINE: &[(&str, &str)] = &[
+    ("files", "the full-text index of the daemon's own Drive (drive-index.db): derived from its folders, never read by another machine; hits name their machine at the op"),
+    ("meta", "the schema and root of that same index file"),
+];
 
 /// The newest definition of every table in the store crates. A migration's
 /// `<name>_next` replaces `<name>`.

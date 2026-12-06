@@ -36,6 +36,8 @@ pub enum DriveError {
     TooLarge { path: String, size: u64, limit: u64 },
     #[error("{path}: {source}")]
     Io { path: String, source: std::io::Error },
+    #[error("drive index: {0}")]
+    Index(#[from] rusqlite::Error),
 }
 
 fn io_error(path: &Path, source: std::io::Error) -> DriveError {
@@ -495,8 +497,13 @@ fn split_front_matter(text: &str) -> (Option<serde_json::Value>, &str) {
     (None, text)
 }
 
+mod index;
 mod write;
+pub use index::{Hit, Index, Synced};
 pub use write::{Deleted, Moved};
+
+#[cfg(test)]
+mod index_tests;
 
 #[cfg(test)]
 mod tests;

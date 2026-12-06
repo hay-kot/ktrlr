@@ -172,6 +172,14 @@ pub(crate) fn drive_project(machine: &str, row: &mut Value) {
     }
 }
 
+/// A hit row as `drive.search` has it.
+pub(crate) fn drive_hit(machine: &str, row: &mut Value) {
+    drive_project_id(machine, row, "project");
+    if let Some(slot) = row.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+}
+
 /// A schedule row: its workspace id and machine, as a workspace row has them, and the chat and run of its last fire.
 pub(crate) fn schedule_row(machine: &str, row: &mut Value) {
     if let Some(Value::String(id)) = row.get_mut("workspace") {
@@ -353,7 +361,7 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
-    "diff.branches", "diff.changes", "diff.context", "diff.files", "drive.projects", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
+    "diff.branches", "diff.changes", "diff.context", "diff.files", "drive.projects", "drive.search", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
     "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.archive", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
@@ -403,6 +411,11 @@ fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
         "drive.projects" => {
             if let Some(Value::Array(rows)) = reply.get_mut("projects") {
                 rows.iter_mut().for_each(|row| drive_project(machine, row));
+            }
+        }
+        "drive.search" => {
+            if let Some(Value::Array(rows)) = reply.get_mut("hits") {
+                rows.iter_mut().for_each(|row| drive_hit(machine, row));
             }
         }
         _ => {}

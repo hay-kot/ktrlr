@@ -1804,6 +1804,55 @@ fn two_machines_drive_delete() {
 }
 
 #[test]
+fn two_machines_drive_search() {
+    let machines = Machines::new();
+    // The same project, path and words on both machines, so only the machine tells a hit apart.
+    drive_doc(&machines.local, "shared/common.md", "# Common\nthe wombat is here\n");
+    drive_doc(&machines.remote, "shared/common.md", "# Common\nthe wombat is there\n");
+    drive_doc(&machines.remote, "hay-kot/ktrlr/plans/drive.md", "---\ntitle: Drive plan\n---\nOn the box, a lonely quokka.\n");
+    machines.link(json!({}));
+    let local = &machines.local;
+    let hits = |args: &[&str]| -> Vec<(String, String)> {
+        let found = local.json(args);
+        found["hits"].as_array().unwrap().iter().map(|h| (h["project"].as_str().unwrap().to_owned(), h["machine"].as_str().unwrap().to_owned())).collect()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // Each daemon builds its index in the background after it starts.
+    while hits(&["drive", "search", "wombat"]).len() < 2 || hits(&["drive", "search", "quokka"]).is_empty() {
+        assert!(Instant::now() < deadline, "the indexes were not built");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    let there = local.json(&["drive", "search", "quokka", "--project", "box/drive/hay-kot/ktrlr"]);
+    assert_eq!(there["query"], "quokka", "{there}");
+    assert_eq!(there["hits"][0]["project"], "box/drive/hay-kot/ktrlr", "the remote names itself local: {there}");
+    assert_eq!((there["hits"][0]["machine"].as_str(), there["hits"][0]["path"].as_str(), there["hits"][0]["title"].as_str()), (Some(REMOTE), Some("plans/drive.md"), Some("Drive plan")), "{there}");
+    let chars: Vec<char> = there["hits"][0]["snippet"].as_str().unwrap().chars().collect();
+    let range = &there["hits"][0]["ranges"][0];
+    assert_eq!(chars[range[0].as_u64().unwrap() as usize..range[1].as_u64().unwrap() as usize].iter().collect::<String>(), "quokka", "{there}");
+    assert!(local.json(&["drive", "search", "quokka", "--project", "local/drive/shared"])["hits"].as_array().unwrap().is_empty(), "the local shared project has no quokka");
+
+    let both = hits(&["drive", "search", "wombat"]);
+    assert_eq!(both, [("local/drive/shared".to_owned(), "local".to_owned()), ("box/drive/shared".to_owned(), REMOTE.to_owned())], "local first, then the box, ids qualified");
+    let merged = local.json(&["drive", "search", "wombat"]);
+    let states: Vec<(&str, &str)> = merged["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{merged}");
+    assert_eq!(hits(&["drive", "search", "quokka"]), [("box/drive/hay-kot/ktrlr".to_owned(), REMOTE.to_owned())]);
+
+    assert_eq!(hits(&["drive", "search", "wombat", "--machine", REMOTE]), [("box/drive/shared".to_owned(), REMOTE.to_owned())]);
+    assert_eq!(hits(&["drive", "search", "wombat", "--machine", "local"]), [("local/drive/shared".to_owned(), "local".to_owned())]);
+    assert_eq!(hits(&["drive", "search", "wombat", "--limit", "1"]).len(), 2, "the limit counts per machine");
+    assert_eq!(local.run(&["drive", "search", "wombat", "--machine", "nowhere"]).status.code(), Some(3));
+    let unknown = local.run(&["drive", "search", "wombat", "--project", "nowhere/drive/shared"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+    let bare = local.run(&["drive", "search", "wombat", "--project", "shared"]);
+    assert_eq!(bare.status.code(), Some(2), "a bare project names no machine: {}", stderr(&bare));
+
+    let own = machines.remote.json(&["drive", "search", "wombat"]);
+    assert_eq!(own["hits"][0]["project"], "local/drive/shared", "the remote names itself local: {own}");
+}
+
+#[test]
 fn a_drive_write_to_an_offline_machine_fails_at_once_and_changes_nothing() {
     let machines = drive_machines();
     assert_eq!(machines.remote.json(&["daemon", "stop"])["stopped"], true);

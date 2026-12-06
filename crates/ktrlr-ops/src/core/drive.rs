@@ -376,3 +376,77 @@ impl Op for DriveDelete {
     type In = DriveDeleteIn;
     type Out = DriveDeleteOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveSearchIn {
+    /// The words to find. Every word must be in the document's title or text, and the last one matches as a prefix.
+    #[arg(index = 1)]
+    pub query: String,
+    /// A project's id from drive.projects: the search runs on its machine and covers that project only. Default: every project of every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub project: Option<String>,
+    /// Only this machine's projects: local, or a machine's name from machine.list. Ignored with project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+    /// Hits per machine. Default 20, at most 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub limit: Option<u32>,
+}
+
+impl Validate for DriveSearchIn {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DriveHit {
+    /// `<machine>/drive/<project>`, as drive.projects gives it. Pass it with `path` to drive.read.
+    pub project: String,
+    pub machine: String,
+    /// Relative to the project, with `/` separators.
+    pub path: String,
+    pub kind: EntryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Plain text around the best match, `…` where it was cut.
+    pub snippet: String,
+    /// Character ranges of `snippet` that matched, `[start, end)`.
+    pub ranges: Vec<[u32; 2]>,
+    /// RFC 3339, UTC.
+    pub modified: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DriveSearchOut {
+    /// As given.
+    pub query: String,
+    /// Best match first within a machine: this daemon's own hits first, then each linked machine's.
+    pub hits: Vec<DriveHit>,
+    /// Every machine the search asked, so a machine that is missing never looks like no hits. Empty for a search of one project.
+    #[serde(default)]
+    pub machines: Vec<MachineStatus>,
+    /// True while this daemon's first index build after it started has not finished: hits can be missing. Only this daemon's state shows in a search that merges machines.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub indexing: bool,
+}
+
+pub struct DriveSearch;
+
+impl Op for DriveSearch {
+    const SPEC: Spec = Spec {
+        name: "drive.search",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Search the documents of Drive by their words",
+        guidance: "Answer with the Markdown and HTML documents whose title or text holds every word of the query, best match first; a title match counts most. \
+                   The query is plain words: quotes and operators are ordinary text, the last word matches as a prefix, and an empty query has no hits. \
+                   Each hit has its project id, path, title, a plain-text snippet around the match and the character ranges of the snippet that matched. \
+                   Other file types are not searched. Folders that start with a dot, node_modules and symlinks are left out, and so is a document over 2 MiB. \
+                   Each machine keeps its own index and ranks its own hits: without project the search asks every machine and joins the answers, this daemon's hits first. --machine limits that to one machine. \
+                   With project the call runs on that project's machine. \
+                   limit counts hits per machine. indexing is true while the daemon still builds its first index after a start, and then hits can be missing.",
+    };
+    type In = DriveSearchIn;
+    type Out = DriveSearchOut;
+}

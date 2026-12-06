@@ -3666,6 +3666,80 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     assert_eq!(kind(&conn.call("drive.projects", json!({"machine": "box"})).unwrap_err()), "not_found");
 }
 
+fn drive_hit_paths(conn: &mut Conn, params: Value) -> Vec<String> {
+    let found = conn.call("drive.search", params).unwrap();
+    found["hits"].as_array().unwrap().iter().map(|h| format!("{}:{}", h["project"].as_str().unwrap(), h["path"].as_str().unwrap())).collect()
+}
+
+fn wait_for_hits(conn: &mut Conn, query: &str, want: &[&str]) {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let got = drive_hit_paths(conn, json!({"query": query}));
+        if got == want {
+            return;
+        }
+        assert!(Instant::now() < deadline, "search {query:?} gave {got:?}, wanted {want:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn drive_search_follows_edits_deletes_and_a_root_change_under_a_running_daemon() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["drive", "config"]})).unwrap();
+    let file = h.paths.config_home.join("daemon.json");
+    let first = h.dir.path().join("first");
+    let second = h.dir.path().join("second");
+    let project = "local/drive/hay-kot/ktrlr";
+    drive_doc(&first, "hay-kot/ktrlr/plans/a.md", "---\ntitle: Zoo plan\n---\nThe zebra crosses.\n");
+    drive_doc(&second, "shared/b.md", "# B\nan okapi\n");
+    std::fs::write(&file, json!({"drive": {"root": first.to_str().unwrap()}}).to_string()).unwrap();
+    wait_for_hits(&mut conn, "zebra", &[&format!("{project}:plans/a.md")]);
+
+    let found = conn.call("drive.search", json!({"query": "zeb"})).unwrap();
+    assert_eq!(found["query"], "zeb");
+    let hit = &found["hits"][0];
+    assert_eq!((hit["machine"].as_str(), hit["kind"].as_str(), hit["title"].as_str()), (Some("local"), Some("markdown"), Some("Zoo plan")), "{found}");
+    let snippet: Vec<char> = hit["snippet"].as_str().unwrap().chars().collect();
+    let range = &hit["ranges"][0];
+    let matched: String = snippet[range[0].as_u64().unwrap() as usize..range[1].as_u64().unwrap() as usize].iter().collect();
+    assert_eq!(matched, "zebra", "{found}");
+
+    // The watch starts on its own thread, so write until one change is seen: after that an edit cannot be missed.
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        drive_doc(&first, "hay-kot/ktrlr/plans/probe.md", "# Probe\n");
+        if sub.event_until(|kind, _| kind == "drive.changed")["project"] == project {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no drive.changed for the project");
+    }
+    wait_for_hits(&mut conn, "probe", &[&format!("{project}:plans/probe.md")]);
+
+    drive_doc(&first, "hay-kot/ktrlr/plans/a.md", "# A\nThe giraffe crosses.\n");
+    wait_for_hits(&mut conn, "giraffe", &[&format!("{project}:plans/a.md")]);
+    wait_for_hits(&mut conn, "zebra", &[]);
+
+    assert_eq!(drive_hit_paths(&mut conn, json!({"query": "crosses", "project": project})), [format!("{project}:plans/a.md")]);
+    assert!(drive_hit_paths(&mut conn, json!({"query": "crosses", "project": "local/drive/shared"})).is_empty());
+    assert_eq!(drive_hit_paths(&mut conn, json!({"query": "crosses", "machine": "local"})).len(), 1);
+    assert!(drive_hit_paths(&mut conn, json!({"query": ""})).is_empty());
+
+    std::fs::remove_file(first.join("hay-kot/ktrlr/plans/a.md")).unwrap();
+    wait_for_hits(&mut conn, "giraffe", &[]);
+
+    std::fs::write(&file, json!({"drive": {"root": second.to_str().unwrap()}}).to_string()).unwrap();
+    wait_for_hits(&mut conn, "okapi", &["local/drive/shared:b.md"]);
+    wait_for_hits(&mut conn, "probe", &[]);
+    assert!(!conn.call("drive.search", json!({"query": "okapi"})).unwrap()["indexing"].as_bool().unwrap_or(false));
+
+    let bare = conn.call("drive.search", json!({"query": "okapi", "project": "shared"})).unwrap_err();
+    assert_eq!(kind(&bare), "invalid", "a bare project has no machine");
+    assert_eq!(kind(&conn.call("drive.search", json!({"query": "okapi", "machine": "box"})).unwrap_err()), "not_found");
+}
+
 fn drive_write_harness() -> (Harness, PathBuf) {
     let h = Harness::start();
     let mut conn = h.conn();

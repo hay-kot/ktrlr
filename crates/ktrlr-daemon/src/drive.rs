@@ -5,17 +5,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ktrlr_drive::{DriveError, Located, Root};
+use ktrlr_drive::{DriveError, Index, Located, Root};
 use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
-use ktrlr_ops::core::drive::{DriveDelete, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveSearch, DriveSearchOut, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -25,6 +26,9 @@ use crate::{Caller, Inner, Router, lock};
 
 /// Editors write a document in several steps; one event covers them.
 const DEBOUNCE: Duration = Duration::from_millis(200);
+
+pub(crate) const DEFAULT_SEARCH_LIMIT: u32 = 20;
+pub(crate) const MAX_SEARCH_LIMIT: u32 = 100;
 
 /// FSEvents watches a tree natively. inotify (Linux) would add a watch for every folder, the
 /// vault's virtual environments included, so there each shown folder gets its own watch.
@@ -76,8 +80,13 @@ fn settle(inner: &Arc<Inner>) {
         let watcher = start(&root, Arc::downgrade(inner));
         let failed = watcher.is_none();
         let before = lock(&inner.drive_watch.current).replace(Watching { root: root.clone(), watcher });
+        let moved = before.as_ref().is_none_or(|w| w.root != root);
         if before.is_some_and(|w| w.root != root) {
             publish(inner, None, vec!["*".to_owned()]);
+        }
+        // The first sync after start can have run on a root that the config replaced since, with no event to say so.
+        if moved {
+            inner.drive_index.queue(None);
         }
         // A root that cannot be watched (inotify refuses a missing folder) would fail again at once:
         // looping on it spins a core and holds `setup` from the next root. The next config change retries.
@@ -185,6 +194,8 @@ fn publish(inner: &Inner, project: Option<String>, paths: Vec<String>) {
 
 /// `moves` is added only for a move: a client cannot tell a rename from a delete and a create by the paths alone.
 fn publish_with(inner: &Inner, project: Option<String>, paths: Vec<String>, moves: &[(String, String)]) {
+    // Op writes, the watcher and a root change all publish here, so the index follows the same stream a client sees.
+    inner.drive_index.queue(project.as_deref().and_then(|id| id.strip_prefix(&format!("{LOCAL}/drive/"))));
     let mut data = json!({ "machine": LOCAL, "project": project, "paths": paths });
     if !moves.is_empty() {
         data["moves"] = moves.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
@@ -209,7 +220,7 @@ fn error(error: DriveError) -> RpcError {
         DriveError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message).hint("drive.list shows the documents of a project"),
         DriveError::Invalid(message) => RpcError::new(ErrorKind::Invalid, message),
         DriveError::TooLarge { .. } => RpcError::new(ErrorKind::Invalid, error.to_string()),
-        DriveError::Io { .. } => {
+        DriveError::Io { .. } | DriveError::Index(_) => {
             tracing::error!(%error, "drive read failed");
             RpcError::new(ErrorKind::Internal, error.to_string())
         }
@@ -286,6 +297,122 @@ fn project_kind(kind: ktrlr_drive::ProjectKind) -> ProjectKind {
     }
 }
 
+/// The full-text index of this machine's Drive, and the thread that keeps it current.
+///
+/// A sync walks a whole project and holds the write connection for that time, so searches read
+/// through a second connection of the same WAL file and never wait for a walk.
+pub(crate) struct Indexer {
+    shared: Arc<IndexShared>,
+}
+
+struct IndexShared {
+    writer: Mutex<Index>,
+    reader: Mutex<Index>,
+    pending: Mutex<Pending>,
+    wake: Condvar,
+    /// The first full sync after start has run.
+    first_done: AtomicBool,
+    closed: AtomicBool,
+}
+
+/// Syncs not run yet. `all` covers every project, so it absorbs the project jobs.
+#[derive(Default)]
+struct Pending {
+    all: bool,
+    projects: BTreeSet<String>,
+}
+
+impl Indexer {
+    /// The index is derived from the Drive folders, so a file that will not open or has an old schema is deleted and made again.
+    pub(crate) fn open(path: &Path) -> anyhow::Result<Indexer> {
+        let open = || -> Result<(Index, Index), DriveError> { Ok((Index::open(path)?, Index::open(path)?)) };
+        let (writer, reader) = match open() {
+            Ok(pair) => pair,
+            Err(e) => {
+                tracing::warn!(error = %e, path = %path.display(), "the drive index cannot be used: building it again");
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut name = path.as_os_str().to_owned();
+                    name.push(suffix);
+                    let _ = std::fs::remove_file(PathBuf::from(name));
+                }
+                open()?
+            }
+        };
+        let shared = IndexShared { writer: Mutex::new(writer), reader: Mutex::new(reader), pending: Mutex::default(), wake: Condvar::new(), first_done: AtomicBool::new(false), closed: AtomicBool::new(false) };
+        Ok(Indexer { shared: Arc::new(shared) })
+    }
+
+    /// Asks for a sync of one project, or of everything with None.
+    pub(crate) fn queue(&self, project: Option<&str>) {
+        {
+            let mut pending = lock(&self.shared.pending);
+            match project {
+                Some(project) => {
+                    pending.projects.insert(project.to_owned());
+                }
+                None => pending.all = true,
+            }
+        }
+        self.shared.wake.notify_one();
+    }
+
+    /// True until the first full sync after start finished.
+    pub(crate) fn indexing(&self) -> bool {
+        !self.shared.first_done.load(Ordering::Acquire)
+    }
+
+    fn search(&self, query: &str, project: Option<&str>, limit: u32) -> Result<Vec<ktrlr_drive::Hit>, DriveError> {
+        lock(&self.shared.reader).search(query, project, limit)
+    }
+}
+
+impl Drop for Indexer {
+    fn drop(&mut self) {
+        self.shared.closed.store(true, Ordering::Release);
+        self.shared.wake.notify_all();
+    }
+}
+
+/// Starts the indexer thread and queues the first full sync. Syncs run one after the other, off every request thread.
+pub(crate) fn start_indexer(inner: &Arc<Inner>) {
+    let shared = inner.drive_index.shared.clone();
+    inner.drive_index.queue(None);
+    let inner = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new().name("drive-index".into()).spawn(move || index_loop(&shared, &inner));
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "cannot start the drive indexer");
+    }
+}
+
+fn index_loop(shared: &IndexShared, inner: &Weak<Inner>) {
+    loop {
+        let job = {
+            let mut pending = lock(&shared.pending);
+            loop {
+                if shared.closed.load(Ordering::Acquire) {
+                    return;
+                }
+                if pending.all || !pending.projects.is_empty() {
+                    break std::mem::take(&mut *pending);
+                }
+                pending = shared.wake.wait(pending).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let Some(inner) = inner.upgrade() else { return };
+        let root = root(&inner);
+        drop(inner);
+        let mut index = lock(&shared.writer);
+        let result = if job.all { index.sync_all(&root) } else { job.projects.iter().try_fold(ktrlr_drive::Synced::default(), |total, project| index.sync_project(&root, project).map(|s| ktrlr_drive::Synced { indexed: total.indexed + s.indexed, removed: total.removed + s.removed })) };
+        drop(index);
+        if let Err(e) = result {
+            tracing::warn!(error = %e, root = %root.path().display(), "the drive index could not sync");
+        }
+        if job.all {
+            shared.first_done.store(true, Ordering::Release);
+        }
+    }
+}
+
 pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveProjects>(|inner, _, input| {
         if let Some(machine) = input.machine.as_deref() {
@@ -347,6 +474,36 @@ pub fn drive_handlers(router: &mut Router) {
         Ok(DriveDeleteOut { project: input.project, path: deleted.path, kind: entry_kind(deleted.kind) })
     });
 
+    router.bind_free::<DriveSearch>(|inner, _, input| {
+        let project = match input.project.as_deref() {
+            Some(id) => Some(local_project(id)?),
+            None => {
+                if let Some(machine) = input.machine.as_deref() {
+                    only_local(machine)?;
+                }
+                None
+            }
+        };
+        let limit = input.limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, MAX_SEARCH_LIMIT);
+        let hits = inner
+            .drive_index
+            .search(&input.query, project, limit)
+            .map_err(error)?
+            .into_iter()
+            .map(|hit| DriveHit {
+                project: project_id(&hit.project),
+                machine: LOCAL.to_owned(),
+                path: hit.path,
+                kind: entry_kind(hit.kind),
+                title: hit.title,
+                snippet: hit.snippet,
+                ranges: hit.ranges.into_iter().map(|(start, end)| [start, end]).collect(),
+                modified: hit.modified,
+            })
+            .collect();
+        Ok(DriveSearchOut { query: input.query, hits, machines: Vec::new(), indexing: inner.drive_index.indexing() })
+    });
+
     router.bind_free::<DriveShow>(|inner, caller, input| {
         let session = show_target(inner, caller, input.session.as_deref())?;
         let project = match input.project {
@@ -381,6 +538,19 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn an_index_file_that_will_not_open_or_has_an_old_schema_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drive-index.db");
+        std::fs::write(&path, "not a database, and long enough to be read as a broken header ......................").unwrap();
+        assert!(Indexer::open(&path).is_ok(), "a corrupt file");
+        drop(Indexer::open(&path).unwrap());
+
+        rusqlite::Connection::open(&path).unwrap().execute("UPDATE meta SET value = '0' WHERE key = 'schema'", []).unwrap();
+        assert!(Indexer::open(&path).is_ok(), "an old schema");
+        assert!(Indexer::open(&path).is_ok(), "the rebuilt file opens again");
     }
 
     #[test]
