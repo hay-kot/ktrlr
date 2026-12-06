@@ -170,6 +170,8 @@ impl Catalog {
                 info::<agent::repos::RepoStatus>(),
                 info::<agent::repos::RepoDiff>(),
                 info::<agent::repos::RepoCommit>(),
+                info::<agent::repos::RepoSuggestFolders>(),
+                info::<agent::repos::RepoSetFolders>(),
                 info::<agent::rules::RulesResolve>(),
                 info::<agent::tags::TagEdit>(),
                 info::<agent::tags::TagSet>(),

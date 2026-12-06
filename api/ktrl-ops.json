@@ -2967,6 +2967,184 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "Replaces workspaces in that machine's daemon.json, keeping the rest of the file as written. Each folder must exist there. repo.list and new sessions list the repositories inside at once.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folders": {
+            "default": [],
+            "description": "Every folder whose direct children are repositories, in order. Replaces daemon.json `workspaces`; none clears it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon.json to change. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "RepoSetFoldersIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo_folder.set",
+      "output_schema": {
+        "$defs": {
+          "RepoFolder": {
+            "properties": {
+              "configured": {
+                "description": "It is in daemon.json `workspaces`.",
+                "type": "boolean"
+              },
+              "names": {
+                "description": "The first few, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "As given or as daemon.json has it (`~/code`).",
+                "type": "string"
+              },
+              "problem": {
+                "description": "None: the folder holds repositories; else why it can't be a repo folder (missing, unreadable, no repositories).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "repos": {
+                "description": "How many repositories are directly inside.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path",
+              "configured",
+              "repos",
+              "names"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folders": {
+            "items": {
+              "$ref": "#/$defs/RepoFolder"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "folders"
+        ],
+        "title": "RepoSetFoldersOut",
+        "type": "object"
+      },
+      "summary": "Set the folders of repositories in a machine's daemon.json",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
+      "guidance": "Lists the machine's configured repo folders, the usual places (~/code, ~/src, ~/Projects, ...) that hold git repositories, and any paths given, each with its repository count or the reason it can't be one. A usual place that is missing or holds none is left out. Changes nothing.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine to look on. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "paths": {
+            "description": "More folders to look at beside the usual places (`~/work`). `~` expands on that machine.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "title": "RepoSuggestFoldersIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "repo_folder.suggest",
+      "output_schema": {
+        "$defs": {
+          "RepoFolder": {
+            "properties": {
+              "configured": {
+                "description": "It is in daemon.json `workspaces`.",
+                "type": "boolean"
+              },
+              "names": {
+                "description": "The first few, by name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "path": {
+                "description": "As given or as daemon.json has it (`~/code`).",
+                "type": "string"
+              },
+              "problem": {
+                "description": "None: the folder holds repositories; else why it can't be a repo folder (missing, unreadable, no repositories).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "repos": {
+                "description": "How many repositories are directly inside.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "path",
+              "configured",
+              "repos",
+              "names"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folders": {
+            "description": "The configured folders first, then the usual places that hold repositories, then `paths`.",
+            "items": {
+              "$ref": "#/$defs/RepoFolder"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "folders"
+        ],
+        "title": "RepoSuggestFoldersOut",
+        "type": "object"
+      },
+      "summary": "Suggest folders of repositories on a machine for daemon.json workspaces",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Answer with the merged result of the machine's `rules` and `agents` (daemon.json) for a remote or a folder, and the rules that matched, as session.create would apply them. Scalar fields (agent, branch_template, clone_strategy) come from the last matching rule, setup and copy are appended in file order, and terminals come from the last rule that sets them. Setup commands are shown, not run.",
       "input_schema": {

@@ -2184,6 +2184,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   the data home's `wiring/`. Nothing goes into `~/.claude`, `~/.codex` or `~/.pi`,
   so an agent started outside a session has none of it. claude takes both, codex
   only `--mcp`, pi only `--skills`.
+- `ktrl repo folder suggest [~/work] [--machine box]` lists that machine's
+  repo folders (`workspaces`), the usual places that hold git repos (`~/code`,
+  `~/src`, `~/Projects`, ...) and any path given, each with its repo count or
+  why it can't be one. `ktrl repo folder set ~/code ~/work [--machine box]`
+  replaces `workspaces` in that machine's `daemon.json`.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`

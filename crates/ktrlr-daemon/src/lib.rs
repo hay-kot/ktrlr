@@ -19,6 +19,7 @@ mod machines;
 mod op_ids;
 mod pins;
 mod repo_changes;
+mod repo_folders;
 mod repo_info;
 mod platform;
 mod router;
@@ -76,6 +77,7 @@ pub fn all_handlers(router: &mut Router) {
     schedule_handlers(router);
     drive_handlers(router);
     agents::agent_handlers(router);
+    repo_folders::repo_folder_handlers(router);
 }
 
 /// Moves a folder to the Trash of this machine.

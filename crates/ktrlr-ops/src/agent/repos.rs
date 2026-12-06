@@ -339,3 +339,111 @@ impl Op for RepoCommit {
     type In = RepoCommitIn;
     type Out = RepoCommitOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RepoSuggestFoldersIn {
+    /// More folders to look at beside the usual places (`~/work`). `~` expands on that machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(index = 1)]
+    pub paths: Vec<String>,
+    /// The machine to look on. Default: local, the daemon's own machine.
+    #[serde(default = "local_name")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for RepoSuggestFoldersIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "give the machine's name"));
+        }
+        if self.paths.iter().any(|p| p.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "a folder path cannot be empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoFolder {
+    /// As given or as daemon.json has it (`~/code`).
+    pub path: String,
+    /// It is in daemon.json `workspaces`.
+    pub configured: bool,
+    /// None: the folder holds repositories; else why it can't be a repo folder (missing, unreadable, no repositories).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// How many repositories are directly inside.
+    pub repos: usize,
+    /// The first few, by name.
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoSuggestFoldersOut {
+    pub machine: String,
+    /// The configured folders first, then the usual places that hold repositories, then `paths`.
+    pub folders: Vec<RepoFolder>,
+}
+
+pub struct RepoSuggestFolders;
+
+impl Op for RepoSuggestFolders {
+    const SPEC: Spec = Spec {
+        name: "repo_folder.suggest",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Suggest folders of repositories on a machine for daemon.json workspaces",
+        guidance: "Lists the machine's configured repo folders, the usual places (~/code, ~/src, ~/Projects, ...) that hold git repositories, and any paths given, \
+                   each with its repository count or the reason it can't be one. A usual place that is missing or holds none is left out. Changes nothing.",
+    };
+    type In = RepoSuggestFoldersIn;
+    type Out = RepoSuggestFoldersOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct RepoSetFoldersIn {
+    /// Every folder whose direct children are repositories, in order. Replaces daemon.json `workspaces`; none clears it.
+    #[serde(default)]
+    #[arg(index = 1)]
+    pub folders: Vec<String>,
+    /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
+    #[serde(default = "local_name")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for RepoSetFoldersIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "give the machine's name"));
+        }
+        if self.folders.iter().any(|p| p.trim().is_empty()) {
+            return Err(RpcError::new(ErrorKind::Invalid, "a folder path cannot be empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoSetFoldersOut {
+    pub machine: String,
+    pub folders: Vec<RepoFolder>,
+}
+
+pub struct RepoSetFolders;
+
+impl Op for RepoSetFolders {
+    const SPEC: Spec = Spec {
+        name: "repo_folder.set",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Set the folders of repositories in a machine's daemon.json",
+        guidance: "Replaces workspaces in that machine's daemon.json, keeping the rest of the file as written. Each folder must exist there. \
+                   repo.list and new sessions list the repositories inside at once.",
+    };
+    type In = RepoSetFoldersIn;
+    type Out = RepoSetFoldersOut;
+}

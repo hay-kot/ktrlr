@@ -732,6 +732,50 @@ fn two_machines_agent_wire() {
 }
 
 #[test]
+fn two_machines_repo_folder_suggest() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("app/.git")).unwrap();
+    let path = root.path().to_str().unwrap();
+    let there = machines.local.json(&["repo", "folder", "suggest", path, "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "{there}");
+    let given = there["folders"].as_array().unwrap().iter().find(|f| f["path"] == path).unwrap();
+    assert!(given["repos"] == 1 && given["names"] == json!(["app"]) && given["configured"] == false, "{there}");
+
+    let nowhere = machines.local.run(&["repo", "folder", "suggest", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["repo", "folder", "suggest", " "]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
+fn two_machines_repo_folder_set() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("app/.git")).unwrap();
+    let path = root.path().to_str().unwrap();
+    let set = machines.local.json(&["repo", "folder", "set", path, "--machine", REMOTE]);
+    assert!(set["machine"] == REMOTE && set["folders"][0]["repos"] == 1, "{set}");
+    let there = machines.remote.json(&["repo", "folder", "suggest"]);
+    assert!(there["folders"][0]["path"] == path && there["folders"][0]["configured"] == true, "the remote's own daemon.json has it: {there}");
+    let here = machines.local.json(&["repo", "folder", "suggest"]);
+    assert!(here["folders"].as_array().unwrap().iter().all(|f| f["configured"] == false), "this machine's daemon.json is untouched: {here}");
+
+    let nowhere = machines.local.run(&["repo", "folder", "set", path, "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["repo", "folder", "set", "/no/such/ktrlr/folder"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn two_machines_repo_info() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);
