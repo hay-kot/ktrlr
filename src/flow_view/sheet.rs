@@ -73,6 +73,9 @@ pub struct Sheet {
     pub error: Option<String>,
     /// Null when the text does not parse.
     pub graph: Option<Graph>,
+    /// The graph as the daemon answered it, with the node fields the canvas does not draw: a save
+    /// writes it back with the edited places and wires.
+    pub raw_graph: Value,
 }
 
 impl Sheet {
@@ -89,6 +92,7 @@ impl Sheet {
             name: reply["graph"]["name"].as_str().map(str::to_owned),
             error: text("error").filter(|e| !e.is_empty()),
             graph: reply["graph"].is_object().then(|| graph(reply)),
+            raw_graph: reply["graph"].clone(),
         }
     }
 }

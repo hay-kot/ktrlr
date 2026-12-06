@@ -28,12 +28,13 @@ pub struct Button {
     kbd: Option<SharedString>,
     disabled: bool,
     grow: bool,
+    compact: bool,
     on_click: Option<ClickHandler>,
 }
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: ButtonKind) -> Self {
-        Button { id: id.into(), label: label.into(), kind, kbd: None, disabled: false, grow: false, on_click: None }
+        Button { id: id.into(), label: label.into(), kind, kbd: None, disabled: false, grow: false, compact: false, on_click: None }
     }
 
     pub fn kbd(mut self, keys: impl Into<SharedString>) -> Self {
@@ -48,6 +49,12 @@ impl Button {
 
     pub fn grow(mut self) -> Self {
         self.grow = true;
+        self
+    }
+
+    /// A bar-sized button: 28 px tall, for a control that sits in a 40 px bar.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -80,10 +87,10 @@ impl RenderOnce for Button {
             .items_center()
             .justify_center()
             .gap(z(8.0))
-            .h(z(40.0))
-            .px(z(16.0))
-            .rounded(z(10.0))
-            .text_size(z(13.0))
+            .h(z(if self.compact { 28.0 } else { 40.0 }))
+            .px(z(if self.compact { 12.0 } else { 16.0 }))
+            .rounded(z(if self.compact { 8.0 } else { 10.0 }))
+            .text_size(z(if self.compact { 12.0 } else { 13.0 }))
             .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
             .text_color(fg)
             .when(self.grow, |d| d.flex_1())

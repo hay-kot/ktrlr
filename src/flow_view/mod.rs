@@ -1,8 +1,11 @@
-//! The flow view: one inbox sheet as a graph of nodes and wires, read only. It opens as a tab
+//! The flow view: one inbox sheet as a graph of nodes and wires. It opens as a tab
 //! (`{ "view": "flow", "props": { "sheet": "<machine>/<sheet>" } }`) from `flow.open` or a click
 //! on a sheet's heading in the Inbox panel. The daemon owns the sheet: the view reads
-//! `inbox_sheet.get` and reads again when an `inbox.*` event moves `daemon::inbox_changes`.
+//! `inbox_sheet.get` and reads again when an `inbox.*` event moves `daemon::inbox_changes`. The
+//! person moves nodes and draws or removes wires on a local draft, and Save sends the whole graph
+//! through `inbox_sheet.put`.
 
+pub mod edit;
 pub mod geometry;
 pub mod sheet;
 
@@ -15,8 +18,9 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::settings::{self, color as c, z};
-use crate::ui::{self, Icon};
+use crate::ui::{self, Button, ButtonKind, Icon};
 use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
+use edit::Draft;
 use sheet::{Graph, Sheet};
 
 pub const VIEW: &str = "flow";
@@ -32,6 +36,8 @@ const LINE_HEIGHT_FOR_WHEEL: f32 = 20.0;
 /// Wheel pixels per e-fold of zoom while the modifier is held.
 const WHEEL_ZOOM_PIXELS: f32 = 100.0;
 const DISABLED_OPACITY: f32 = 0.4;
+const SELECTED_WIRE_WIDTH: f32 = 2.5;
+const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "\u{2318}S" } else { "Ctrl+S" };
 
 /// A sheet is `<machine>/<sheet>`, or a bare `<sheet>` for this machine. Answers the first form.
 pub fn normalize_sheet(sheet: &str) -> Result<String, String> {
@@ -66,19 +72,38 @@ fn fetch(sheet: &str) -> Fetched {
     }
 }
 
+/// What the pointer is doing since it went down on the canvas. Positions in `Wire` are canvas px.
+enum Pointer {
+    Idle,
+    Pan(gpui::Point<Pixels>),
+    /// `grab` is where in the node (world units) the press landed.
+    Node { index: usize, grab: Point },
+    Wire { from: usize, out: usize, at: Point, target: Option<usize> },
+}
+
 pub struct FlowView {
     sheet: String,
     load: Load,
     /// Why the last read failed while the last good answer still shows.
     read_error: Option<String>,
-    places: Vec<Point>,
+    /// The edits on the canvas, and what they started from. They differ when there is something to save.
+    draft: Draft,
+    saved: Draft,
+    selected_wire: Option<usize>,
+    saving: bool,
+    /// Set by a save that landed: the read it starts brings back the view's own write, which is no change on disk.
+    own_write: bool,
+    save_error: Option<String>,
+    /// A newer answer that came while there were unsaved edits: kept aside, not drawn.
+    changed_on_disk: Option<Sheet>,
+    focus: FocusHandle,
     viewport: Viewport,
     /// The canvas as the last paint saw it, in design px.
     canvas: Rc<Cell<Option<Point>>>,
     canvas_origin: Rc<Cell<Point2>>,
     /// The graph is fitted to the canvas as soon as both are known: on the first load and on Fit.
     fit_pending: bool,
-    dragging: Option<gpui::Point<Pixels>>,
+    pointer: Pointer,
     events_seen: u64,
     _watch: Task<()>,
 }
@@ -110,12 +135,19 @@ impl FlowView {
             sheet,
             load: Load::Loading,
             read_error: None,
-            places: Vec::new(),
+            draft: Draft::default(),
+            saved: Draft::default(),
+            selected_wire: None,
+            saving: false,
+            own_write: false,
+            save_error: None,
+            changed_on_disk: None,
+            focus: cx.focus_handle(),
             viewport: Viewport::default(),
             canvas: Rc::new(Cell::new(None)),
             canvas_origin: Rc::new(Cell::new(Point2::default())),
             fit_pending: true,
-            dragging: None,
+            pointer: Pointer::Idle,
             events_seen: daemon::inbox_changes(),
             _watch: watch,
         };
@@ -140,15 +172,91 @@ impl FlowView {
         match result {
             Ok(sheet) => {
                 self.read_error = None;
-                self.places = sheet.graph.as_ref().map(Graph::places).unwrap_or_default();
-                self.load = Load::Ready(sheet);
-                self.fit_if_pending();
+                if std::mem::take(&mut self.own_write) && self.dirty() {
+                    self.saved = sheet.graph.as_ref().map(Draft::new).unwrap_or_default();
+                    self.changed_on_disk = None;
+                    self.load = Load::Ready(sheet);
+                } else if self.dirty() || self.saving {
+                    if !matches!(&self.load, Load::Ready(current) if *current == sheet) {
+                        self.changed_on_disk = Some(sheet);
+                    }
+                } else {
+                    self.adopt(sheet);
+                }
             }
             Err(Missing::NotFound) => self.load = Load::NotFound,
             Err(Missing::Failed(e)) if matches!(self.load, Load::Ready(_)) => self.read_error = Some(e),
             Err(Missing::Failed(e)) => self.load = Load::Failed(e),
         }
         cx.notify();
+    }
+
+    /// Shows `sheet` and drops every edit.
+    fn adopt(&mut self, sheet: Sheet) {
+        self.draft = sheet.graph.as_ref().map(Draft::new).unwrap_or_default();
+        self.saved = self.draft.clone();
+        self.selected_wire = None;
+        self.changed_on_disk = None;
+        self.load = Load::Ready(sheet);
+        self.fit_if_pending();
+    }
+
+    fn dirty(&self) -> bool {
+        self.draft != self.saved
+    }
+
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        self.save_error = None;
+        cx.notify();
+    }
+
+    fn revert(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty() || self.saving {
+            return;
+        }
+        match self.changed_on_disk.take() {
+            Some(sheet) => self.adopt(sheet),
+            None => {
+                self.draft = self.saved.clone();
+                self.selected_wire = None;
+            }
+        }
+        self.edited(cx);
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Load::Ready(sheet) = &self.load else { return };
+        let Some(graph) = &sheet.graph else { return };
+        if !self.dirty() || self.saving {
+            return;
+        }
+        let put = self.draft.to_graph(&sheet.raw_graph, graph);
+        let sent = self.draft.clone();
+        let sheet_id = self.sheet.clone();
+        self.saving = true;
+        self.save_error = None;
+        cx.notify();
+        // A window test seeds the state it wants, and there is no daemon to ask.
+        if cfg!(test) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { daemon::call("inbox_sheet.put", json!({ "sheet": sheet_id, "graph": put })) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok(_) => {
+                        this.saved = sent;
+                        this.changed_on_disk = None;
+                        this.own_write = true;
+                        this.load(cx);
+                    }
+                    Err(e) => this.save_error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn graph(&self) -> Option<&Graph> {
@@ -160,7 +268,7 @@ impl FlowView {
 
     fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
         let graph = self.graph()?;
-        let placed: Vec<(Point, NodeShape)> = self.places.iter().copied().zip(graph.nodes.iter().map(|n| n.shape.clone())).collect();
+        let placed: Vec<(Point, NodeShape)> = self.draft.places.iter().copied().zip(graph.nodes.iter().map(|n| n.shape.clone())).collect();
         geometry::content_bounds(&placed)
     }
 
@@ -207,19 +315,155 @@ impl FlowView {
         }
     }
 
+    /// A window position as a canvas point, in design px.
+    fn canvas_point(&self, position: gpui::Point<Pixels>) -> Point {
+        Self::to_design(position - self.canvas_origin.get())
+    }
+
+    /// The wires as curves in canvas px.
+    fn wire_curves(&self, graph: &Graph) -> Vec<[Point; 4]> {
+        self.draft
+            .wires
+            .iter()
+            .map(|wire| {
+                let (from, to) = (&graph.nodes[wire.from], &graph.nodes[wire.to]);
+                let start = geometry::output_port(self.draft.places[wire.from], &from.shape, wire.out);
+                let end = geometry::input_port(self.draft.places[wire.to], &to.shape, 0);
+                geometry::wire_curve(start, end).map(|p| self.viewport.to_screen(p))
+            })
+            .collect()
+    }
+
+    /// Every output port in canvas px, as `(node, port, place)`.
+    fn output_ports(&self, graph: &Graph) -> Vec<(usize, usize, Point)> {
+        graph
+            .nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, node)| {
+                (0..node.shape.outputs).map(move |out| (i, out, node)).map(move |(i, out, node)| {
+                    let at = geometry::output_port(self.draft.places[i], &node.shape, out);
+                    (i, out, self.viewport.to_screen(at))
+                })
+            })
+            .collect()
+    }
+
+    /// The input port a wire from `from`'s output `out` would land on at `at`, when the draft takes it.
+    fn wire_target(&self, graph: &Graph, from: usize, out: usize, at: Point) -> Option<usize> {
+        let ports: Vec<(usize, Point)> = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(i, node)| node.shape.inputs > 0 && self.draft.can_wire(graph, from, out, *i).is_ok())
+            .map(|(i, node)| (i, self.viewport.to_screen(geometry::input_port(self.draft.places[i], &node.shape, 0))))
+            .collect();
+        let points: Vec<Point> = ports.iter().map(|(_, p)| *p).collect();
+        geometry::nearest_within(&points, at, geometry::PORT_HIT).map(|i| ports[i].0)
+    }
+
+    fn press(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let at = self.canvas_point(position);
+        let Some(graph) = self.graph().cloned() else {
+            self.pointer = Pointer::Pan(position);
+            return;
+        };
+        let ports = self.output_ports(&graph);
+        let points: Vec<Point> = ports.iter().map(|(_, _, p)| *p).collect();
+        if let Some(i) = geometry::nearest_within(&points, at, geometry::PORT_HIT) {
+            let (from, out, _) = ports[i];
+            self.selected_wire = None;
+            self.pointer = Pointer::Wire { from, out, at, target: None };
+        } else if let Some(index) = {
+            let placed: Vec<(Point, NodeShape)> = self.draft.places.iter().copied().zip(graph.nodes.iter().map(|n| n.shape.clone())).collect();
+            geometry::node_at(&placed, self.viewport.to_world(at))
+        } {
+            let world = self.viewport.to_world(at);
+            let place = self.draft.places[index];
+            self.selected_wire = None;
+            self.pointer = Pointer::Node { index, grab: (world.0 - place.0, world.1 - place.1) };
+        } else {
+            self.selected_wire = geometry::wire_at(&self.wire_curves(&graph), at, geometry::WIRE_HIT);
+            self.pointer = Pointer::Pan(position);
+        }
+        cx.notify();
+    }
+
     fn drag_to(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(last) = self.dragging.replace(position) else { return };
-        self.viewport = self.viewport.panned(Self::to_design(position - last));
+        let at = self.canvas_point(position);
+        match &mut self.pointer {
+            Pointer::Idle => return,
+            Pointer::Pan(last) => {
+                let delta = Self::to_design(position - *last);
+                *last = position;
+                self.viewport = self.viewport.panned(delta);
+            }
+            Pointer::Node { index, grab } => {
+                let world = self.viewport.to_world(at);
+                let to = (world.0 - grab.0, world.1 - grab.1);
+                let index = *index;
+                self.draft.move_node(index, to);
+                self.save_error = None;
+            }
+            Pointer::Wire { from, out, .. } => {
+                let (from, out) = (*from, *out);
+                let target = self.graph().and_then(|graph| self.wire_target(graph, from, out, at));
+                self.pointer = Pointer::Wire { from, out, at, target };
+            }
+        }
         cx.notify();
     }
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if self.dragging.take().is_some() {
-            cx.notify();
+        match std::mem::replace(&mut self.pointer, Pointer::Idle) {
+            Pointer::Idle => return,
+            Pointer::Wire { from, out, target: Some(to), .. } => {
+                if let Some(graph) = self.graph().cloned() {
+                    if self.draft.add_wire(&graph, from, out, to).is_ok() {
+                        self.selected_wire = None;
+                        self.save_error = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn delete_selected_wire(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.selected_wire.take() else { return false };
+        self.draft.remove_wire(index);
+        self.edited(cx);
+        true
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let key = &event.keystroke;
+        if key.modifiers.secondary(cx) && key.key == "s" {
+            self.save(cx);
+            return true;
+        }
+        if key.modifiers.modified() {
+            return false;
+        }
+        match key.key.as_str() {
+            "backspace" | "delete" => self.delete_selected_wire(cx),
+            "escape" if !matches!(self.pointer, Pointer::Idle) => {
+                self.pointer = Pointer::Idle;
+                cx.notify();
+                true
+            }
+            "escape" if self.selected_wire.take().is_some() => {
+                cx.notify();
+                true
+            }
+            _ => false,
         }
     }
 
-    fn top_bar(&self) -> Div {
+    fn top_bar(&self, cx: &mut Context<Self>) -> Div {
+        let dirty = self.dirty();
         let (title, machine) = match &self.load {
             Load::Ready(sheet) => (sheet.title().to_owned(), sheet.machine.clone()),
             _ => {
@@ -238,6 +482,45 @@ impl FlowView {
             .border_color(c("border"))
             .child(div().min_w_0().truncate().text_size(z(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(machine))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("flow-unsaved")
+                    .flex_none()
+                    .text_size(z(11.5))
+                    .text_color(c("dim"))
+                    .opacity(if dirty { 1.0 } else { 0.0 })
+                    .child(if self.saving { "Saving..." } else { "Unsaved changes" }),
+            )
+            .child(self.bar_button("flow-revert", "Revert", ButtonKind::Secondary, None, "Drop the unsaved changes", dirty && !self.saving, |this, cx| this.revert(cx), cx))
+            .child(self.bar_button("flow-save", "Save", ButtonKind::Primary, Some(SAVE_KEYS), "Save the sheet", dirty && !self.saving, |this, cx| this.save(cx), cx))
+    }
+
+    /// A bar button that stays put and fades when there is nothing to do ("No changes").
+    #[allow(clippy::too_many_arguments)]
+    fn bar_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        kind: ButtonKind,
+        keys: Option<&'static str>,
+        tip: &'static str,
+        enabled: bool,
+        act: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tooltip = if enabled { tip } else if self.saving { "Saving" } else { "No changes" };
+        let button = Button::new(id, label, kind).compact().disabled(!enabled).on_click(cx.listener(move |this, _, _, cx| act(this, cx)));
+        let button = match keys {
+            Some(keys) => button.kbd(keys),
+            None => button,
+        };
+        div()
+            .id(SharedString::from(format!("{id}-slot")))
+            .flex_none()
+            .when(!enabled, |d| d.opacity(DISABLED_OPACITY))
+            .tooltip(move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tooltip.into())).into())
+            .child(button)
     }
 
     fn band(text: String) -> Div {
@@ -284,18 +567,16 @@ impl FlowView {
 
     /// The wires, and the canvas's size for the fit.
     fn wires(&self, graph: &Graph, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = self.viewport;
-        let curves: Vec<[Point; 4]> = graph
-            .wires
-            .iter()
-            .map(|wire| {
-                let (from, to) = (&graph.nodes[wire.from], &graph.nodes[wire.to]);
-                let start = geometry::output_port(self.places[wire.from], &from.shape, wire.out);
-                let end = geometry::input_port(self.places[wire.to], &to.shape, 0);
-                geometry::wire_curve(start, end).map(|p| viewport.to_screen(p))
-            })
-            .collect();
-        let color = c("dim");
+        let curves = self.wire_curves(graph);
+        let selected = self.selected_wire;
+        let live = match &self.pointer {
+            Pointer::Wire { from, out, at, .. } => {
+                let start = geometry::output_port(self.draft.places[*from], &graph.nodes[*from].shape, *out);
+                Some(geometry::wire_curve(self.viewport.to_screen(start), *at))
+            }
+            _ => None,
+        };
+        let (quiet, focus, drag) = (c("dim"), c("focus"), c(settings::DRAG));
         let view = cx.entity().downgrade();
         let origin = self.canvas_origin.clone();
         canvas(
@@ -306,13 +587,24 @@ impl FlowView {
                 let size = (f32::from(bounds.size.width) / zoom, f32::from(bounds.size.height) / zoom);
                 let _ = view.update(cx, |view, cx| view.measured(size, cx));
                 let at = |p: Point| bounds.origin + gpui::point(z(p.0), z(p.1));
-                for curve in &curves {
-                    let mut path = PathBuilder::stroke(z(WIRE_WIDTH));
+                let mut stroke = |curve: &[Point; 4], width: f32, color: Hsla| {
+                    let mut path = PathBuilder::stroke(z(width));
                     path.move_to(at(curve[0]));
                     path.cubic_bezier_to(at(curve[3]), at(curve[1]), at(curve[2]));
                     if let Ok(path) = path.build() {
                         window.paint_path(path, color);
                     }
+                };
+                for (i, curve) in curves.iter().enumerate() {
+                    if selected != Some(i) {
+                        stroke(curve, WIRE_WIDTH, quiet);
+                    }
+                }
+                if let Some(curve) = selected.and_then(|i| curves.get(i)) {
+                    stroke(curve, SELECTED_WIRE_WIDTH, focus);
+                }
+                if let Some(curve) = &live {
+                    stroke(curve, WIRE_WIDTH, drag);
                 }
             },
         )
@@ -323,22 +615,23 @@ impl FlowView {
     fn node_card(&self, graph: &Graph, index: usize) -> Div {
         let node = &graph.nodes[index];
         let k = self.viewport.zoom;
-        let (x, y) = self.viewport.to_screen(self.places[index]);
+        let (x, y) = self.viewport.to_screen(self.draft.places[index]);
         let height = geometry::node_height(node.shape.inputs, node.shape.outputs);
         let tint = c(node.kind.token());
-        let port = |left: f32, offset: f32| {
+        let port = |left: f32, offset: f32, hot: bool| {
             div()
                 .absolute()
                 .left(z((left - PORT_SIZE / 2.0) * k))
                 .top(z((offset - PORT_SIZE / 2.0) * k))
                 .size(z(PORT_SIZE * k))
                 .rounded_full()
-                .bg(tint)
+                .bg(if hot { c(settings::DRAG) } else { tint })
                 .border_1()
-                .border_color(c("surface"))
+                .border_color(if hot { c(settings::DRAG) } else { c("surface") })
         };
-        let inputs = (0..node.shape.inputs).map(|i| port(0.0, geometry::port_offset(i, node.shape.inputs, height)));
-        let outputs = (0..node.shape.outputs).map(|i| port(NODE_WIDTH, geometry::port_offset(i, node.shape.outputs, height)));
+        let drop_target = matches!(self.pointer, Pointer::Wire { target: Some(t), .. } if t == index);
+        let inputs = (0..node.shape.inputs).map(|i| port(0.0, geometry::port_offset(i, node.shape.inputs, height), drop_target));
+        let outputs = (0..node.shape.outputs).map(|i| port(NODE_WIDTH, geometry::port_offset(i, node.shape.outputs, height), false));
         div()
             .absolute()
             .left(z(x))
@@ -349,8 +642,6 @@ impl FlowView {
             .bg(c("raised"))
             .border_1()
             .border_color(c("border"))
-            // A press on a node is not the start of a pan.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().absolute().left_0().top_0().bottom_0().w(z(KIND_EDGE * k)).rounded_l(z(NODE_RADIUS * k)).bg(tint))
             .child(
                 div()
@@ -429,6 +720,15 @@ impl Render for FlowView {
         };
         let read_error = self.read_error.clone().map(|e| format!("Inbox is not reachable: {e}"));
         let graph = self.graph().cloned();
+        let notes = [
+            self.changed_on_disk.is_some().then(|| "This sheet changed on disk. Your edits are kept, and Save overwrites the file.".to_owned()),
+            self.save_error.clone().map(|e| format!("Could not save the sheet: {e}")),
+        ];
+        let cursor = match self.pointer {
+            Pointer::Pan(_) => CursorStyle::ClosedHand,
+            Pointer::Node { .. } | Pointer::Wire { .. } => CursorStyle::Crosshair,
+            Pointer::Idle => CursorStyle::OpenHand,
+        };
         let canvas = div()
             .id("flow-canvas")
             .debug_selector(|| "flow-canvas".into())
@@ -436,13 +736,10 @@ impl Render for FlowView {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            .cursor(if self.dragging.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                this.dragging = Some(event.position);
-                cx.notify();
-            }))
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| this.press(event.position, window, cx)))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.dragging.is_none() {
+                if matches!(this.pointer, Pointer::Idle) {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left) {
@@ -465,14 +762,22 @@ impl Render for FlowView {
             .child(self.controls(cx));
         div()
             .id("flow-view")
+            .debug_selector(|| "flow-view".into())
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.key(event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(self.top_bar())
+            .child(self.top_bar(cx))
             .children(error.map(Self::band))
+            .children(notes.into_iter().flatten().map(Self::band))
             .children(read_error.map(Self::band))
             .child(canvas)
     }

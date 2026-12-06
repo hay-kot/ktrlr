@@ -3216,8 +3216,8 @@ sheet the daemon refused shows its error under its heading, not as a toast
   back after a restart.
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
-- `flow.open {sheet}` opens a sheet as a tab: the flow view, a read-only graph
-  of its nodes and wires. `sheet` is `<machine>/<sheet>` as the section lists
+- `flow.open {sheet}` opens a sheet as a tab: the flow view, a graph of its
+  nodes and wires. `sheet` is `<machine>/<sheet>` as the section lists
   it, or a bare `<sheet>` for this machine; a click on a sheet's heading in the
   section does the same, and a tab that shows the sheet already is shown
   instead. Each node is a card with its id, its type and a tinted left edge
@@ -3227,7 +3227,17 @@ sheet the daemon refused shows its error under its heading, not as a toast
   with Cmd (Ctrl off macOS) and the scroll wheel or the +/- buttons; Fit shows
   the whole graph. A sheet the daemon refused shows its error in a band under
   the top bar, over the last good graph. It reads again when the sheet changes
-  (`inbox_sheet.get`). It has no editing yet.
+  (`inbox_sheet.get`). It edits the layout and the wiring, not the nodes'
+  fields: drag a node card to move it (its wires follow), drag from an output
+  port to an input port to add a wire (the `drag` color shows the wire and the
+  port it would land on; a wire into the node's own node or a copy of one is
+  refused, and a drop elsewhere cancels), click a wire to select it and press
+  Delete or Backspace to remove it. Edits stay in the view until Save (Cmd+S,
+  Ctrl+S off macOS) writes the whole graph with `inbox_sheet.put`, with every
+  node's place, so the file shows what the canvas showed. Revert drops the
+  edits. While there are edits, the top bar says "Unsaved changes"; a change on
+  disk meanwhile is not drawn over them (a note says so, and Save overwrites
+  it). A failed save shows the daemon's message and keeps the edits.
 - `inbox.tags {id, kind?}` opens Edit for the tags of an inbox (`kind` `inbox`,
   `id` `<machine>/<sheet>/<node>`) or of a folder (`kind` `folder`, `id`
   `<machine>/<sheet>/<folder>` as `inbox.list` shows it). A right-click on an
