@@ -1,10 +1,11 @@
 // The notification history, hung from the page bar's bell: the daemon's rows
-// (notification.list), newest first, grouped by day, with filters. A click goes
-// to what the row is about and marks it read. The rows load when the popup
-// opens and again whenever notifications().changed moves.
-import { View, div } from "gpui-kit";
+// (notification.list), newest first, grouped by day, with filters. Repeats of one
+// event on one session or terminal fold into a single entry. A click goes to what
+// the entry is about and marks its rows read. The rows load when the popup opens
+// and again whenever notifications().changed moves.
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { notifications, daemonCall, run, theme, closeOverlay, props } from "ktrlr";
+import { notifications, terminals, daemonCall, run, theme, closeOverlay, props } from "ktrlr";
 
 const LIMIT = 200;
 
@@ -21,15 +22,53 @@ const parse = at => new Date(String(at).replace(/\.\d+Z$/, "Z"));
 const dayKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+const yesterdayOf = now => new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+
 function dayLabel(d, now) {
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   if (dayKey(d) === dayKey(now)) return "Today";
-  if (dayKey(d) === dayKey(yesterday)) return "Yesterday";
+  if (dayKey(d) === dayKey(yesterdayOf(now))) return "Yesterday";
   return `${MONTHS[d.getMonth()]} ${d.getDate()}${d.getFullYear() === now.getFullYear() ? "" : `, ${d.getFullYear()}`}`;
+}
+
+function relativeTime(d, now) {
+  const minutes = Math.floor((now - d) / 60000);
+  if (minutes < 1) return "now";
+  if (dayKey(d) === dayKey(now)) return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h`;
+  if (dayKey(d) === dayKey(yesterdayOf(now))) return "Yesterday";
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 }
 
 // A bare id on the row's machine, as the commands take it: another machine's prefix.
 const address = (n, id) => (n.machine && n.machine !== "local" ? `${n.machine}/${id}` : id);
+const remote = n => (n.machine && n.machine !== "local" ? n.machine : null);
+
+// What a row is about, so repeats fold together; a row about nothing stays alone.
+function targetKey(n) {
+  if (n.session) return `${n.machine}|s|${n.session}`;
+  if (n.terminal) return `${n.machine}|t|${n.terminal}`;
+  return null;
+}
+
+// Rows are newest first, so an entry sits where its latest row is.
+function fold(rows) {
+  const entries = [];
+  const open = new Map();
+  for (const n of rows) {
+    const target = targetKey(n);
+    const key = target && `${target}|${n.event}`;
+    const entry = key && open.get(key);
+    if (entry) {
+      entry.rows.push(n);
+      continue;
+    }
+    const created = { latest: n, rows: [n] };
+    entries.push(created);
+    if (key) open.set(key, created);
+  }
+  return entries;
+}
+
+const GLYPH = { agent: "terminal", task: "terminal", mod: "bell", system: "bell" };
 
 export default class Notifications extends View {
   init(_props, cx) {
@@ -37,6 +76,7 @@ export default class Notifications extends View {
     this.filter = "all";
     this.unreadOnly = false;
     this.query = "";
+    this.hovered = null;
     this.requests = 0;
     this.loadedFor = notifications().changed;
     this.input = InputState.new({ placeholder: "Search" });
@@ -53,42 +93,89 @@ export default class Notifications extends View {
       cx.notify();
     });
   }
-  open(n) {
+  open(entry) {
+    const n = entry.latest;
     if (n.terminal) run("agent.focus", { terminal: address(n, n.terminal) });
     else if (n.session) run("space.select", { id: address(n, n.session) });
-    if (!n.read_at) daemonCall("notification.read", { ids: [n.id] });
+    const ids = entry.rows.filter(m => !m.read_at).map(m => m.id);
+    if (ids.length > 0) daemonCall("notification.read", { ids });
     closeOverlay(props().overlay);
+  }
+  // Marks an entry read without going anywhere: it stays in the list, read.
+  dismiss(entry, cx) {
+    daemonCall("notification.read", { ids: entry.rows.map(m => m.id) });
+    this.load(cx);
+  }
+  hover(id) {
+    return (hovered, cx) => {
+      if (hovered) this.hovered = id;
+      else if (this.hovered === id) this.hovered = null;
+      cx.notify();
+    };
   }
   matches(n, needle) {
     return [n.title, n.body, n.source].some(text => (text ?? "").toLowerCase().includes(needle));
   }
   pill(t, f, count) {
     const on = this.filter === f.key;
-    return h_flex().id(`notif-pill-${f.key}`).h(24).px(9).gap(5).items_center().flex_none().rounded(12).text_size(11.5)
+    const usable = count > 0 || on;
+    return h_flex().id(`notif-pill-${f.key}`).h(24).px(6).gap(4).items_center().flex_none().rounded(12).text_size(11.5)
       .bg(on ? t.selected : "#00000000").text_color(on ? t.foreground : t.muted)
-      .opacity(count === 0 && !on ? 0.5 : 1)
-      .cursor_pointer().hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => { this.filter = f.key; cx.notify(); })
-      .child(f.label).child(div().text_color(t.dim).child(String(count)));
+      .opacity(usable ? 1 : 0.4)
+      .when(usable, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.filter = f.key; cx.notify(); }))
+      .child(f.label).when(count > 0, el => el.child(div().text_color(t.dim).child(String(count))));
   }
-  row(t, n) {
-    const unread = !n.read_at;
-    const needs = n.level === "needs";
-    const time = parse(n.at);
-    const detail = [n.source, n.machine && n.machine !== "local" ? n.machine : null].filter(Boolean).join(" · ");
-    return h_flex().id(`notif-${n.id}`).w_full().px(12).py(7).gap(9).items_start().flex_none()
+  // The settings frame's switch, shrunk so it fits beside the pills in a 360 px popup.
+  toggle(t, id, on, onClick) {
+    return div().id(id).w(28).h(16).rounded(8).p(2).flex_none().cursor_pointer()
+      .bg(on ? t.accent : t.hover).flex().when(on, el => el.justify_end())
+      .on_click(onClick)
+      .child(div().w(12).h(12).rounded(6).bg(on ? t.accent_foreground : t.muted));
+  }
+  icon(t, n, program) {
+    if (program?.icon) {
+      return program.tint
+        ? svg(program.icon).size(16).flex_none().text_color(t.muted)
+        : image(program.icon).size(16).flex_none();
+    }
+    return svg(`mods/workspace-chrome/${GLYPH[n.kind] ?? "bell"}.svg`).size(16).flex_none().text_color(t.dim);
+  }
+  entry(t, entry, now, programs) {
+    const n = entry.latest;
+    const unread = entry.rows.some(m => !m.read_at);
+    const needs = n.level === "needs" || n.event === "needs_you";
+    const program = n.terminal ? programs.get(address(n, n.terminal)) : null;
+    const quiet = n.event === "finished" || n.event === "stopped";
+    // The terminal title behind a finished row is often stale, so those rows name the agent instead.
+    const what = quiet ? (program?.name ?? n.source) : [n.body, n.event === "raised" ? n.source : null].filter(Boolean).join(" · ");
+    const detail = [what, remote(n)].filter(Boolean).join(" · ");
+    const titleColor = needs || unread ? t.foreground : n.event === "stopped" ? t.dim : t.muted;
+    const count = entry.rows.length;
+    const id = entry.rows.map(m => m.id).join("-");
+    // Faded in, not added, so hovering never shifts the row; a keyboard focus shows it too.
+    const dismiss = div().id(`notif-dismiss-${id}`).size(18).flex_none().flex().items_center().justify_center().rounded(5)
+      .text_color(t.dim).opacity(this.hovered === id ? 1 : 0)
+      .hover(s => s.bg(t.hover).text_color(t.foreground)).focus(s => s.opacity(1).bg(t.hover))
+      .tab_index(0).accessibility_label("Dismiss").tooltip("Dismiss")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.dismiss(entry, cx); })
+      .child(svg("mods/pane/close.svg").size(12));
+    return h_flex().id(`notif-${id}`).w_full().px(10).py(6).gap(9).items_start().flex_none()
+      .border_l(2).border_color(needs ? t.blocked : "#00000000")
       .cursor_pointer().hover(s => s.bg(t.row_step))
-      .on_click(() => this.open(n))
-      .child(div().w(34).flex_none().pt(1).text_size(11).text_color(t.dim).child(`${pad(time.getHours())}:${pad(time.getMinutes())}`))
-      .child(div().size(6).mt(5).flex_none().rounded(3).bg(needs ? t.blocked : t.dim))
+      .on_hover(this.hover(id))
+      .on_click(() => this.open(entry))
+      .child(div().mt(1).child(this.icon(t, n, program)))
       .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(div().min_w(0).truncate().text_size(12.8).text_color(unread ? t.foreground : t.muted).when(unread, el => el.font_medium()).child(n.title))
-        .when(Boolean(n.body), el => el.child(div().min_w(0).truncate().text_size(12).text_color(unread ? t.muted : t.dim).child(n.body)))
-        .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(detail))));
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().min_w(0).truncate().text_size(12.8).text_color(titleColor).when(unread, el => el.font_medium()).child(n.title))
+          .when(count > 1, el => el.child(div().flex_none().px(5).rounded(7).bg(t.hover).text_size(10.5).text_color(t.muted).child(`×${count}`)))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(relativeTime(parse(n.at), now)))
+          .child(dismiss))
+        .when(Boolean(detail), el => el.child(div().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(detail))));
   }
-  dayHeader(t, label, count) {
-    return h_flex().id(`notif-day-${label}`).h(26).px(12).gap(6).items_end().pb(3).flex_none().text_size(11).text_color(t.dim)
-      .child(label).child(div().child(String(count)));
+  dayHeader(t, label) {
+    return div().id(`notif-day-${label}`).h(24).px(12).pt(8).flex_none().text_size(11).text_color(t.dim).child(label);
   }
   render(cx) {
     const t = theme();
@@ -102,52 +189,51 @@ export default class Notifications extends View {
     const active = FILTERS.find(f => f.key === this.filter);
     const shown = rows.filter(n => active.test(n) && (!this.unreadOnly || !n.read_at) && (!needle || this.matches(n, needle)));
     const now = new Date();
+    const programs = new Map(terminals().map(term => [term.address, term.program]));
     const list = [];
-    let day = null;
+    const days = new Map();
     for (const n of shown) {
-      const when = parse(n.at);
-      const key = dayKey(when);
-      if (key !== day) {
-        day = key;
-        const label = dayLabel(when, now);
-        list.push(this.dayHeader(t, label, shown.filter(m => dayKey(parse(m.at)) === key).length));
-      }
-      list.push(this.row(t, n));
+      const key = dayKey(parse(n.at));
+      if (!days.has(key)) days.set(key, []);
+      days.get(key).push(n);
+    }
+    for (const dayRows of days.values()) {
+      list.push(this.dayHeader(t, dayLabel(parse(dayRows[0].at), now)));
+      for (const entry of fold(dayRows)) list.push(this.entry(t, entry, now, programs));
     }
 
     const canMark = state.unread > 0;
-    const markAll = h_flex().id("notif-mark-all").h(26).px(10).items_center().rounded(7).flex_none().text_size(11.5)
-      .border_1().border_color(t.input).text_color(t.foreground).opacity(canMark ? 1 : 0.4)
-      .when(canMark, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => {
+    const markAll = h_flex().id("notif-mark-all").h(24).px(6).items_center().rounded(6).flex_none().text_size(11.5)
+      .text_color(t.dim).opacity(canMark ? 1 : 0.4)
+      .when(canMark, el => el.cursor_pointer().hover(s => s.text_color(t.foreground)).on_click((_e, cx) => {
         daemonCall("notification.read", { all: true });
         this.load(cx);
       }))
       .child("Mark all read");
-    const unreadToggle = h_flex().id("notif-unread-only").h(24).px(9).items_center().flex_none().rounded(12).text_size(11.5)
-      .bg(this.unreadOnly ? t.selected : "#00000000").text_color(this.unreadOnly ? t.foreground : t.muted)
-      .cursor_pointer().hover(s => s.bg(t.hover))
-      .on_click((_e, cx) => { this.unreadOnly = !this.unreadOnly; cx.notify(); })
-      .child("Unread only");
+    const unreadSwitch = h_flex().gap(6).items_center().flex_none().ml_auto().text_size(11.5).text_color(t.muted)
+      .child("Unread")
+      .child(this.toggle(t, "notif-unread-only", this.unreadOnly, (_e, cx) => { this.unreadOnly = !this.unreadOnly; cx.notify(); }));
 
     const empty = text => div().id("notif-empty").flex_1().flex().items_center().justify_center().text_size(12.5).text_color(t.dim).child(text);
     return v_flex().id("notifications").size_full().bg(t.popover).text_color(t.foreground)
-      .child(h_flex().h(44).px(12).gap(8).items_center().flex_none()
+      .child(h_flex().h(40).px(12).gap(8).items_center().flex_none()
         .child(div().text_size(14).font_semibold().child("Notifications"))
-        .child(div().flex_1().text_size(12).text_color(t.dim).child(String(rows.length)))
+        .child(div().flex_1().text_size(12).text_color(t.dim).child(state.unread > 0 ? `${state.unread} unread` : ""))
         .child(markAll))
-      .child(h_flex().px(8).pb(6).gap(2).items_center().flex_none()
-        .children(FILTERS.map(f => this.pill(t, f, rows.filter(f.test).length))))
-      .child(h_flex().px(12).pb(8).gap(8).items_center().flex_none()
-        .child(Input.new(this.input).flex_1().h(28).px(9).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground))
-        .child(unreadToggle))
+      .child(h_flex().px(8).pb(6).gap(1).items_center().flex_none()
+        .children(FILTERS.map(f => this.pill(t, f, rows.filter(f.test).length)))
+        .child(unreadSwitch))
+      .child(div().px(12).pb(8).flex_none()
+        .child(Input.new(this.input).w_full().h(26).px(9).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground)))
       .child(div().h(1).bg(t.border).flex_none())
       .child(rows.length === 0 && this.rows !== null
         ? empty("No notifications yet")
         : shown.length === 0 && this.rows !== null
           ? empty("Nothing matches")
           : v_flex().id("notif-list").flex_1().min_h(0).overflow_y_scrollbar().pb(6).children(list))
-      .child(div().h(1).bg(t.border).flex_none())
-      .child(h_flex().h(28).px(12).items_center().flex_none().text_size(11).text_color(t.dim)
-        .child(rows.length >= LIMIT ? `Showing ${shown.length} of the newest ${LIMIT}` : `Showing ${shown.length} of ${rows.length}`));
+      .when(rows.length >= LIMIT, el => el
+        .child(div().h(1).bg(t.border).flex_none())
+        .child(h_flex().h(28).px(12).items_center().flex_none().text_size(11).text_color(t.dim)
+          .child(`Showing ${shown.length} of the newest ${LIMIT}`)));
   }
 }

@@ -229,9 +229,13 @@ fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> Hos
             })
         });
     }
+    let recorded = calls.clone();
     module = module.async_function("daemonCall", move |a| {
         let method = a.string(0)?.to_owned();
         let input = a.get(1).map(from_host).unwrap_or(Value::Null);
+        if method == "notification.read" {
+            recorded.borrow_mut().effects.push((method.clone(), vec![input.clone()]));
+        }
         let reply = match (method.as_str(), input["target"].as_str()) {
             ("machine.add", Some("host")) => json!({"ok":false,"error":{"kind":"unavailable","message":"hc: unknown host key","hint":"","reason":"host_key"}}),
             ("machine.list", _) => json!({"ok":true,"result":{"machines":[]}}),
@@ -759,26 +763,29 @@ fn the_page_bar_bell_shows_the_unread_count(cx: &mut TestAppContext) {
     }
 }
 
+/// The daemon's timestamp for `seconds` ago, so local day grouping holds in any time zone.
+fn iso_ago(seconds: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - seconds;
+    // Days since 1970 to a civil date (Hinnant's algorithm).
+    let z = now.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let of_day = now.rem_euclid(86_400);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000000000Z", of_day / 3600, of_day % 3600 / 60, of_day % 60)
+}
+
 /// The history popup: rows load from the daemon, group by day, count in the pills, and style unread rows.
 #[gpui::test]
 fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
     // Offsets from now, so the local day grouping holds in any time zone.
-    let ago = |seconds: i64| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 - seconds;
-        // Days since 1970 to a civil date (Hinnant's algorithm).
-        let z = now.div_euclid(86_400) + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z.rem_euclid(146_097);
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-        let year = yoe + era * 400 + i64::from(month <= 2);
-        let of_day = now.rem_euclid(86_400);
-        format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.000000000Z", of_day / 3600, of_day % 3600 / 60, of_day % 60)
-    };
+    let ago = iso_ago;
     let row = |id: i64, at: String, level: &str, event: &str, title: &str, read: bool, machine: &str| json!({
         "id": id, "machine": machine, "at": at, "kind": "agent", "level": level, "event": event,
         "title": title, "body": format!("{title} body"), "source": "pi", "read_at": read.then_some("2026-01-01T00:00:00.000000000Z"),
@@ -793,7 +800,7 @@ fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppCo
     values.insert("notificationRows".into(), rows);
     values.insert("notifications".into(), json!({ "unread": 1, "changed": 1 }));
     let tree = describe_loaded(cx, &staged, "mods/notifications", values);
-    for text in ["Today", "Yesterday", "Needs a decision", "Build done", "Stopped midway", "Old note", "Mark all read", "Showing 4 of 4"] {
+    for text in ["Today", "Yesterday", "Needs a decision", "Build done", "Stopped midway", "Old note", "Mark all read", "1m", "Yesterday"] {
         assert!(tree.contains(&format!("\"{text}\"")), "{text} missing: {tree}");
     }
     assert_eq!(tree.matches("notif-day-").count(), 3, "Today, Yesterday and an older date: {tree}");
@@ -813,6 +820,212 @@ fn the_notifications_popup_groups_rows_by_day_and_counts_them(cx: &mut TestAppCo
     };
     assert_ne!(title_color("Needs a decision"), title_color("Build done"), "unread and read titles differ");
     assert!(title_color("Needs a decision").contains("font_medium") || title_color("Needs a decision").contains(".text_color"), "{tree}");
+}
+
+fn notification_row(id: i64, at: String, event: &str, title: &str, session: Option<&str>, terminal: Option<&str>) -> Value {
+    json!({
+        "id": id, "machine": "local", "at": at, "kind": "agent",
+        "level": if event == "needs_you" { "needs" } else { "info" }, "event": event,
+        "title": title, "body": format!("{title} body"), "source": "pi",
+        "session": session, "terminal": terminal, "read_at": null,
+    })
+}
+
+fn describe_notification_rows(cx: &mut TestAppContext, rows: Value, unread: i64, terminals: Value) -> String {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(true, json!({ "overlay": "o1" }), updates("current", "current"));
+    values.insert("notificationRows".into(), rows);
+    values.insert("notifications".into(), json!({ "unread": unread, "changed": 1 }));
+    values.insert("terminals".into(), terminals);
+    describe_loaded(cx, &staged, "mods/notifications", values)
+}
+
+/// Repeats of one event on one session fold into one entry that reads every member.
+#[gpui::test]
+fn the_notifications_popup_folds_repeats_of_one_event_on_one_session(cx: &mut TestAppContext) {
+    let mut rows: Vec<Value> = (1..=5).map(|id| notification_row(id, iso_ago(10 + id * 30), "finished", "Manager finished", Some("s-1"), Some("t1"))).collect();
+    rows.push(notification_row(6, iso_ago(400), "needs_you", "Manager needs you", Some("s-1"), Some("t1")));
+    rows.push(notification_row(7, iso_ago(500), "finished", "Other finished", Some("s-2"), Some("t2")));
+    let tree = describe_notification_rows(cx, json!(rows), 7, json!([]));
+    assert_eq!(tree.matches("\"Manager finished\"").count(), 1, "one entry for five rows: {tree}");
+    assert!(tree.contains("notif-1-2-3-4-5\""), "the entry carries every member id, so one click reads them all: {tree}");
+    assert!(tree.contains("\"\u{d7}5\""), "the count chip: {tree}");
+    assert!(tree.contains("\"Manager needs you\"") && tree.contains("\"Other finished\""), "another event or session stays apart: {tree}");
+    assert!(!tree.contains("\u{d7}1\""), "{tree}");
+}
+
+/// Rows about nothing never fold, even with the same title and event.
+#[gpui::test]
+fn the_notifications_popup_keeps_rows_without_a_target_apart(cx: &mut TestAppContext) {
+    let rows = json!([
+        notification_row(2, iso_ago(60), "raised", "Deploy", None, None),
+        notification_row(1, iso_ago(120), "raised", "Deploy", None, None),
+    ]);
+    let tree = describe_notification_rows(cx, rows, 2, json!([]));
+    assert_eq!(tree.matches("\"Deploy\"").count(), 2, "{tree}");
+    assert!(!tree.contains("\u{d7}"), "{tree}");
+}
+
+/// The header says the unread count the bell badge shows, not the number of rows.
+#[gpui::test]
+fn the_notifications_header_shows_the_bell_unread_count(cx: &mut TestAppContext) {
+    let rows: Vec<Value> = (1..=4).map(|id| notification_row(id, iso_ago(id * 60), "finished", "Done", Some(&format!("s-{id}")), None)).collect();
+    let tree = describe_notification_rows(cx, json!(rows), 1, json!([]));
+    assert!(tree.contains("\"1 unread\""), "{tree}");
+    let none = describe_notification_rows(cx, json!(rows), 0, json!([]));
+    assert!(!none.contains("unread\""), "nothing to say at 0: {none}");
+}
+
+/// A filter with nothing in it stays, faded and with no "0".
+#[gpui::test]
+fn the_notifications_popup_fades_an_empty_filter_without_a_zero(cx: &mut TestAppContext) {
+    let rows = json!([notification_row(1, iso_ago(60), "finished", "Done", Some("s-1"), None)]);
+    let tree = describe_notification_rows(cx, rows, 1, json!([]));
+    assert!(!tree.contains("\"0\""), "{tree}");
+    let pill = |key: &str| {
+        let at = tree.find(&format!("notif-pill-{key}")).unwrap_or_else(|| panic!("{key} pill missing: {tree}"));
+        tree[at..].lines().take(3).collect::<Vec<_>>().join("\n")
+    };
+    assert!(pill("needs").contains("opacity"), "an empty pill fades: {}", pill("needs"));
+    assert!(!pill("finished").contains("opacity: 0.4") && !pill("finished").contains("opacity(0.4"), "{}", pill("finished"));
+}
+
+/// The x on an entry reads every member and stays put; the body goes to the agent, reads and closes.
+#[gpui::test]
+fn a_notification_entry_dismisses_with_its_x_and_opens_from_its_body(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let rows: Vec<Value> = (1..=3).map(|id| notification_row(id, iso_ago(10 + id), "finished", "Manager finished", Some("s-1"), Some("t1"))).collect();
+    let mut values = fixture(true, json!({ "overlay": "o1" }), updates("current", "current"));
+    values.insert("notificationRows".into(), json!(rows));
+    values.insert("notifications".into(), json!({ "unread": 3, "changed": 1 }));
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    ktrlr_shell::policy::set_default(Policy::new()
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone())).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        let root = runtime.try_load(staged.0.join("mods/notifications"), window, cx).unwrap();
+        window.replace_root(cx, |_, _| RootedView(root));
+    });
+    visual.simulate_resize(size(px(360.), px(600.)));
+    visual.run_until_parked();
+    let click = |visual: &mut VisualTestContext, x: f32, y: f32| {
+        let position = point(px(x), px(y));
+        visual.simulate_mouse_move(position, None, Modifiers::default());
+        visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+    };
+    let effects = |calls: &Rc<RefCell<Calls>>, name: &str| calls.borrow().effects.iter().filter(|(n, _)| n == name).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+
+    click(&mut visual, 341., 145.);
+    assert_eq!(effects(&calls, "notification.read"), vec![vec![json!({"ids": [1, 2, 3]})]], "the x reads every member once");
+    assert!(effects(&calls, "run").is_empty() && effects(&calls, "closeOverlay").is_empty(), "the x neither navigates nor closes: {:?}", calls.borrow().effects);
+
+    calls.borrow_mut().effects.clear();
+    click(&mut visual, 150., 145.);
+    assert_eq!(effects(&calls, "run").len(), 1, "the body goes to the agent: {:?}", calls.borrow().effects);
+    assert_eq!(effects(&calls, "notification.read"), vec![vec![json!({"ids": [1, 2, 3]})]]);
+    assert_eq!(effects(&calls, "closeOverlay").len(), 1);
+}
+
+/// t-if5z1k3g: a toast's x only dismisses (reads its history row, no action); its body still goes to the agent.
+#[gpui::test]
+fn a_toast_dismisses_with_its_x_and_opens_from_its_body(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, VisualTestContext, point, px, size};
+
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let toast = json!({ "overlay": "o1", "title": "Manager finished", "body": "Sidebar pass", "level": "info",
+        "action": { "name": "agent.focus", "args": { "terminal": "t1" } }, "read": { "ids": [7] } });
+    let values = fixture(true, toast, updates("current", "current"));
+    let calls = Rc::new(RefCell::new(Calls::default()));
+    ktrlr_shell::policy::set_default(Policy::new()
+        .with_capabilities(Capabilities::new().storage(true).read_roots([staged.0.clone()]))
+        .with_host_module(module(values, calls.clone())).unwrap());
+    let runtime = ShellRuntime::new_isolated().unwrap();
+    let window = cx.add_window(|_, _| Empty);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.update(|window, cx| {
+        let root = runtime.try_load(staged.0.join("mods/toast"), window, cx).unwrap();
+        window.replace_root(cx, |_, _| RootedView(root));
+    });
+    visual.simulate_resize(size(px(360.), px(80.)));
+    visual.run_until_parked();
+    let click = |visual: &mut VisualTestContext, x: f32, y: f32| {
+        let position = point(px(x), px(y));
+        visual.simulate_mouse_move(position, None, Modifiers::default());
+        visual.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+    };
+    let effects = |calls: &Rc<RefCell<Calls>>, name: &str| calls.borrow().effects.iter().filter(|(n, _)| n == name).map(|(_, a)| a.clone()).collect::<Vec<_>>();
+
+    click(&mut visual, 343., 17.);
+    assert_eq!(effects(&calls, "notification.read"), vec![vec![json!({"ids": [7]})]], "the x reads the row: {:?}", calls.borrow().effects);
+    assert!(effects(&calls, "run").is_empty(), "the x never goes to the agent: {:?}", calls.borrow().effects);
+    assert_eq!(effects(&calls, "closeOverlay").len(), 1, "and closes the toast");
+
+    calls.borrow_mut().effects.clear();
+    click(&mut visual, 120., 45.);
+    assert_eq!(effects(&calls, "run"), vec![vec![json!("agent.focus"), json!({ "terminal": "t1" })]], "the body goes to the agent: {:?}", calls.borrow().effects);
+    assert_eq!(effects(&calls, "closeOverlay").len(), 1);
+}
+
+/// The Unread control is a switch like the settings frame's, not a text button.
+#[gpui::test]
+fn the_notifications_unread_control_is_a_switch(cx: &mut TestAppContext) {
+    let mut read = notification_row(1, iso_ago(60), "finished", "Seen already", Some("s-1"), None);
+    read["read_at"] = json!("2026-01-01T00:00:00.000000000Z");
+    let fresh = notification_row(2, iso_ago(30), "finished", "Fresh one", Some("s-2"), None);
+    let tree = describe_notification_rows(cx, json!([fresh, read]), 1, json!([]));
+    assert!(tree.contains("notif-unread-only") && tree.contains("\"Unread\""), "a switch, not a text button: {tree}");
+    assert!(!tree.contains("Unread only"), "{tree}");
+}
+
+/// A finished entry names the agent, not the agent's last terminal title that sits in the body.
+#[gpui::test]
+fn a_finished_notification_names_the_program_and_not_the_body(cx: &mut TestAppContext) {
+    let program = json!({"key":"claude", "name":"Claude", "icon":"icons/claude.svg", "tint":true, "tile":null, "color":null, "shell":false, "agent":true});
+    let rows = json!([
+        notification_row(2, iso_ago(60), "finished", "Manager finished", Some("s-1"), Some("t1")),
+        notification_row(1, iso_ago(120), "needs_you", "Approve Bash", Some("s-2"), Some("t2")),
+    ]);
+    let terminals = json!([{"address":"t1","name":"x","program":program}]);
+    let tree = describe_notification_rows(cx, rows, 2, terminals);
+    assert!(tree.contains("\"Claude\""), "{tree}");
+    assert!(tree.contains("icons/claude.svg"), "the program's icon: {tree}");
+    assert!(!tree.contains("\"Manager finished body\""), "a finished row hides the body: {tree}");
+    assert!(tree.contains("\"Approve Bash body\""), "a needs-you row shows what it waits on: {tree}");
+}
+
+/// Times read "now", minutes, "Yesterday" and a short date.
+#[gpui::test]
+fn the_notifications_popup_shows_relative_times(cx: &mut TestAppContext) {
+    let rows = json!([
+        notification_row(4, iso_ago(20), "raised", "A", None, None),
+        notification_row(3, iso_ago(4 * 60 + 5), "raised", "B", None, None),
+        notification_row(2, iso_ago(86_400), "raised", "C", None, None),
+        notification_row(1, iso_ago(40 * 86_400), "raised", "D", None, None),
+    ]);
+    let tree = describe_notification_rows(cx, rows, 4, json!([]));
+    assert!(tree.contains("\"now\"") && tree.contains("\"4m\""), "{tree}");
+    let yesterday = tree.matches("\"Yesterday\"").count();
+    assert_eq!(yesterday, 2, "the day divider and the row time: {tree}");
+    assert!(tree.lines().any(|l| l.trim().starts_with("text \"") && ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].iter().any(|m| l.contains(&format!("\"{m} ")))), "a short date: {tree}");
+}
+
+/// The footer shows only at the 200 row limit.
+#[gpui::test]
+fn the_notifications_popup_has_no_footer_under_the_limit(cx: &mut TestAppContext) {
+    let tree = describe_notification_rows(cx, json!([notification_row(1, iso_ago(60), "finished", "Done", None, None)]), 1, json!([]));
+    assert!(!tree.contains("Showing"), "{tree}");
 }
 
 #[gpui::test]

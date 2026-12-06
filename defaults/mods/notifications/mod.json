@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Notifications", "overlay": { "kind": "popup", "width": 420, "height": 0.7 } }
+{ "place": "none", "title": "Notifications", "overlay": { "kind": "popup", "width": 360, "height": 0.7 } }

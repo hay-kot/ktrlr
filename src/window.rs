@@ -4048,6 +4048,7 @@ impl AppWindow {
             self.send_desktop(addr, &notification);
         }
         notification["action"] = json!({ "name": "agent.focus", "args": { "terminal": addr } });
+        notification["read"] = json!({ "ids": [row["id"]] });
         if delivery.toast {
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
         }
@@ -4075,6 +4076,7 @@ impl AppWindow {
         if let Some(addr) = address {
             self.unread_terminals.insert(addr);
         }
+        notification["read"] = json!({ "ids": [row["id"]] });
         if delivery.toast {
             self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
         }
@@ -16142,7 +16144,7 @@ import { props, closeOverlay, shared, setShared } from "ktrlr";
 export default class Probe extends View {
   render() {
     const p = props();
-    setShared("agent-toast.seen", [...(shared("agent-toast.seen") ?? []), { title: p.title, body: p.body, detail: p.detail, level: p.level, action: p.action }]);
+    setShared("agent-toast.seen", [...(shared("agent-toast.seen") ?? []), { title: p.title, body: p.body, detail: p.detail, level: p.level, action: p.action, read: p.read }]);
     closeOverlay(p.overlay);
     return div();
   }
@@ -16181,6 +16183,7 @@ export default class Probe extends View {
         let gone = seen(cx);
         assert_eq!((gone["title"].as_str(), gone["level"].as_str()), (Some("An agent stopped"), Some("info")), "{gone}");
         assert_eq!(gone["action"], json!({ "name": "agent.focus", "args": { "terminal": "box/t9" } }));
+        assert_eq!(gone["read"], json!({ "ids": [3] }), "the toast's x reads its row without the action");
         // A row a mod or `ktrl notify` raised: its title and body, level needs as the error look, and a click goes to its terminal.
         view.update_in(cx, |this, window, cx| {
             let mut row = notification_row(4, "raised", "t1", "local");
@@ -16194,6 +16197,7 @@ export default class Probe extends View {
         let raised = seen(cx);
         assert_eq!((raised["title"].as_str(), raised["body"].as_str(), raised["level"].as_str()), (Some("Settings were not saved"), Some("disk full"), Some("error")), "{raised}");
         assert_eq!(raised["action"], json!({ "name": "agent.focus", "args": { "terminal": "t1" } }));
+        assert_eq!(raised["read"], json!({ "ids": [4] }));
     }
 
     /// A history row as the daemon lists it.

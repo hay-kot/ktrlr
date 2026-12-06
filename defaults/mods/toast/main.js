@@ -1,18 +1,29 @@
 // How notifications look. Anything can post one with notify({ title, body,
 // level }), which goes through the daemon's history; replace this mod to restyle
-// them all. Click to run its action (e.g. go to the agent) and dismiss it. A notification with
+// them all. Click to run its action (e.g. go to the agent) and dismiss it. The x in the
+// corner only dismisses: it never runs the action, and for a history row (`read`, the
+// notification.read input) it marks the row read. A notification with
 // `actions` ([{ label, name, args }]) shows them as buttons instead: each runs
 // its command and dismisses (no `name`: just dismisses), and a click on the
 // body does nothing. With `sticky` it stays until dismissed. An `error` one
 // (an agent that needs you) carries an amber bar on its left edge.
 
-import { View, div, image } from "gpui-kit";
+import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { props, closeOverlay, run, theme } from "ktrlr";
+import { props, closeOverlay, daemonCall, run, theme } from "ktrlr";
 
 const DOT = { error: "blocked", warning: "working", success: "done", info: "info" };
 
 export default class Toast extends View {
+  init(_props, cx) {
+    this.closeFocus = cx.focus_handle();
+  }
+
+  dismiss(p) {
+    if (p.read) daemonCall("notification.read", p.read);
+    closeOverlay(p.overlay);
+  }
+
   render(cx) {
     const t = theme();
     const p = props() ?? {};
@@ -25,7 +36,9 @@ export default class Toast extends View {
       .id("toast")
       .when(p.fitHeight, (el) => el.w_full().min_h(70).flex_none().py(12))
       .when(!p.fitHeight, (el) => el.size_full())
-      .px(18)
+      .pl(18)
+      // Room for the corner x.
+      .pr(30)
       .items_center()
       .relative()
       // Inset, so it clears the frame's rounded corners.
@@ -33,6 +46,7 @@ export default class Toast extends View {
       .bg(t.popover)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
+      .on_hover((over, cx) => { this.hovered = over; cx.notify(); })
       .on_click(() => {
         if (p.actions?.length) return;
         if (p.action?.name) run(p.action.name, p.action.args ?? {});
@@ -64,6 +78,16 @@ export default class Toast extends View {
               .text_size(12).text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.hover))
               .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(command); this.copied = true; cx.notify(); })
               .child(this.copied ? "Copied" : "Copy")))),
-      ));
+      ))
+      // Faded in on hover but always there, so the text never reflows and Tab still reaches it.
+      .child(div().id("toast-close").absolute().top(8).right(8).size(18).flex().items_center().justify_center().rounded(4)
+        .track_focus(this.closeFocus).tab_index(0)
+        .accessibility_label("Dismiss")
+        .opacity(this.hovered || this.closeFocus.is_focused() ? 1 : 0)
+        .text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.dismiss(p); })
+        .on_key_down((e, cx) => { if (e.key === "enter" || e.key === "space") { cx.stop_propagation(); this.dismiss(p); } })
+        .child(svg("mods/page-bar/close.svg").size(10)));
   }
 }

@@ -152,7 +152,7 @@ export default class PageBar extends View {
       .child(d.label);
     // The bell is always there; the count badge only fills in while rows are unread, so the bar never shifts.
     const unread = notifications().unread;
-    const bell = () => button("page-bell", "mods/page-bar/bell.svg", "Notifications", () => openOverlay({ mod: "notifications", kind: "popup", width: 420, height: 0.7 }))
+    const bell = () => button("page-bell", "mods/page-bar/bell.svg", "Notifications", () => openOverlay({ mod: "notifications", kind: "popup", width: 360, height: 0.7 }))
       .relative()
       .child(div().id("page-bell-badge").absolute().top(1).right(0).h(14).min_w(14).px(3).rounded(7).flex().items_center().justify_center()
         .bg(t.badge).text_color(t.badge_foreground).text_size(9.5).font_semibold().opacity(unread > 0 ? 1 : 0)
