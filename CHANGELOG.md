@@ -1,5 +1,14 @@
 # ktrlr changelog
 
+## [0.1.66] - 2026-12-06
+
+### Features
+- Copy a Drive Markdown document, or save it as a file on this computer, with its front matter, from More actions in the reader. It works for documents on other machines too. Drive is off by default: turn it on in features.json.
+- [Backend only] Read a session's changes on its own machine against its branch, uncommitted, staged or unstaged work, the last commit or any commit, as files and hunks with line numbers. Try it: `ktrl diff changes <session> --base uncommitted`.
+
+### Fixes
+- `ktrl session send` no longer fails with "no reply from core" while another send to core is waiting.
+
 ## [0.1.65] - 2026-12-06
 
 ### Features
