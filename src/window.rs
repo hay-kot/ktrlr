@@ -1950,7 +1950,6 @@ impl AppWindow {
             let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
                 match event {
                     PanelEvent::Open { inbox } => this.run("inbox.open", json!({ "inbox": inbox }), window, cx),
-                    PanelEvent::OpenSheet { sheet } => this.run("flow.open", json!({ "sheet": sheet }), window, cx),
                     PanelEvent::Menu { kind, id } => this.open_inbox_menu(kind, id, window, cx),
                 }
             });
@@ -2031,7 +2030,8 @@ impl AppWindow {
     /// The sheet's flow tab, in the sheet's own space like `open_inbox`'s.
     fn open_flow(&mut self, sheet: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let sheet = crate::flow_view::normalize_sheet(sheet)?;
-        let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).sheet_name_of(&sheet)).unwrap_or_else(|| sheet.rsplit('/').next().unwrap_or(&sheet).to_owned());
+        // The view renames the tab to the workflow's title once it reads the file.
+        let name = sheet.rsplit('/').next().unwrap_or(&sheet).to_owned();
         self.open_in_own_space(crate::flow_view::VIEW, "sheet", &sheet, &name, window, cx)
     }
 
@@ -6499,14 +6499,14 @@ impl AppWindow {
                 self.answer(r);
             }
             "inbox.refresh" => {
-                // The daemon refreshes only this machine without a target, so the panel's sheets name every machine's.
-                let targets: Vec<Value> = match (Self::arg(a, "inbox").filter(|v| !v.is_empty()), Self::arg(a, "sheet").filter(|v| !v.is_empty())) {
+                // The daemon refreshes only this machine without a target, so a refresh of everything names every machine that answers.
+                let targets: Vec<Value> = match (Self::arg(a, "inbox").filter(|v| !v.is_empty()), Self::arg(a, "workflow").filter(|v| !v.is_empty())) {
                     (Some(inbox), _) => vec![json!({ "inbox": inbox })],
-                    (None, Some(sheet)) => vec![json!({ "workflow": sheet })],
+                    (None, Some(workflow)) => vec![json!({ "workflow": workflow })],
                     (None, None) if self.focused_inbox_view(window, cx).is_some() => vec![json!({ "inbox": self.focused_inbox_view(window, cx).unwrap_or_default() })],
                     (None, None) => {
-                        let sheets = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).sheet_ids()).unwrap_or_default();
-                        if sheets.is_empty() { vec![json!({})] } else { sheets.into_iter().map(|s| json!({ "workflow": s })).collect() }
+                        let machines = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).answering_machines()).unwrap_or_default();
+                        if machines.is_empty() { vec![json!({})] } else { machines.into_iter().map(|m| json!({ "machine": m })).collect() }
                     }
                 };
                 cx.spawn_in(window, async move |this, cx| {
@@ -14749,20 +14749,20 @@ mod tests {
             let session_tabs = |this: &super::AppWindow| this.model.space("s-1").map(|s| s.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
             let before = session_tabs(this);
             assert_eq!(this.model.active.as_deref(), Some("s-1"));
-            let opened = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
+            let opened = this.run_as("inbox.open", json!({ "inbox": "box/in-mine" }), false, window, cx);
             let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("a tab: {opened}")).to_owned();
-            assert_eq!(opened["space"], json!("inbox:box/work/mine"), "an inbox has its own space");
-            assert_eq!(this.model.active.as_deref(), Some("inbox:box/work/mine"), "and shows it");
+            assert_eq!(opened["space"], json!("inbox:box/in-mine"), "an inbox has its own space");
+            assert_eq!(this.model.active.as_deref(), Some("inbox:box/in-mine"), "and shows it");
             assert_eq!(session_tabs(this), before, "the session that was active keeps its tabs");
-            let again = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
+            let again = this.run_as("inbox.open", json!({ "inbox": "box/in-mine" }), false, window, cx);
             assert_eq!(again["tab"], json!(tab), "the same inbox is one tab");
             this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
-            assert_eq!(this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx)["tab"], json!(tab));
-            assert_eq!(this.model.active.as_deref(), Some("inbox:box/work/mine"), "opening it again shows its space");
+            assert_eq!(this.run_as("inbox.open", json!({ "inbox": "box/in-mine" }), false, window, cx)["tab"], json!(tab));
+            assert_eq!(this.model.active.as_deref(), Some("inbox:box/in-mine"), "opening it again shows its space");
             assert_eq!(session_tabs(this), before);
-            let other = this.run_as("inbox.open", json!({ "inbox": "box/work/team" }), false, window, cx);
+            let other = this.run_as("inbox.open", json!({ "inbox": "box/in-team" }), false, window, cx);
             assert_ne!(other["tab"], json!(tab));
-            assert!(this.run_as("inbox.open", json!({ "inbox": "work/mine" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("inbox.open", json!({ "inbox": "in-mine" }), false, window, cx)["error"].is_string());
             assert_eq!(this.inbox_views.len(), 2);
             assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
 
@@ -14856,13 +14856,13 @@ mod tests {
             this.run_as("page.select", json!({ "id": a }), false, window, cx);
             this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
             let b = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a second Code tab").to_owned();
-            let inbox = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
-            assert_eq!(inbox["space"], json!("inbox:box/work/mine"), "{inbox}");
+            let inbox = this.run_as("inbox.open", json!({ "inbox": "box/in-mine" }), false, window, cx);
+            assert_eq!(inbox["space"], json!("inbox:box/in-mine"), "{inbox}");
             for _ in 0..2 {
                 this.run_as("page.select", json!({ "id": a }), false, window, cx);
                 assert_eq!(this.model.active.as_deref(), Some("s-1"), "view A shows its session again");
                 this.run_as("page.select", json!({ "id": b }), false, window, cx);
-                assert_eq!(this.model.active.as_deref(), Some("inbox:box/work/mine"), "view B shows its inbox again");
+                assert_eq!(this.model.active.as_deref(), Some("inbox:box/in-mine"), "view B shows its inbox again");
             }
         });
     }
@@ -14887,10 +14887,10 @@ mod tests {
         let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
         std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
-        let listing = r#"{"machines": [{"name": "local", "state": "connected"}], "sheets": [{"id": "work", "machine": "local", "name": "Work"}], "inboxes": [
-            {"id": "local/work/review", "machine": "local", "sheet": "work", "node": "review", "title": "Review", "folder": "PRs", "unread": 1, "tags": [], "folder_tags": ["work"]},
-            {"id": "local/work/home", "machine": "local", "sheet": "work", "node": "home", "title": "Home", "folder": null, "unread": 0, "tags": ["personal"], "folder_tags": []}],
-            "folders": [{"id": "local/work/PRs", "machine": "local", "sheet": "work", "name": "PRs", "tags": ["work"]}]}"#;
+        let listing = r#"{"machines": [{"name": "local", "state": "connected"}], "inboxes": [
+            {"id": "local/in-review", "machine": "local", "title": "Review", "folder": "local/fo-prs", "position": 0, "unread": 1, "tags": [], "folder_tags": ["work"]},
+            {"id": "local/in-home", "machine": "local", "title": "Home", "folder": null, "position": 1, "unread": 0, "tags": ["personal"], "folder_tags": []}],
+            "folders": [{"id": "local/fo-prs", "machine": "local", "name": "PRs", "position": 0, "tags": ["work"]}]}"#;
         view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
@@ -14906,8 +14906,8 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.debug_bounds("inbox-panel-row-local/work/review").is_some(), "its folder's tag matches");
-        assert!(cx.debug_bounds("inbox-panel-row-local/work/home").is_none(), "an inbox without the tag is filtered out");
+        assert!(cx.debug_bounds("inbox-panel-row-local/in-review").is_some(), "its folder's tag matches");
+        assert!(cx.debug_bounds("inbox-panel-row-local/in-home").is_none(), "an inbox without the tag is filtered out");
     }
 
     #[test]

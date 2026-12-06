@@ -3255,9 +3255,9 @@ part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
 The window shows the inbox only while the `inbox` feature is on (`feature.set
 {"id": "inbox", "enabled": true}`); the daemon, `ktrl` and MCP always have it.
 With it on, Code's sidebar has an Inbox section. Every machine runs its own
-inbox, and the section shows them all: each machine is a group, then its
-sheets as headings, the folders their inboxes name, then the inboxes with
-their unread counts. A button in the sidebar's top bar swaps the sidebar between the
+inbox, and the section shows them all: each machine is a label, then its
+inboxes with no folder, then each folder with its inboxes, each with its
+unread count. An empty folder shows until a filter is on. A button in the sidebar's top bar swaps the sidebar between the
 sessions' sections and the Inbox section alone, and puts the sections back
 (each Code tab keeps its own). Clicking an inbox opens it as a tab in its own
 space, beside the sessions and never inside the active one: items
@@ -3269,18 +3269,19 @@ review and CI, author, branch, changed lines, labels, an Archive or Unarchive bu
 Activity timeline of the item's events (newest first, with how long ago; events
 that finished or reopened the item are marked, and activity reads stronger than
 trivial changes). An inbox counts as read after its tab has been open for about two
-seconds. When a machine does not answer, its group says "Inbox on
-<machine> is not reachable" with the reason and the other machines stay as they are; a
-sheet the daemon refused shows its error under its heading, not as a toast
-(only `daemon.json` errors toast).
+seconds. When a machine does not answer, its label dims and the
+connection strip at the bottom of the section names it with the reason; the
+other machines stay as they are. A workflow file the daemon refused shows its
+error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
 
-- `inbox.open {inbox?}` opens an inbox (`<machine>/<sheet>/<node>`) as a tab
+- `inbox.open {inbox?}` opens an inbox (`<machine>/<id>`) as a tab
   in its own space (`inbox:<inbox>`), and the active session keeps its tabs
   (default: the selected one in the section, else the first). A tab that shows it already
   is shown instead.
-- `inbox.refresh {inbox?, sheet?}` polls sources now and answers at once;
-  `sheet` is `<machine>/<sheet>`, and without a target it polls the inbox of
-  the focused inbox tab, else every sheet the section lists, on every machine.
+- `inbox.refresh {inbox?, workflow?}` polls sources now and answers at once:
+  those of the workflows that deliver to `inbox`, or those of `workflow`
+  (both `<machine>/<id>`). Without a target it polls the inbox of the focused
+  inbox tab, else every workflow on every machine that answers.
 - `inbox.archive {item?, archived?}` archives an item or brings it back
   (`inbox_item.archive` of the daemon). `item` is `<machine>/i-xxxx`;
   without it, the selected item of the focused inbox tab. `archived` false
@@ -3296,7 +3297,7 @@ sheet the daemon refused shows its error under its heading, not as a toast
   keyboard in the search box, or sets the search with `query`; Esc
   (`inbox.escape`) clears the search, then the selection. Each takes `pane` to
   name the tab; without it the tab with the keyboard acts.
-- The search box under the tab's header filters the loaded items, open and
+- The search box at the top of the tab filters the loaded items, open and
   archived, in the same grammar as the Code filter: `author:octo,mona`
   `repo:acme/app` (or the repo's last part) `kind:pr|issue` `state:open`
   `is:unread`, `-` negates a qualifier, and other words match the title or
@@ -3310,10 +3311,9 @@ sheet the daemon refused shows its error under its heading, not as a toast
   back after a restart.
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
-- `flow.open {sheet}` opens a sheet as a tab in its own space (`inbox:<machine>/<sheet>`): the flow view, a graph of its
-  nodes and wires. `sheet` is `<machine>/<sheet>` as the section lists
-  it, or a bare `<sheet>` for this machine; a click on a sheet's heading in the
-  section does the same, and a tab that shows the sheet already is shown
+- `flow.open {sheet}` opens a workflow as a tab in its own space (`inbox:<machine>/<id>`): the flow view, a graph of its
+  nodes and wires. `sheet` is the workflow as `<machine>/<id>` (`ktrl workflow list`),
+  or a bare `<id>` for this machine, and a tab that shows the workflow already is shown
   instead. Each node is a card with its id, its type and a tinted left edge
   (sources, scripts and inboxes each have a tint), input ports on its left edge
   and output ports on its right. A node with no saved place goes in a column

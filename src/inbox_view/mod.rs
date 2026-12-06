@@ -1,5 +1,5 @@
 //! The inbox: a sidebar panel that lists the inboxes of every machine's sheets (`panel`) and a
-//! view tab per inbox (`{ "view": "inbox", "props": { "inbox": "<machine>/<sheet>/<node>" } }`) with its items and
+//! view tab per inbox (`{ "view": "inbox", "props": { "inbox": "<machine>/<id>" } }`) with its items and
 //! the selected item's detail. The daemon owns everything: both only read through `inbox.*` ops
 //! and read again when an `inbox.*` event moves `daemon::inbox_changes`.
 
@@ -36,12 +36,12 @@ const ROW_HEIGHT: f32 = 54.0;
 /// The title's line height, which the unread mark and the type icon centre on.
 const TITLE_LINE: f32 = 18.0;
 
-/// An inbox is `<machine>/<sheet>/<node>`, as `inbox.list` shows it.
+/// An inbox is `<machine>/<id>`, as `inbox.list` shows it.
 pub fn check_inbox(inbox: &str) -> Result<(), String> {
     let parts: Vec<&str> = inbox.split('/').collect();
     match parts.as_slice() {
-        [machine, sheet, node] if !machine.is_empty() && !sheet.is_empty() && !node.is_empty() => Ok(()),
-        _ => Err(format!("inbox {inbox:?} is <machine>/<sheet>/<node>, as `ktrl inbox list` shows it")),
+        [machine, id] if !machine.is_empty() && !id.is_empty() => Ok(()),
+        _ => Err(format!("inbox {inbox:?} is <machine>/<id>, as `ktrl inbox list` shows it")),
     }
 }
 
@@ -1053,8 +1053,8 @@ mod tests {
 
     #[test]
     fn an_inbox_id_names_its_machine_sheet_and_node() {
-        assert!(check_inbox("local/work/mine").is_ok());
-        assert!(check_inbox("work/mine").is_err() && check_inbox("a/b/c/d").is_err() && check_inbox("local//mine").is_err());
+        assert!(check_inbox("local/in-3k9x0abq").is_ok());
+        assert!(check_inbox("in-3k9x0abq").is_err() && check_inbox("local/work/mine").is_err() && check_inbox("local/").is_err());
     }
 
     #[test]
@@ -1100,7 +1100,7 @@ mod tests {
     #[gpui::test]
     fn the_archived_group_starts_collapsed_and_an_archived_item_offers_unarchive(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let old = Item { archived_at: Some(9), archived_reason: Some("merged".into()), ..Item { id: "z".into(), title: "z".into(), url: String::new(), kind: "pr".into(), state: "merged".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({}) } };
         view.update(visual, |v, cx| {
             v.apply(Ok(Loaded { title: None, items: vec![] }), cx);
@@ -1122,7 +1122,7 @@ mod tests {
     #[gpui::test]
     fn a_read_shows_items_newest_first_under_dividers_and_keeps_unread_marks(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)] }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1165,7 +1165,7 @@ mod tests {
     #[gpui::test]
     fn the_reading_keys_move_through_what_the_search_and_sort_show(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let item = |id: &str, at: i64, unread: bool, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", 3, true, "octo"), item("b", 2, false, "mona"), item("c", 1, true, "octo")] }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1199,7 +1199,7 @@ mod tests {
     #[gpui::test]
     fn a_click_puts_the_keyboard_in_the_filter_and_typing_searches(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine"}), window, cx));
         let item = |id: &str, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", "octo"), item("b", "mona")] }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1215,7 +1215,7 @@ mod tests {
     #[gpui::test]
     fn the_keys_leave_the_letters_to_the_search_box_and_the_tab_restores_its_query_and_sort(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine", "query": "kind:pr", "sort": "oldest"}), window, cx));
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/in-mine", "query": "kind:pr", "sort": "oldest"}), window, cx));
         view.read_with(visual, |v, _| assert_eq!((v.kept_query.as_str(), v.sort, v.query.is_empty()), ("kind:pr", Sort::Oldest, false)));
         view.update_in(visual, |v, window, cx| {
             assert!(!v.typing(window, cx), "the keys apply while nothing is being typed");

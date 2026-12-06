@@ -1,6 +1,6 @@
-//! The inbox section of Code's sidebar: each machine as a label, under it a tree (`ui::tree::SIDEBAR`) of
-//! the sheets at depth 0, the folders a sheet gives its inboxes, then the inboxes with their unread counts. The window draws the
-//! section heading (so it looks like the others) and this draws the rows under it.
+//! The inbox section of Code's sidebar: each machine as a label, under it a tree (`ui::tree::SIDEBAR`) of the
+//! inboxes with no folder and the folders with their inboxes, each with its unread count. The window draws the section
+//! heading (so it looks like the others) and this draws the rows under it.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
@@ -34,21 +34,14 @@ impl MachineEntry {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SheetEntry {
-    pub id: String,
-    pub machine: String,
-    pub name: String,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct InboxEntry {
-    /// `<machine>/<sheet>/<node>`.
+    /// `<machine>/<id>`.
     pub id: String,
     pub machine: String,
-    pub sheet: String,
     pub title: String,
+    /// The folder's id, `<machine>/<id>`.
     pub folder: Option<String>,
+    pub position: i64,
     pub unread: u64,
     pub tags: Vec<String>,
     pub folder_tags: Vec<String>,
@@ -73,18 +66,17 @@ impl InboxEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderEntry {
-    /// `<machine>/<sheet>/<folder>`, the id `tag.edit` takes.
+    /// `<machine>/<id>`, the id `tag.edit` takes.
     pub id: String,
     pub machine: String,
-    pub sheet: String,
     pub name: String,
+    pub position: i64,
     pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listing {
     pub machines: Vec<MachineEntry>,
-    pub sheets: Vec<SheetEntry>,
     pub inboxes: Vec<InboxEntry>,
     pub folders: Vec<FolderEntry>,
 }
@@ -96,24 +88,23 @@ impl Listing {
         let tags = |v: &Value| crate::session_tags::tags_of(&v["tags"]);
         Listing {
             machines: list("machines").into_iter().map(|m| MachineEntry { name: text(m, "name").to_owned(), state: text(m, "state").to_owned(), error: non_empty(m, "error") }).collect(),
-            sheets: list("sheets")
-                .into_iter()
-                .map(|s| SheetEntry { id: text(s, "id").to_owned(), machine: text(s, "machine").to_owned(), name: non_empty(s, "name").unwrap_or_else(|| text(s, "id").to_owned()), error: non_empty(s, "error") })
-                .collect(),
             inboxes: list("inboxes")
                 .into_iter()
                 .map(|i| InboxEntry {
                     id: text(i, "id").to_owned(),
                     machine: text(i, "machine").to_owned(),
-                    sheet: text(i, "sheet").to_owned(),
-                    title: non_empty(i, "title").unwrap_or_else(|| text(i, "node").to_owned()),
+                    title: non_empty(i, "title").unwrap_or_else(|| text(i, "id").to_owned()),
                     folder: non_empty(i, "folder"),
+                    position: i["position"].as_i64().unwrap_or(0),
                     unread: i["unread"].as_u64().unwrap_or(0),
                     tags: tags(i),
                     folder_tags: crate::session_tags::tags_of(&i["folder_tags"]),
                 })
                 .collect(),
-            folders: list("folders").into_iter().map(|f| FolderEntry { id: text(f, "id").to_owned(), machine: text(f, "machine").to_owned(), sheet: text(f, "sheet").to_owned(), name: text(f, "name").to_owned(), tags: tags(f) }).collect(),
+            folders: list("folders")
+                .into_iter()
+                .map(|f| FolderEntry { id: text(f, "id").to_owned(), machine: text(f, "machine").to_owned(), name: text(f, "name").to_owned(), position: f["position"].as_i64().unwrap_or(0), tags: tags(f) })
+                .collect(),
         }
     }
 
@@ -143,9 +134,9 @@ impl Listing {
         known
     }
 
-    /// Every sheet as `<machine>/<sheet>`, the target `inbox.refresh` takes.
-    pub fn sheet_ids(&self) -> Vec<String> {
-        self.sheets.iter().map(|s| format!("{}/{}", s.machine, s.id)).collect()
+    /// The machines that answered, each a `machine` target of `workflow.refresh`.
+    pub fn answering_machines(&self) -> Vec<String> {
+        self.machines.iter().filter(|m| m.problem().is_none()).map(|m| m.name.clone()).collect()
     }
 }
 
@@ -153,56 +144,49 @@ impl Listing {
 pub enum PanelRow {
     /// `unreachable` dims the heading; the reason is in the connection strip.
     Machine { name: String, unreachable: bool },
-    /// `id` is `<machine>/<sheet>`, which `flow.open` takes.
-    Sheet { id: String, name: String, error: Option<String> },
-    Folder { name: String, id: Option<String>, tags: Vec<String> },
+    Folder { name: String, id: String, tags: Vec<String> },
     Inbox { id: String, title: String, unread: u64, depth: usize, tags: Vec<String> },
 }
 
-/// The rows top to bottom: per machine its label, then per sheet its row (depth 0), the inboxes with no
-/// folder, then each folder with its inboxes. A machine with rows that `machines` does not list still shows.
+/// The rows top to bottom: per machine its label, then the inboxes with no folder, then each folder with
+/// its inboxes, each in position order. A machine with rows that `machines` does not list still shows.
 ///
-/// With a filter, only the inboxes it matches show, and a heading with none of them left goes too. A problem
-/// (an unreachable machine, a sheet that does not read) stays while its machine and the inbox kind pass,
-/// because hiding it would hide why an inbox is missing.
+/// With a filter, only the inboxes it matches show, and a folder or machine with none of them left goes
+/// too. An unreachable machine stays while its machine and the inbox kind pass, because hiding it would
+/// hide why an inbox is missing. Without a filter an empty folder shows, so it can be filled.
 pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
     let filtering = !filter.is_empty();
     let problems_show = |machine: &str| filter.shows(Kind::Inbox) && filter.shows_machine(Some(machine));
     let mut names: Vec<&str> = listing.machines.iter().map(|m| m.name.as_str()).collect();
-    for machine in listing.sheets.iter().map(|s| s.machine.as_str()).chain(listing.inboxes.iter().map(|i| i.machine.as_str())) {
+    for machine in listing.folders.iter().map(|f| f.machine.as_str()).chain(listing.inboxes.iter().map(|i| i.machine.as_str())) {
         if !names.contains(&machine) {
             names.push(machine);
         }
     }
     let mut out = Vec::new();
     for name in names {
-        let problem = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem);
-        let unreachable = problem.is_some();
-        let has_match = listing.inboxes.iter().any(|i| i.machine == name && i.passes(filter));
-        let sheet_problems = listing.sheets.iter().any(|s| s.machine == name && s.error.is_some());
-        if filtering && !has_match && !((problem.is_some() || sheet_problems) && problems_show(name)) {
+        let unreachable = listing.machines.iter().find(|m| m.name == name).and_then(MachineEntry::problem).is_some();
+        let mut mine: Vec<&InboxEntry> = listing.inboxes.iter().filter(|i| i.machine == name && i.passes(filter)).collect();
+        if filtering && mine.is_empty() && !(unreachable && problems_show(name)) {
             continue;
         }
+        if !filtering && mine.is_empty() && !unreachable && !listing.folders.iter().any(|f| f.machine == name) {
+            continue;
+        }
+        mine.sort_by_key(|i| i.position);
         out.push(PanelRow::Machine { name: name.to_owned(), unreachable });
-        for sheet in listing.sheets.iter().filter(|s| s.machine == name) {
-            let mine: Vec<&InboxEntry> = listing.inboxes.iter().filter(|i| i.machine == name && i.sheet == sheet.id && i.passes(filter)).collect();
-            if filtering && mine.is_empty() && !(sheet.error.is_some() && problems_show(name)) {
+        let inbox = |i: &InboxEntry, depth| PanelRow::Inbox { id: i.id.clone(), title: i.title.clone(), unread: i.unread, depth, tags: i.all_tags() };
+        let known_folder = |i: &&&InboxEntry| i.folder.as_ref().is_some_and(|f| listing.folders.iter().any(|folder| &folder.id == f));
+        out.extend(mine.iter().filter(|i| !known_folder(i)).map(|i| inbox(i, 0)));
+        let mut folders: Vec<&FolderEntry> = listing.folders.iter().filter(|f| f.machine == name).collect();
+        folders.sort_by_key(|f| f.position);
+        for folder in folders {
+            let inside: Vec<&&InboxEntry> = mine.iter().filter(|i| i.folder.as_deref() == Some(folder.id.as_str())).collect();
+            if filtering && inside.is_empty() {
                 continue;
             }
-            out.push(PanelRow::Sheet { id: format!("{name}/{}", sheet.id), name: sheet.name.clone(), error: sheet.error.clone() });
-            let inbox = |i: &InboxEntry, depth| PanelRow::Inbox { id: i.id.clone(), title: i.title.clone(), unread: i.unread, depth, tags: i.all_tags() };
-            out.extend(mine.iter().filter(|i| i.folder.is_none()).map(|i| inbox(i, 1)));
-            let mut folders: Vec<&str> = Vec::new();
-            for folder in mine.iter().filter_map(|i| i.folder.as_deref()) {
-                if !folders.contains(&folder) {
-                    folders.push(folder);
-                }
-            }
-            for folder in folders {
-                let entry = listing.folders.iter().find(|f| f.machine == name && f.sheet == sheet.id && f.name == folder);
-                out.push(PanelRow::Folder { name: folder.to_owned(), id: entry.map(|f| f.id.clone()), tags: entry.map(|f| f.tags.clone()).unwrap_or_default() });
-                out.extend(mine.iter().filter(|i| i.folder.as_deref() == Some(folder)).map(|i| inbox(i, 2)));
-            }
+            out.push(PanelRow::Folder { name: folder.name.clone(), id: folder.id.clone(), tags: folder.tags.clone() });
+            out.extend(inside.into_iter().map(|i| inbox(i, 1)));
         }
     }
     out
@@ -210,8 +194,6 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
 
 pub enum PanelEvent {
     Open { inbox: String },
-    /// A click on a sheet's heading: its flow, by `<machine>/<sheet>`.
-    OpenSheet { sheet: String },
     /// A right-click on an inbox (`kind` "inbox") or a folder heading ("folder"), by the id `tag.edit` takes.
     Menu { kind: &'static str, id: String },
 }
@@ -322,14 +304,9 @@ impl InboxPanel {
         })
     }
 
-    /// The sheets of every machine, as `<machine>/<sheet>`.
-    pub fn sheet_ids(&self) -> Vec<String> {
-        self.listing.as_ref().map(Listing::sheet_ids).unwrap_or_default()
-    }
-
-    /// A sheet's name from the listing, for `<machine>/<sheet>`.
-    pub fn sheet_name_of(&self, sheet: &str) -> Option<String> {
-        self.listing.as_ref()?.sheets.iter().find(|s| format!("{}/{}", s.machine, s.id) == sheet).map(|s| s.name.clone()).filter(|n| !n.is_empty())
+    /// The machines that answered the last read, for a refresh of everything.
+    pub fn answering_machines(&self) -> Vec<String> {
+        self.listing.as_ref().map(Listing::answering_machines).unwrap_or_default()
     }
 
     pub fn title_of(&self, inbox: &str) -> Option<String> {
@@ -355,39 +332,17 @@ impl InboxPanel {
                 .when(unreachable, |d| d.opacity(0.6))
                 .child(ui::section_label(machine_label(&name).to_owned()))
                 .into_any_element(),
-            PanelRow::Sheet { id, name, error } => {
-                let row = ui::tree::SIDEBAR
-                    .row(0, None, ui::icon(ui::Icon::Layers, ui::sidebar_icons::ROW_ICON, c("dim")), name)
-                    .id(SharedString::from(format!("inbox-panel-sheet-{id}")))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c("row_step")))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenSheet { sheet: id.clone() })));
-                // The error sits where the sheet's inboxes would, so it takes their guide.
-                let error = error.map(|e| {
-                    div()
-                        .relative()
-                        .flex_none()
-                        .pl(z(ui::tree::SIDEBAR.indent(1)))
-                        .pr(z(12.0))
-                        .pb(z(4.0))
-                        .children(ui::tree::SIDEBAR.guides(1))
-                        .child(div().text_size(z(11.5)).line_height(z(16.0)).text_color(c("dim")).opacity(0.8).whitespace_normal().child(e))
-                });
-                div().flex().flex_col().flex_none().child(row).children(error).into_any_element()
-            }
             PanelRow::Folder { name, id, tags } => {
-                let selector = format!("inbox-panel-folder-{}", id.as_deref().unwrap_or(&name));
+                let selector = format!("inbox-panel-folder-{id}");
                 ui::tree::SIDEBAR
-                    .row(1, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
+                    .row(0, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
                     .text_color(c("muted"))
-                    .when_some(id, |d, id| {
-                        d.on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(PanelEvent::Menu { kind: "folder", id: id.clone() });
-                        }))
-                    })
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(PanelEvent::Menu { kind: "folder", id: id.clone() });
+                    }))
                     .child(tag_slot(&tags))
                     .into_any_element()
             }
@@ -438,7 +393,7 @@ impl Render for InboxPanel {
         let empty = if filtered_out {
             Some("No inbox matches the filter.")
         } else {
-            self.listing.as_ref().is_some_and(|l| l.sheets.is_empty() && l.inboxes.is_empty() && l.strip_lines().is_empty()).then_some("No inboxes yet. A sheet is a YAML file in the inbox folder of a machine's config.")
+            self.listing.as_ref().is_some_and(|l| l.folders.is_empty() && l.inboxes.is_empty() && l.strip_lines().is_empty()).then_some("No inboxes yet. Make one with ktrl inbox create, then deliver to it from a workflow.")
         };
         let stale = self.error.is_some();
         let lines = self.strip_lines();
@@ -457,13 +412,17 @@ impl Render for InboxPanel {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{FolderEntry, InboxEntry, InboxPanel, Listing, MachineEntry, PanelRow, SheetEntry, rows};
+    use super::{FolderEntry, InboxEntry, InboxPanel, Listing, MachineEntry, PanelRow, rows};
     use crate::sessions::filter::Filter;
     use gpui::AppContext as _;
     use serde_json::Value;
 
-    fn inbox(machine: &str, sheet: &str, node: &str, title: &str, folder: Option<&str>, unread: u64) -> InboxEntry {
-        InboxEntry { id: format!("{machine}/{sheet}/{node}"), machine: machine.into(), sheet: sheet.into(), title: title.into(), folder: folder.map(str::to_owned), unread, tags: Vec::new(), folder_tags: Vec::new() }
+    fn inbox(machine: &str, id: &str, title: &str, folder: Option<&str>, unread: u64, position: i64) -> InboxEntry {
+        InboxEntry { id: format!("{machine}/{id}"), machine: machine.into(), title: title.into(), folder: folder.map(|f| format!("{machine}/{f}")), position, unread, tags: Vec::new(), folder_tags: Vec::new() }
+    }
+
+    fn folder(machine: &str, id: &str, name: &str, position: i64) -> FolderEntry {
+        FolderEntry { id: format!("{machine}/{id}"), machine: machine.into(), name: name.into(), position, tags: Vec::new() }
     }
 
     fn tagged(mut entry: InboxEntry, own: &[&str], folder: &[&str]) -> InboxEntry {
@@ -476,73 +435,66 @@ mod tests {
         MachineEntry { name: name.into(), state: state.into(), error: error.map(str::to_owned) }
     }
 
-    fn sheet(machine: &str, id: &str, name: &str, error: Option<&str>) -> SheetEntry {
-        SheetEntry { id: id.into(), machine: machine.into(), name: name.into(), error: error.map(str::to_owned) }
-    }
-
     fn listing() -> Listing {
         Listing {
             machines: vec![machine("local", "connected", None), machine("box", "connected", None), machine("gone", "offline", Some("ssh timed out"))],
-            sheets: vec![sheet("local", "work", "Work", None), sheet("local", "bad", "bad", Some("wire to nowhere")), sheet("box", "work", "Work", None)],
             inboxes: vec![
-                inbox("local", "work", "review", "Review me", Some("Pull requests"), 3),
-                inbox("local", "work", "mine", "Mine", None, 0),
-                inbox("local", "work", "team", "Team", Some("Pull requests"), 120),
-                inbox("box", "work", "mine", "Mine", None, 4),
+                inbox("local", "in-review", "Review me", Some("fo-prs"), 3, 2),
+                inbox("local", "in-mine", "Mine", None, 0, 0),
+                inbox("local", "in-team", "Team", Some("fo-prs"), 120, 1),
+                inbox("box", "in-mine", "Mine", None, 4, 0),
             ],
-            folders: vec![FolderEntry { id: "local/work/Pull requests".into(), machine: "local".into(), sheet: "work".into(), name: "Pull requests".into(), tags: Vec::new() }],
+            folders: vec![folder("local", "fo-prs", "Pull requests", 0), folder("local", "fo-empty", "Later", 1)],
+        }
+    }
+
+    fn at(row: &PanelRow) -> String {
+        match row {
+            PanelRow::Machine { name, .. } => format!("machine {name}"),
+            PanelRow::Folder { name, .. } => format!("folder {name}"),
+            PanelRow::Inbox { id, depth, .. } => format!("{depth} {id}"),
         }
     }
 
     #[test]
     fn the_daemons_list_reads_into_entries() {
         // Raw JSON: a json! literal this deep passes the macro recursion limit of the test harness.
-        let reply: Value = serde_json::from_str(r#"{"machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "error": "down"}], "sheets": [{"id": "work", "machine": "local", "name": "", "error": "bad"}], "inboxes": [{"id": "local/work/a", "machine": "local", "sheet": "work", "node": "a", "title": "", "folder": null, "unread": 2}]}"#).unwrap();
+        let reply: Value = serde_json::from_str(r#"{"machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "offline", "error": "down"}], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "", "folder": null, "position": 3, "unread": 2}], "folders": []}"#).unwrap();
         let listing = Listing::from_reply(&reply);
         assert_eq!(listing.machines, [machine("local", "connected", None), machine("box", "offline", Some("down"))]);
-        assert_eq!(listing.sheets, [sheet("local", "work", "work", Some("bad"))]);
-        assert_eq!(listing.inboxes, [inbox("local", "work", "a", "a", None, 2)]);
+        assert_eq!(listing.inboxes, [inbox("local", "in-a", "local/in-a", None, 2, 3)], "an inbox with no title shows its id");
         assert!(listing.folders.is_empty());
-        assert_eq!(listing.sheet_ids(), ["local/work"]);
+        assert_eq!(listing.answering_machines(), ["local"], "a refresh of everything asks only the machines that answer");
     }
 
     #[test]
-    fn the_panel_groups_by_machine_then_sheet_then_folder() {
-        let rows = rows(&listing(), &Filter::default());
-        let at = |row: &PanelRow| match row {
-            PanelRow::Machine { name, .. } => format!("machine {name}"),
-            PanelRow::Sheet { name, .. } => format!("sheet {name}"),
-            PanelRow::Folder { name, .. } => format!("folder {name}"),
-            PanelRow::Inbox { id, depth, .. } => format!("{depth} {id}"),
-        };
-        let shown: Vec<String> = rows.iter().map(at).collect();
+    fn the_panel_lists_each_machine_then_its_loose_inboxes_then_its_folders() {
+        let shown: Vec<String> = rows(&listing(), &Filter::default()).iter().map(at).collect();
         assert_eq!(
             shown,
-            ["machine local", "sheet Work", "1 local/work/mine", "folder Pull requests", "2 local/work/review", "2 local/work/team", "sheet bad", "machine box", "sheet Work", "1 box/work/mine", "machine gone"]
+            ["machine local", "0 local/in-mine", "folder Pull requests", "1 local/in-team", "1 local/in-review", "folder Later", "machine box", "0 box/in-mine", "machine gone"],
+            "no workflow headings, position order, and an empty folder still shows"
         );
-        assert!(matches!(&rows[6], PanelRow::Sheet { error: Some(e), .. } if e == "wire to nowhere"), "a sheet's error shows under its heading");
+    }
+
+    #[test]
+    fn an_inbox_whose_folder_is_gone_shows_with_the_loose_ones() {
+        let mut l = listing();
+        l.folders.clear();
+        let shown: Vec<String> = rows(&l, &Filter::default()).iter().map(at).collect();
+        assert_eq!(&shown[..4], ["machine local", "0 local/in-mine", "0 local/in-team", "0 local/in-review"]);
     }
 
     #[test]
     fn tags_and_folders_read_from_the_list() {
-        let reply: Value = serde_json::from_str(r#"{"machines": [], "sheets": [{"id": "work", "machine": "local", "name": "Work"}], "inboxes": [{"id": "local/work/a", "machine": "local", "sheet": "work", "node": "a", "title": "A", "folder": "PRs", "unread": 0, "tags": ["work"], "folder_tags": ["Work", "mail"]}], "folders": [{"id": "local/work/PRs", "machine": "local", "sheet": "work", "name": "PRs", "tags": ["Work", "mail"]}]}"#).unwrap();
+        let reply: Value = serde_json::from_str(r#"{"machines": [], "inboxes": [{"id": "local/in-a", "machine": "local", "title": "A", "folder": "local/fo-prs", "position": 0, "unread": 0, "tags": ["work"], "folder_tags": ["Work", "mail"]}], "folders": [{"id": "local/fo-prs", "machine": "local", "name": "PRs", "position": 0, "tags": ["Work", "mail"]}]}"#).unwrap();
         let listing = Listing::from_reply(&reply);
         assert_eq!(listing.inboxes[0].all_tags(), ["work", "mail"], "its own tags, then its folder's that it does not repeat");
-        assert_eq!(listing.folders, [FolderEntry { id: "local/work/PRs".into(), machine: "local".into(), sheet: "work".into(), name: "PRs".into(), tags: vec!["Work".into(), "mail".into()] }]);
+        assert_eq!(listing.folders, [FolderEntry { id: "local/fo-prs".into(), machine: "local".into(), name: "PRs".into(), position: 0, tags: vec!["Work".into(), "mail".into()] }]);
         assert_eq!(listing.known_tags(), ["work", "mail"]);
         let shown = rows(&listing, &Filter::default());
-        // machine, sheet, folder, inbox
-        assert!(matches!(&shown[2], PanelRow::Folder { id: Some(id), tags, .. } if id == "local/work/PRs" && tags.len() == 2), "{shown:?}");
-        assert!(matches!(&shown[3], PanelRow::Inbox { tags, .. } if tags == &["work", "mail"]), "{shown:?}");
-    }
-
-    fn at(row: &PanelRow) -> String {
-        match row {
-            PanelRow::Machine { name, .. } => format!("machine {name}"),
-            PanelRow::Sheet { name, .. } => format!("sheet {name}"),
-            PanelRow::Folder { name, .. } => format!("folder {name}"),
-            PanelRow::Inbox { id, .. } => id.clone(),
-        }
+        assert!(matches!(&shown[1], PanelRow::Folder { id, tags, .. } if id == "local/fo-prs" && tags.len() == 2), "{shown:?}");
+        assert!(matches!(&shown[2], PanelRow::Inbox { tags, depth: 1, .. } if tags == &["work", "mail"]), "{shown:?}");
     }
 
     #[test]
@@ -552,12 +504,12 @@ mod tests {
         l.inboxes[3] = tagged(l.inboxes[3].clone(), &["work"], &[]);
         l.folders[0].tags = vec!["work".into()];
         let shown = |q: &str| rows(&l, &Filter::parse(q)).iter().map(at).collect::<Vec<_>>();
-        assert_eq!(shown("tag:work machine:local"), ["machine local", "sheet Work", "folder Pull requests", "local/work/review", "sheet bad"], "a folder's tag reaches its inboxes, and Mine and Team drop");
-        assert_eq!(shown("tag:work kind:inbox"), ["machine local", "sheet Work", "folder Pull requests", "local/work/review", "sheet bad", "machine box", "sheet Work", "box/work/mine", "machine gone"]);
-        assert_eq!(shown("tag:work machine:box"), ["machine box", "sheet Work", "box/work/mine"]);
-        assert_eq!(shown("tag:nothing"), ["machine local", "sheet bad", "machine gone"], "only the problems stay when nothing matches");
+        assert_eq!(shown("tag:work machine:local"), ["machine local", "folder Pull requests", "1 local/in-review"], "a folder's tag reaches its inboxes; Mine, Team and the empty folder drop");
+        assert_eq!(shown("tag:work kind:inbox"), ["machine local", "folder Pull requests", "1 local/in-review", "machine box", "0 box/in-mine", "machine gone"]);
+        assert_eq!(shown("tag:work machine:box"), ["machine box", "0 box/in-mine"]);
+        assert_eq!(shown("tag:nothing"), ["machine gone"], "only the unreachable machine stays when nothing matches");
         assert!(shown("kind:session").is_empty(), "a filter that leaves out the inbox kind hides every heading, problems too");
-        assert_eq!(shown("review"), ["machine local", "sheet Work", "folder Pull requests", "local/work/review", "sheet bad", "machine gone"], "words match titles");
+        assert_eq!(shown("review"), ["machine local", "folder Pull requests", "1 local/in-review", "machine gone"], "words match titles");
     }
 
     #[test]
@@ -590,16 +542,16 @@ mod tests {
         healthy.machines.pop();
         panel.update(visual, |p, cx| p.apply(Ok(healthy), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(visual.debug_bounds("inbox-panel-row-local/work/mine").is_some());
-        assert!(visual.debug_bounds("inbox-panel-row-box/work/mine").is_some());
+        assert!(visual.debug_bounds("inbox-panel-row-local/in-mine").is_some());
+        assert!(visual.debug_bounds("inbox-panel-row-box/in-mine").is_some());
         assert!(visual.debug_bounds("inbox-panel-error").is_none());
         panel.update(visual, |p, cx| p.apply(Err("connection refused".into()), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-panel-error").is_some(), "the message shows");
-        assert!(visual.debug_bounds("inbox-panel-row-local/work/mine").is_some(), "the last list stays");
+        assert!(visual.debug_bounds("inbox-panel-row-local/in-mine").is_some(), "the last list stays");
         panel.read_with(visual, |p, _| {
             assert_eq!(p.strip_lines(), ["Couldn't connect to Inbox: connection refused"]);
-            assert_eq!(p.default_inbox().as_deref(), Some("local/work/mine"), "the first inbox in the panel's order");
+            assert_eq!(p.default_inbox().as_deref(), Some("local/in-mine"), "the first inbox in the panel's order");
         });
     }
 }

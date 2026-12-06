@@ -1795,13 +1795,13 @@ mod tests {
         s.apply_event(event(3, "config.changed", json!({"file": "workflows/work.yaml", "error": null})));
         assert_eq!(s.config_error.as_deref(), Some("bad"), "a good sheet does not clear the daemon.json error");
         assert_eq!(s.inbox_changes, 0);
-        s.apply_event(event(4, "inbox.changed", json!({"inbox": "work/mine"})));
+        s.apply_event(event(4, "inbox.changed", json!({"inbox": "local/in-mine"})));
         s.apply_event(event(5, "workflow.changed", json!({"workflow": "work"})));
         assert_eq!(s.inbox_changes, 2);
         s.apply_event(event(6, "tag.changed", json!({"kind": "terminal", "id": "t7", "tags": ["x"]})));
         assert_eq!(s.inbox_changes, 2, "a terminal's tags are not the panel's");
-        s.apply_event(event(7, "tag.changed", json!({"kind": "inbox", "id": "local/work/mine", "tags": ["work"]})));
-        s.apply_event(event(8, "tag.changed", json!({"kind": "folder", "id": "local/work/Pull requests", "tags": []})));
+        s.apply_event(event(7, "tag.changed", json!({"kind": "inbox", "id": "local/in-mine", "tags": ["work"]})));
+        s.apply_event(event(8, "tag.changed", json!({"kind": "folder", "id": "local/fo-prs", "tags": []})));
         assert_eq!(s.inbox_changes, 4, "an inbox's or a folder's tags change what the panel shows");
     }
 
