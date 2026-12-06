@@ -109,7 +109,7 @@ impl Offline {
     }
 }
 
-/// A line in a session row's detail slot while a call runs or after it failed.
+/// A line in a session row's trailing slot while a call runs or after it failed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
     pub text: String,

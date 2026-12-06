@@ -1209,13 +1209,8 @@ impl AppWindow {
                 d.child(if closes { ui::hidden_on_hover(el, ROW) } else { el })
             })
             .when_some(age_badge(row), |d, badge| d.child(if closes { ui::hidden_on_hover(badge, ROW) } else { badge }))
-            // The branch gives its place to the hover X, as the status does.
-            .when(row.note.is_none(), |d| d.when_some(row.detail.clone(), |d, branch| {
-                let branch = div().flex_none().max_w(z(90.0)).truncate().text_size(z(11.5)).text_color(c("dim")).child(branch);
-                d.child(if closes { ui::hidden_on_hover(branch, ROW) } else { branch })
-            }))
             .when(!open, |d| d.children(trailing_status(row.status, closes)))
-            .when(row.stopped, |d| d.child(self.start_button(&row.id, offline, cx)))
+            .when(row.stopped, |d| d.child(ui::hover_only(div().flex_none().child(self.start_button(&row.id, offline, cx)), ROW)))
     }
 
     /// A stopped session's Start, in the row's trailing slot. It sits left of

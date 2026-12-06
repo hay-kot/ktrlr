@@ -124,8 +124,6 @@ pub struct Row {
     pub id: NodeId,
     pub depth: usize,
     pub label: String,
-    /// A session's branch.
-    pub detail: Option<String>,
     /// What needs the person most under this node.
     pub status: Option<&'static str>,
     /// Sessions under a machine or repo; terminals under a session.
@@ -145,7 +143,7 @@ pub struct Row {
     pub tags: Vec<String>,
     /// A stopped session: dimmed, with a Start button.
     pub stopped: bool,
-    /// A call running or failed: shown where the branch is.
+    /// A call running or failed: shown in the row's trailing slot.
     pub note: Option<Note>,
     /// A session, or a machine whose sessions all are, listed from the hub's copy: dimmed.
     pub offline: Option<Offline>,
@@ -181,7 +179,6 @@ fn terminal_row(s: &Session, t: &SessionTerminal, depth: usize, last: bool) -> R
         id: NodeId::Terminal { session: s.id.clone(), pane: t.pane.clone() },
         depth,
         label: t.label.clone(),
-        detail: None,
         status: t.status,
         count: 0,
         expanded: None,
@@ -207,7 +204,6 @@ fn missing_row(pin: &PinEntry) -> Row {
         id: NodeId::Pin(pin.key()),
         depth: 0,
         label: pin.app_id(),
-        detail: Some(format!("{} not found", pin.kind.word())),
         status: None,
         count: 0,
         expanded: None,
@@ -241,7 +237,6 @@ fn older_row(id: NodeId, chats: &[&Session], depth: usize, open: bool) -> Row {
 fn heading_row(id: NodeId, label: String, depth: usize, members: &[&Session], open: bool, offline: Option<Offline>) -> Row {
     Row {
         label,
-        detail: None,
         status: rollup(members.iter().map(|s| s.status())),
         count: members.len(),
         expanded: Some(open),
@@ -432,7 +427,6 @@ impl TreeState {
             let open = self.is_expanded(&id);
             rows.push(Row {
                 label,
-                detail: None,
                 status: rollup(list.iter().map(|s| s.status())),
                 count: list.len(),
                 expanded: Some(open),
@@ -478,7 +472,6 @@ impl TreeState {
                 let open = self.is_expanded(&id);
                 rows.push(Row {
                     label: machine.clone().unwrap_or_else(|| "This computer".into()),
-                    detail: None,
                     status: rollup(all().map(|s| s.status())),
                     count: all().count(),
                     expanded: Some(open),
@@ -512,7 +505,6 @@ impl TreeState {
                 let open = self.is_expanded(&id);
                 rows.push(Row {
                     label: repo.map_or_else(|| "Other folders".into(), |(_, name)| name),
-                    detail: None,
                     status: rollup(list.iter().map(|s| s.status())),
                     count: list.len(),
                     expanded: Some(open),
@@ -547,7 +539,6 @@ impl TreeState {
         let open = self.is_expanded(&id);
         rows.push(Row {
             label: s.name.clone(),
-            detail: s.branch.clone(),
             status: s.status(),
             count: s.terminals.len(),
             expanded: (!s.terminals.is_empty()).then_some(open),
@@ -694,7 +685,6 @@ mod tests {
             machine: machine.map(str::to_owned),
             repo: repo.map(|r| Repo { key: format!("/src/{r}/.git"), name: r.into() }),
             name: id.into(),
-            branch: None,
             active: false,
             color: None,
             tags: Vec::new(),
