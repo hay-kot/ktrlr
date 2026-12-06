@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.75] - 2026-12-06
+
+### Features
+
+- [CLI only] Move a task and everything under it to another parent, keeping its id, comments and blockers. Try it: `ktrl task update <id> --parent-id <new parent>`
+
+### Fixes
+
+- overlay.close and a dialog cancel from the control socket now close any dialog the window shows, by its id or the name that `ktrlr status` lists.
+- The Settings alert kinds fit on one line, and the Runs filter row fits the sidebar width.
+
 ## [0.1.74] - 2026-12-06
 
 ### Features
