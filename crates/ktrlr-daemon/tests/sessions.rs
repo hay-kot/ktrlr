@@ -243,6 +243,8 @@ impl Harness {
         options.claude_config_dir = Some(paths.data_home.join("claude"));
         // A path that never exists keeps every other test off the real `gh`; the pull request test writes the script.
         options.gh_program = paths.data_home.join("fake-gh");
+        options.curl_program = paths.data_home.join("fake-curl");
+        options.tea_config = paths.data_home.join("tea.yml");
         options.pr_poll = Duration::from_millis(200);
         let trash = paths.data_home.join("fake-trash");
         options.trash = Arc::new(move |path| {
@@ -3748,11 +3750,54 @@ fn a_session_view_carries_its_branchs_pull_request_and_the_forges_key_reloads_li
     let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 7);
     assert_eq!(data["pr"], json!({"number": 7, "url": "https://code.example.com/o/r/pull/7", "state": "open", "draft": true, "checks": "failing"}));
 
-    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"forges": {"code.example.com": "gitea"}}).to_string()).unwrap();
+    std::fs::write(h.paths.config_home.join("daemon.json"), json!({"forges": {"code.example.com": "gitlab"}}).to_string()).unwrap();
     let invalid = cfg.event_until(|kind, _| kind == "config.invalid");
     assert!(invalid["error"].as_str().unwrap().contains("forges.code.example.com"), "{invalid}");
     assert_eq!(conn.call("session.show", json!({"session": "s"})).unwrap()["pr"]["number"], 7, "the last good forges stay");
 
     set_config(&h, &mut cfg, json!({}));
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
+}
+
+/// Installs a tea config with one login and a `curl` that answers the two Gitea calls only when the token arrives as a header on stdin and not in the arguments.
+fn fake_gitea(h: &Harness, branch: &str, token: &str) {
+    std::fs::write(&h.paths.data_home.join("tea.yml"), format!("logins:\n- name: code\n  url: https://code.example.com\n  token: {token}\n  default: true\n")).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+[ "$2 $3" = "--max-time 15" ] || exit 1
+for arg in "$@"; do case "$arg" in *{token}*) exit 1;; esac; done
+[ "$(cat)" = "Authorization: token {token}" ] || exit 1
+for a in "$@"; do url=$a; done
+case "$url" in
+  "https://code.example.com/api/v1/repos/o/r/pulls?state=all&sort=recentupdate&limit=50")
+    echo '[{{"number":3,"html_url":"https://code.example.com/o/r/pulls/3","state":"open","merged":false,"title":"WIP: thing","head":{{"ref":"{branch}","sha":"abc"}}}}]';;
+  "https://code.example.com/api/v1/repos/o/r/commits/abc/status")
+    echo '{{"state":"pending","statuses":[{{"status":"pending"}}]}}';;
+  *) exit 22;;
+esac
+"#
+    );
+    let path = h.paths.data_home.join("fake-curl");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_gitea_forge_reads_the_pull_request_through_the_tea_login_and_reloads_live() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut cfg = config_sub(&h);
+    let folder = h.folder("w");
+    git(Path::new(&folder), &["remote", "add", "origin", "git@code.example.com:o/r.git"]);
+    fake_gitea(&h, "main", "s3cret");
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+
+    set_config(&h, &mut cfg, json!({"forges": {"code.example.com": "gitea"}}));
+    let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"]["number"] == 3);
+    assert_eq!(data["pr"], json!({"number": 3, "url": "https://code.example.com/o/r/pulls/3", "state": "open", "draft": true, "checks": "pending"}));
+
+    std::fs::write(h.paths.data_home.join("tea.yml"), "logins: []\n").unwrap();
     sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["pr"].is_null());
 }

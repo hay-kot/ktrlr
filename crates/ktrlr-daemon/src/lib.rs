@@ -116,13 +116,17 @@ pub struct DaemonOptions {
     pub seed_builtins: bool,
     /// The `gh` program that reads pull requests. Tests put a fake here.
     pub gh_program: PathBuf,
+    /// The `curl` program that calls the Gitea API. Tests put a fake here.
+    pub curl_program: PathBuf,
+    /// tea's config, where the Gitea token lives. Tests put a fixture here.
+    pub tea_config: PathBuf,
     /// How often the daemon reads each session's pull request. GitHub rate limits calls and a view of one machine needs no faster answer, so production reads every minute; tests shorten it.
     pub pr_poll: Duration,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock(), seed_builtins: true, gh_program: PathBuf::from("gh"), pr_poll: Duration::from_secs(60) }
+        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock(), seed_builtins: true, gh_program: PathBuf::from("gh"), curl_program: PathBuf::from("curl"), tea_config: std::env::home_dir().unwrap_or_default().join(".config/tea/config.yml"), pr_poll: Duration::from_secs(60) }
     }
 }
 

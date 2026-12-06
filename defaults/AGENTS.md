@@ -2281,7 +2281,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   like typing; each session also has `git`: `{dirty, ahead, behind}` for its checkout,
   refreshed every 5 s on the session's own machine, null for a chat or a folder outside git,
   with ahead and behind null without an upstream; and `pr`: `{number, url, state, draft, checks}`
-  for the pull request of its branch, read with `gh` every 60 s on the session's own machine, null
+  for the pull request of its branch, read every 60 s on the session's own machine (GitHub with `gh`, Gitea and Forgejo through the `tea` login there), null
   without one; `state` is open, merged or closed, `checks` is passing, failing, pending or null), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait] [--if ready]`, `--key
   escape` to press keys. `--if idle|working|done|ready` types only on that
@@ -2528,7 +2528,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   machine keeps for reuse; a recycle deletes the oldest above it), `forges`
   (`{ "github.example.com": "github" }`: which forge a git host is, for the
   pull request of each session; `github.com` is github without an entry, a
-  host with no entry gets no lookup, and `github` is the only value) and `rules`
+  host with no entry gets no lookup, and the values are `github` and `gitea`, which
+  covers Forgejo; Gitea uses the token of the `tea` login for that host in
+  `~/.config/tea/config.yml` on the session's machine) and `rules`
   (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }] }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in

@@ -278,7 +278,7 @@ fn watch_pr_status(inner: &Arc<Inner>) {
 }
 
 /// The forge of a session's remote: the session's own remote, else `origin` of a `path` folder (its record has no remote).
-fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(crate::forge::Forge, String)> {
+fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(crate::forge::Forge, String, String)> {
     let remote = if session.remote.trim().is_empty() {
         let (found, out, _) = crate::repo_info::git(&session.path, &["remote", "get-url", "origin"])?;
         if !found {
@@ -289,7 +289,7 @@ fn forge_of(session: &Session, forges: &BTreeMap<String, String>) -> Option<(cra
         session.remote.clone()
     };
     let host = remote::host(&remote)?;
-    crate::forge::Forge::for_host(&host, forges).map(|forge| (forge, host))
+    crate::forge::Forge::for_host(&host, forges).map(|forge| (forge, host, remote))
 }
 
 fn refresh_pr_status(inner: &Arc<Inner>) {
@@ -302,7 +302,7 @@ fn refresh_pr_status(inner: &Arc<Inner>) {
         .collect();
     // The forge's CLI runs with the state lock released: a slow network must not stall the daemon's ops.
     let read: Vec<(Session, Option<sessions::pr::PullRequest>)> = tracked.into_iter().map(|(s, branch)| {
-        let found = forge_of(&s, &forges).and_then(|(forge, host)| crate::forge::pull_request(forge, &host, Path::new(&s.path), &branch, &inner.options.gh_program));
+        let found = forge_of(&s, &forges).and_then(|(forge, host, remote)| crate::forge::pull_request(forge, &host, &remote, Path::new(&s.path), &branch, &inner.options));
         (s, found)
     }).collect();
     let mut state = inner.state();

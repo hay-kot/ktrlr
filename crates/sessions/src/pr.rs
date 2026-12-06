@@ -26,6 +26,85 @@ pub fn from_gh_json(json: &str) -> Option<PullRequest> {
     Some(PullRequest { number: view.number, url: view.url, state: state.to_owned(), draft: view.is_draft, checks: rollup(&view.status_check_rollup) })
 }
 
+/// A Gitea or Forgejo pull request from the pulls list, before its checks are known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GiteaPull {
+    pub number: u64,
+    pub url: String,
+    pub state: String,
+    pub draft: bool,
+    /// The head commit, whose combined status gives the checks.
+    pub sha: String,
+}
+
+impl GiteaPull {
+    pub fn with_checks(self, checks: Option<String>) -> PullRequest {
+        PullRequest { number: self.number, url: self.url, state: self.state, draft: self.draft, checks }
+    }
+}
+
+#[derive(Deserialize)]
+struct GiteaPullJson {
+    number: u64,
+    #[serde(default)]
+    html_url: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    merged: bool,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    draft: bool,
+    head: GiteaHead,
+}
+
+#[derive(Deserialize)]
+struct GiteaHead {
+    #[serde(rename = "ref", default)]
+    branch: String,
+    #[serde(default)]
+    sha: String,
+}
+
+/// The first pull request of `branch` in a `GET /repos/{owner}/{repo}/pulls` answer. The caller asks for the most recently updated first, so a branch with several pull requests shows the latest. None when the JSON is not a list, no head matches or the state is unknown.
+pub fn gitea_pull_for_branch(json: &str, branch: &str) -> Option<GiteaPull> {
+    let pulls: Vec<GiteaPullJson> = serde_json::from_str(json).ok()?;
+    let pull = pulls.into_iter().find(|p| p.head.branch == branch)?;
+    let state = match (pull.merged, pull.state.as_str()) {
+        (true, _) => "merged",
+        (false, "open") => "open",
+        (false, "closed") => "closed",
+        _ => return None,
+    };
+    // Gitea has no draft flag on older versions: a "WIP:" or "[WIP]" title prefix is its convention.
+    let title = pull.title.trim_start().to_lowercase();
+    let draft = pull.draft || title.starts_with("wip:") || title.starts_with("[wip]");
+    Some(GiteaPull { number: pull.number, url: pull.html_url, state: state.to_owned(), draft, sha: pull.head.sha })
+}
+
+/// The checks of a `GET /repos/{owner}/{repo}/commits/{sha}/status` answer. None when the commit has no statuses or the JSON is not that shape.
+pub fn gitea_checks(json: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Combined {
+        #[serde(default)]
+        state: String,
+        #[serde(default)]
+        statuses: Vec<serde_json::Value>,
+    }
+    let combined: Combined = serde_json::from_str(json).ok()?;
+    if combined.statuses.is_empty() {
+        return None;
+    }
+    match combined.state.as_str() {
+        "success" => Some("passing"),
+        "failure" | "error" => Some("failing"),
+        "pending" => Some("pending"),
+        _ => None,
+    }
+    .map(str::to_owned)
+}
+
 #[derive(Deserialize)]
 struct GhView {
     number: u64,
@@ -117,5 +196,37 @@ mod tests {
         for state in ["PENDING", "EXPECTED"] {
             assert_eq!(checks(&format!(r#"[{{"__typename":"StatusContext","state":"{state}"}}]"#)).as_deref(), Some("pending"), "{state}");
         }
+    }
+
+    #[test]
+    fn gitea_pulls_map_state_draft_and_head() {
+        let list = r#"[{"number":9,"html_url":"https://g/o/r/pulls/9","state":"closed","merged":false,"title":"x","head":{"ref":"other","sha":"aa"}},
+            {"number":8,"html_url":"https://g/o/r/pulls/8","state":"closed","merged":true,"title":"done","head":{"ref":"feat","sha":"bb"}},
+            {"number":7,"html_url":"https://g/o/r/pulls/7","state":"open","merged":false,"title":"older","head":{"ref":"feat","sha":"cc"}}]"#;
+        let pull = gitea_pull_for_branch(list, "feat").unwrap();
+        assert_eq!((pull.number, pull.state.as_str(), pull.draft, pull.sha.as_str()), (8, "merged", false, "bb"));
+        assert_eq!(gitea_pull_for_branch(list, "other").unwrap().state, "closed");
+        assert_eq!(gitea_pull_for_branch(list, "none"), None);
+        assert_eq!(gitea_pull_for_branch("{}", "feat"), None);
+    }
+
+    #[test]
+    fn a_wip_title_or_a_draft_field_marks_a_gitea_draft() {
+        let pull = |extra: &str| format!(r#"[{{"number":1,"html_url":"u","state":"open",{extra}"head":{{"ref":"b","sha":"s"}}}}]"#);
+        assert!(gitea_pull_for_branch(&pull(r#""title":"WIP: thing","#), "b").unwrap().draft);
+        assert!(gitea_pull_for_branch(&pull(r#""title":" [wip] thing","#), "b").unwrap().draft);
+        assert!(gitea_pull_for_branch(&pull(r#""title":"thing","draft":true,"#), "b").unwrap().draft);
+        assert!(!gitea_pull_for_branch(&pull(r#""title":"wipe it","#), "b").unwrap().draft);
+    }
+
+    #[test]
+    fn gitea_checks_come_from_the_combined_status() {
+        let status = |state: &str, statuses: &str| format!(r#"{{"state":"{state}","statuses":{statuses}}}"#);
+        assert_eq!(gitea_checks(&status("success", r#"[{"status":"success"}]"#)).as_deref(), Some("passing"));
+        assert_eq!(gitea_checks(&status("failure", r#"[{"status":"failure"}]"#)).as_deref(), Some("failing"));
+        assert_eq!(gitea_checks(&status("error", r#"[{"status":"error"}]"#)).as_deref(), Some("failing"));
+        assert_eq!(gitea_checks(&status("pending", r#"[{"status":"pending"}]"#)).as_deref(), Some("pending"));
+        assert_eq!(gitea_checks(&status("pending", "[]")), None, "Gitea reports pending for a commit with no statuses");
+        assert_eq!(gitea_checks("not json"), None);
     }
 }
