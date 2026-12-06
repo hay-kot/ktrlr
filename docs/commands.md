@@ -628,7 +628,7 @@ Open an inbox sheet as a tab: the flow view, a read-only graph of the sheet's no
 
 ## `inbox.refresh`
 
-Poll the inbox sources now (`inbox.refresh` of the daemon): the sources that feed inbox (`<machine>/<sheet>/<node>`), or those of sheet (`<machine>/<sheet>`), or without either the focused inbox tab's inbox (the `r` key), else every sheet the panel lists, on every machine. It answers at once; the items come in as the poll finishes. Needs the inbox feature.
+Poll the workflow sources now (`workflow.refresh` of the daemon): the sources that feed inbox (`<machine>/<sheet>/<node>`), or those of sheet (`<machine>/<sheet>`), or without either the focused inbox tab's inbox (the `r` key), else every sheet the panel lists, on every machine. It answers at once; the items come in as the poll finishes. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|

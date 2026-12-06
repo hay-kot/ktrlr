@@ -1,5 +1,5 @@
 //! What an `exec` source's command prints: a JSON array of objects, each with a unique `id`. Each object is one message for the
-//! sheet's graph, as the source made it. A run that prints anything else fails whole, and nothing of it is applied.
+//! workflow's graph, as the source made it. A run that prints anything else fails whole, and nothing of it is applied.
 
 use std::collections::HashSet;
 

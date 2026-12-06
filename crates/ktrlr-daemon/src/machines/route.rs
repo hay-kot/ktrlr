@@ -35,7 +35,50 @@ use crate::{Caller, Inner, State, op_ids};
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "review.list", "review.state", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "drive.search", "file.read", "file.bytes", "kv.get", "kv.list", "inbox.list", "inbox.preview", "inbox_sheet.get", "inbox_item.list", "inbox_item.show"];
+const READS: &[&str] = &[
+    "tag.list",
+    "session.show",
+    "session.read",
+    "session.risk",
+    "session.list",
+    "task.show",
+    "task.list",
+    "task.next",
+    "run.show",
+    "run.logs",
+    "run.list",
+    "repo.list",
+    "workspace.list",
+    "workspace.show",
+    "workspace.library",
+    "rules.resolve",
+    "repo.info",
+    "repo.status",
+    "repo.diff",
+    "review.list",
+    "review.state",
+    "diff.changes",
+    "diff.files",
+    "diff.context",
+    "diff.branches",
+    "diff.locate",
+    "schedule.list",
+    "drive.projects",
+    "drive.list",
+    "drive.read",
+    "drive.file",
+    "drive.search",
+    "file.read",
+    "file.bytes",
+    "kv.get",
+    "kv.list",
+    "inbox.list",
+    "workflow.list",
+    "workflow.get",
+    "workflow.preview",
+    "inbox_item.list",
+    "inbox_item.show",
+];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
@@ -62,7 +105,13 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "terminal.hc" => terminal_hc(inner, params),
         "rules.resolve" | "machine.which" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "hive.inventory" | "hive.import" | "repo_folder.suggest" | "repo_folder.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "kv.list" | "session.prune" | "task.prune" | "file.read" | "file.bytes" | "file.watch" => by_machine(inner, method, params),
         _ if method.starts_with("review.") => reviews(inner, caller, method, params),
-        _ if method.starts_with("inbox.") || method.starts_with("inbox_item.") || method.starts_with("inbox_sheet.") => inbox(inner, caller, method, params),
+        _ if method.starts_with("inbox.")
+            || method.starts_with("inbox_item.")
+            || method.starts_with("inbox_folder.")
+            || method.starts_with("workflow.") =>
+        {
+            inbox(inner, caller, method, params)
+        }
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
@@ -338,45 +387,36 @@ fn run_wanted(row: &Value, session: Option<&str>, batch: Option<&str>, input: &R
     session.is_none_or(|id| run.links.session_id.as_deref() == Some(id)) && batch.is_none_or(|id| run.links.batch_id.as_deref() == Some(id)) && input.kind.as_ref().is_none_or(|kind| run.kind == *kind) && input.status.is_none_or(|status| run.status == status.status())
 }
 
-/// Splits an inbox address: `box/work/mine` into its machine and `work/mine`. The machine is `None` for a bare `work/mine`, which the
-/// caller's `machine` input or `local` decides. A sheet cannot be called `local` and an address has exactly three parts when it names a
-/// machine, so a first part that is not linked is an error, not a sheet.
-fn split_inbox(inner: &Inner, address: &str) -> Result<(Option<String>, String), RpcError> {
-    match address.split('/').collect::<Vec<_>>().as_slice() {
-        [machine, sheet, node] if !sheet.is_empty() && !node.is_empty() => {
-            if *machine != LOCAL && !linked(inner, machine) {
-                return Err(not_linked(machine));
-            }
-            Ok((Some((*machine).to_owned()), format!("{sheet}/{node}")))
-        }
-        _ => Ok((None, address.to_owned())),
-    }
-}
-
-/// `inbox.*`: every machine runs its own inbox, so `inbox.list` merges them and every other op goes to the machine its target id names
-/// (`inbox`, `item` or `sheet`), else to its `machine` input, else here. A machine input that disagrees with the id is refused.
-/// The remote runs the op as its own (`machine: local`, ids as `local/...`).
+/// `inbox.*`, `inbox_folder.*` and `workflow.*`: every machine runs its own inboxes and workflows, so the lists merge them and every other
+/// op goes to the machine its target id names (`inbox`, `folder`, `item` or `workflow`, as `<machine>/<id>`), else to its `machine` input,
+/// else here. A machine input that disagrees with the id is refused. A create op has no id yet: it goes to `machine`, else here, and a
+/// `folder` of `inbox.create` that names another machine is a mismatch like any other. The remote runs the op as its own
+/// (`machine: local`, ids as `local/...`).
 fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: Value) -> Routed {
-    if method == "inbox.list" {
-        return list_inboxes(inner, caller, params);
+    if method == "inbox.list" || method == "workflow.list" {
+        return list_inboxes(inner, caller, method, params);
     }
     let named = params["machine"].as_str().map(str::to_owned);
     let mut of_id = None;
-    for key in ["inbox", "item", "sheet"] {
-        let Some(id) = params[key].as_str().map(str::to_owned) else { continue };
-        let (machine, rest) = if key == "inbox" {
-            match split_inbox(inner, &id) {
-                Ok(split) => split,
-                Err(e) => return Routed::Done(Err(e)),
-            }
-        } else {
-            match split(inner, &id) {
-                (_, rest) if rest == id => (None, id),
-                (Target::Here, rest) => (Some(LOCAL.to_owned()), rest.to_owned()),
-                (Target::There(machine), rest) => (Some(machine), rest.to_owned()),
-            }
+    for key in ID_KEYS {
+        let Some(id) = params[*key].as_str().map(str::to_owned) else {
+            continue;
         };
-        params[key] = json!(rest);
+        let (machine, rest) = match split(inner, &id) {
+            (_, rest) if rest == id => (None, id),
+            (Target::Here, rest) => (Some(LOCAL.to_owned()), rest.to_owned()),
+            (Target::There(machine), rest) => (Some(machine), rest.to_owned()),
+        };
+        if let (Some(machine), Some(known)) = (&machine, &of_id)
+            && machine != known
+        {
+            return Routed::Done(Err(RpcError::new(
+                ErrorKind::Invalid,
+                format!("the ids name two machines, {known} and {machine}"),
+            )
+            .hint("an inbox, its folder and a workflow of one call are on one machine")));
+        }
+        params[*key] = json!(rest);
         of_id = machine.or(of_id);
     }
     let machine = match (named, of_id) {
@@ -394,18 +434,34 @@ fn inbox(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: 
         return Routed::Done(Err(not_linked(&machine)));
     }
     params["machine"] = json!(LOCAL);
-    for key in ["inbox", "item", "sheet"] {
-        if let Some(rest) = params[key].as_str().map(str::to_owned) {
-            params[key] = json!(format!("{LOCAL}/{rest}"));
+    for key in ID_KEYS {
+        if let Some(rest) = params[*key].as_str().map(str::to_owned) {
+            params[*key] = json!(format!("{LOCAL}/{rest}"));
         }
     }
     Routed::Done(forward(inner, &machine, method, params, Duration::ZERO))
 }
 
-/// `inbox.list`: the sheets, inboxes and sources of this daemon and every linked machine, each row naming its machine. A machine
-/// that cannot answer shows in `machines` with no rows: its inbox is its own, and the hub keeps no copy of it.
-fn list_inboxes(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
-    let Ok(input) = serde_json::from_value::<InboxListIn>(params.clone()) else { return Routed::Here(params) };
+/// The inputs of the inbox and workflow ops that name a record by id.
+const ID_KEYS: &[&str] = &["inbox", "folder", "item", "workflow"];
+
+/// `inbox.list` and `workflow.list`: the inboxes and folders, or the workflows and their nodes, of this daemon and every linked machine,
+/// each row naming its machine. A machine that cannot answer shows in `machines` with no rows: its records are its own, and the hub
+/// keeps no copy of them.
+fn list_inboxes(
+    inner: &Arc<Inner>,
+    caller: Option<&Caller>,
+    method: &str,
+    params: Value,
+) -> Routed {
+    let Ok(input) = serde_json::from_value::<InboxListIn>(params.clone()) else {
+        return Routed::Here(params);
+    };
+    let keys: &[&str] = if method == "inbox.list" {
+        &["inboxes", "folders"]
+    } else {
+        &["workflows", "sources"]
+    };
     inner.machines.await_first_sync(FIRST_SYNC_WAIT);
     let wanted = input.machine.as_deref();
     let names: Vec<String> = inner.state().links.entries.keys().filter(|name| wanted.is_none_or(|w| w == name.as_str())).cloned().collect();
@@ -416,14 +472,29 @@ fn list_inboxes(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> R
     let list_deadline = crate::lock(&inner.config).link.list();
     let own_params = json!({ "machine": LOCAL });
     let (own, answers) = std::thread::scope(|scope| {
-        let jobs: Vec<_> = names.iter().map(|name| scope.spawn(|| list_machine_inbox(inner, name, &own_params, list_deadline))).collect();
-        let own = with_local.then(|| crate::call_here(inner, caller, "inbox.list", own_params.clone()));
-        (own, jobs.into_iter().filter_map(|job| job.join().ok()).collect::<Vec<_>>())
+        let jobs: Vec<_> = names
+            .iter()
+            .map(|name| {
+                scope.spawn(|| list_machine_inbox(inner, name, method, &own_params, list_deadline))
+            })
+            .collect();
+        let own = with_local.then(|| crate::call_here(inner, caller, method, own_params.clone()));
+        (
+            own,
+            jobs.into_iter()
+                .filter_map(|job| job.join().ok())
+                .collect::<Vec<_>>(),
+        )
     });
-    let mut out = json!({ "sheets": [], "inboxes": [], "folders": [], "sources": [], "machines": [] });
+    let mut out = json!({ "machines": [] });
+    for key in keys {
+        out[*key] = json!([]);
+    }
     let mut take = |mut reply: Value, status: MachineStatus| {
-        for key in ["sheets", "inboxes", "folders", "sources"] {
-            if let (Some(Value::Array(rows)), Some(Value::Array(into))) = (reply.get_mut(key).map(Value::take), out.get_mut(key)) {
+        for key in keys {
+            if let (Some(Value::Array(rows)), Some(Value::Array(into))) =
+                (reply.get_mut(*key).map(Value::take), out.get_mut(*key))
+            {
                 into.extend(rows);
             }
         }
@@ -434,8 +505,17 @@ fn list_inboxes(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> R
             Ok(own) => own,
             Err(e) => return Routed::Done(Err(e)),
         };
-        qualify::inbox_reply(LOCAL, "inbox.list", &mut own);
-        take(own, MachineStatus { name: LOCAL.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false });
+        qualify::inbox_reply(LOCAL, method, &mut own);
+        take(
+            own,
+            MachineStatus {
+                name: LOCAL.to_owned(),
+                state: LinkState::Connected,
+                as_of: None,
+                error: None,
+                stale: false,
+            },
+        );
     }
     for (reply, status) in answers {
         take(reply, status);
@@ -443,15 +523,41 @@ fn list_inboxes(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> R
     Routed::Done(Ok(out))
 }
 
-/// One linked machine's `inbox.list`, its rows named for it, or an empty list with the reason it did not answer.
-fn list_machine_inbox(inner: &Arc<Inner>, name: &str, params: &Value, deadline: Duration) -> (Value, MachineStatus) {
+/// One linked machine's `inbox.list` or `workflow.list`, its rows named for it, or an empty list with the reason it did not answer.
+fn list_machine_inbox(
+    inner: &Arc<Inner>,
+    name: &str,
+    method: &str,
+    params: &Value,
+    deadline: Duration,
+) -> (Value, MachineStatus) {
     let link = crate::lock(&inner.config).link.clone();
-    let live = inner.machines.conn(name).map(|conn| conn.call("inbox.list", params.clone(), Deadline { within: deadline, write_line: link.write(), changes: false, op_id: None }));
+    let live = inner.machines.conn(name).map(|conn| {
+        conn.call(
+            method,
+            params.clone(),
+            Deadline {
+                within: deadline,
+                write_line: link.write(),
+                changes: false,
+                op_id: None,
+            },
+        )
+    });
     let mut error = None;
     match live {
         Some(Ok(mut reply)) => {
-            qualify::inbox_reply(name, "inbox.list", &mut reply);
-            return (reply, MachineStatus { name: name.to_owned(), state: LinkState::Connected, as_of: None, error: None, stale: false });
+            qualify::inbox_reply(name, method, &mut reply);
+            return (
+                reply,
+                MachineStatus {
+                    name: name.to_owned(),
+                    state: LinkState::Connected,
+                    as_of: None,
+                    error: None,
+                    stale: false,
+                },
+            );
         }
         Some(Err(e)) => error = Some(e.message),
         None => {}

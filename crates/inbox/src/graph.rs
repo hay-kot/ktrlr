@@ -1,12 +1,15 @@
-//! A sheet as structured data for the graph editor, and back to the YAML layout of the sheet file.
+//! A workflow as structured data for the graph editor, and back to the YAML layout of the workflow file.
 //!
 //! The editor sends and reads JSON and never writes YAML, so the file format stays here. A graph is
 //! `{name, nodes: [{id, type, pos, fields}], wires: [{from, out, to}]}`. `put` turns a graph into text and the text goes through
-//! `sheet::parse` like any file, so a graph is checked by the same code as a file.
+//! `workflow::parse` like any file, so a graph is checked by the same code as a file.
 
 use serde_json::{Map, Value, json};
 
-use crate::sheet::{self, DEFAULT_EXEC_INTERVAL, DEFAULT_INTERVAL, DEFAULT_LIMIT, DEFAULT_TIMEOUT, NodeKind, Sheet};
+use crate::workflow::{
+    self, DEFAULT_EXEC_INTERVAL, DEFAULT_INTERVAL, DEFAULT_LIMIT, DEFAULT_TIMEOUT, NodeKind,
+    Workflow,
+};
 
 struct Field {
     name: &'static str,
@@ -28,7 +31,7 @@ fn field(name: &'static str, kind: &'static str, required: bool, default: Option
     Field { name, kind, required, default }
 }
 
-/// The node types, with their fields in the order a sheet file writes them. The field names are those the parser reads
+/// The node types, with their fields in the order a workflow file writes them. The field names are those the parser reads
 /// (`deny_unknown_fields` makes a test of that exact), and the defaults are the parser's constants.
 fn catalog() -> Vec<NodeType> {
     vec![
@@ -62,14 +65,30 @@ fn catalog() -> Vec<NodeType> {
             kind: "script",
             inputs: 1,
             outputs: 1,
-            fields: vec![field("code", "code", true, None), field("outputs", "number", false, Some(json!(1))), field("timeout", "duration", false, Some(json!(format!("{}s", DEFAULT_TIMEOUT.as_secs()))))],
+            fields: vec![
+                field("code", "code", true, None),
+                field("outputs", "number", false, Some(json!(1))),
+                field(
+                    "timeout",
+                    "duration",
+                    false,
+                    Some(json!(format!("{}s", DEFAULT_TIMEOUT.as_secs()))),
+                ),
+            ],
+        },
+        NodeType {
+            name: "deliver",
+            kind: "deliver",
+            inputs: 1,
+            outputs: 0,
+            fields: vec![field("inbox", "string", true, None)],
         },
         NodeType { name: "inbox", kind: "inbox", inputs: 1, outputs: 0, fields: vec![field("title", "string", true, None), field("folder", "string", false, None)] },
     ]
 }
 
 /// The node catalog the editor's palette shows: `[{type, kind, inputs, outputs, fields: [{name, kind, required, default, options?}]}]`.
-/// `kind` of a node is `source`, `script` or `inbox`. A field's `kind` is `string`, `text`, `number`, `duration`, `code`, `map` (an object of text values) or `enum`.
+/// `kind` of a node is `source`, `script` or `deliver`. A field's `kind` is `string`, `text`, `number`, `duration`, `code`, `map` (an object of text values) or `enum`.
 /// `default` is null when the field has none. `outputs` of a script is its default: the node's `outputs` field sets it.
 pub fn node_types() -> Value {
     Value::Array(
@@ -83,23 +102,23 @@ pub fn node_types() -> Value {
     )
 }
 
-/// The ports of every node of a sheet: `{<node id>: {inputs, outputs}}`.
-pub fn ports(sheet: &Sheet) -> Value {
+/// The ports of every node of a workflow: `{<node id>: {inputs, outputs}}`.
+pub fn ports(workflow: &Workflow) -> Value {
     let mut ports = Map::new();
-    for node in &sheet.nodes {
+    for node in &workflow.nodes {
         let (inputs, outputs) = match &node.kind {
             NodeKind::Source(_) => (0, 1),
             NodeKind::Script(script) => (1, script.outputs),
-            NodeKind::Inbox(_) => (1, 0),
+            NodeKind::Deliver(_) => (1, 0),
         };
         ports.insert(node.id.clone(), json!({"inputs": inputs, "outputs": outputs}));
     }
     Value::Object(ports)
 }
 
-/// The graph of a sheet text that parses. `fields` holds every key of the node as written, but `id`, `type` and `pos`.
+/// The graph of a workflow text that parses. `fields` holds every key of the node as written, but `id`, `type` and `pos`.
 pub fn from_text(id: &str, text: &str) -> Result<Value, String> {
-    sheet::parse(id, text)?;
+    workflow::parse(id, text)?;
     let raw: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
     let name = raw.get("name").and_then(serde_yaml::Value::as_str).map_or(Value::Null, |name| json!(name));
     let mut nodes = Vec::new();
@@ -121,7 +140,7 @@ pub fn from_text(id: &str, text: &str) -> Result<Value, String> {
 }
 
 /// The YAML of a graph: `name`, then the nodes in the given order (`id`, `type`, the fields in the order of their definition, `pos`
-/// inline), a script's `code` as a `|` block, then the wires as flow mappings. Only the shape is checked here; `sheet::parse` checks
+/// inline), a script's `code` as a `|` block, then the wires as flow mappings. Only the shape is checked here; `workflow::parse` checks
 /// the rest when the caller reads the text back.
 pub fn to_text(graph: &Value) -> Result<String, String> {
     let graph = graph.as_object().ok_or("graph is an object: {name, nodes, wires}")?;
@@ -134,8 +153,15 @@ pub fn to_text(graph: &Value) -> Result<String, String> {
         Some(Value::String(name)) => out.push_str(&format!("name: {}\n", scalar(name))),
         Some(_) => return Err("graph.name is text".into()),
     }
-    let nodes = graph.get("nodes").and_then(Value::as_array).ok_or("graph.nodes is a list")?;
-    out.push_str("nodes:\n");
+    let nodes = graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or("graph.nodes is a list")?;
+    out.push_str(if nodes.is_empty() {
+        "nodes: []\n"
+    } else {
+        "nodes:\n"
+    });
     for (index, node) in nodes.iter().enumerate() {
         write_node(&mut out, node).map_err(|e| format!("nodes[{index}]: {e}"))?;
     }
@@ -238,7 +264,7 @@ fn scalar(text: &str) -> String {
     if plain { text.to_owned() } else { serde_json::to_string(text).expect("a string is JSON") }
 }
 
-/// Whether a sheet text has comments a rewrite from a graph would lose: a `#` that starts a comment, outside the body of a block scalar
+/// Whether a workflow text has comments a rewrite from a graph would lose: a `#` that starts a comment, outside the body of a block scalar
 /// and outside quotes. A line it cannot tell apart counts as a comment, so the answer errs towards warning.
 pub fn has_comments(text: &str) -> bool {
     let mut block: Option<usize> = None;
@@ -275,12 +301,12 @@ pub fn has_comments(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sheet::{MAX_LIMIT, MAX_OUTPUTS};
+    use crate::workflow::{MAX_LIMIT, MAX_OUTPUTS};
 
-    const SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n    limit: 30\n    interval: 2m\n    pos: [80, 120]\n  - id: split\n    type: script\n    code: |\n      if (msg.draft) return null;\n\n      return [msg, null];\n    outputs: 2\n    timeout: 500ms\n  - id: mine\n    type: inbox\n    title: \"My: PRs\"\n    folder: Pull requests\nwires:\n  - { from: prs, to: split }\n  - { from: split, out: 1, to: mine }\n";
+    const SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n    limit: 30\n    interval: 2m\n    pos: [80, 120]\n  - id: split\n    type: script\n    code: |\n      if (msg.draft) return null;\n\n      return [msg, null];\n    outputs: 2\n    timeout: 500ms\n  - id: mine\n    type: deliver\n    inbox: in-3k9x0abq\nwires:\n  - { from: prs, to: split }\n  - { from: split, out: 1, to: mine }\n";
 
     #[test]
-    fn a_sheet_text_is_a_graph_and_the_graph_writes_the_same_text_back() {
+    fn a_workflow_text_is_a_graph_and_the_graph_writes_the_same_text_back() {
         let graph = from_text("work", SHEET).unwrap();
         assert_eq!(graph["name"], "Work");
         assert_eq!(graph["nodes"][0], json!({"id": "prs", "type": "github", "pos": [80, 120], "fields": {"query": "is:open is:pr", "limit": 30, "interval": "2m"}}));
@@ -289,8 +315,22 @@ mod tests {
         let text = to_text(&graph).unwrap();
         assert_eq!(text, SHEET);
         assert_eq!(from_text("work", &text).unwrap(), graph, "{text}");
-        assert_eq!(sheet::parse("work", &text).unwrap(), sheet::parse("work", SHEET).unwrap());
-        assert_eq!(to_text(&from_text("work", &text).unwrap()).unwrap(), text, "the layout is stable");
+        assert_eq!(
+            workflow::parse("work", &text).unwrap(),
+            workflow::parse("work", SHEET).unwrap()
+        );
+        assert_eq!(
+            to_text(&from_text("work", &text).unwrap()).unwrap(),
+            text,
+            "the layout is stable"
+        );
+    }
+
+    #[test]
+    fn a_graph_without_nodes_writes_a_list_that_reads_back() {
+        let text = to_text(&json!({"name": "Empty", "nodes": []})).unwrap();
+        assert_eq!(text, "name: Empty\nnodes: []\n");
+        assert_eq!(from_text("w", &text).unwrap()["nodes"], json!([]));
     }
 
     #[test]
@@ -300,7 +340,10 @@ mod tests {
         assert_eq!(graph["nodes"][0]["fields"]["env"], json!({"A": "b", "C": "d e"}));
         let written = to_text(&graph).unwrap();
         assert_eq!(from_text("w", &written).unwrap(), graph, "{written}");
-        assert_eq!(sheet::parse("w", &written).unwrap(), sheet::parse("w", text).unwrap());
+        assert_eq!(
+            workflow::parse("w", &written).unwrap(),
+            workflow::parse("w", text).unwrap()
+        );
     }
 
     #[test]
@@ -318,18 +361,35 @@ mod tests {
         for (graph, expect) in [
             (json!([]), "object"),
             (json!({"nodes": [], "extra": 1}), "extra"),
-            (json!({"nodes": [{"type": "inbox"}]}), "id"),
+            (json!({"nodes": [{"type": "deliver"}]}), "id"),
             (json!({"nodes": [{"id": "a"}]}), "type"),
-            (json!({"nodes": [{"id": "a", "type": "inbox", "pos": [1]}]}), "pos"),
-            (json!({"nodes": [{"id": "a", "type": "inbox", "color": "red"}]}), "color"),
-            (json!({"nodes": [], "wires": [{"from": "a"}]}), "wires[0].to"),
-            (json!({"nodes": [], "wires": [{"from": "a", "to": "b", "out": -1}]}), "out"),
+            (
+                json!({"nodes": [{"id": "a", "type": "deliver", "pos": [1]}]}),
+                "pos",
+            ),
+            (
+                json!({"nodes": [{"id": "a", "type": "deliver", "color": "red"}]}),
+                "color",
+            ),
+            (
+                json!({"nodes": [], "wires": [{"from": "a"}]}),
+                "wires[0].to",
+            ),
+            (
+                json!({"nodes": [], "wires": [{"from": "a", "to": "b", "out": -1}]}),
+                "out",
+            ),
         ] {
             let error = to_text(&graph).unwrap_err();
             assert!(error.contains(expect), "{graph} gave {error:?}");
         }
-        let unknown_field = to_text(&json!({"nodes": [{"id": "a", "type": "inbox", "fields": {"title": "T", "color": "red"}}]})).unwrap();
-        assert!(sheet::parse("w", &unknown_field).unwrap_err().contains("color"), "an unknown field is the parser's to refuse");
+        let unknown_field = to_text(&json!({"nodes": [{"id": "a", "type": "deliver", "fields": {"inbox": "in-t", "color": "red"}}]})).unwrap();
+        assert!(
+            workflow::parse("w", &unknown_field)
+                .unwrap_err()
+                .contains("color"),
+            "an unknown field is the parser's to refuse"
+        );
     }
 
     #[test]
@@ -338,7 +398,7 @@ mod tests {
             let mut every = String::new();
             for f in &node.fields {
                 let value = match (node.name, f.name) {
-                    (_, "query" | "title" | "folder" | "account" | "command") => json!("x"),
+                    (_, "query" | "inbox" | "account" | "command") => json!("x"),
                     (_, "cwd") => json!("/tmp"),
                     (_, "env") => json!({"A": "b"}),
                     (_, "code") => json!("return msg;"),
@@ -363,21 +423,35 @@ mod tests {
             }
         }
         let types = node_types();
-        assert_eq!(types.as_array().unwrap().iter().map(|t| t["type"].as_str().unwrap()).collect::<Vec<_>>(), ["github", "exec", "script", "inbox"]);
-        assert_eq!(types[0]["fields"][1], json!({"name": "limit", "kind": "number", "required": false, "default": 50}));
+        assert_eq!(
+            types
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["github", "exec", "script", "deliver"]
+        );
+        assert_eq!(
+            types[0]["fields"][1],
+            json!({"name": "limit", "kind": "number", "required": false, "default": 50})
+        );
         assert_eq!(types[0]["fields"][2]["default"], "60s");
         assert_eq!(types[1]["fields"][4], json!({"name": "interval", "kind": "duration", "required": false, "default": "5m"}));
         assert_eq!(types[2]["fields"][2]["default"], "5s");
     }
 
-    fn parse_one(text: &str) -> Result<Sheet, String> {
-        sheet::parse("w", text)
+    fn parse_one(text: &str) -> Result<Workflow, String> {
+        workflow::parse("w", text)
     }
 
     #[test]
     fn ports_follow_the_node_kind_and_the_scripts_outputs() {
-        let sheet = sheet::parse("work", SHEET).unwrap();
-        assert_eq!(ports(&sheet), json!({"prs": {"inputs": 0, "outputs": 1}, "split": {"inputs": 1, "outputs": 2}, "mine": {"inputs": 1, "outputs": 0}}));
+        let workflow = workflow::parse("work", SHEET).unwrap();
+        assert_eq!(
+            ports(&workflow),
+            json!({"prs": {"inputs": 0, "outputs": 1}, "split": {"inputs": 1, "outputs": 2}, "mine": {"inputs": 1, "outputs": 0}})
+        );
     }
 
     #[test]

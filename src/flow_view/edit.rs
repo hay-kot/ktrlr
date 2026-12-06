@@ -1,5 +1,5 @@
 //! The edits the flow view makes to a sheet's graph, with no GPUI types: where each node sits,
-//! which wires there are, and the graph object `inbox_sheet.put` takes. Node fields and anything
+//! which wires there are, and the graph object `workflow.put` takes. Node fields and anything
 //! else of the sheet come through from the graph the daemon last answered.
 
 use serde_json::{Map, Number, Value, json};
@@ -121,7 +121,7 @@ impl Draft {
         self.wires.iter().enumerate().filter(|(_, w)| graph.nodes.get(w.from).is_none_or(|n| w.out >= n.shape.outputs)).map(|(i, _)| i).collect()
     }
 
-    /// The graph `inbox_sheet.put` takes: `raw` (the graph as `inbox_sheet.get` answered) with
+    /// The graph `workflow.put` takes: `raw` (the graph as `workflow.get` answered) with
     /// every node's `pos` and the wires of the draft. Places are written in whole graph units.
     pub fn to_graph(&self, raw: &Value, graph: &Graph) -> Value {
         let mut out = raw.clone();

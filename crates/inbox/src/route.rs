@@ -1,4 +1,4 @@
-//! Runs a sheet's graph: the messages a source returned go through script nodes, port by port, to inbox nodes.
+//! Runs a workflow's graph: the messages a source returned go through script nodes, port by port, to deliver nodes.
 //!
 //! A message is a JSON object: a source's observation payload, which carries the item's `id`. Nodes run in topological order, and
 //! each takes its messages in the order they arrived. A wire clones the message into its target, so branches never share one, and
@@ -11,7 +11,7 @@ use flows::{Kv, KvWrite, ScriptRuntime, ScriptSpec};
 use serde_json::Value;
 
 use crate::Observation;
-use crate::sheet::{NodeKind, Sheet};
+use crate::workflow::{NodeKind, Workflow};
 
 /// The most sample messages a port report carries.
 pub const SAMPLES: usize = 20;
@@ -27,7 +27,7 @@ pub struct PortReport {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct NodeReport {
     pub received: usize,
-    /// One entry per output port. A source has one, an inbox none.
+    /// One entry per output port. A source has one, a deliver node none.
     pub emitted: Vec<PortReport>,
     /// Messages in that produced no message out: dropped by the script, or lost to its error.
     pub dropped: usize,
@@ -39,26 +39,42 @@ pub struct NodeReport {
 #[derive(Debug, Default)]
 pub struct Run {
     pub reports: BTreeMap<String, NodeReport>,
-    /// The messages each inbox node received, by node id.
+    /// The messages each deliver node received, by node id.
     pub landed: BTreeMap<String, Vec<Value>>,
 }
 
-/// Compiles every script node of `sheet` into one runtime. The error names the node and the problem.
-pub fn compile(sheet: &Sheet) -> Result<ScriptRuntime, String> {
-    let specs = sheet.scripts().map(|(node, script)| ScriptSpec { node: node.id.clone(), code: script.code.clone(), outputs: script.outputs, timeout: script.timeout }).collect();
-    ScriptRuntime::new(&sheet.id, specs)
+/// Compiles every script node of `workflow` into one runtime. The error names the node and the problem.
+pub fn compile(workflow: &Workflow) -> Result<ScriptRuntime, String> {
+    let specs = workflow
+        .scripts()
+        .map(|(node, script)| ScriptSpec {
+            node: node.id.clone(),
+            code: script.code.clone(),
+            outputs: script.outputs,
+            timeout: script.timeout,
+        })
+        .collect();
+    ScriptRuntime::new(&workflow.id, specs)
 }
 
 /// Offers `sources` (the messages each source node returned, by node id) to the graph. `commit` receives the `kv` writes of each
 /// call that succeeded, before the next call runs, so a script sees what it wrote for an earlier message.
-pub fn run(sheet: &Sheet, scripts: &ScriptRuntime, sources: &BTreeMap<String, Vec<Value>>, kv: &Kv, commit: &mut dyn FnMut(&[KvWrite])) -> Run {
+pub fn run(
+    workflow: &Workflow,
+    scripts: &ScriptRuntime,
+    sources: &BTreeMap<String, Vec<Value>>,
+    kv: &Kv,
+    commit: &mut dyn FnMut(&[KvWrite]),
+) -> Run {
     let mut run = Run::default();
     let mut inputs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for node in sheet.topological_order() {
+    for node in workflow.topological_order() {
         let (messages, outputs) = match &node.kind {
             NodeKind::Source(_) => (sources.get(&node.id).cloned().unwrap_or_default(), 1),
-            NodeKind::Script(script) => (inputs.remove(&node.id).unwrap_or_default(), script.outputs),
-            NodeKind::Inbox(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
+            NodeKind::Script(script) => {
+                (inputs.remove(&node.id).unwrap_or_default(), script.outputs)
+            }
+            NodeKind::Deliver(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
         };
         let mut report = NodeReport { received: messages.len(), emitted: vec![PortReport::default(); outputs], ..NodeReport::default() };
         let mut ports: Vec<Vec<Value>> = vec![Vec::new(); outputs];
@@ -86,15 +102,25 @@ pub fn run(sheet: &Sheet, scripts: &ScriptRuntime, sources: &BTreeMap<String, Ve
                     }
                 }
             }
-            NodeKind::Inbox(_) => {
+            NodeKind::Deliver(_) => {
                 report.emitted.clear();
                 run.landed.insert(node.id.clone(), messages);
             }
         }
         for (port, messages) in ports.iter().enumerate() {
-            report.emitted[port] = PortReport { count: messages.len(), sample: messages.iter().take(SAMPLES).cloned().collect() };
-            for wire in sheet.wires.iter().filter(|wire| wire.from == node.id && wire.out == port) {
-                inputs.entry(wire.to.clone()).or_default().extend(messages.iter().cloned());
+            report.emitted[port] = PortReport {
+                count: messages.len(),
+                sample: messages.iter().take(SAMPLES).cloned().collect(),
+            };
+            for wire in workflow
+                .wires
+                .iter()
+                .filter(|wire| wire.from == node.id && wire.out == port)
+            {
+                inputs
+                    .entry(wire.to.clone())
+                    .or_default()
+                    .extend(messages.iter().cloned());
             }
         }
         run.reports.insert(node.id.clone(), report);
@@ -127,7 +153,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::sheet::parse;
+    use crate::workflow::parse;
 
     struct NoKv;
     impl KvBackend for NoKv {
@@ -139,12 +165,12 @@ mod tests {
         }
     }
 
-    fn go(sheet_text: &str, sources: Value) -> Run {
-        let sheet = parse("w", sheet_text).unwrap();
-        let scripts = compile(&sheet).unwrap();
+    fn go(workflow_text: &str, sources: Value) -> Run {
+        let workflow = parse("w", workflow_text).unwrap();
+        let scripts = compile(&workflow).unwrap();
         let kv: Kv = Rc::new(RefCell::new(NoKv));
         let sources = serde_json::from_value(sources).unwrap();
-        run(&sheet, &scripts, &sources, &kv, &mut |_| {})
+        run(&workflow, &scripts, &sources, &kv, &mut |_| {})
     }
 
     const SPLIT: &str = "nodes:
@@ -154,8 +180,8 @@ mod tests {
     outputs: 2
     code: |
       return msg.repo === 'acme/app' ? [msg, null] : [null, msg];
-  - {id: app, type: inbox, title: App}
-  - {id: rest, type: inbox, title: Rest}
+  - {id: app, type: deliver, inbox: in-app}
+  - {id: rest, type: deliver, inbox: in-rest}
 wires:
   - {from: src, to: by-repo}
   - {from: by-repo, out: 0, to: app}
@@ -185,8 +211,8 @@ wires:
       msg.seen = true;
       console.log('saw', msg.id);
       return [msg, msg];
-  - {id: a, type: inbox, title: A}
-  - {id: b, type: inbox, title: B}
+  - {id: a, type: deliver, inbox: in-a}
+  - {id: b, type: deliver, inbox: in-b}
 wires:
   - {from: src, to: mark}
   - {from: mark, out: 0, to: a}
@@ -209,7 +235,7 @@ wires:
   - {id: s2, type: github, query: y}
   - {id: tag, type: script, code: 'msg.path = (msg.path || \"\") + \"t\"; return msg;'}
   - {id: tag2, type: script, code: 'msg.path += \"u\"; return msg;'}
-  - {id: in, type: inbox, title: In}
+  - {id: in, type: deliver, inbox: in-in}
 wires:
   - {from: s1, to: tag}
   - {from: s2, to: tag}

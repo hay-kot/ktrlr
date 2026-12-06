@@ -289,6 +289,8 @@ impl Harness {
         options.curl_program = paths.data_home.join("fake-curl");
         options.tea_config = paths.data_home.join("tea.yml");
         options.pr_poll = Duration::from_millis(200);
+        // A test that wants to run `workflow.migrate` itself drops this marker in `prepare`.
+        options.migrate_workflows = !paths.data_home.join("manual-migration").exists();
         let trash = paths.data_home.join("fake-trash");
         options.trash = Arc::new(move |path| {
             std::fs::create_dir_all(&trash)?;
@@ -4767,7 +4769,29 @@ fn a_send_that_cannot_type_changes_nothing_and_hands_back_the_text() {
 
 // ---- inbox ---------------------------------------------------------------------
 
-const INBOX_SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n    limit: 30\n  - id: mine\n    type: inbox\n    title: My PRs\n    folder: Pull requests\nwires:\n  - { from: prs, to: mine }\n";
+fn work_workflow(inbox: &str) -> String {
+    format!(
+        "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n    limit: 30\n  - id: mine\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: prs, to: mine }}\n"
+    )
+}
+
+/// Makes an inbox through the op and answers its bare generated id.
+fn new_inbox(conn: &mut Conn, title: &str) -> String {
+    let made = conn.call("inbox.create", json!({"title": title})).unwrap();
+    made["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("local/")
+        .unwrap()
+        .to_owned()
+}
+
+/// Makes the inbox `work` delivers to and writes the workflow that fills it; answers the inbox id.
+fn start_work(h: &Harness, conn: &mut Conn) -> String {
+    let mine = new_inbox(conn, "My PRs");
+    write_workflow(h, "work", &work_workflow(&mine));
+    mine
+}
 
 fn search_answer(nodes: &[(u32, &str, &str)]) -> String {
     let nodes: Vec<Value> = nodes
@@ -4808,14 +4832,20 @@ fn take_gh_calls(h: &Harness) -> (usize, usize) {
     (text.lines().filter(|line| *line == "search").count(), text.lines().filter(|line| *line == "lookup").count())
 }
 
-fn sheet_into(name: &str, query: &str) -> String {
-    format!("name: {name}\nnodes:\n  - id: prs\n    type: github\n    query: \"{query}\"\n  - id: mine\n    type: inbox\n    title: {name}\nwires:\n  - {{ from: prs, to: mine }}\n")
+fn workflow_into(name: &str, query: &str, inbox: &str) -> String {
+    format!(
+        "name: {name}\nnodes:\n  - id: prs\n    type: github\n    query: \"{query}\"\n  - id: mine\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: prs, to: mine }}\n"
+    )
 }
 
-fn write_sheet(h: &Harness, name: &str, text: &str) {
-    let folder = h.paths.config_home.join("inbox");
+fn write_workflow(h: &Harness, id: &str, text: &str) {
+    let folder = h.paths.config_home.join("workflows");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join(format!("{name}.yaml")), text).unwrap();
+    std::fs::write(folder.join(format!("{id}.yaml")), text).unwrap();
+}
+
+fn sources(conn: &mut Conn) -> Value {
+    conn.call("workflow.list", json!({})).unwrap()["sources"].clone()
 }
 
 fn wait_until(what: &str, mut probe: impl FnMut() -> bool) {
@@ -4832,30 +4862,83 @@ fn item_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
 }
 
 #[test]
-fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_last_good_sheet() {
+fn a_workflow_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the_last_good_workflow() {
     let h = Harness::start();
     fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z"), (8, "Fix poll", "2026-12-05T11:00:00Z")]));
     let mut conn = h.conn();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["inbox", "config"]})).unwrap();
 
-    write_sheet(&h, "work", INBOX_SHEET);
-    sub.event_until(|kind, data| kind == "inbox.sheet" && data["sheet"] == "work" && data["error"].is_null());
-    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 2);
-    assert_eq!((changed["machine"].clone(), changed["unread"].clone()), (json!("local"), json!(2)), "{changed}");
+    let folder = conn
+        .call("inbox_folder.create", json!({"name": "Pull requests"}))
+        .unwrap();
+    assert!(
+        folder["id"].as_str().unwrap().starts_with("local/fo-"),
+        "{folder}"
+    );
+    let made = conn
+        .call(
+            "inbox.create",
+            json!({"title": "My PRs", "folder": folder["id"]}),
+        )
+        .unwrap();
+    let qualified = made["id"].as_str().unwrap().to_owned();
+    assert!(
+        qualified.starts_with("local/in-") && qualified.len() == "local/in-".len() + 8,
+        "{made}"
+    );
+    let mine = qualified.strip_prefix("local/").unwrap().to_owned();
+    write_workflow(&h, "work", &work_workflow(&mine));
+    sub.event_until(|kind, data| {
+        kind == "workflow.changed" && data["workflow"] == "local/work" && data["error"].is_null()
+    });
+    let changed = sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["open"] == 2
+    });
+    assert_eq!(
+        (changed["machine"].clone(), changed["unread"].clone()),
+        (json!("local"), json!(2)),
+        "{changed}"
+    );
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
     assert_eq!(listed["machines"][0]["name"], "local");
-    assert_eq!(listed["sheets"], json!([{"id": "work", "machine": "local", "name": "Work", "error": null}]));
-    assert_eq!(listed["inboxes"], json!([{"id": "local/work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": "Pull requests", "unread": 2, "open": 2, "tags": [], "folder_tags": []}]));
-    let source = &listed["sources"][0];
-    assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/work/prs"), Some("github"), Value::Null), "{listed}");
+    assert_eq!(
+        listed["inboxes"],
+        json!([{"id": qualified, "machine": "local", "title": "My PRs", "folder": folder["id"], "position": 0, "unread": 2, "open": 2, "tags": [], "folder_tags": []}]),
+        "{listed}"
+    );
+    assert_eq!(listed["folders"][0]["name"], "Pull requests");
+    let workflows = conn.call("workflow.list", json!({})).unwrap();
+    assert_eq!(
+        workflows["workflows"],
+        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null}])
+    );
+    let source = &workflows["sources"][0];
+    assert_eq!(
+        (
+            source["id"].as_str(),
+            source["kind"].as_str(),
+            source["error"].clone()
+        ),
+        (Some("local/work/prs"), Some("github"), Value::Null),
+        "{workflows}"
+    );
     assert!(source["last_poll_at"].as_i64().unwrap() > 0);
+    assert_eq!(
+        (
+            workflows["sources"][1]["kind"].as_str(),
+            workflows["sources"][1]["error"].clone()
+        ),
+        (Some("deliver"), Value::Null)
+    );
 
     let args = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
     assert!(args.starts_with("api -i graphql -f query=") && args.contains("q0=is:open is:pr author:@me sort:updated-desc") && args.contains("first: 25"), "{args}");
 
-    let items = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap();
+    let items = conn
+        .call("inbox_item.list", json!({"inbox": mine}))
+        .unwrap();
     let rows = items["items"].as_array().unwrap();
     assert_eq!(rows.iter().map(|r| r["title"].as_str().unwrap()).collect::<Vec<_>>(), ["Fix poll", "Add inbox"], "newest first");
     let first = &rows[0];
@@ -4864,85 +4947,218 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
     assert_eq!(first["payload"]["id"], "acme/app#8");
     assert_eq!((first["payload"]["ci"].as_str(), first["payload"]["review"].as_str(), first["payload"]["branch"].as_str()), (Some("pending"), Some("review_required"), Some("feat/8")));
     assert_eq!(items["next"], Value::Null);
-    let paged = conn.call("inbox_item.list", json!({"inbox": "work/mine", "limit": 1})).unwrap();
-    assert_eq!((paged["items"].as_array().unwrap().len(), paged["next"].is_string()), (1, true));
-    let rest = conn.call("inbox_item.list", json!({"inbox": "work/mine", "limit": 1, "before": paged["next"]})).unwrap();
-    assert_eq!((rest["items"][0]["title"].as_str(), rest["next"].clone()), (Some("Add inbox"), Value::Null));
+    let paged = conn
+        .call("inbox_item.list", json!({"inbox": mine, "limit": 1}))
+        .unwrap();
+    assert_eq!(
+        (
+            paged["items"].as_array().unwrap().len(),
+            paged["next"].is_string()
+        ),
+        (1, true)
+    );
+    let rest = conn
+        .call(
+            "inbox_item.list",
+            json!({"inbox": mine, "limit": 1, "before": paged["next"]}),
+        )
+        .unwrap();
+    assert_eq!(
+        (rest["items"][0]["title"].as_str(), rest["next"].clone()),
+        (Some("Add inbox"), Value::Null)
+    );
 
     // Both forms of the id reach the same item, and the item names its inboxes.
     for form in [id.clone(), id.strip_prefix("local/").unwrap().to_owned()] {
         let shown = conn.call("inbox_item.show", json!({"item": form})).unwrap();
-        assert_eq!((shown["id"].as_str(), shown["inboxes"].clone(), shown["key_id"].as_str()), (Some(id.as_str()), json!(["local/work/mine"]), Some("acme/app#8")), "{shown}");
+        assert_eq!(
+            (
+                shown["id"].as_str(),
+                shown["inboxes"].clone(),
+                shown["key_id"].as_str()
+            ),
+            (Some(id.as_str()), json!([qualified]), Some("acme/app#8")),
+            "{shown}"
+        );
     }
     assert_eq!(kind(&conn.call("inbox_item.show", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
 
     // A client that subscribes later gets the counts in its snapshot.
-    let late = h.conn().call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
-    assert_eq!(late["snapshot"]["inbox"], json!([{"machine": "local", "inbox": "local/work/mine", "unread": 2, "open": 2}]));
+    let late = h
+        .conn()
+        .call("events.subscribe", json!({"topics": ["inbox"]}))
+        .unwrap();
+    assert_eq!(
+        late["snapshot"]["inbox"],
+        json!([{"machine": "local", "inbox": qualified, "unread": 2, "open": 2}])
+    );
 
-    let seen = conn.call("inbox.seen", json!({"inbox": "work/mine"})).unwrap();
-    assert_eq!((seen["unread"].clone(), seen["open"].clone()), (json!(0), json!(2)), "{seen}");
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["unread"] == 0);
-    assert_eq!(kind(&conn.call("inbox.seen", json!({"inbox": "work/nowhere"})).unwrap_err()), "not_found");
-    let earlier = conn.call("inbox.seen", json!({"inbox": "work/mine", "up_to": 1_796_464_800_000_i64})).unwrap();
-    assert_eq!(earlier["unread"], 1, "a mark before the newer item makes it unread again: {earlier}");
+    let seen = conn.call("inbox.seen", json!({"inbox": mine})).unwrap();
+    assert_eq!(
+        (seen["unread"].clone(), seen["open"].clone()),
+        (json!(0), json!(2)),
+        "{seen}"
+    );
+    sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == qualified.as_str() && data["unread"] == 0
+    });
+    assert_eq!(
+        kind(
+            &conn
+                .call("inbox.seen", json!({"inbox": "in-nowhere0"}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    let earlier = conn
+        .call(
+            "inbox.seen",
+            json!({"inbox": mine, "up_to": 1_796_464_800_000_i64}),
+        )
+        .unwrap();
+    assert_eq!(
+        earlier["unread"], 1,
+        "a mark before the newer item makes it unread again: {earlier}"
+    );
 
-    // A bad edit keeps the last good sheet, writes the error beside the file and says so on the config topic.
-    write_sheet(&h, "work", "nodes:\n  - {id: prs, type: bogus}\n");
-    let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == "inbox/work.yaml");
-    assert!(invalid["error"].as_str().unwrap().contains("bogus"), "{invalid}");
-    let error_file = h.paths.config_home.join("inbox/work.error");
-    assert!(std::fs::read_to_string(&error_file).unwrap().contains("bogus"));
-    let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert!(listed["sheets"][0]["error"].as_str().unwrap().contains("bogus"), "{listed}");
-    assert_eq!((listed["sheets"][0]["name"].as_str(), listed["inboxes"].as_array().unwrap().len(), listed["inboxes"][0]["open"].clone()), (Some("Work"), 1, json!(2)), "the last good sheet still runs");
+    // A bad edit keeps the last good workflow, writes the error beside the file and says so on the config topic.
+    write_workflow(&h, "work", "nodes:\n  - {id: prs, type: bogus}\n");
+    let invalid = sub.event_until(|kind, data| {
+        kind == "config.invalid" && data["file"] == "workflows/work.yaml"
+    });
+    assert!(
+        invalid["error"].as_str().unwrap().contains("bogus"),
+        "{invalid}"
+    );
+    let error_file = h.paths.config_home.join("workflows/work.error");
+    assert!(
+        std::fs::read_to_string(&error_file)
+            .unwrap()
+            .contains("bogus")
+    );
+    let listed = conn.call("workflow.list", json!({})).unwrap();
+    assert!(
+        listed["workflows"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("bogus"),
+        "{listed}"
+    );
+    assert_eq!(
+        (
+            listed["workflows"][0]["title"].as_str(),
+            conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["open"].clone()
+        ),
+        (Some("Work"), json!(2)),
+        "the last good workflow still runs"
+    );
 
-    write_sheet(&h, "work", INBOX_SHEET);
-    sub.event_until(|kind, data| kind == "inbox.sheet" && data["sheet"] == "work" && data["error"].is_null());
+    write_workflow(&h, "work", &work_workflow(&mine));
+    sub.event_until(|kind, data| {
+        kind == "workflow.changed" && data["workflow"] == "local/work" && data["error"].is_null()
+    });
     assert!(!error_file.exists());
-    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["sheets"][0]["error"], Value::Null);
+    assert_eq!(
+        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["error"],
+        Value::Null
+    );
 
-    // A poll replaces the source's items: the one that is gone from the search leaves the inbox, and a failed poll touches nothing.
-    set_search_answer(&h, &search_answer(&[(8, "Fix poll", "2026-12-05T11:00:00Z")]));
-    let refreshed = conn.call("inbox.refresh", json!({"inbox": "work/mine"})).unwrap();
+    // A poll replaces what the source put in its inboxes: the one that is gone from the search leaves, and a failed poll touches nothing.
+    set_search_answer(
+        &h,
+        &search_answer(&[(8, "Fix poll", "2026-12-05T11:00:00Z")]),
+    );
+    let refreshed = conn
+        .call("workflow.refresh", json!({"inbox": mine}))
+        .unwrap();
     assert_eq!(refreshed["sources"], json!(["local/work/prs"]));
-    wait_until("the refresh to drop the item that left the search", || item_titles(&mut conn, "work/mine") == ["Fix poll"]);
+    wait_until("the refresh to drop the item that left the search", || {
+        item_titles(&mut conn, &mine) == ["Fix poll"]
+    });
 
     std::fs::write(h.paths.data_home.join("gh-fail"), "").unwrap();
-    conn.call("inbox.refresh", json!({"sheet": "work"})).unwrap();
-    wait_until("the failed poll to show", || conn.call("inbox.list", json!({})).unwrap()["sources"][0]["error"].is_string());
-    let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert!(listed["sources"][0]["error"].as_str().unwrap().contains("Bad credentials"), "{listed}");
-    assert_eq!(item_titles(&mut conn, "work/mine"), ["Fix poll"], "a failed poll leaves the inbox as it was");
-    assert_eq!(kind(&conn.call("inbox.refresh", json!({"sheet": "nowhere"})).unwrap_err()), "not_found");
+    conn.call("workflow.refresh", json!({"workflow": "work"}))
+        .unwrap();
+    wait_until("the failed poll to show", || {
+        sources(&mut conn)[0]["error"].is_string()
+    });
+    assert!(
+        sources(&mut conn)[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Bad credentials")
+    );
+    assert_eq!(
+        item_titles(&mut conn, &mine),
+        ["Fix poll"],
+        "a failed poll leaves the inbox as it was"
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call("workflow.refresh", json!({"workflow": "nowhere"}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
 
     std::fs::remove_file(h.paths.data_home.join("gh-fail")).unwrap();
-    conn.call("inbox.refresh", json!({})).unwrap();
-    wait_until("the error to clear", || conn.call("inbox.list", json!({})).unwrap()["sources"][0]["error"].is_null());
+    conn.call("workflow.refresh", json!({})).unwrap();
+    wait_until("the error to clear", || {
+        sources(&mut conn)[0]["error"].is_null()
+    });
 
-    // A sheet file that goes takes its inboxes with it.
-    std::fs::remove_file(h.paths.config_home.join("inbox/work.yaml")).unwrap();
-    wait_until("the sheet to leave", || conn.call("inbox.list", json!({})).unwrap()["sheets"] == json!([]));
-    assert_eq!(kind(&conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap_err()), "not_found");
+    // A workflow file that goes leaves the inbox and its items alone.
+    std::fs::remove_file(h.paths.config_home.join("workflows/work.yaml")).unwrap();
+    wait_until("the workflow to leave", || {
+        conn.call("workflow.list", json!({})).unwrap()["workflows"] == json!([])
+    });
+    assert_eq!(item_titles(&mut conn, &mine), ["Fix poll"]);
+    assert_eq!(
+        conn.call("inbox.list", json!({})).unwrap()["inboxes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
-fn a_sheet_that_never_read_lists_with_its_error_and_an_unchanged_poll_publishes_no_item_event() {
+fn a_workflow_that_never_read_lists_with_its_error_and_an_unchanged_poll_publishes_no_item_event() {
     let h = Harness::start();
     fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
     let mut conn = h.conn();
     let mut sub = h.conn();
     sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
 
-    write_sheet(&h, "broken", "nodes: [");
-    sub.event_until(|kind, data| kind == "inbox.sheet" && data["sheet"] == "broken" && data["error"].is_string());
-    let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert_eq!((listed["sheets"][0]["id"].as_str(), listed["sheets"][0]["error"].is_string(), listed["inboxes"].clone()), (Some("broken"), true, json!([])));
+    write_workflow(&h, "broken", "nodes: [");
+    sub.event_until(|kind, data| {
+        kind == "workflow.changed"
+            && data["workflow"] == "local/broken"
+            && data["error"].is_string()
+    });
+    let listed = conn.call("workflow.list", json!({})).unwrap();
+    assert_eq!(
+        (
+            listed["workflows"][0]["id"].as_str(),
+            listed["workflows"][0]["error"].is_string(),
+            listed["sources"].clone()
+        ),
+        (Some("local/broken"), true, json!([]))
+    );
 
-    write_sheet(&h, "work", INBOX_SHEET);
-    sub.event_until(|kind, data| kind == "inbox.item" && data["inboxes"] == json!(["local/work/mine"]));
-    conn.call("inbox.refresh", json!({})).unwrap();
-    wait_until("a second poll", || std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count() >= 2);
+    let mine = start_work(&h, &mut conn);
+    sub.event_until(|kind, data| {
+        kind == "inbox.item" && data["inboxes"] == json!([format!("local/{mine}")])
+    });
+    conn.call("workflow.refresh", json!({})).unwrap();
+    wait_until("a second poll", || {
+        std::fs::read_to_string(h.paths.data_home.join("gh-args.log"))
+            .unwrap()
+            .matches("api -i graphql")
+            .count()
+            >= 2
+    });
     sub.set_read_timeout(Duration::from_millis(600));
     let quiet = std::iter::from_fn(|| sub.try_event()).any(|(kind, _)| kind == "inbox.item");
     assert!(!quiet, "a poll that finds nothing new writes and publishes nothing");
@@ -4975,8 +5191,9 @@ fn set_lookup_answer(h: &Harness, states: &[Option<&str>]) {
     std::fs::write(h.paths.data_home.join("gh-lookup.json"), json!({"data": data}).to_string()).unwrap();
 }
 
-fn open_count(conn: &mut Conn) -> usize {
-    conn.call("inbox_item.list", json!({"inbox": "work/mine"})).map_or(0, |listed| listed["items"].as_array().unwrap().len())
+fn open_count(conn: &mut Conn, inbox: &str) -> usize {
+    conn.call("inbox_item.list", json!({"inbox": inbox}))
+        .map_or(0, |listed| listed["items"].as_array().unwrap().len())
 }
 
 fn archived_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
@@ -4984,11 +5201,20 @@ fn archived_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
     listed["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_owned()).collect()
 }
 
-fn refresh_and_wait(h: &Harness, conn: &mut Conn) {
-    let before = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count();
-    conn.call("inbox.refresh", json!({"inbox": "work/mine"})).unwrap();
+fn refresh_and_wait(h: &Harness, conn: &mut Conn, inbox: &str) {
+    let before = std::fs::read_to_string(h.paths.data_home.join("gh-args.log"))
+        .unwrap()
+        .matches("api -i graphql")
+        .count();
+    conn.call("workflow.refresh", json!({"inbox": inbox}))
+        .unwrap();
     wait_until("the poll to finish", || {
-        std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count() > before && conn.call("inbox.list", json!({})).unwrap()["sources"][0]["last_poll_at"].is_i64()
+        std::fs::read_to_string(h.paths.data_home.join("gh-args.log"))
+            .unwrap()
+            .matches("api -i graphql")
+            .count()
+            > before
+            && sources(conn)[0]["last_poll_at"].is_i64()
     });
 }
 
@@ -4998,19 +5224,33 @@ fn a_merged_pr_archives_and_fires_events_and_a_reopened_one_comes_back() {
     fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
-    write_sheet(&h, "work", INBOX_SHEET);
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 1);
-    let id = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]}))
+        .unwrap();
+    let mine = start_work(&h, &mut conn);
+    sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1
+    });
+    let id = conn
+        .call("inbox_item.list", json!({"inbox": mine}))
+        .unwrap()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    set_search_answer(&h, &state_answer(&[(7, "MERGED", "2026-12-05T11:00:00Z", &[])]));
-    conn.call("inbox.refresh", json!({})).unwrap();
-    let item_event = sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
-    assert_eq!(item_event["inboxes"], json!(["local/work/mine"]));
-    let changed = sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 0);
+    set_search_answer(
+        &h,
+        &state_answer(&[(7, "MERGED", "2026-12-05T11:00:00Z", &[])]),
+    );
+    conn.call("workflow.refresh", json!({})).unwrap();
+    let item_event =
+        sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
+    assert_eq!(item_event["inboxes"], json!([format!("local/{mine}")]));
+    let changed = sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0
+    });
     assert_eq!(changed["unread"], 0, "{changed}");
-    assert_eq!(item_titles(&mut conn, "work/mine"), Vec::<String>::new());
-    assert_eq!(archived_titles(&mut conn, "work/mine"), ["PR 7"]);
+    assert_eq!(item_titles(&mut conn, &mine), Vec::<String>::new());
+    assert_eq!(archived_titles(&mut conn, &mine), ["PR 7"]);
     let shown = conn.call("inbox_item.show", json!({"item": id})).unwrap();
     assert_eq!((shown["archived_actor"].as_str(), shown["archived_reason"].as_str(), shown["archived_at"].is_i64()), (Some("system"), Some("merged"), true), "{shown}");
     let kinds: Vec<&str> = shown["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
@@ -5018,10 +5258,15 @@ fn a_merged_pr_archives_and_fires_events_and_a_reopened_one_comes_back() {
     assert_eq!(shown["events"][0]["transition"], "entered-terminal");
     assert_eq!(conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["open"], 0);
 
-    set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T12:00:00Z", &[])]));
-    conn.call("inbox.refresh", json!({})).unwrap();
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 1);
-    assert_eq!(item_titles(&mut conn, "work/mine"), ["PR 7"]);
+    set_search_answer(
+        &h,
+        &state_answer(&[(7, "OPEN", "2026-12-05T12:00:00Z", &[])]),
+    );
+    conn.call("workflow.refresh", json!({})).unwrap();
+    sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1
+    });
+    assert_eq!(item_titles(&mut conn, &mine), ["PR 7"]);
     let shown = conn.call("inbox_item.show", json!({"item": id})).unwrap();
     let kinds: Vec<&str> = shown["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
     assert_eq!((kinds, shown["archived_at"].clone()), (vec!["reopened", "merged", "observed"], Value::Null), "{shown}");
@@ -5032,23 +5277,29 @@ fn an_item_the_search_dropped_is_looked_up_so_a_merge_archives_and_an_open_one_l
     let h = Harness::start();
     fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[]), (8, "OPEN", "2026-12-05T10:30:00Z", &[]), (9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
     let mut conn = h.conn();
-    write_sheet(&h, "work", INBOX_SHEET);
-    wait_until("three items", || open_count(&mut conn) == 3);
+    let mine = start_work(&h, &mut conn);
+    wait_until("three items", || open_count(&mut conn, &mine) == 3);
 
     // The search returns only #9 now. #7 merged, #8 is still open (it no longer matches the query), and the lookup lists them by item id.
     set_search_answer(&h, &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
     set_lookup_answer(&h, &[Some("MERGED"), Some("OPEN")]);
-    refresh_and_wait(&h, &mut conn);
-    wait_until("the merge to archive", || archived_titles(&mut conn, "work/mine") == ["PR 7"]);
-    assert_eq!(item_titles(&mut conn, "work/mine"), ["PR 9"], "the open one that left the search leaves the inbox, the archived one keeps its place in the archived list");
+    refresh_and_wait(&h, &mut conn, &mine);
+    wait_until("the merge to archive", || {
+        archived_titles(&mut conn, &mine) == ["PR 7"]
+    });
+    assert_eq!(
+        item_titles(&mut conn, &mine),
+        ["PR 9"],
+        "the open one that left the search leaves the inbox, the archived one keeps its place in the archived list"
+    );
     let log = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
     assert_eq!(log.matches("a0: repository").count(), 1, "one lookup for the whole poll: {log}");
 
     // An archived item is not looked up again.
-    refresh_and_wait(&h, &mut conn);
+    refresh_and_wait(&h, &mut conn, &mine);
     let log = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
     assert_eq!(log.matches("a0: repository").count(), 1, "{log}");
-    assert_eq!(archived_titles(&mut conn, "work/mine"), ["PR 7"]);
+    assert_eq!(archived_titles(&mut conn, &mine), ["PR 7"]);
 }
 
 #[test]
@@ -5056,16 +5307,27 @@ fn a_failed_lookup_keeps_the_items_the_search_dropped() {
     let h = Harness::start();
     fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[]), (9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
     let mut conn = h.conn();
-    write_sheet(&h, "work", INBOX_SHEET);
-    wait_until("two items", || open_count(&mut conn) == 2);
-    set_search_answer(&h, &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]));
+    let mine = start_work(&h, &mut conn);
+    wait_until("two items", || open_count(&mut conn, &mine) == 2);
+    set_search_answer(
+        &h,
+        &state_answer(&[(9, "OPEN", "2026-12-05T10:45:00Z", &[])]),
+    );
     std::fs::write(h.paths.data_home.join("gh-lookup.json"), "not json").unwrap();
-    refresh_and_wait(&h, &mut conn);
-    assert_eq!(item_titles(&mut conn, "work/mine").len(), 2, "nothing was confirmed, so nothing left");
+    refresh_and_wait(&h, &mut conn, &mine);
+    assert_eq!(
+        item_titles(&mut conn, &mine).len(),
+        2,
+        "nothing was confirmed, so nothing left"
+    );
     set_lookup_answer(&h, &[Some("CLOSED")]);
-    refresh_and_wait(&h, &mut conn);
-    wait_until("the close to archive", || archived_titles(&mut conn, "work/mine") == ["PR 7"]);
-    let shown = conn.call("inbox_item.list", json!({"inbox": "work/mine", "archived": true})).unwrap();
+    refresh_and_wait(&h, &mut conn, &mine);
+    wait_until("the close to archive", || {
+        archived_titles(&mut conn, &mine) == ["PR 7"]
+    });
+    let shown = conn
+        .call("inbox_item.list", json!({"inbox": mine, "archived": true}))
+        .unwrap();
     assert_eq!(shown["items"][0]["archived_reason"], "closed");
 }
 
@@ -5075,25 +5337,70 @@ fn a_manual_archive_fires_events_stays_through_new_activity_and_unarchive_clears
     fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
-    write_sheet(&h, "work", INBOX_SHEET);
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 1);
-    let id = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap()["items"][0]["id"].as_str().unwrap().to_owned();
+    sub.call("events.subscribe", json!({"topics": ["inbox"]}))
+        .unwrap();
+    let mine = start_work(&h, &mut conn);
+    sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 1
+    });
+    let id = conn
+        .call("inbox_item.list", json!({"inbox": mine}))
+        .unwrap()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let archived = conn.call("inbox_item.archive", json!({"item": id})).unwrap();
-    assert_eq!((archived["archived"].clone(), archived["archived_actor"].as_str(), archived["archived_reason"].as_str()), (json!(true), Some("manual"), Some("manual")), "{archived}");
+    let archived = conn
+        .call("inbox_item.archive", json!({"item": id}))
+        .unwrap();
+    assert_eq!(
+        (
+            archived["archived"].clone(),
+            archived["archived_actor"].as_str(),
+            archived["archived_reason"].as_str()
+        ),
+        (json!(true), Some("manual"), Some("manual")),
+        "{archived}"
+    );
     sub.event_until(|kind, data| kind == "inbox.item" && data["item"] == id.as_str());
-    sub.event_until(|kind, data| kind == "inbox.changed" && data["inbox"] == "local/work/mine" && data["open"] == 0);
+    sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == format!("local/{mine}") && data["open"] == 0
+    });
 
-    set_search_answer(&h, &state_answer(&[(7, "OPEN", "2026-12-05T13:00:00Z", &["bug"])]));
-    refresh_and_wait(&h, &mut conn);
-    wait_until("the new activity to land", || conn.call("inbox_item.show", json!({"item": id})).unwrap()["events"].as_array().unwrap().len() == 2);
-    assert_eq!(archived_titles(&mut conn, "work/mine"), ["PR 7"], "activity does not resurface a manual archive");
+    set_search_answer(
+        &h,
+        &state_answer(&[(7, "OPEN", "2026-12-05T13:00:00Z", &["bug"])]),
+    );
+    refresh_and_wait(&h, &mut conn, &mine);
+    wait_until("the new activity to land", || {
+        conn.call("inbox_item.show", json!({"item": id})).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 2
+    });
+    assert_eq!(
+        archived_titles(&mut conn, &mine),
+        ["PR 7"],
+        "activity does not resurface a manual archive"
+    );
 
-    let back = conn.call("inbox_item.archive", json!({"item": id, "archived": false})).unwrap();
-    assert_eq!((back["archived"].clone(), back["archived_at"].clone()), (json!(false), Value::Null));
-    assert_eq!(item_titles(&mut conn, "work/mine"), ["PR 7"]);
-    assert_eq!(kind(&conn.call("inbox_item.archive", json!({"item": "i-nothere0"})).unwrap_err()), "not_found");
+    let back = conn
+        .call("inbox_item.archive", json!({"item": id, "archived": false}))
+        .unwrap();
+    assert_eq!(
+        (back["archived"].clone(), back["archived_at"].clone()),
+        (json!(false), Value::Null)
+    );
+    assert_eq!(item_titles(&mut conn, &mine), ["PR 7"]);
+    assert_eq!(
+        kind(
+            &conn
+                .call("inbox_item.archive", json!({"item": "i-nothere0"}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
 }
 
 #[test]
@@ -5101,11 +5408,17 @@ fn archived_items_expire_after_ninety_days_on_the_daemons_clock() {
     let h = Harness::start();
     fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[]), (8, "OPEN", "2026-12-05T10:30:00Z", &[])]));
     let mut conn = h.conn();
-    write_sheet(&h, "work", INBOX_SHEET);
-    wait_until("two items", || open_count(&mut conn) == 2);
-    let items = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap();
-    let (old, open) = (items["items"][1]["id"].as_str().unwrap().to_owned(), items["items"][0]["id"].as_str().unwrap().to_owned());
-    conn.call("inbox_item.archive", json!({"item": old})).unwrap();
+    let mine = start_work(&h, &mut conn);
+    wait_until("two items", || open_count(&mut conn, &mine) == 2);
+    let items = conn
+        .call("inbox_item.list", json!({"inbox": mine}))
+        .unwrap();
+    let (old, open) = (
+        items["items"][1]["id"].as_str().unwrap().to_owned(),
+        items["items"][0]["id"].as_str().unwrap().to_owned(),
+    );
+    conn.call("inbox_item.archive", json!({"item": old}))
+        .unwrap();
 
     // The archive was stamped with the real time, so the clock moves from there.
     *h.clock.lock().unwrap() = jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_hours(24 * 120)).unwrap().in_tz("UTC").unwrap();
@@ -5120,54 +5433,640 @@ fn kind_of(result: Result<Value, Value>) -> Option<String> {
 #[test]
 fn an_inbox_and_a_folder_take_tags_through_the_tag_ops_and_inbox_list_shows_them() {
     let h = Harness::start();
-    fake_search_gh(&h, &state_answer(&[(7, "OPEN", "2026-12-05T10:00:00Z", &[])]));
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
-    write_sheet(&h, "work", INBOX_SHEET);
-    wait_until("the inbox", || conn.call("inbox.list", json!({})).unwrap()["inboxes"].as_array().is_some_and(|rows| rows.len() == 1));
+    sub.call("events.subscribe", json!({"topics": ["tags"]}))
+        .unwrap();
+    let folder = conn
+        .call("inbox_folder.create", json!({"name": "Pull requests"}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let inbox = conn
+        .call("inbox.create", json!({"title": "Mine", "folder": folder}))
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let edited = conn.call("tag.edit", json!({"kind": "inbox", "id": "work/mine", "add": ["Work", "ui"]})).unwrap();
-    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some("local/work/mine"), json!(["Work", "ui"])), "{edited}");
+    let edited = conn
+        .call(
+            "tag.edit",
+            json!({"kind": "inbox", "id": inbox, "add": ["Work", "ui"]}),
+        )
+        .unwrap();
+    assert_eq!(
+        (edited["id"].as_str(), edited["tags"].clone()),
+        (Some(inbox.as_str()), json!(["Work", "ui"])),
+        "{edited}"
+    );
     let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "inbox");
-    assert_eq!((event["id"].as_str(), event["tags"].clone()), (Some("local/work/mine"), json!(["Work", "ui"])), "{event}");
-    let set = conn.call("tag.set", json!({"kind": "folder", "id": "local/work/Pull requests", "tags": ["team"]})).unwrap();
-    assert_eq!((set["id"].as_str(), set["tags"].clone()), (Some("local/work/Pull requests"), json!(["team"])), "{set}");
+    assert_eq!(
+        (event["id"].as_str(), event["tags"].clone()),
+        (Some(inbox.as_str()), json!(["Work", "ui"])),
+        "{event}"
+    );
+    let set = conn
+        .call(
+            "tag.set",
+            json!({"kind": "folder", "id": folder, "tags": ["team"]}),
+        )
+        .unwrap();
+    assert_eq!(
+        (set["id"].as_str(), set["tags"].clone()),
+        (Some(folder.as_str()), json!(["team"])),
+        "{set}"
+    );
     let event = sub.event_until(|kind, data| kind == "tag.changed" && data["kind"] == "folder");
-    assert_eq!(event["id"], "local/work/Pull requests");
+    assert_eq!(event["id"], folder.as_str());
 
     let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert_eq!((listed["inboxes"][0]["tags"].clone(), listed["inboxes"][0]["folder_tags"].clone()), (json!(["Work", "ui"]), json!(["team"])), "{listed}");
-    assert_eq!(listed["folders"], json!([{"id": "local/work/Pull requests", "machine": "local", "sheet": "work", "name": "Pull requests", "tags": ["team"]}]));
+    assert_eq!(
+        (
+            listed["inboxes"][0]["tags"].clone(),
+            listed["inboxes"][0]["folder_tags"].clone()
+        ),
+        (json!(["Work", "ui"]), json!(["team"])),
+        "{listed}"
+    );
+    assert_eq!(listed["folders"][0]["tags"], json!(["team"]), "{listed}");
     let counted = conn.call("tag.list", json!({})).unwrap();
     let row = |tag: &str| counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == tag).cloned().unwrap();
     assert_eq!((row("Work")["inboxes"].clone(), row("team")["folders"].clone(), row("ui")["sessions"].clone()), (json!(1), json!(1), json!(0)), "{counted}");
 
-    for (item_kind, id) in [("inbox", "work/nowhere"), ("inbox", "nowork/mine"), ("folder", "work/Other"), ("folder", "work/mine")] {
-        assert_eq!(kind(&conn.call("tag.edit", json!({"kind": item_kind, "id": id, "add": ["x"]})).unwrap_err()), "not_found", "{item_kind} {id}");
+    for (item_kind, id) in [
+        ("inbox", "in-nowhere0"),
+        ("inbox", "nowhere/in-nowhere0"),
+        ("folder", "fo-nowhere0"),
+        ("folder", inbox.as_str()),
+    ] {
+        assert_eq!(
+            kind(
+                &conn
+                    .call(
+                        "tag.edit",
+                        json!({"kind": item_kind, "id": id, "add": ["x"]})
+                    )
+                    .unwrap_err()
+            ),
+            "not_found",
+            "{item_kind} {id}"
+        );
     }
 
     let late = h.conn().call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
     let mut rows: Vec<(String, String)> = late["snapshot"]["tags"].as_array().unwrap().iter().map(|r| (r["kind"].as_str().unwrap().to_owned(), r["id"].as_str().unwrap().to_owned())).collect();
     rows.sort();
-    assert_eq!(rows, [("folder".to_owned(), "local/work/Pull requests".to_owned()), ("inbox".to_owned(), "local/work/mine".to_owned())]);
+    assert_eq!(
+        rows,
+        [
+            ("folder".to_owned(), folder.clone()),
+            ("inbox".to_owned(), inbox.clone())
+        ]
+    );
 
-    // The tags outlive the sheet: a file that comes back finds them.
-    std::fs::remove_file(h.paths.config_home.join("inbox/work.yaml")).unwrap();
-    wait_until("the sheet to leave", || conn.call("inbox.list", json!({})).unwrap()["inboxes"] == json!([]));
-    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "inbox", "id": "work/mine", "add": ["x"]})).unwrap_err()), "not_found");
-    write_sheet(&h, "work", INBOX_SHEET);
-    wait_until("the inbox to come back", || conn.call("inbox.list", json!({})).unwrap()["inboxes"][0]["tags"] == json!(["Work", "ui"]));
+    // The tags go with the inbox and the folder.
+    conn.call("inbox.delete", json!({"inbox": inbox})).unwrap();
+    conn.call("inbox_folder.delete", json!({"folder": folder}))
+        .unwrap();
+    assert_eq!(
+        kind(
+            &conn
+                .call(
+                    "tag.edit",
+                    json!({"kind": "inbox", "id": inbox, "add": ["x"]})
+                )
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    assert_eq!(conn.call("tag.list", json!({})).unwrap()["tags"], json!([]));
 }
 
 #[test]
-fn a_folder_name_with_a_slash_is_refused_in_a_sheet() {
+fn inboxes_and_folders_are_made_changed_and_deleted_through_their_ops_and_say_so_on_the_inbox_topic()
+ {
     let h = Harness::start();
+    let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["inbox"]})).unwrap();
-    write_sheet(&h, "work", &INBOX_SHEET.replace("Pull requests", "a/b"));
-    let refused = sub.event_until(|kind, data| kind == "inbox.sheet" && data["sheet"] == "work" && data["error"].is_string());
-    assert!(refused["error"].as_str().unwrap().contains("folder"), "{refused}");
+    sub.call("events.subscribe", json!({"topics": ["inbox"]}))
+        .unwrap();
+
+    let folder = conn
+        .call("inbox_folder.create", json!({"name": "Review"}))
+        .unwrap();
+    let folder_id = folder["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (folder["machine"].as_str(), folder["name"].as_str()),
+        (Some("local"), Some("Review")),
+        "{folder}"
+    );
+    sub.event_until(|kind, data| {
+        kind == "inbox.folder.changed" && data["folder"] == folder_id.as_str()
+    });
+
+    let first = conn
+        .call(
+            "inbox.create",
+            json!({"title": "First", "folder": folder_id}),
+        )
+        .unwrap();
+    let second = conn
+        .call("inbox.create", json!({"title": "Second"}))
+        .unwrap();
+    let (first_id, second_id) = (
+        first["id"].as_str().unwrap().to_owned(),
+        second["id"].as_str().unwrap().to_owned(),
+    );
+    assert_ne!(first_id, second_id);
+    assert_eq!(first["folder"], folder_id.as_str());
+    sub.event_until(|kind, data| {
+        kind == "inbox.changed" && data["inbox"] == first_id.as_str() && data["title"] == "First"
+    });
+
+    let renamed = conn
+        .call(
+            "inbox.update",
+            json!({"inbox": first_id, "title": "Renamed"}),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            renamed["id"].as_str(),
+            renamed["title"].as_str(),
+            renamed["folder"].clone()
+        ),
+        (Some(first_id.as_str()), Some("Renamed"), json!(folder_id)),
+        "the id stays: {renamed}"
+    );
+    let moved_out = conn
+        .call("inbox.update", json!({"inbox": first_id, "folder": ""}))
+        .unwrap();
+    assert_eq!(moved_out["folder"], Value::Null, "{moved_out}");
+    conn.call(
+        "inbox.update",
+        json!({"inbox": second_id, "folder": folder_id}),
+    )
+    .unwrap();
+    assert_eq!(
+        kind(
+            &conn
+                .call(
+                    "inbox.update",
+                    json!({"inbox": second_id, "folder": "fo-nowhere0"})
+                )
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call(
+                    "inbox.update",
+                    json!({"inbox": "in-nowhere0", "title": "x"})
+                )
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call("inbox.create", json!({"title": "  "}))
+                .unwrap_err()
+        ),
+        "invalid"
+    );
+
+    let renamed_folder = conn
+        .call(
+            "inbox_folder.update",
+            json!({"folder": folder_id, "name": "Reviews"}),
+        )
+        .unwrap();
+    assert_eq!(renamed_folder["name"], "Reviews");
+
+    // Deleting a folder moves its inboxes out of it and keeps them.
+    let deleted = conn
+        .call("inbox_folder.delete", json!({"folder": folder_id}))
+        .unwrap();
+    assert_eq!(deleted["moved"], json!([second_id]), "{deleted}");
+    sub.event_until(|kind, data| {
+        kind == "inbox.folder.deleted" && data["folder"] == folder_id.as_str()
+    });
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    assert_eq!(
+        (
+            listed["inboxes"].as_array().unwrap().len(),
+            listed["folders"].clone()
+        ),
+        (2, json!([])),
+        "{listed}"
+    );
+    assert!(
+        listed["inboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["folder"].is_null())
+    );
+
+    conn.call("inbox.delete", json!({"inbox": second_id}))
+        .unwrap();
+    sub.event_until(|kind, data| kind == "inbox.deleted" && data["inbox"] == second_id.as_str());
+    assert_eq!(
+        kind(
+            &conn
+                .call("inbox.delete", json!({"inbox": second_id}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call("inbox_folder.delete", json!({"folder": folder_id}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+}
+
+#[test]
+fn a_deliver_node_names_its_inbox_and_a_missing_or_remote_one_is_a_node_error_while_the_rest_runs()
+{
+    let h = Harness::start();
+    fake_search_gh(
+        &h,
+        &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]),
+    );
+    let mut conn = h.conn();
+    let both = "name: Both\nnodes:\n  - {id: prs, type: github, query: \"is:open is:pr\"}\n  - {id: to-here, type: deliver, inbox: HERE}\n  - {id: to-gone, type: deliver, inbox: in-gone0000}\n  - {id: to-box, type: deliver, inbox: box/in-abcd1234}\nwires:\n  - {from: prs, to: to-here}\n  - {from: prs, to: to-gone}\n  - {from: prs, to: to-box}\n";
+    let here = new_inbox(&mut conn, "Here");
+    write_workflow(&h, "both", &both.replace("HERE", &here));
+    wait_until("the working delivery to land", || {
+        inbox_count(&mut conn, &here) == 1
+    });
+    let nodes = sources(&mut conn);
+    let error_of = |node: &str| {
+        nodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["node"] == node)
+            .unwrap()["error"]
+            .clone()
+    };
+    assert_eq!(error_of("to-here"), Value::Null, "{nodes}");
+    assert_eq!(
+        error_of("to-gone"),
+        json!("no inbox `in-gone0000` on this machine"),
+        "{nodes}"
+    );
+    assert_eq!(
+        error_of("to-box"),
+        json!("delivery to another machine comes later"),
+        "{nodes}"
+    );
+    let got = conn
+        .call("workflow.get", json!({"workflow": "both"}))
+        .unwrap();
+    assert_eq!(
+        got["node_errors"]["to-gone"], "no inbox `in-gone0000` on this machine",
+        "{got}"
+    );
+}
+
+#[test]
+fn deleting_an_inbox_a_deliver_node_names_is_refused_until_forced_and_deleting_a_workflow_keeps_its_items()
+ {
+    let h = Harness::start();
+    fake_search_gh(
+        &h,
+        &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]),
+    );
+    let mut conn = h.conn();
+    let mine = start_work(&h, &mut conn);
+    wait_until("the item to land", || inbox_count(&mut conn, &mine) == 1);
+    conn.call(
+        "tag.edit",
+        json!({"kind": "inbox", "id": mine, "add": ["x"]}),
+    )
+    .unwrap();
+
+    let refused = conn
+        .call("inbox.delete", json!({"inbox": mine}))
+        .unwrap_err();
+    assert!(
+        refused["message"].as_str().unwrap().contains("work"),
+        "the error names the workflow: {refused}"
+    );
+    assert_eq!(inbox_count(&mut conn, &mine), 1);
+
+    // Unwiring a node and deleting the workflow keep what the inbox holds.
+    conn.call(
+        "workflow.put",
+        json!({"workflow": "work", "text": "name: Work\nnodes: []\n"}),
+    )
+    .unwrap();
+    assert_eq!(
+        inbox_count(&mut conn, &mine),
+        1,
+        "an unwired inbox keeps its items"
+    );
+    conn.call(
+        "workflow.put",
+        json!({"workflow": "work", "text": work_workflow(&mine)}),
+    )
+    .unwrap();
+    let deleted = conn
+        .call("workflow.delete", json!({"workflow": "work"}))
+        .unwrap();
+    assert_eq!(deleted["id"], "local/work");
+    assert!(!h.paths.config_home.join("workflows/work.yaml").exists());
+    assert_eq!(
+        inbox_count(&mut conn, &mine),
+        1,
+        "deleting the workflow keeps the items"
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call("workflow.delete", json!({"workflow": "work"}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+
+    // A forced delete removes the inbox with its tags; the item stays in the store.
+    let item = conn
+        .call("inbox_item.list", json!({"inbox": mine}))
+        .unwrap()["items"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    write_workflow(&h, "again", &work_workflow(&mine));
+    wait_until("the workflow to load", || {
+        conn.call("workflow.list", json!({})).unwrap()["workflows"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    });
+    assert_eq!(
+        kind(
+            &conn
+                .call("inbox.delete", json!({"inbox": mine}))
+                .unwrap_err()
+        ),
+        "conflict"
+    );
+    conn.call("inbox.delete", json!({"inbox": mine, "force": true}))
+        .unwrap();
+    assert_eq!(
+        conn.call("inbox.list", json!({})).unwrap()["inboxes"],
+        json!([])
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call(
+                    "tag.edit",
+                    json!({"kind": "inbox", "id": mine, "add": ["x"]})
+                )
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    assert!(
+        conn.call("inbox_item.show", json!({"item": item})).unwrap()["inboxes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let nodes = sources(&mut conn);
+    assert!(
+        nodes.as_array().unwrap().iter().any(|row| row["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no inbox"))),
+        "{nodes}"
+    );
+}
+
+#[test]
+fn workflow_create_makes_an_empty_workflow_with_a_generated_id() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let made = conn
+        .call("workflow.create", json!({"title": "Nightly"}))
+        .unwrap();
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert!(
+        id.starts_with("local/wf-") && id.len() == "local/wf-".len() + 8,
+        "{made}"
+    );
+    let bare = id.strip_prefix("local/").unwrap();
+    assert!(
+        h.paths
+            .config_home
+            .join(format!("workflows/{bare}.yaml"))
+            .exists()
+    );
+    wait_until("the workflow to list", || {
+        conn.call("workflow.list", json!({})).unwrap()["workflows"]
+            == json!([{"id": id, "machine": "local", "title": "Nightly", "error": null}])
+    });
+    assert_eq!(
+        kind(
+            &conn
+                .call("workflow.create", json!({"title": " "}))
+                .unwrap_err()
+        ),
+        "invalid"
+    );
+}
+
+const OLD_SHEET: &str = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n  - id: mine\n    type: inbox\n    title: My PRs\n    folder: Pull requests\n  - id: other\n    type: inbox\n    title: Loose\nwires:\n  - { from: prs, to: mine }\n";
+
+/// An old install: a sheet file, two inboxes' worth of rows keyed by the old ids, a seen mark and tags in `sessions.db`.
+fn seed_old_sheet(paths: &Paths, store: &mut sessions::SessionStore) {
+    let folder = paths.config_home.join("inbox");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("work.yaml"), OLD_SHEET).unwrap();
+    let mut inbox = inbox::InboxStore::open(&paths.data_home.join("inbox.db")).unwrap();
+    let item = |key: &str, at: i64| inbox::Observation {
+        key_kind: "github".into(),
+        key_scope: "github.com".into(),
+        key_id: key.into(),
+        title: key.into(),
+        url: format!("https://github.com/{key}"),
+        kind: "pr".into(),
+        state: "open".into(),
+        updated_at: at,
+        payload: json!({"id": key}),
+    };
+    let (one, _) = inbox.upsert(&item("acme/app#1", 1000), 1).unwrap();
+    let (two, _) = inbox.upsert(&item("acme/app#2", 2000), 1).unwrap();
+    inbox
+        .replace_source("work/prs", &["work/mine".to_owned()], &[one, two], &[])
+        .unwrap();
+    inbox.set_seen("work/mine", 1500).unwrap();
+    store
+        .set_item_tags(
+            ("local", sessions::ItemKind::Inbox, "work/mine"),
+            &["team".to_owned()],
+        )
+        .unwrap();
+    store
+        .set_item_tags(
+            ("local", sessions::ItemKind::Folder, "work/Pull requests"),
+            &["ci".to_owned()],
+        )
+        .unwrap();
+}
+
+#[test]
+fn old_sheets_become_workflows_and_inboxes_at_start_and_keep_their_items_marks_and_tags() {
+    let h = Harness::start_seeded(seed_old_sheet);
+    let mut conn = h.conn();
+
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let inboxes = listed["inboxes"].as_array().unwrap();
+    assert_eq!(inboxes.len(), 2, "{listed}");
+    let mine = inboxes.iter().find(|row| row["title"] == "My PRs").unwrap();
+    let loose = inboxes.iter().find(|row| row["title"] == "Loose").unwrap();
+    assert!(
+        mine["id"].as_str().unwrap().starts_with("local/in-") && loose["folder"].is_null(),
+        "{listed}"
+    );
+    assert_eq!(
+        (
+            mine["open"].clone(),
+            mine["unread"].clone(),
+            mine["tags"].clone(),
+            mine["folder_tags"].clone()
+        ),
+        (json!(2), json!(1), json!(["team"]), json!(["ci"])),
+        "{mine}"
+    );
+    assert_eq!(listed["folders"][0]["name"], "Pull requests");
+    assert_eq!(listed["folders"][0]["tags"], json!(["ci"]));
+
+    let workflows = conn.call("workflow.list", json!({})).unwrap();
+    assert_eq!(
+        workflows["workflows"].as_array().unwrap().len(),
+        1,
+        "{workflows}"
+    );
+    let workflow = workflows["workflows"][0]["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("local/")
+        .unwrap()
+        .to_owned();
+    assert!(workflow.starts_with("wf-"), "{workflows}");
+    assert_eq!(workflows["workflows"][0]["title"], "Work");
+    let text = std::fs::read_to_string(
+        h.paths
+            .config_home
+            .join(format!("workflows/{workflow}.yaml")),
+    )
+    .unwrap();
+    assert!(
+        text.contains("type: deliver")
+            && text.contains(&format!(
+                "inbox: {}",
+                mine["id"].as_str().unwrap().strip_prefix("local/").unwrap()
+            )),
+        "{text}"
+    );
+    assert!(
+        h.paths
+            .config_home
+            .join("inbox/work.yaml.migrated")
+            .exists()
+            && !h.paths.config_home.join("inbox/work.yaml").exists(),
+        "nothing is deleted"
+    );
+    assert_eq!(
+        conn.call("workflow.migrate", json!({})).unwrap()["pending"],
+        false,
+        "a second run has nothing to do"
+    );
+}
+
+#[test]
+fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
+    let h = Harness::start_seeded(|paths, store| {
+        std::fs::write(paths.data_home.join("manual-migration"), "").unwrap();
+        seed_old_sheet(paths, store);
+    });
+    let mut conn = h.conn();
+    assert!(
+        h.paths.config_home.join("inbox/work.yaml").exists()
+            && !h.paths.config_home.join("workflows").exists(),
+        "the daemon left the old files"
+    );
+
+    let plan = conn
+        .call("workflow.migrate", json!({"dry_run": true}))
+        .unwrap();
+    assert_eq!(
+        (
+            plan["pending"].clone(),
+            plan["dry_run"].clone(),
+            plan["memberships"].clone(),
+            plan["marks"].clone(),
+            plan["tagged"].clone(),
+            plan["folders"].clone()
+        ),
+        (
+            json!(true),
+            json!(true),
+            json!(4),
+            json!(1),
+            json!(2),
+            json!(["Pull requests"])
+        ),
+        "{plan}"
+    );
+    assert_eq!(
+        (
+            plan["sheets"][0]["sheet"].as_str(),
+            plan["sheets"][0]["workflow"].as_str()
+        ),
+        (Some("work"), Some("wf-<new>")),
+        "{plan}"
+    );
+    assert!(
+        h.paths.config_home.join("inbox/work.yaml").exists()
+            && !h.paths.config_home.join("workflows").exists()
+            && !h.paths.config_home.join("inbox/.migration.json").exists(),
+        "a dry run writes nothing"
+    );
+    assert_eq!(
+        conn.call("inbox.list", json!({})).unwrap()["inboxes"],
+        json!([])
+    );
+
+    let done = conn.call("workflow.migrate", json!({})).unwrap();
+    assert_eq!(
+        (
+            done["pending"].clone(),
+            done["sheets"][0]["inboxes"].as_array().unwrap().len()
+        ),
+        (json!(true), 2),
+        "{done}"
+    );
+    assert_eq!(
+        conn.call("inbox.list", json!({})).unwrap()["inboxes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -5210,9 +6109,11 @@ fn repo_answer(nodes: &[(&str, u32, &str)]) -> String {
     search_data(nodes)
 }
 
-fn split_sheet(code: &str) -> String {
+fn split_workflow(app: &str, other: &str, code: &str) -> String {
     let indented: String = code.lines().map(|line| format!("      {line}\n")).collect();
-    format!("name: Work\nnodes:\n  - {{id: prs, type: github, query: \"is:open is:pr\"}}\n  - id: by-repo\n    type: script\n    outputs: 2\n    code: |\n{indented}  - {{id: app, type: inbox, title: App}}\n  - {{id: other, type: inbox, title: Other}}\nwires:\n  - {{from: prs, to: by-repo}}\n  - {{from: by-repo, out: 0, to: app}}\n  - {{from: by-repo, out: 1, to: other}}\n")
+    format!(
+        "name: Work\nnodes:\n  - {{id: prs, type: github, query: \"is:open is:pr\"}}\n  - id: by-repo\n    type: script\n    outputs: 2\n    code: |\n{indented}  - {{id: app, type: deliver, inbox: {app}}}\n  - {{id: other, type: deliver, inbox: {other}}}\nwires:\n  - {{from: prs, to: by-repo}}\n  - {{from: by-repo, out: 0, to: app}}\n  - {{from: by-repo, out: 1, to: other}}\n"
+    )
 }
 
 const SPLIT_BY_REPO: &str = "return msg.repo === 'acme/app' ? [msg, null] : [null, msg];";
@@ -5225,91 +6126,248 @@ fn gh_polls(h: &Harness) -> usize {
     std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).map_or(0, |log| log.matches("api -i graphql").count())
 }
 
-fn start_split(h: &Harness, conn: &mut Conn, code: &str) {
-    fake_search_gh(h, &repo_answer(&[("acme/app", 7, "Add inbox"), ("acme/lib", 3, "Bump"), ("acme/app", 8, "Fix poll")]));
-    write_sheet(h, "work", &split_sheet(code));
-    wait_until("the split inboxes to fill", || inbox_count(conn, "work/app") == 2 && inbox_count(conn, "work/other") == 1);
+/// Makes the `app` and `other` inboxes, writes the split workflow and waits until both fill; answers their ids.
+fn start_split(h: &Harness, conn: &mut Conn, code: &str) -> (String, String) {
+    fake_search_gh(
+        h,
+        &repo_answer(&[
+            ("acme/app", 7, "Add inbox"),
+            ("acme/lib", 3, "Bump"),
+            ("acme/app", 8, "Fix poll"),
+        ]),
+    );
+    let (app, other) = (new_inbox(conn, "App"), new_inbox(conn, "Other"));
+    write_workflow(h, "work", &split_workflow(&app, &other, code));
+    wait_until("the split inboxes to fill", || {
+        inbox_count(conn, &app) == 2 && inbox_count(conn, &other) == 1
+    });
+    (app, other)
 }
 
 #[test]
 fn a_script_node_splits_one_search_into_two_inboxes_and_an_edit_reroutes_at_once() {
     let h = Harness::start();
     let mut conn = h.conn();
-    start_split(&h, &mut conn, SPLIT_BY_REPO);
-    assert_eq!(item_titles(&mut conn, "work/other"), ["Bump"]);
-    let listed = conn.call("inbox.list", json!({})).unwrap();
-    let script = listed["sources"].as_array().unwrap().iter().find(|row| row["kind"] == "script").unwrap();
-    assert_eq!((script["id"].as_str(), script["error"].clone()), (Some("local/work/by-repo"), Value::Null), "{listed}");
+    let (app, other) = start_split(&h, &mut conn, SPLIT_BY_REPO);
+    assert_eq!(item_titles(&mut conn, &other), ["Bump"]);
+    let listed = conn.call("workflow.list", json!({})).unwrap();
+    let script = listed["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "script")
+        .unwrap();
+    assert_eq!(
+        (script["id"].as_str(), script["error"].clone()),
+        (Some("local/work/by-repo"), Value::Null),
+        "{listed}"
+    );
 
     // A script may change the payload an inbox stores, and set a new id, which makes another item of the same source kind.
-    let renamed = split_sheet("msg.title = 'T: ' + msg.title; if (msg.num === 7) msg.id = msg.id + '-copy'; return [msg, null];");
-    let put = conn.call("inbox_sheet.put", json!({"sheet": "work", "text": renamed})).unwrap();
-    assert_eq!((put["id"].as_str(), put["created"].clone()), (Some("work"), json!(false)), "{put}");
-    wait_until("the edit to reroute", || inbox_count(&mut conn, "work/other") == 0 && item_titles(&mut conn, "work/app").contains(&"T: Add inbox".to_owned()));
-    let rows = conn.call("inbox_item.list", json!({"inbox": "work/app"})).unwrap();
-    let copy = rows["items"].as_array().unwrap().iter().find(|row| row["payload"]["id"] == "acme/app#7-copy").unwrap_or_else(|| panic!("{rows}"));
-    let shown = conn.call("inbox_item.show", json!({"item": copy["id"]})).unwrap();
-    assert_eq!((shown["key_kind"].as_str(), shown["key_scope"].as_str(), shown["key_id"].as_str()), (Some("github"), Some("github.com"), Some("acme/app#7-copy")), "{shown}");
+    let renamed = split_workflow(
+        &app,
+        &other,
+        "msg.title = 'T: ' + msg.title; if (msg.num === 7) msg.id = msg.id + '-copy'; return [msg, null];",
+    );
+    let put = conn
+        .call("workflow.put", json!({"workflow": "work", "text": renamed}))
+        .unwrap();
+    assert_eq!(
+        (put["id"].as_str(), put["created"].clone()),
+        (Some("local/work"), json!(false)),
+        "{put}"
+    );
+    wait_until("the edit to reroute", || {
+        inbox_count(&mut conn, &other) == 0
+            && item_titles(&mut conn, &app).contains(&"T: Add inbox".to_owned())
+    });
+    let rows = conn
+        .call("inbox_item.list", json!({"inbox": &app}))
+        .unwrap();
+    let copy = rows["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["payload"]["id"] == "acme/app#7-copy")
+        .unwrap_or_else(|| panic!("{rows}"));
+    let shown = conn
+        .call("inbox_item.show", json!({"item": copy["id"]}))
+        .unwrap();
+    assert_eq!(
+        (
+            shown["key_kind"].as_str(),
+            shown["key_scope"].as_str(),
+            shown["key_id"].as_str()
+        ),
+        (Some("github"), Some("github.com"), Some("acme/app#7-copy")),
+        "{shown}"
+    );
 }
 
 #[test]
-fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_never_replaces_the_sheet() {
+fn a_script_that_throws_drops_its_message_and_a_script_that_does_not_compile_never_replaces_the_workflow()
+ {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
-    sub.call("events.subscribe", json!({"topics": ["config"]})).unwrap();
-    start_split(&h, &mut conn, SPLIT_BY_REPO);
+    sub.call("events.subscribe", json!({"topics": ["config"]}))
+        .unwrap();
+    let (app, other) = start_split(&h, &mut conn, SPLIT_BY_REPO);
 
-    let throwing = split_sheet("if (msg.repo === 'acme/lib') throw new Error('no lib for ' + msg.id);\nreturn [msg, null];");
-    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": throwing})).unwrap();
-    wait_until("the thrown message to leave", || inbox_count(&mut conn, "work/other") == 0 && inbox_count(&mut conn, "work/app") == 2);
+    let throwing = split_workflow(
+        &app,
+        &other,
+        "if (msg.repo === 'acme/lib') throw new Error('no lib for ' + msg.id);\nreturn [msg, null];",
+    );
+    conn.call(
+        "workflow.put",
+        json!({"workflow": "work", "text": throwing}),
+    )
+    .unwrap();
+    wait_until("the thrown message to leave", || {
+        inbox_count(&mut conn, &other) == 0 && inbox_count(&mut conn, &app) == 2
+    });
     wait_until("the node to show the error", || {
-        let listed = conn.call("inbox.list", json!({})).unwrap();
-        listed["sources"].as_array().unwrap().iter().any(|row| row["kind"] == "script" && row["error"].as_str().is_some_and(|e| e.contains("no lib for acme/lib#3")))
+        sources(&mut conn).as_array().unwrap().iter().any(|row| {
+            row["kind"] == "script"
+                && row["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("no lib for acme/lib#3"))
+        })
     });
 
-    // A file edit with a script that does not compile: the last good sheet stays, and the error file and config.invalid say why.
-    write_sheet(&h, "work", &split_sheet("return (;"));
-    let invalid = sub.event_until(|kind, data| kind == "config.invalid" && data["file"] == "inbox/work.yaml");
-    assert!(invalid["error"].as_str().unwrap().contains("by-repo"), "{invalid}");
-    assert!(std::fs::read_to_string(h.paths.config_home.join("inbox/work.error")).unwrap().contains("by-repo"));
-    assert_eq!(inbox_count(&mut conn, "work/app"), 2, "the last good sheet still runs");
+    // A file edit with a script that does not compile: the last good workflow stays, and the error file and config.invalid say why.
+    write_workflow(&h, "work", &split_workflow(&app, &other, "return (;"));
+    let invalid = sub.event_until(|kind, data| {
+        kind == "config.invalid" && data["file"] == "workflows/work.yaml"
+    });
+    assert!(
+        invalid["error"].as_str().unwrap().contains("by-repo"),
+        "{invalid}"
+    );
+    assert!(
+        std::fs::read_to_string(h.paths.config_home.join("workflows/work.error"))
+            .unwrap()
+            .contains("by-repo")
+    );
+    assert_eq!(
+        inbox_count(&mut conn, &app),
+        2,
+        "the last good workflow still runs"
+    );
 
     // The same text through the op is refused before it is written.
-    write_sheet(&h, "work", &throwing);
-    wait_until("the good file to clear the error", || !h.paths.config_home.join("inbox/work.error").exists());
-    let bad = conn.call("inbox_sheet.put", json!({"sheet": "work", "text": split_sheet("return (;")})).unwrap_err();
+    write_workflow(&h, "work", &throwing);
+    wait_until("the good file to clear the error", || {
+        !h.paths.config_home.join("workflows/work.error").exists()
+    });
+    let bad = conn
+        .call(
+            "workflow.put",
+            json!({"workflow": "work", "text": split_workflow(&app, &other, "return (;")}),
+        )
+        .unwrap_err();
     assert_eq!(kind(&bad), "invalid", "{bad}");
-    assert!(bad["message"].as_str().unwrap().contains("by-repo"), "{bad}");
-    assert_eq!(std::fs::read_to_string(h.paths.config_home.join("inbox/work.yaml")).unwrap(), throwing);
+    assert!(
+        bad["message"].as_str().unwrap().contains("by-repo"),
+        "{bad}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(h.paths.config_home.join("workflows/work.yaml")).unwrap(),
+        throwing
+    );
 }
 
 #[test]
-fn inbox_sheet_put_and_get_round_trip_the_file_and_make_a_sheet_that_is_not_there() {
+fn workflow_put_and_get_round_trip_the_file_and_make_a_workflow_that_is_not_there() {
     let h = Harness::start();
     let mut conn = h.conn();
     fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
-    assert_eq!(kind(&conn.call("inbox_sheet.get", json!({"sheet": "fresh"})).unwrap_err()), "not_found");
+    assert_eq!(
+        kind(
+            &conn
+                .call("workflow.get", json!({"workflow": "fresh"}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
 
-    let text = format!("# my sheet\n{}", INBOX_SHEET.replace("work", "fresh"));
-    let made = conn.call("inbox_sheet.put", json!({"sheet": "fresh", "text": text})).unwrap();
-    assert_eq!((made["id"].as_str(), made["machine"].as_str(), made["created"].clone()), (Some("fresh"), Some("local"), json!(true)), "{made}");
+    let fresh_inbox = new_inbox(&mut conn, "Fresh");
+    let text = format!(
+        "# my workflow\n{}",
+        work_workflow(&fresh_inbox).replace("Work", "Fresh")
+    );
+    let made = conn
+        .call("workflow.put", json!({"workflow": "fresh", "text": text}))
+        .unwrap();
+    assert_eq!(
+        (
+            made["id"].as_str(),
+            made["machine"].as_str(),
+            made["created"].clone()
+        ),
+        (Some("local/fresh"), Some("local"), json!(true)),
+        "{made}"
+    );
     // Applied at once: the sheet is listed when the call returns, and nothing waits for the watcher.
-    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["sheets"][0]["id"], "fresh");
+    assert_eq!(
+        conn.call("workflow.list", json!({})).unwrap()["workflows"][0]["id"],
+        "local/fresh"
+    );
     for name in ["fresh", "local/fresh"] {
-        let got = conn.call("inbox_sheet.get", json!({"sheet": name})).unwrap();
-        assert_eq!((got["text"].as_str(), got["error"].clone(), got["id"].as_str(), got["machine"].as_str()), (Some(text.as_str()), Value::Null, Some("fresh"), Some("local")), "{got}");
+        let got = conn
+            .call("workflow.get", json!({"workflow": name}))
+            .unwrap();
+        assert_eq!(
+            (
+                got["text"].as_str(),
+                got["error"].clone(),
+                got["id"].as_str(),
+                got["machine"].as_str()
+            ),
+            (
+                Some(text.as_str()),
+                Value::Null,
+                Some("local/fresh"),
+                Some("local")
+            ),
+            "{got}"
+        );
     }
-    wait_until("the new sheet to fill", || inbox_count(&mut conn, "fresh/mine") == 1);
-    let again = conn.call("inbox_sheet.put", json!({"sheet": "fresh", "text": text.clone()})).unwrap();
+    wait_until("the new sheet to fill", || {
+        inbox_count(&mut conn, &fresh_inbox) == 1
+    });
+    let again = conn
+        .call(
+            "workflow.put",
+            json!({"workflow": "fresh", "text": text.clone()}),
+        )
+        .unwrap();
     assert_eq!(again["created"], false);
 
-    for (sheet, body) in [("local", text.as_str()), ("fresh", "nodes: ["), ("fresh", "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n")] {
-        let refused = conn.call("inbox_sheet.put", json!({"sheet": sheet, "text": body})).unwrap_err();
+    for (sheet, body) in [
+        ("..", text.as_str()),
+        ("fresh", "nodes: ["),
+        (
+            "fresh",
+            "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n",
+        ),
+    ] {
+        let refused = conn
+            .call("workflow.put", json!({"workflow": sheet, "text": body}))
+            .unwrap_err();
         assert_eq!(kind(&refused), "invalid", "{sheet} {body}: {refused}");
     }
-    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "fresh"})).unwrap()["text"], text.as_str(), "a refused text writes nothing");
-    let leftovers: Vec<String> = std::fs::read_dir(h.paths.config_home.join("inbox")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(
+        conn.call("workflow.get", json!({"workflow": "fresh"}))
+            .unwrap()["text"],
+        text.as_str(),
+        "a refused text writes nothing"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(h.paths.config_home.join("workflows"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(leftovers, ["fresh.yaml"], "no temporary file stays");
 }
 
@@ -5317,12 +6375,26 @@ fn inbox_sheet_put_and_get_round_trip_the_file_and_make_a_sheet_that_is_not_ther
 fn a_preview_runs_a_sheet_on_the_last_poll_and_commits_nothing() {
     let h = Harness::start();
     let mut conn = h.conn();
-    start_split(&h, &mut conn, SPLIT_BY_REPO);
+    let (app, other) = start_split(&h, &mut conn, SPLIT_BY_REPO);
     let polls = gh_polls(&h);
 
-    let preview = conn.call("inbox.preview", json!({"sheet": "work"})).unwrap();
-    assert_eq!(gh_polls(&h), polls, "the last poll is the input: gh is not asked again");
-    let node = |preview: &Value, id: &str| preview["nodes"].as_array().unwrap().iter().find(|n| n["id"] == id).cloned().unwrap_or_else(|| panic!("{preview}"));
+    let preview = conn
+        .call("workflow.preview", json!({"workflow": "work"}))
+        .unwrap();
+    assert_eq!(
+        gh_polls(&h),
+        polls,
+        "the last poll is the input: gh is not asked again"
+    );
+    let node = |preview: &Value, id: &str| {
+        preview["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{preview}"))
+    };
     let split = node(&preview, "by-repo");
     assert_eq!((split["kind"].as_str(), split["received"].clone(), split["emitted"][0]["count"].clone(), split["emitted"][1]["count"].clone(), split["dropped"].clone()), (Some("script"), json!(3), json!(2), json!(1), json!(0)), "{preview}");
     assert_eq!(split["emitted"][1]["sample"][0]["id"], "acme/lib#3");
@@ -5330,32 +6402,96 @@ fn a_preview_runs_a_sheet_on_the_last_poll_and_commits_nothing() {
     assert_eq!(preview["nodes"][0]["id"], "prs", "nodes come in the order they ran");
 
     // Input replaces a source's messages, and an unsaved text runs instead of the file. `kv` writes of the run stay in memory for it.
-    let dedupe = split_sheet("if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1, {ttl: 60});\nconsole.log('new', msg.id);\nreturn [msg, null];");
+    let dedupe = split_workflow(
+        &app,
+        &other,
+        "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1, {ttl: 60});\nconsole.log('new', msg.id);\nreturn [msg, null];",
+    );
     for _ in 0..2 {
-        let run = conn.call("inbox.preview", json!({"sheet": "work", "text": dedupe, "input": {"prs": [{"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#51", "repo": "acme/app"}]}})).unwrap();
+        let run = conn.call("workflow.preview", json!({"workflow": "work", "text": dedupe, "input": {"prs": [{"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#50", "repo": "acme/app"}, {"id": "acme/app#51", "repo": "acme/app"}]}})).unwrap();
         let split = node(&run, "by-repo");
         assert_eq!((split["received"].clone(), split["dropped"].clone(), split["logs"].clone()), (json!(3), json!(1), json!(["new acme/app#50", "new acme/app#51"])), "{run}");
         assert_eq!(node(&run, "app")["items"], json!(["acme/app#50", "acme/app#51"]));
     }
 
     // Nothing landed: the inboxes and the stored sheet are as they were, and the real poll still sees an empty kv.
-    assert_eq!((inbox_count(&mut conn, "work/app"), inbox_count(&mut conn, "work/other")), (2, 1));
-    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"], split_sheet(SPLIT_BY_REPO).as_str());
-    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": split_sheet("if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1);\nreturn [msg, null];")})).unwrap();
-    wait_until("the first real poll to take every item", || inbox_count(&mut conn, "work/app") == 3 && inbox_count(&mut conn, "work/other") == 0);
-    conn.call("inbox.refresh", json!({"sheet": "work"})).unwrap();
-    wait_until("the second real poll to find every id in kv", || inbox_count(&mut conn, "work/app") == 0);
+    assert_eq!(
+        (inbox_count(&mut conn, &app), inbox_count(&mut conn, &other)),
+        (2, 1)
+    );
+    assert_eq!(
+        conn.call("workflow.get", json!({"workflow": "work"}))
+            .unwrap()["text"],
+        split_workflow(&app, &other, SPLIT_BY_REPO).as_str()
+    );
+    conn.call("workflow.put", json!({"workflow": "work", "text": split_workflow(&app, &other, "if (kv.has(msg.id)) return null;\nkv.set(msg.id, 1);\nreturn [msg, null];")})).unwrap();
+    wait_until("the first real poll to take every item", || {
+        inbox_count(&mut conn, &app) == 3 && inbox_count(&mut conn, &other) == 0
+    });
+    conn.call("workflow.refresh", json!({"workflow": "work"}))
+        .unwrap();
+    wait_until("the second real poll to find every id in kv", || {
+        inbox_count(&mut conn, &app) == 0
+    });
 
     // A text that would poll a source the daemon has no snapshot for asks gh once and keeps nothing.
     let polls = gh_polls(&h);
-    let new_source = "nodes:\n  - {id: other-search, type: github, query: \"is:open label:x\"}\n  - {id: in, type: inbox, title: In}\nwires: [{from: other-search, to: in}]\n";
-    let run = conn.call("inbox.preview", json!({"sheet": "scratch", "text": new_source})).unwrap();
-    assert_eq!((gh_polls(&h), node(&run, "in")["items"].as_array().unwrap().len()), (polls + 1, 3), "{run}");
-    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["sheets"].as_array().unwrap().len(), 1, "an unsaved sheet is not a sheet");
+    let new_source = format!(
+        "nodes:\n  - {{id: other-search, type: github, query: \"is:open label:x\"}}\n  - {{id: in, type: deliver, inbox: {app}}}\nwires: [{{from: other-search, to: in}}]\n"
+    );
+    let run = conn
+        .call(
+            "workflow.preview",
+            json!({"workflow": "scratch", "text": new_source}),
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            gh_polls(&h),
+            node(&run, "in")["items"].as_array().unwrap().len()
+        ),
+        (polls + 1, 3),
+        "{run}"
+    );
+    assert_eq!(
+        conn.call("workflow.list", json!({})).unwrap()["workflows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "an unsaved workflow is not a workflow"
+    );
 
-    assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "nowhere"})).unwrap_err()), "not_found");
-    assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "work", "text": split_sheet("return (;")})).unwrap_err()), "invalid");
-    assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "work", "input": {"by-repo": []}})).unwrap_err()), "invalid");
+    assert_eq!(
+        kind(
+            &conn
+                .call("workflow.preview", json!({"workflow": "nowhere"}))
+                .unwrap_err()
+        ),
+        "not_found"
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call(
+                    "workflow.preview",
+                    json!({"workflow": "work", "text": split_workflow(&app, &other, "return (;")})
+                )
+                .unwrap_err()
+        ),
+        "invalid"
+    );
+    assert_eq!(
+        kind(
+            &conn
+                .call(
+                    "workflow.preview",
+                    json!({"workflow": "work", "input": {"by-repo": []}})
+                )
+                .unwrap_err()
+        ),
+        "invalid"
+    );
 }
 
 #[test]
@@ -5363,10 +6499,17 @@ fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
     let h = Harness::start();
     let mut conn = h.conn();
     fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
-    let text = split_sheet(SPLIT_BY_REPO);
-    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": text.clone()})).unwrap();
+    let (app, other) = (new_inbox(&mut conn, "App"), new_inbox(&mut conn, "Other"));
+    let text = split_workflow(&app, &other, SPLIT_BY_REPO);
+    conn.call(
+        "workflow.put",
+        json!({"workflow": "work", "text": text.clone()}),
+    )
+    .unwrap();
 
-    let got = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap();
+    let got = conn
+        .call("workflow.get", json!({"workflow": "work"}))
+        .unwrap();
     assert_eq!(got["error"], Value::Null, "{got}");
     let graph = got["graph"].clone();
     assert_eq!(graph["name"], "Work");
@@ -5375,39 +6518,109 @@ fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
     assert_eq!(graph["wires"][2], json!({"from": "by-repo", "out": 1, "to": "other"}));
     assert_eq!(got["ports"], json!({"prs": {"inputs": 0, "outputs": 1}, "by-repo": {"inputs": 1, "outputs": 2}, "app": {"inputs": 1, "outputs": 0}, "other": {"inputs": 1, "outputs": 0}}));
     let types = got["types"].as_array().unwrap();
-    assert_eq!(types.iter().map(|t| (t["type"].as_str().unwrap(), t["kind"].as_str().unwrap())).collect::<Vec<_>>(), [("github", "source"), ("exec", "source"), ("script", "script"), ("inbox", "inbox")]);
-    assert_eq!(types[0]["fields"][0], json!({"name": "query", "kind": "string", "required": true, "default": null}));
+    assert_eq!(
+        types
+            .iter()
+            .map(|t| (t["type"].as_str().unwrap(), t["kind"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("github", "source"),
+            ("exec", "source"),
+            ("script", "script"),
+            ("deliver", "deliver")
+        ]
+    );
+    assert_eq!(
+        types[0]["fields"][0],
+        json!({"name": "query", "kind": "string", "required": true, "default": null})
+    );
 
     // get graph, put graph, get text: the layout is stable, and the text reads back as the same graph.
-    let first = conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": graph})).unwrap();
-    assert_eq!((first["created"].clone(), first["comments_dropped"].clone()), (json!(false), json!(false)), "{first}");
-    let once = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap();
+    let first = conn
+        .call("workflow.put", json!({"workflow": "work", "graph": graph}))
+        .unwrap();
+    assert_eq!(
+        (first["created"].clone(), first["comments_dropped"].clone()),
+        (json!(false), json!(false)),
+        "{first}"
+    );
+    let once = conn
+        .call("workflow.get", json!({"workflow": "work"}))
+        .unwrap();
     assert_eq!(once["graph"], graph);
-    conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": once["graph"]})).unwrap();
-    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"], once["text"], "a second put changes nothing");
-    let standard = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n  - id: by-repo\n    type: script\n    code: |\n      return msg.repo === 'acme/app' ? [msg, null] : [null, msg];\n    outputs: 2\n  - id: app\n    type: inbox\n    title: App\n  - id: other\n    type: inbox\n    title: Other\nwires:\n  - { from: prs, to: by-repo }\n  - { from: by-repo, to: app }\n  - { from: by-repo, out: 1, to: other }\n";
+    conn.call(
+        "workflow.put",
+        json!({"workflow": "work", "graph": once["graph"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        conn.call("workflow.get", json!({"workflow": "work"}))
+            .unwrap()["text"],
+        once["text"],
+        "a second put changes nothing"
+    );
+    let standard = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n  - id: by-repo\n    type: script\n    code: |\n      return msg.repo === 'acme/app' ? [msg, null] : [null, msg];\n    outputs: 2\n  - id: app\n    type: deliver\n    inbox: {app}\n  - id: other\n    type: deliver\n    inbox: {other}\nwires:\n  - { from: prs, to: by-repo }\n  - { from: by-repo, to: app }\n  - { from: by-repo, out: 1, to: other }\n";
     assert_eq!(once["text"], standard);
 
     // Moving nodes is a put: positions are written inline, and the sheet keeps running.
     let mut moved = once["graph"].clone();
     moved["nodes"][0]["pos"] = json!([80.0, 120.5]);
-    conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": moved})).unwrap();
-    let text = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"].as_str().unwrap().to_owned();
+    conn.call("workflow.put", json!({"workflow": "work", "graph": moved}))
+        .unwrap();
+    let text = conn
+        .call("workflow.get", json!({"workflow": "work"}))
+        .unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(text.contains("    pos: [80, 120.5]\n"), "{text}");
 
     // A file with comments loses them in a graph put, and the answer says so.
-    let commented = format!("# keep me\n{}", split_sheet(SPLIT_BY_REPO));
-    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": commented})).unwrap();
-    let current = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["graph"].clone();
-    let dropped = conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": current})).unwrap();
+    let commented = format!("# keep me\n{}", split_workflow(&app, &other, SPLIT_BY_REPO));
+    conn.call(
+        "workflow.put",
+        json!({"workflow": "work", "text": commented}),
+    )
+    .unwrap();
+    let current = conn
+        .call("workflow.get", json!({"workflow": "work"}))
+        .unwrap()["graph"]
+        .clone();
+    let dropped = conn
+        .call(
+            "workflow.put",
+            json!({"workflow": "work", "graph": current}),
+        )
+        .unwrap();
     assert_eq!(dropped["comments_dropped"], true, "{dropped}");
-    assert!(!conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"].as_str().unwrap().contains("keep me"));
+    assert!(
+        !conn
+            .call("workflow.get", json!({"workflow": "work"}))
+            .unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("keep me")
+    );
 
     // Both inputs, neither, and a graph the checks refuse: invalid, and the file stays.
-    let kept = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"].clone();
-    let both = conn.call("inbox_sheet.put", json!({"sheet": "work", "text": "nodes: []", "graph": moved})).unwrap_err();
-    let neither = conn.call("inbox_sheet.put", json!({"sheet": "work"})).unwrap_err();
-    assert_eq!((kind(&both), kind(&neither)), ("invalid", "invalid"), "{both} {neither}");
+    let kept = conn
+        .call("workflow.get", json!({"workflow": "work"}))
+        .unwrap()["text"]
+        .clone();
+    let both = conn
+        .call(
+            "workflow.put",
+            json!({"workflow": "work", "text": "nodes: []", "graph": moved}),
+        )
+        .unwrap_err();
+    let neither = conn
+        .call("workflow.put", json!({"workflow": "work"}))
+        .unwrap_err();
+    assert_eq!(
+        (kind(&both), kind(&neither)),
+        ("invalid", "invalid"),
+        "{both} {neither}"
+    );
     let mut cyclic = moved.clone();
     cyclic["wires"] = json!([{"from": "by-repo", "to": "by-repo"}]);
     let mut bad_port = moved.clone();
@@ -5418,26 +6631,54 @@ fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
     unknown_field["nodes"][0]["fields"]["colour"] = json!("red");
     let mut unknown_key = moved.clone();
     unknown_key["nodes"][0]["colour"] = json!("red");
-    for (what, graph) in [("a cycle", cyclic), ("an output that is not there", bad_port), ("code that does not compile", bad_code), ("a field no node has", unknown_field), ("a key no node has", unknown_key)] {
-        let refused = conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": graph})).unwrap_err();
+    for (what, graph) in [
+        ("a cycle", cyclic),
+        ("an output that is not there", bad_port),
+        ("code that does not compile", bad_code),
+        ("a field no node has", unknown_field),
+        ("a key no node has", unknown_key),
+    ] {
+        let refused = conn
+            .call("workflow.put", json!({"workflow": "work", "graph": graph}))
+            .unwrap_err();
         // A key the graph shape does not have is refused while the input is read, as `invalid_params`.
         assert!(matches!(kind(&refused), "invalid" | "invalid_params"), "{what}: {refused}");
     }
-    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"], kept, "a refused graph writes nothing");
+    assert_eq!(
+        conn.call("workflow.get", json!({"workflow": "work"}))
+            .unwrap()["text"],
+        kept,
+        "a refused graph writes nothing"
+    );
 
     // A text that does not parse reads back as text with its error and no graph.
-    write_sheet(&h, "broken", "nodes: [");
-    wait_until("the broken file to be refused", || conn.call("inbox_sheet.get", json!({"sheet": "broken"})).is_ok_and(|got| got["error"].is_string()));
-    let broken = conn.call("inbox_sheet.get", json!({"sheet": "broken"})).unwrap();
-    assert_eq!((broken["graph"].clone(), broken["ports"].clone(), broken["types"].as_array().unwrap().len()), (Value::Null, json!({}), 4), "{broken}");
+    write_workflow(&h, "broken", "nodes: [");
+    wait_until("the broken file to be refused", || {
+        conn.call("workflow.get", json!({"workflow": "broken"}))
+            .is_ok_and(|got| got["error"].is_string())
+    });
+    let broken = conn
+        .call("workflow.get", json!({"workflow": "broken"}))
+        .unwrap();
+    assert_eq!(
+        (
+            broken["graph"].clone(),
+            broken["ports"].clone(),
+            broken["types"].as_array().unwrap().len()
+        ),
+        (Value::Null, json!({}), 4),
+        "{broken}"
+    );
 }
 
 // ---- exec sources ---------------------------------------------------------------
 
-fn exec_sheet(h: &Harness, command: &str, timeout: &str) -> String {
+fn exec_workflow(h: &Harness, command: &str, timeout: &str, inbox: &str) -> String {
     let dir = h.paths.data_home.display();
     let command = serde_json::to_string(command).unwrap();
-    format!("name: Ci\nnodes:\n  - id: builds\n    type: exec\n    command: {command}\n    timeout: {timeout}\n    env: {{ LIST_DIR: \"{dir}\" }}\n  - id: ci\n    type: inbox\n    title: Builds\nwires:\n  - {{ from: builds, to: ci }}\n")
+    format!(
+        "name: Ci\nnodes:\n  - id: builds\n    type: exec\n    command: {command}\n    timeout: {timeout}\n    env: {{ LIST_DIR: \"{dir}\" }}\n  - id: ci\n    type: deliver\n    inbox: {inbox}\nwires:\n  - {{ from: builds, to: ci }}\n"
+    )
 }
 
 const EXEC_LISTING: &str = "echo run >> \"$LIST_DIR/exec-runs.log\"; cat \"$LIST_DIR/list.json\"";
@@ -5450,108 +6691,219 @@ fn set_listing(h: &Harness, text: &str) {
     std::fs::write(h.paths.data_home.join("list.json"), text).unwrap();
 }
 
-fn refresh_exec(h: &Harness, conn: &mut Conn) {
+fn refresh_exec(h: &Harness, conn: &mut Conn, inbox: &str) {
     let before = exec_runs(h);
-    conn.call("inbox.refresh", json!({"inbox": "ci/ci"})).unwrap();
+    conn.call("workflow.refresh", json!({"inbox": inbox}))
+        .unwrap();
     wait_until("the exec command to run again", || exec_runs(h) > before);
 }
 
 fn source_error(conn: &mut Conn) -> Value {
-    conn.call("inbox.list", json!({})).unwrap()["sources"][0]["error"].clone()
+    sources(conn)[0]["error"].clone()
 }
 
 #[test]
 fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_items_on_a_failed_run() {
     let h = Harness::start();
     let mut conn = h.conn();
-    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}, {"id": 2, "title": "Build 2", "url": "https://ci.example/2"}]"#);
-    write_sheet(&h, "ci", &exec_sheet(&h, EXEC_LISTING, "5s"));
-    wait_until("the exec items to land", || conn.call("inbox_item.list", json!({"inbox": "ci/ci"})).is_ok_and(|listed| listed["items"].as_array().unwrap().len() == 2));
-    let mut titles = item_titles(&mut conn, "ci/ci");
+    let ci = new_inbox(&mut conn, "Builds");
+    set_listing(
+        &h,
+        r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}, {"id": 2, "title": "Build 2", "url": "https://ci.example/2"}]"#,
+    );
+    write_workflow(&h, "ci", &exec_workflow(&h, EXEC_LISTING, "5s", &ci));
+    wait_until("the exec items to land", || {
+        conn.call("inbox_item.list", json!({"inbox": &ci}))
+            .is_ok_and(|listed| listed["items"].as_array().unwrap().len() == 2)
+    });
+    let mut titles = item_titles(&mut conn, &ci);
     titles.sort();
     assert_eq!(titles, ["Build 1", "Build 2"]);
 
-    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let listed = conn.call("workflow.list", json!({})).unwrap();
     let source = &listed["sources"][0];
-    assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/ci/builds"), Some("exec"), Value::Null), "{listed}");
-    let items = conn.call("inbox_item.list", json!({"inbox": "ci/ci"})).unwrap();
-    let two = items["items"].as_array().unwrap().iter().find(|i| i["title"] == "Build 2").unwrap();
-    assert_eq!((two["payload"]["id"].as_str(), two["url"].as_str(), two["state"].as_str()), (Some("2"), Some("https://ci.example/2"), Some("open")), "a number id becomes text: {two}");
-    let shown = conn.call("inbox_item.show", json!({"item": two["id"]})).unwrap();
+    assert_eq!(
+        (
+            source["id"].as_str(),
+            source["kind"].as_str(),
+            source["error"].clone()
+        ),
+        (Some("local/ci/builds"), Some("exec"), Value::Null),
+        "{listed}"
+    );
+    let items = conn.call("inbox_item.list", json!({"inbox": &ci})).unwrap();
+    let two = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["title"] == "Build 2")
+        .unwrap();
+    assert_eq!(
+        (
+            two["payload"]["id"].as_str(),
+            two["url"].as_str(),
+            two["state"].as_str()
+        ),
+        (Some("2"), Some("https://ci.example/2"), Some("open")),
+        "a number id becomes text: {two}"
+    );
+    let shown = conn
+        .call("inbox_item.show", json!({"item": two["id"]}))
+        .unwrap();
     assert_eq!(shown["key_id"], "2", "{shown}");
 
     // An item the command stops printing is resolved, and archived by the system.
-    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}]"#);
-    refresh_exec(&h, &mut conn);
-    wait_until("the missing item to be archived", || archived_titles(&mut conn, "ci/ci") == ["Build 2"]);
-    assert_eq!(item_titles(&mut conn, "ci/ci"), ["Build 1"]);
-    let archived = conn.call("inbox_item.list", json!({"inbox": "ci/ci", "archived": true})).unwrap();
+    set_listing(
+        &h,
+        r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}]"#,
+    );
+    refresh_exec(&h, &mut conn, &ci);
+    wait_until("the missing item to be archived", || {
+        archived_titles(&mut conn, &ci) == ["Build 2"]
+    });
+    assert_eq!(item_titles(&mut conn, &ci), ["Build 1"]);
+    let archived = conn
+        .call("inbox_item.list", json!({"inbox": &ci, "archived": true}))
+        .unwrap();
     let row = &archived["items"][0];
     assert_eq!((row["state"].as_str(), row["archived_actor"].as_str(), row["archived_reason"].as_str()), (Some("resolved"), Some("system"), Some("resolved")), "{row}");
 
     // A bad answer is a source error and applies nothing, whatever it holds.
     for (answer, expect) in [("not json", "not JSON"), ("", "printed nothing"), ("null", "not a JSON array"), (r#"[{"id": "x"}, {"id": "x"}]"#, "used twice"), (r#"[{"title": "no id"}]"#, "no id")] {
         set_listing(&h, answer);
-        refresh_exec(&h, &mut conn);
-        wait_until("the bad answer to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains(expect)));
-        assert_eq!((item_titles(&mut conn, "ci/ci"), archived_titles(&mut conn, "ci/ci")), (vec!["Build 1".to_owned()], vec!["Build 2".to_owned()]), "{answer:?} changed nothing");
+        refresh_exec(&h, &mut conn, &ci);
+        wait_until("the bad answer to show", || {
+            source_error(&mut conn)
+                .as_str()
+                .is_some_and(|error| error.contains(expect))
+        });
+        assert_eq!(
+            (item_titles(&mut conn, &ci), archived_titles(&mut conn, &ci)),
+            (vec!["Build 1".to_owned()], vec!["Build 2".to_owned()]),
+            "{answer:?} changed nothing"
+        );
     }
 
     // A command that fails says what it wrote to stderr.
-    write_sheet(&h, "ci", &exec_sheet(&h, "echo 'no network' >&2; exit 3", "5s"));
-    wait_until("the exit code to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("code 3") && error.contains("no network")));
-    assert_eq!(item_titles(&mut conn, "ci/ci"), ["Build 1"]);
+    write_workflow(
+        &h,
+        "ci",
+        &exec_workflow(&h, "echo 'no network' >&2; exit 3", "5s", &ci),
+    );
+    wait_until("the exit code to show", || {
+        source_error(&mut conn)
+            .as_str()
+            .is_some_and(|error| error.contains("code 3") && error.contains("no network"))
+    });
+    assert_eq!(item_titles(&mut conn, &ci), ["Build 1"]);
 
     // A good answer clears the error, and the archived item comes back when it is listed again.
-    write_sheet(&h, "ci", &exec_sheet(&h, EXEC_LISTING, "5s"));
-    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "done"}, {"id": "2", "title": "Build 2", "state": "open"}]"#);
-    wait_until("the error to clear and Build 2 to return", || source_error(&mut conn).is_null() && item_titles(&mut conn, "ci/ci") == ["Build 2"]);
-    assert_eq!(archived_titles(&mut conn, "ci/ci"), ["Build 1"], "state done ended the first");
+    write_workflow(&h, "ci", &exec_workflow(&h, EXEC_LISTING, "5s", &ci));
+    set_listing(
+        &h,
+        r#"[{"id": "b1", "title": "Build 1", "state": "done"}, {"id": "2", "title": "Build 2", "state": "open"}]"#,
+    );
+    wait_until("the error to clear and Build 2 to return", || {
+        source_error(&mut conn).is_null() && item_titles(&mut conn, &ci) == ["Build 2"]
+    });
+    assert_eq!(
+        archived_titles(&mut conn, &ci),
+        ["Build 1"],
+        "state done ended the first"
+    );
 }
 
 #[test]
 fn an_exec_command_that_outlives_its_timeout_is_a_source_error() {
     let h = Harness::start();
     let mut conn = h.conn();
-    write_sheet(&h, "ci", &exec_sheet(&h, "exec sleep 10", "1s"));
-    wait_until("the timeout to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms")));
-    assert!(item_titles(&mut conn, "ci/ci").is_empty());
+    let ci = new_inbox(&mut conn, "Builds");
+    write_workflow(&h, "ci", &exec_workflow(&h, "exec sleep 10", "1s", &ci));
+    wait_until("the timeout to show", || {
+        source_error(&mut conn)
+            .as_str()
+            .is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms"))
+    });
+    assert!(item_titles(&mut conn, &ci).is_empty());
 }
 
 #[test]
 fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_is_no_snapshot() {
     let h = Harness::start();
     let mut conn = h.conn();
+    let ci = new_inbox(&mut conn, "Builds");
     set_listing(&h, r#"[{"id": "p1", "title": "Previewed"}]"#);
-    let text = exec_sheet(&h, EXEC_LISTING, "5s");
-    let node = |preview: &Value, id: &str| preview["nodes"].as_array().unwrap().iter().find(|n| n["id"] == id).cloned().unwrap_or_else(|| panic!("{preview}"));
+    let text = exec_workflow(&h, EXEC_LISTING, "5s", &ci);
+    let node = |preview: &Value, id: &str| {
+        preview["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{preview}"))
+    };
 
-    let given = conn.call("inbox.preview", json!({"sheet": "ci", "text": text, "input": {"builds": [{"id": "g1", "title": "Given"}, {"id": "g2"}]}})).unwrap();
+    let given = conn.call("workflow.preview", json!({"workflow": "ci", "text": text, "input": {"builds": [{"id": "g1", "title": "Given"}, {"id": "g2"}]}})).unwrap();
     assert_eq!(exec_runs(&h), 0, "input replaces the command");
     assert_eq!((node(&given, "builds")["kind"].as_str(), node(&given, "ci")["items"].clone()), (Some("exec"), json!(["g1", "g2"])), "{given}");
 
-    let run = conn.call("inbox.preview", json!({"sheet": "ci", "text": text})).unwrap();
-    assert_eq!((exec_runs(&h), node(&run, "ci")["items"].clone()), (1, json!(["p1"])), "{run}");
-    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["sheets"], json!([]), "a preview keeps nothing");
+    let run = conn
+        .call("workflow.preview", json!({"workflow": "ci", "text": text}))
+        .unwrap();
+    assert_eq!(
+        (exec_runs(&h), node(&run, "ci")["items"].clone()),
+        (1, json!(["p1"])),
+        "{run}"
+    );
+    assert_eq!(
+        conn.call("workflow.list", json!({})).unwrap()["workflows"],
+        json!([]),
+        "a preview keeps nothing"
+    );
 
     set_listing(&h, "oops");
-    let failed = conn.call("inbox.preview", json!({"sheet": "ci", "text": text})).unwrap();
-    assert!(node(&failed, "builds")["error"].as_str().unwrap().contains("not JSON"), "{failed}");
+    let failed = conn
+        .call("workflow.preview", json!({"workflow": "ci", "text": text}))
+        .unwrap();
+    assert!(
+        node(&failed, "builds")["error"]
+            .as_str()
+            .unwrap()
+            .contains("not JSON"),
+        "{failed}"
+    );
 
-    let named = conn.call("inbox.preview", json!({"sheet": "ci", "text": text, "input": {"ci": []}})).unwrap_err();
+    let named = conn
+        .call(
+            "workflow.preview",
+            json!({"workflow": "ci", "text": text, "input": {"ci": []}}),
+        )
+        .unwrap_err();
     assert_eq!(kind(&named), "invalid");
 }
 
 fn last_polls(conn: &mut Conn) -> Vec<i64> {
-    let listed = conn.call("inbox.list", json!({})).unwrap();
-    listed["sources"].as_array().unwrap().iter().map(|source| source["last_poll_at"].as_i64().unwrap_or(0)).collect()
+    let listed = conn.call("workflow.list", json!({})).unwrap();
+    listed["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|source| source["kind"] == "github" || source["kind"] == "exec")
+        .map(|source| source["last_poll_at"].as_i64().unwrap_or(0))
+        .collect()
 }
 
 /// Refreshes every source and waits until each has polled again.
 fn refresh_all(conn: &mut Conn) {
     let before = last_polls(conn);
-    conn.call("inbox.refresh", json!({})).unwrap();
-    wait_until("every source to poll again", || last_polls(conn).iter().zip(&before).all(|(now, then)| now > then));
+    conn.call("workflow.refresh", json!({})).unwrap();
+    wait_until("every source to poll again", || {
+        last_polls(conn)
+            .iter()
+            .zip(&before)
+            .all(|(now, then)| now > then)
+    });
 }
 
 #[test]
@@ -5559,20 +6911,51 @@ fn identical_github_searches_share_one_request_and_their_dropped_items_one_looku
     let h = Harness::start();
     fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z"), (8, "Fix poll", "2026-12-05T11:00:00Z")]));
     let mut conn = h.conn();
-    write_sheet(&h, "a", &sheet_into("A", "is:open is:pr author:@me"));
-    write_sheet(&h, "b", &sheet_into("B", "is:open  is:pr author:@me"));
-    write_sheet(&h, "c", &sheet_into("C", "is:open assignee:@me"));
-    let inboxes = ["a/mine", "b/mine", "c/mine"];
-    wait_until("every inbox to fill", || inboxes.iter().all(|inbox| inbox_count(&mut conn, inbox) == 2));
+    let inboxes = [
+        new_inbox(&mut conn, "A"),
+        new_inbox(&mut conn, "B"),
+        new_inbox(&mut conn, "C"),
+    ];
+    write_workflow(
+        &h,
+        "a",
+        &workflow_into("A", "is:open is:pr author:@me", &inboxes[0]),
+    );
+    write_workflow(
+        &h,
+        "b",
+        &workflow_into("B", "is:open  is:pr author:@me", &inboxes[1]),
+    );
+    write_workflow(
+        &h,
+        "c",
+        &workflow_into("C", "is:open assignee:@me", &inboxes[2]),
+    );
+    wait_until("every inbox to fill", || {
+        inboxes
+            .iter()
+            .all(|inbox| inbox_count(&mut conn, inbox) == 2)
+    });
     let (searches, _) = take_gh_calls(&h);
-    assert!((1..=2).contains(&searches), "a sheet that loads after another finds its search answered: {searches}");
+    assert!(
+        (1..=2).contains(&searches),
+        "a workflow that loads after another finds its search answered: {searches}"
+    );
 
     // Before the shared client every source asked on its own: 3 searches.
     refresh_all(&mut conn);
     assert_eq!(take_gh_calls(&h), (1, 0), "two searches in one request, the third the same as the first");
 
-    let preview = conn.call("inbox.preview", json!({"sheet": "d", "text": sheet_into("D", "is:open assignee:@me")})).unwrap();
-    let landed = preview["nodes"].as_array().unwrap().iter().find(|node| node["id"] == "mine").unwrap()["items"].as_array().unwrap().len();
+    let preview = conn.call("workflow.preview", json!({"workflow": "d", "text": workflow_into("D", "is:open assignee:@me", &inboxes[0])})).unwrap();
+    let landed = preview["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == "mine")
+        .unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .len();
     assert_eq!(landed, 2, "{preview}");
     assert_eq!(take_gh_calls(&h), (0, 0), "a preview of a search a source asked takes its answer");
 
@@ -5596,10 +6979,9 @@ fn a_search_answer_with_a_saml_forbidden_node_still_fills_the_inbox() {
     // `gh` exits 1 for any answer that carries errors.
     std::fs::write(h.paths.data_home.join("gh-exit"), "1").unwrap();
     let mut conn = h.conn();
-    write_sheet(&h, "work", INBOX_SHEET);
-    wait_until("the inbox to fill", || inbox_count(&mut conn, "work/mine") == 1);
-    let listed = conn.call("inbox.list", json!({})).unwrap();
-    assert_eq!(listed["sources"][0]["error"], Value::Null, "{listed}");
+    let mine = start_work(&h, &mut conn);
+    wait_until("the inbox to fill", || inbox_count(&mut conn, &mine) == 1);
+    assert_eq!(sources(&mut conn)[0]["error"], Value::Null);
 }
 
 #[test]
@@ -5607,23 +6989,39 @@ fn a_github_rate_limit_pauses_the_sources_keeps_their_items_and_says_until_when(
     let h = Harness::start();
     fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
     let mut conn = h.conn();
-    write_sheet(&h, "work", INBOX_SHEET);
-    wait_until("the inbox to fill", || inbox_count(&mut conn, "work/mine") == 1);
+    let mine = start_work(&h, &mut conn);
+    wait_until("the inbox to fill", || inbox_count(&mut conn, &mine) == 1);
     take_gh_calls(&h);
 
     std::fs::write(h.paths.data_home.join("gh-head"), "HTTP/2.0 403 Forbidden\r\nRetry-After: 600\r\n\r\n").unwrap();
     set_search_answer(&h, &json!({"message": "You have exceeded a secondary rate limit."}).to_string());
     std::fs::write(h.paths.data_home.join("gh-exit"), "1").unwrap();
     refresh_all(&mut conn);
-    let listed = conn.call("inbox.list", json!({})).unwrap();
-    let error = listed["sources"][0]["error"].as_str().unwrap_or_default().to_owned();
-    assert!(error.starts_with("GitHub rate limit: paused until ") && error.contains("secondary rate limit"), "{listed}");
-    assert_eq!(inbox_count(&mut conn, "work/mine"), 1, "the items stay");
+    let error = sources(&mut conn)[0]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        error.starts_with("GitHub rate limit: paused until ")
+            && error.contains("secondary rate limit"),
+        "{error}"
+    );
+    assert_eq!(inbox_count(&mut conn, &mine), 1, "the items stay");
     assert_eq!(take_gh_calls(&h), (1, 0));
 
     refresh_all(&mut conn);
-    assert_eq!(take_gh_calls(&h), (0, 0), "nothing goes to GitHub while it is paused");
-    let preview = conn.call("inbox.preview", json!({"sheet": "other", "text": sheet_into("Other", "is:open assignee:@me")})).unwrap();
-    assert!(preview["nodes"][0]["error"].as_str().unwrap_or_default().starts_with("GitHub rate limit"), "{preview}");
+    assert_eq!(
+        take_gh_calls(&h),
+        (0, 0),
+        "nothing goes to GitHub while it is paused"
+    );
+    let preview = conn.call("workflow.preview", json!({"workflow": "other", "text": workflow_into("Other", "is:open assignee:@me", &mine)})).unwrap();
+    assert!(
+        preview["nodes"][0]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("GitHub rate limit"),
+        "{preview}"
+    );
     assert_eq!(take_gh_calls(&h), (0, 0));
 }

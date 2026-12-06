@@ -160,7 +160,10 @@ const CHILD_TABLES: &[(&str, &str)] = &[
     ("item_events", "what happened to an inbox item"),
     ("log_lines", "lines of a run"),
     ("memberships", "the inboxes an inbox item is in"),
-    ("node_kv", "what a script node of a sheet remembers between calls"),
+    (
+        "node_kv",
+        "what a script node of a workflow remembers between calls",
+    ),
     ("review_comments", "comments of a review"),
     ("steps", "steps of a run"),
     ("task_blockers", "links between two task items"),

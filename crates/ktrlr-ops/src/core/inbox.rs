@@ -1,15 +1,14 @@
-//! The inbox: items that sources bring in (GitHub searches so far), the inboxes of the workflow sheets they land in, and a
-//! "seen up to" mark per inbox. Every machine runs its own inbox: its daemon polls the sheets in its own config home with its own
-//! logins and keeps its own items. Nothing moves between machines. A client reads them all like sessions: `inbox.list` merges the
-//! machines, and every other op goes to the machine its id names (`machine` input, else `local`).
-
-use std::collections::BTreeMap;
+//! The inbox: items that sources bring in (GitHub searches so far), the inboxes they land in, and a "seen up to" mark per inbox.
+//! An inbox is a destination with a generated id (`in-3k9x0abq`) and a title, optionally in a folder, and it exists with or without a
+//! workflow (`workflow.rs`) that delivers to it. Every machine runs its own inbox: its daemon keeps its own items. Nothing moves
+//! between machines. A client reads them all like sessions: `inbox.list` merges the machines, and every other op goes to the machine
+//! its id names (`machine` input, else `local`).
 
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::core::machines::MachineStatus;
 use crate::{Effect, Layer, Op, Spec, Validate};
@@ -30,13 +29,30 @@ fn check_machine(machine: &Option<String>) -> Result<(), RpcError> {
     }
 }
 
-/// An inbox is `<machine>/<sheet>/<node>`, as `inbox.list` shows it. The bare `<sheet>/<node>` is the machine that takes the call.
+/// An inbox is `<machine>/<id>`, as `inbox.list` shows it. The bare `<id>` is the machine that takes the call.
 pub fn check_inbox(inbox: &str) -> Result<(), RpcError> {
-    let parts: Vec<&str> = inbox.split('/').collect();
-    if matches!(parts.len(), 2 | 3) && parts.iter().all(|part| !part.is_empty()) {
+    check_id(inbox).map_err(|()| {
+        invalid(format!(
+            "inbox {inbox:?} is <machine>/<id> or <id>, as inbox.list shows it"
+        ))
+    })
+}
+
+/// A folder is `<machine>/<id>`, as `inbox.list` shows it.
+pub fn check_folder(folder: &str) -> Result<(), RpcError> {
+    check_id(folder).map_err(|()| {
+        invalid(format!(
+            "folder {folder:?} is <machine>/<id> or <id>, as inbox.list shows it"
+        ))
+    })
+}
+
+fn check_id(id: &str) -> Result<(), ()> {
+    let parts: Vec<&str> = id.split('/').collect();
+    if matches!(parts.len(), 1 | 2) && parts.iter().all(|part| !part.is_empty()) {
         Ok(())
     } else {
-        Err(invalid(format!("inbox {inbox:?} is <machine>/<sheet>/<node>, as inbox.list shows it")))
+        Err(())
     }
 }
 
@@ -55,25 +71,16 @@ impl Validate for InboxListIn {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SheetRow {
-    /// The sheet file's name without `.yaml`. The same name can be a sheet on several machines: the row's `machine` tells them apart.
-    pub id: String,
-    pub machine: String,
-    pub name: String,
-    /// Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InboxRow {
-    /// `<machine>/<sheet>/<node>`: `local/work/mine`, `box/work/mine`.
+    /// `<machine>/<id>`: `local/in-3k9x0abq`, `box/in-3k9x0abq`. The id is generated and never changes.
     pub id: String,
     pub machine: String,
-    pub sheet: String,
-    pub node: String,
+    /// The name people see. A rename changes only this.
     pub title: String,
-    /// The group the sheet gives the inbox, if any.
+    /// The id of the folder the inbox sits in (`<machine>/fo-...`), if any.
     pub folder: Option<String>,
+    /// Where the inbox sits among the others: lower first.
+    pub position: i64,
     /// Open items newer than the inbox's seen mark.
     pub unread: u64,
     /// Items that are not archived.
@@ -84,39 +91,22 @@ pub struct InboxRow {
     pub folder_tags: Vec<String>,
 }
 
-/// A folder some inbox nodes of a sheet name with `folder:`.
+/// A named group of inboxes on one machine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct FolderRow {
-    /// `<machine>/<sheet>/<folder>`: `local/work/Pull requests`. It is the id `tag.edit folder` takes.
+    /// `<machine>/<id>`: `local/fo-3k9x0abq`. It is the id `tag.edit folder` takes.
     pub id: String,
     pub machine: String,
-    pub sheet: String,
     pub name: String,
+    pub position: i64,
     pub tags: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SourceRow {
-    /// `<machine>/<sheet>/<node>`.
-    pub id: String,
-    pub machine: String,
-    pub sheet: String,
-    pub node: String,
-    /// The node type: `github`, `exec` or `script`.
-    pub kind: String,
-    /// When the source was last polled, in milliseconds since the Unix epoch. Null before the first poll.
-    pub last_poll_at: Option<i64>,
-    /// Why the last poll failed; null when it worked. A failed poll leaves the inboxes as they were.
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct InboxListOut {
-    pub sheets: Vec<SheetRow>,
     pub inboxes: Vec<InboxRow>,
-    /// The folders of the sheets' inboxes, by sheet and name.
+    /// Every folder, also an empty one.
     pub folders: Vec<FolderRow>,
-    pub sources: Vec<SourceRow>,
     /// Every machine asked, with whether it answered. A machine that is offline has a row here and none above.
     pub machines: Vec<MachineStatus>,
 }
@@ -129,19 +119,307 @@ impl Op for InboxList {
         effect: Effect::Read,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "List the inbox sheets, inboxes and sources of every machine with unread counts",
-        guidance: "Every machine has its own sheets: the YAML files in the inbox folder of its config home. Each machine polls them with its own logins, so the same sheet name on two machines is two inboxes. \
-                   Every row names its machine, and the ids start with it. Each inbox node of a sheet is an inbox, shown with its unread and open counts. \
-                   A machine that is offline shows in machines and has no rows. \
-                   Each source node is shown with its last poll and the error of that poll. A sheet whose newest edit was refused shows its error and keeps running as before.",
+        summary: "List the inboxes and folders of every machine with unread counts",
+        guidance: "An inbox is a destination on one machine, with or without a workflow that feeds it. Every machine keeps its own, so every row names its machine, and the ids start with it. \
+                   Each inbox is shown with its unread and open counts, its folder and its tags. A folder shows even when it holds no inbox. \
+                   A machine that is offline shows in machines and has no rows. Workflows are listed by workflow.list.",
     };
     type In = InboxListIn;
     type Out = InboxListOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxCreateIn {
+    /// The name people see.
+    #[arg(index = 1)]
+    pub title: String,
+    /// The folder to put it in, as `<machine>/<id>` or `<id>`. Default: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// The machine that keeps the inbox. Default: the machine the folder names, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxCreateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.title.trim().is_empty() {
+            return Err(invalid("an inbox needs a title"));
+        }
+        self.folder.as_deref().map_or(Ok(()), check_folder)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxCreateOut {
+    /// The generated id, `<machine>/in-3k9x0abq`.
+    pub id: String,
+    pub machine: String,
+    pub title: String,
+    pub folder: Option<String>,
+}
+
+pub struct InboxCreate;
+
+impl Op for InboxCreate {
+    const SPEC: Spec = Spec {
+        name: "inbox.create",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Make an inbox with a generated id",
+        guidance: "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and other producers can post into it. Answers the id.",
+    };
+    type In = InboxCreateIn;
+    type Out = InboxCreateOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxUpdateIn {
+    /// The inbox, as `<machine>/<id>` or `<id>`.
+    #[arg(index = 1)]
+    pub inbox: String,
+    /// A new title. The id stays, so workflows and tags keep working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub title: Option<String>,
+    /// The folder to move it to, as `<machine>/<id>` or `<id>`. An empty text takes it out of its folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// Where it sits among the inboxes: lower first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub position: Option<i64>,
+    /// The machine that holds the inbox. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxUpdateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_inbox(&self.inbox)?;
+        if self.title.is_none() && self.folder.is_none() && self.position.is_none() {
+            return Err(invalid("give a title, a folder or a position"));
+        }
+        if self
+            .title
+            .as_deref()
+            .is_some_and(|title| title.trim().is_empty())
+        {
+            return Err(invalid("an inbox needs a title"));
+        }
+        match self.folder.as_deref() {
+            Some("") | None => Ok(()),
+            Some(folder) => check_folder(folder),
+        }
+    }
+}
+
+pub struct InboxUpdate;
+
+impl Op for InboxUpdate {
+    const SPEC: Spec = Spec {
+        name: "inbox.update",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Rename an inbox, move it to a folder or change its position",
+        guidance: "Only the title, folder and position change. The id never does. A folder must be on the same machine as the inbox.",
+    };
+    type In = InboxUpdateIn;
+    type Out = InboxCreateOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxDeleteIn {
+    /// The inbox, as `<machine>/<id>` or `<id>`.
+    #[arg(index = 1)]
+    pub inbox: String,
+    /// Delete it although a workflow still delivers to it. Those deliver nodes then show "no inbox ... on this machine".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[arg(long)]
+    pub force: bool,
+    /// The machine that holds the inbox. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxDeleteIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_inbox(&self.inbox)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxDeleteOut {
+    pub id: String,
+    pub machine: String,
+}
+
+pub struct InboxDelete;
+
+impl Op for InboxDelete {
+    const SPEC: Spec = Spec {
+        name: "inbox.delete",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Delete an inbox with its memberships, seen mark and tags",
+        guidance: "Refused while a deliver node of a workflow on the machine names the inbox: the error lists the workflows. With force it deletes anyway. The items stay in the store; other inboxes keep theirs.",
+    };
+    type In = InboxDeleteIn;
+    type Out = InboxDeleteOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxFolderCreateIn {
+    /// The folder's name.
+    #[arg(index = 1)]
+    pub name: String,
+    /// The machine that keeps the folder. Default: `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxFolderCreateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        if self.name.trim().is_empty() {
+            return Err(invalid("a folder needs a name"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxFolderOut {
+    /// `<machine>/fo-3k9x0abq`.
+    pub id: String,
+    pub machine: String,
+    pub name: String,
+    pub position: i64,
+}
+
+pub struct InboxFolderCreate;
+
+impl Op for InboxFolderCreate {
+    const SPEC: Spec = Spec {
+        name: "inbox_folder.create",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Make an inbox folder with a generated id",
+        guidance: "A folder exists on its own and stays when it is empty. Put an inbox in it with inbox.create or inbox.update.",
+    };
+    type In = InboxFolderCreateIn;
+    type Out = InboxFolderOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxFolderUpdateIn {
+    /// The folder, as `<machine>/<id>` or `<id>`.
+    #[arg(index = 1)]
+    pub folder: String,
+    /// A new name. The id stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Where it sits among the folders: lower first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub position: Option<i64>,
+    /// The machine that holds the folder. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxFolderUpdateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_folder(&self.folder)?;
+        if self.name.is_none() && self.position.is_none() {
+            return Err(invalid("give a name or a position"));
+        }
+        if self
+            .name
+            .as_deref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return Err(invalid("a folder needs a name"));
+        }
+        Ok(())
+    }
+}
+
+pub struct InboxFolderUpdate;
+
+impl Op for InboxFolderUpdate {
+    const SPEC: Spec = Spec {
+        name: "inbox_folder.update",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Rename an inbox folder or change its position",
+        guidance: "",
+    };
+    type In = InboxFolderUpdateIn;
+    type Out = InboxFolderOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct InboxFolderDeleteIn {
+    /// The folder, as `<machine>/<id>` or `<id>`.
+    #[arg(index = 1)]
+    pub folder: String,
+    /// The machine that holds the folder. Default: the machine part of the id, else `local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for InboxFolderDeleteIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        check_machine(&self.machine)?;
+        check_folder(&self.folder)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InboxFolderDeleteOut {
+    pub id: String,
+    pub machine: String,
+    /// The inboxes that sat in the folder and have none now, as `<machine>/<id>`.
+    pub moved: Vec<String>,
+}
+
+pub struct InboxFolderDelete;
+
+impl Op for InboxFolderDelete {
+    const SPEC: Spec = Spec {
+        name: "inbox_folder.delete",
+        effect: Effect::Write,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Delete an inbox folder and move its inboxes out of it",
+        guidance: "The inboxes stay, with no folder. The folder's tags go with it.",
+    };
+    type In = InboxFolderDeleteIn;
+    type Out = InboxFolderDeleteOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxItemListIn {
-    /// The inbox, as `<machine>/<sheet>/<node>`. A bare `<sheet>/<node>` is this machine's.
+    /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
     #[arg(index = 1)]
     pub inbox: String,
     /// The most items to return. Default: 100. At most 500.
@@ -261,7 +539,7 @@ pub struct InboxItemShowOut {
     pub first_seen_at: i64,
     pub last_event_at: i64,
     pub payload: Value,
-    /// The inboxes the item is in, as `<machine>/<sheet>/<node>`.
+    /// The inboxes the item is in, as `<machine>/<id>`.
     pub inboxes: Vec<String>,
     pub archived_at: Option<i64>,
     pub archived_actor: Option<String>,
@@ -302,7 +580,7 @@ impl Op for InboxItemShow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct InboxSeenIn {
-    /// The inbox, as `<machine>/<sheet>/<node>`. A bare `<sheet>/<node>` is this machine's.
+    /// The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.
     #[arg(index = 1)]
     pub inbox: String,
     /// Mark everything up to this time as seen, in milliseconds since the Unix epoch. Default: now.
@@ -349,334 +627,6 @@ impl Op for InboxSeen {
     };
     type In = InboxSeenIn;
     type Out = InboxSeenOut;
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
-pub struct InboxRefreshIn {
-    /// Poll the sources of this sheet, as `<sheet>` or `<machine>/<sheet>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub sheet: Option<String>,
-    /// Poll the sources that feed this inbox (`<machine>/<sheet>/<node>`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub inbox: Option<String>,
-    /// The machine whose sources to poll. Default: the machine the sheet or inbox id names, else `local`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub machine: Option<String>,
-}
-
-impl Validate for InboxRefreshIn {
-    fn validate(&self) -> Result<(), RpcError> {
-        check_machine(&self.machine)?;
-        if self.sheet.is_some() && self.inbox.is_some() {
-            return Err(invalid("give sheet or inbox, not both"));
-        }
-        self.inbox.as_deref().map_or(Ok(()), check_inbox)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct InboxRefreshOut {
-    pub machine: String,
-    /// The sources the poller was told to read now, as `<machine>/<sheet>/<node>`. The poll runs after the answer: read the items again, or wait for `inbox.changed`.
-    pub sources: Vec<String>,
-}
-
-pub struct InboxRefresh;
-
-impl Op for InboxRefresh {
-    const SPEC: Spec = Spec {
-        name: "inbox.refresh",
-        effect: Effect::Write,
-        layer: Layer::Core,
-        toolset: TOOLSET,
-        summary: "Poll inbox sources now",
-        guidance: "Wakes the poller for every source of a sheet or every source that feeds an inbox, whatever their interval. Without either, it wakes every source.",
-    };
-    type In = InboxRefreshIn;
-    type Out = InboxRefreshOut;
-}
-
-fn parse_input(text: &str) -> Result<Map<String, Value>, String> {
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(map)) => Ok(map),
-        Ok(_) => Err("input must be a JSON object of source node to messages, for example '{\"prs\": [{\"id\": \"acme/app#1\"}]}'".to_string()),
-        Err(e) => Err(format!("input is not valid JSON: {e}")),
-    }
-}
-
-fn check_sheet(sheet: &str) -> Result<(), RpcError> {
-    let name = sheet.rsplit('/').next().unwrap_or_default();
-    if name.is_empty() || sheet.split('/').count() > 2 {
-        return Err(invalid(format!("sheet {sheet:?} is <sheet> or <machine>/<sheet>, as inbox.list shows it")));
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
-pub struct InboxSheetGetIn {
-    /// The sheet, as `<sheet>` or `<machine>/<sheet>`.
-    #[arg(index = 1)]
-    pub sheet: String,
-    /// The machine that holds the sheet. Default: the machine part of the id, else `local`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub machine: Option<String>,
-}
-
-impl Validate for InboxSheetGetIn {
-    fn validate(&self) -> Result<(), RpcError> {
-        check_machine(&self.machine)?;
-        check_sheet(&self.sheet)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GraphNode {
-    pub id: String,
-    /// The node type: `github`, `script` or `inbox`. `types` in the `inbox_sheet.get` answer lists them.
-    #[serde(rename = "type")]
-    pub kind: String,
-    /// Where the editor drew the node, `[x, y]`. Null when it has no place yet.
-    #[serde(default)]
-    pub pos: Option<[f64; 2]>,
-    /// Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.
-    #[serde(default)]
-    pub fields: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct GraphWire {
-    pub from: String,
-    /// The output port of `from`. Default 0.
-    #[serde(default)]
-    pub out: u32,
-    pub to: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SheetGraph {
-    /// The sheet's name as the file has it. Null when the file has none, which shows the sheet's id.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// In the order of the file.
-    pub nodes: Vec<GraphNode>,
-    #[serde(default)]
-    pub wires: Vec<GraphWire>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct NodePorts {
-    /// 0 for a source, else 1.
-    pub inputs: usize,
-    /// How many output ports the node has: 1 for a source, the `outputs` of a script, 0 for an inbox.
-    pub outputs: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct NodeField {
-    pub name: String,
-    /// `string`, `text`, `number`, `duration`, `code` or `enum`.
-    pub kind: String,
-    pub required: bool,
-    /// The value a missing field takes. Null when there is none.
-    pub default: Value,
-    /// For an `enum`: the values it takes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub options: Option<Vec<String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct NodeTypeRow {
-    #[serde(rename = "type")]
-    pub node_type: String,
-    /// `source`, `script` or `inbox`.
-    pub kind: String,
-    pub inputs: usize,
-    /// A script's default: the node's own `outputs` field decides.
-    pub outputs: usize,
-    /// In the order the file writes them.
-    pub fields: Vec<NodeField>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct InboxSheetGetOut {
-    /// The sheet's name, the file name without `.yaml`.
-    pub id: String,
-    pub machine: String,
-    /// The file as it is on disk, comments and all.
-    pub text: String,
-    /// Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.
-    pub error: Option<String>,
-    /// The file as nodes and wires, for an editor. Null when the text does not parse (see `error`).
-    pub graph: Option<SheetGraph>,
-    /// The ports of each node of `graph`, by node id. Empty when `graph` is null.
-    pub ports: BTreeMap<String, NodePorts>,
-    /// The node types a sheet can hold, with their fields: what an editor's palette offers.
-    pub types: Vec<NodeTypeRow>,
-}
-
-pub struct InboxSheetGet;
-
-impl Op for InboxSheetGet {
-    const SPEC: Spec = Spec {
-        name: "inbox_sheet.get",
-        effect: Effect::Read,
-        layer: Layer::Core,
-        toolset: TOOLSET,
-        summary: "Read an inbox sheet as YAML text and as a graph",
-        guidance: "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put, and the same sheet as a graph of nodes, wires and positions with the node types and ports, so a graph editor never reads or writes YAML. A sheet whose newest text was refused answers that text with its error.",
-    };
-    type In = InboxSheetGetIn;
-    type Out = InboxSheetGetOut;
-}
-
-fn parse_graph(text: &str) -> Result<SheetGraph, String> {
-    serde_json::from_str(text).map_err(|e| format!("graph is not a valid sheet graph: {e}"))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
-pub struct InboxSheetPutIn {
-    /// The sheet, as `<sheet>` or `<machine>/<sheet>`. A sheet that does not exist is made. `local` is not a sheet name.
-    #[arg(index = 1)]
-    pub sheet: String,
-    /// The whole file, as YAML. Give this or `graph`, not both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub text: Option<String>,
-    /// The sheet as a graph: the daemon writes the YAML. A file with comments loses them (`comments_dropped`). Give this or `text`, not both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long, value_name = "JSON", value_parser = parse_graph)]
-    pub graph: Option<SheetGraph>,
-    /// The machine that holds the sheet. Default: the machine part of the id, else `local`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub machine: Option<String>,
-}
-
-impl Validate for InboxSheetPutIn {
-    fn validate(&self) -> Result<(), RpcError> {
-        check_machine(&self.machine)?;
-        check_sheet(&self.sheet)?;
-        match (&self.text, &self.graph) {
-            (Some(_), Some(_)) => Err(invalid("give text or graph, not both")),
-            (None, None) => Err(invalid("give the sheet as text or as a graph")),
-            _ => Ok(()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct InboxSheetPutOut {
-    pub id: String,
-    pub machine: String,
-    /// True when no file of this name existed before.
-    pub created: bool,
-    /// True when `graph` replaced a file that had comments: the graph has none, so they are gone.
-    pub comments_dropped: bool,
-}
-
-pub struct InboxSheetPut;
-
-impl Op for InboxSheetPut {
-    const SPEC: Spec = Spec {
-        name: "inbox_sheet.put",
-        effect: Effect::Write,
-        layer: Layer::Core,
-        toolset: TOOLSET,
-        summary: "Write an inbox sheet and apply it now",
-        guidance: "Takes the sheet as `text` (the YAML) or as a `graph` (nodes, wires and positions; the daemon writes the YAML in the standard layout and drops comments), never both. Checks it first: the YAML, the wires and the code of every script node. One that does not pass is refused as `invalid` with the first problem, and nothing is written. A good one replaces the file in one step and takes effect at once, as if the file was edited.",
-    };
-    type In = InboxSheetPutIn;
-    type Out = InboxSheetPutOut;
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
-pub struct InboxPreviewIn {
-    /// The sheet, as `<sheet>` or `<machine>/<sheet>`.
-    #[arg(index = 1)]
-    pub sheet: String,
-    /// Run this text instead of the sheet's file. It is not saved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub text: Option<String>,
-    /// Messages to run instead of the sources' last polls: a JSON object of source node to a list of messages.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long, value_name = "JSON", value_parser = parse_input)]
-    pub input: Option<Map<String, Value>>,
-    /// The machine that holds the sheet. Default: the machine part of the id, else `local`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[arg(long)]
-    pub machine: Option<String>,
-}
-
-impl Validate for InboxPreviewIn {
-    fn validate(&self) -> Result<(), RpcError> {
-        check_machine(&self.machine)?;
-        check_sheet(&self.sheet)?;
-        if let Some(input) = &self.input
-            && let Some((node, _)) = input.iter().find(|(_, messages)| !messages.as_array().is_some_and(|list| list.iter().all(Value::is_object)))
-        {
-            return Err(invalid(format!("input for {node:?} is a list of message objects")));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct PreviewPort {
-    /// How many messages left through this port.
-    pub count: usize,
-    /// The first 20 of them.
-    pub sample: Vec<Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct PreviewNode {
-    /// The node's id in the sheet.
-    pub id: String,
-    /// `github`, `script` or `inbox`.
-    pub kind: String,
-    /// How many messages the node took in. A source takes none.
-    pub received: usize,
-    /// One entry per output port: a source has one, a script its `outputs`, an inbox none.
-    pub emitted: Vec<PreviewPort>,
-    /// Messages in that produced no message out: dropped by the script, or lost to its error.
-    pub dropped: usize,
-    /// What `console.log` wrote, at most 200 lines.
-    pub logs: Vec<String>,
-    /// The last error of a script call. The message that caused it was dropped and the others still ran.
-    pub error: Option<String>,
-    /// For an inbox node: the ids (`owner/repo#7`) of the items that would be in it. Empty for other nodes.
-    pub items: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct InboxPreviewOut {
-    pub machine: String,
-    pub sheet: String,
-    /// The nodes in the order they ran.
-    pub nodes: Vec<PreviewNode>,
-}
-
-pub struct InboxPreview;
-
-impl Op for InboxPreview {
-    const SPEC: Spec = Spec {
-        name: "inbox.preview",
-        effect: Effect::Read,
-        layer: Layer::Core,
-        toolset: TOOLSET,
-        summary: "Run an inbox sheet without saving anything",
-        guidance: "Runs the sheet, or the unsaved `text`, on each source's last polled messages (one poll when a source has none yet, whose answer is not stored). `input` replaces them for the sources it names. Commits nothing: no items, no memberships, and the `kv` writes of the scripts stay in memory for the run. Script `state` starts empty.",
-    };
-    type In = InboxPreviewIn;
-    type Out = InboxPreviewOut;
 }
 
 fn archive_default() -> bool {

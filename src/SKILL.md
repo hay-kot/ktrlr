@@ -175,19 +175,19 @@ ktrlr do run.retry --id r-k3j9x0ab
 ```
 
 With the experimental `inbox` feature on (`ktrlr do feature.set --id inbox --enabled true`), Code's sidebar has an
-Inbox section that groups every machine's inboxes (each machine runs its own) by machine, sheet and folder, with unread
+Inbox section that groups every machine's inboxes (each machine runs its own) by machine and folder, with unread
 counts. `inbox.panel {show?}` swaps the sidebar between the sessions' sections and it. `inbox.open
-{inbox?}` opens an inbox (`<machine>/<sheet>/<node>`) as a tab in its own space, not in the active session: items under Today, Yesterday, This week and Older, a
+{inbox?}` opens an inbox (`<machine>/<id>`, like `local/in-3k9x0abq`) as a tab in its own space, not in the active session: items under Today, Yesterday, This week and Older, a
 collapsed Archived group (archived items are never unread), and the selected item's details, Activity timeline and
 Archive button. `inbox.archive {item?, archived?}` archives or restores an item (`e` in the tab), and
-`inbox.refresh {inbox?, sheet?}` polls the sources now. The section follows the Code tab's filter (`kind:inbox`, `tag:`
+`inbox.refresh {inbox?, sheet?}` polls the sources now (`workflow.refresh` of the daemon). The section follows the Code tab's filter (`kind:inbox`, `tag:`
 on an inbox's or its folder's tags, `machine:`, title words): a Code view `kind:inbox tag:work` with sections
 `["inbox"]` is an inbox view. `inbox.tags {id, kind?}` edits tags. An inbox tab has `inbox.search {query?}`
 (`author: repo: kind:pr|issue state: is:unread`, words match title or `repo#num`), `inbox.sort {order?}` (newest,
 oldest, unread) and keys `j k o enter e r shift-a / esc` (`inbox.next|prev|open_url|seen|escape`). An inbox counts as read
-after its tab has been open for about two seconds (`ktrlr do inbox.open --inbox local/work/mine`).
-`flow.open {sheet}` opens a sheet (`<machine>/<sheet>`, or `<sheet>` for this machine) as a graph in its own space; drag the canvas to pan, Cmd/Ctrl and
-scroll to zoom. Drag nodes and ports (to wire), click a wire and Delete, click a node for its fields drawer. Preview counts each node of the saved sheet; Save (Cmd/Ctrl+S) writes `inbox_sheet.put`, Revert drops edits. The tab is named after the sheet. Source nodes are `github` and `exec`; an exec node's command runs on the sheet's machine (the guide in `~/.config/ktrlr/AGENTS.md` has its output contract).
+after its tab has been open for about two seconds (`ktrlr do inbox.open --inbox local/in-3k9x0abq`). Inboxes and workflows are separate records of the daemon: `ktrl inbox create|update|delete` and `ktrl inbox folder ...` manage inboxes and folders (generated ids `in-...`, `fo-...`), `ktrl workflow create|get|put|delete|preview|refresh` manage the YAML workflows (`wf-...`), and a workflow's `deliver` nodes name the inboxes it fills. `ktrl workflow migrate --dry-run` shows how old sheets move.
+`flow.open {sheet}` opens a workflow (`<machine>/<id>`, or `<id>` for this machine) as a graph in its own space; drag the canvas to pan, Cmd/Ctrl and
+scroll to zoom. Drag nodes and ports (to wire), click a wire and Delete, click a node for its fields drawer. Preview counts each node of the saved workflow; Save (Cmd/Ctrl+S) writes `workflow.put`, Revert drops edits. The tab is named after the workflow. Source nodes are `github` and `exec`; an exec node's command runs on the workflow's machine (the guide in `~/.config/ktrlr/AGENTS.md` has its output contract).
 
 `diff.open {session?}` shows a coding session's diff as a tab in its space
 (default: the shown space's session): what it compares, a changed-files rail,

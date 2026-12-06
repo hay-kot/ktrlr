@@ -2580,13 +2580,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `folders` when an inbox or folder carries it). Kind is `session`
   (a chat is a session), `terminal` (a plain terminal by address, `t7`),
   `task` (`t-1a2b`, the same tags `task update --add-tag` edits), `inbox`
-  (`work/mine`) or `folder` (`work/Pull requests`, the `folder:` an inbox node
-  gives); the id may name
+  (`in-3k9x0abq`) or `folder` (`fo-3k9x0abq`, an inbox folder); the id may name
   its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
   the item's tags live. A terminal's tags end when core removes it, because core
   gives its address to the next terminal; they go out on the `tags` event topic
   as `tag.changed {kind, id, tags}`, and so do an inbox's and a folder's
-  (their `id` is `<machine>/<sheet>/<node>` or `<machine>/<sheet>/<folder>`). A Code page filtered on `tag:x` shows what carries `x` from every
+  (their `id` is `<machine>/<id>`). A Code page filtered on `tag:x` shows what carries `x` from every
   machine, so tag what you create for a project (`project/hackathon`) to put
   it on that page. Nothing inherits tags: tag each item you make.
 - `session create` answers at once with the session in state `creating`
@@ -3008,14 +3007,24 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 ### The inbox
 
 The inbox collects items from sources, GitHub searches and commands, into inboxes
-you read. Every machine runs its own inbox: its daemon reads the sheets in its
-own config home, polls their sources with its own logins and keeps its own
-items. Nothing is copied between machines, and the hub only merges the lists
-and routes a call to the machine it names. A sheet is one YAML file,
-`inbox/<sheet>.yaml` in this folder, and the file name without `.yaml` is the
-sheet's id (`local` is reserved). The same sheet name on two machines is two
-sheets. A `github` node polls a search through `gh`, so it uses the login `gh`
-has on that machine; wires send its items to `inbox` nodes:
+you read. An inbox is a destination on one machine: an id (`in-3k9x0abq`), a
+title and an optional folder (`fo-3k9x0abq`). It exists with or without a
+workflow. A workflow is a YAML file of nodes that polls sources and delivers
+what they find into inboxes. Workflows and inboxes are separate: one workflow
+feeds many inboxes, and many workflows feed one inbox.
+
+Every machine runs its own inboxes and workflows: its daemon reads the
+workflows in its own config home, polls their sources with its own logins and
+keeps its own items. Nothing is copied between machines, and the hub only
+merges the lists and routes a call to the machine it names. Inboxes and folders
+live in the daemon's `inbox.db`, so `ktrl inbox create`, `ktrl inbox update`
+and `ktrl inbox folder create` are how you make and change them. A workflow is
+one file, `workflows/<id>.yaml` in this folder. `ktrl workflow create <title>`
+makes an empty one and answers its generated id (`wf-3k9x0abq`); the file's
+`name:` is the title people see, and a rename changes only the title. A file you
+add by hand with another name still loads, and its file name is its id. A
+`github` node polls a search through `gh`, so it uses the login `gh` has on that
+machine; wires send its items to `deliver` nodes, which name an inbox by id:
 
 ```yaml
 name: Work
@@ -3027,18 +3036,23 @@ nodes:
     interval: 1m       # 60s or more, default 1m
     account: ghe.example.com   # optional: the gh host, default github.com
     pos: [80, 120]     # optional, for the graph editor
-  - id: mine
-    type: inbox
-    title: My PRs
-    folder: Pull requests   # optional group in the sidebar
+  - id: to-mine
+    type: deliver
+    inbox: in-3k9x0abq   # an inbox on this machine; `<machine>/<id>` names one elsewhere
 wires:
-  - { from: my-prs, to: mine }
+  - { from: my-prs, to: to-mine }
 ```
 
+A deliver node whose inbox does not exist shows the error "no inbox `x` on this
+machine" on the node, like a script error, and the rest of the graph keeps
+running. An inbox on another machine (`box/in-3k9x0abq`) is a node error too:
+"delivery to another machine comes later". Nothing makes an inbox for you, so a
+typo makes no stray inbox.
+
 The github nodes of a machine share one GitHub client. Nodes with the same
-`query` (spacing aside), `limit` and `account` share one search, in any sheet,
+`query` (spacing aside), `limit` and `account` share one search, in any workflow,
 so a second node with the same search costs nothing: a poll takes an answer
-another node got within half its own `interval`, and `ktrl inbox refresh`
+another node got within half its own `interval`, and `ktrl workflow refresh`
 always asks again. A search returns the newest updated items first unless its
 query has a `sort:` term. When a search stops returning an item, one batched
 lookup per host asks GitHub whether it merged or closed. A result GitHub hides
@@ -3049,8 +3063,8 @@ the time GitHub gives: the sources keep their items, and their error reads
 `GitHub rate limit: paused until <time> (<reason>)`.
 
 An `exec` node is a source that runs a shell command and reads its stdout.
-The command runs on the machine that owns the sheet (`sh -c <command>`, or
-`cmd /C` on Windows), with that daemon's environment plus `env`, so a sheet on
+The command runs on the machine that owns the workflow (`sh -c <command>`, or
+`cmd /C` on Windows), with that daemon's environment plus `env`, so a workflow on
 `box` runs it on `box`. The command is never templated.
 
 ```yaml
@@ -3076,12 +3090,12 @@ resolved and archived by the system, with no lookup. An item whose `state` is
 that leaves those states comes back. Two exec nodes never share items.
 
 An unknown key or node type is an error. The daemon reads edits live. A
-file it refuses leaves the last good sheet running, writes the reason to
-`inbox/<sheet>.error` and sends `config.invalid` with `file` set to
-`inbox/<sheet>.yaml`; a good file removes the `.error` file and sends
-`inbox.sheet`.
+file it refuses leaves the last good workflow running, writes the reason to
+`workflows/<id>.error` and sends `config.invalid` with `file` set to
+`workflows/<id>.yaml`; a good file removes the `.error` file and sends
+`workflow.changed`.
 
-A `script` node sits between a source and an inbox and decides where each item
+A `script` node sits between a source and a deliver node and decides where each item
 goes. Its `code` is the body of `function (msg, node, state, kv) { ... }`, run
 in QuickJS (no network, no files, no `require`). Filter and transform nodes are
 scripts: there are no declarative ones. A wire leaves a script from output
@@ -3097,8 +3111,8 @@ nodes:
     code: |
       if (msg.labels.includes('wip')) return null;       // drop it
       return msg.repo === 'acme/app' ? [msg, null] : [null, msg];
-  - { id: app, type: inbox, title: App }
-  - { id: rest, type: inbox, title: Everything else }
+  - { id: app, type: deliver, inbox: in-app00001 }
+  - { id: rest, type: deliver, inbox: in-rest0001 }
 wires:
   - { from: prs, to: by-repo }
   - { from: by-repo, out: 0, to: app }
@@ -3108,7 +3122,7 @@ wires:
 - `msg` is one item as a plain object: the GitHub fields (`id` like
   `acme/app#7`, `kind`, `repo`, `num`, `title`, `author`, `state`, `labels`,
   `branch`, `ci`, `review`, `additions`, `deletions`, `updatedAt`, `url`).
-  `node` is `{ id, sheet }`. `state` is an object that lives until the sheet
+  `node` is `{ id, workflow }`. `state` is an object that lives until the workflow
   loads again, one per node. Each call gets one message, and a source's whole
   snapshot goes through the graph in order after each poll.
 - Return `null` or nothing to drop the message. Return an object to send it out
@@ -3128,18 +3142,21 @@ wires:
   returns without an error. A dedupe looks like
   `if (kv.has(msg.id)) return null; kv.set(msg.id, 1, { ttl: 86400 }); return msg;`.
 - `console.log` goes to the preview. A call that throws, runs past `timeout`,
-  uses more than 32 MiB for the sheet or returns something that is not a
+  uses more than 32 MiB for the workflow or returns something that is not a
   message drops that message, shows the error on the node (a `script` row in
-  `inbox list` sources), and the other messages still run.
+  `workflow list` sources), and the other messages still run.
 - An item a script drops is handled like one the search stopped returning: it
   is looked up, and leaves the inbox unless it was archived.
-- A wire must name nodes of the sheet, `out` must exist on its node, a source
-  node takes no wire in, an `inbox` node has none out, and wires cannot make a
-  cycle. A script that does not compile is a sheet error, so the last good
-  version keeps running. Each machine runs its own sheets and scripts.
+- A wire must name nodes of the workflow, `out` must exist on its node, a source
+  node takes no wire in, a `deliver` node has none out, and wires cannot make a
+  cycle. A script that does not compile is a workflow error, so the last good
+  version keeps running. Each machine runs its own workflows and scripts.
 
 An item is unread in an inbox when it changed after the inbox's seen mark.
-Each source's poll replaces what it put in its inboxes. An item the search no
+Each source's poll replaces what it put in the inboxes it delivers to, and an
+inbox it no longer delivers to keeps what it holds. Deleting a workflow, or
+removing a node or a wire, never takes items out of an inbox: they stop getting
+updates, and you archive them by hand or let retention do it. An item the search no
 longer returns is looked up at GitHub (with the other sources' in one batched
 lookup): one that was merged or closed is archived and stays in the inbox's
 archived list, one that is still open leaves the inbox, and a failed lookup
@@ -3155,16 +3172,28 @@ reopening brings it back. Archived items leave the open list and the `open` and
 does not bring a manual archive back, only a merge, close or reopen at the
 source does. The daemon deletes archived items 90 days after they were archived
 and keeps the newest 500 events per item. Item ids look like `local/i-1a2b3c4d` or `box/i-1a2b3c4d`,
-and inbox and source ids like `local/work/mine` or `box/work/mine`
-(`<machine>/<sheet>/<node>`). An id with a machine part picks that machine; a
-bare id (`i-1a2b3c4d`, `work/mine`) is this machine's, unless `--machine` says
-otherwise. A `--machine` that disagrees with the id is `invalid`.
+inbox ids like `local/in-3k9x0abq`, folder ids like `local/fo-3k9x0abq`,
+workflow ids like `local/wf-3k9x0abq` and node ids like
+`local/wf-3k9x0abq/my-prs` (`<machine>/<workflow>/<node>`). The prefix tells
+the kind, and the id of an inbox or workflow never changes. An id with a machine
+part picks that machine; a bare id (`in-3k9x0abq`) is this machine's, unless
+`--machine` says otherwise. A `--machine` that disagrees with the id is `invalid`.
 
-- `ktrl inbox list [--machine <name>]` shows the sheets (with their errors),
-  inboxes with `unread` and `open` counts, and sources with the time and error
-  of their last poll, of every machine. Each row has a `machine`, and
-  `machines` says which machine answered; one that is offline has no rows.
-- `ktrl inbox item list <machine>/<sheet>/<node> [--limit 100] [--before <cursor>]`
+- `ktrl inbox list [--machine <name>]` shows the folders and inboxes of every
+  machine, each inbox with `unread` and `open` counts, its `folder`, `tags` and
+  `folder_tags`. Each row has a `machine`, and `machines` says which machine
+  answered; one that is offline has no rows. Workflows are `ktrl workflow list`.
+- `ktrl inbox create <title> [--folder <id>] [--machine <name>]` makes an inbox
+  and answers its generated id. `ktrl inbox update <inbox> [--title ..]
+  [--folder <id> | --folder ""] [--position n]` renames it, moves it or takes it
+  out of its folder; the id stays. `ktrl inbox delete <inbox> [--force]` refuses
+  while a deliver node names the inbox (the error lists the workflows), and with
+  `--force` deletes it with its memberships, seen mark and tags; those deliver
+  nodes then show "no inbox ... on this machine". The items stay in the store.
+- `ktrl inbox folder create <name>`, `update <folder> [--name ..] [--position n]`
+  and `delete <folder>` manage folders. A folder stays when it is empty. Deleting
+  one moves its inboxes out of it.
+- `ktrl inbox item list <machine>/<inbox> [--limit 100] [--before <cursor>]`
   lists open items newest first, each with `unread` and the source's `payload`;
   `next` in the answer is the cursor for the next page. `--archived` lists the
   archived items instead, newest archived first, each with `archived_at`,
@@ -3173,42 +3202,55 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
   archive and its 100 newest events.
 - `ktrl inbox item archive <item> [--archived false]` archives an item by hand,
   or with `--archived false` brings it back and clears any archive.
-- `ktrl tag edit inbox <machine>/<sheet>/<node> --add x` (and `tag set`) tags
-  an inbox, and `ktrl tag edit folder <machine>/<sheet>/<folder> --add x` tags
-  a folder, which every inbox in it shows as `folder_tags`. The sheet must have
-  the inbox or folder now (`not_found` otherwise), and the tags stay when the
-  sheet or node goes, so a file that comes back finds them. `inbox list` shows
-  each inbox's `tags` and `folder_tags` and a `folders` list. A folder name
-  has no `/`: a sheet with one is refused.
-- `ktrl inbox sheet get [<machine>/]<sheet>` prints the sheet file as written
-  (`text`) with its `error`, and the same sheet as a `graph`
+- `ktrl tag edit inbox <machine>/<inbox> --add x` (and `tag set`) tags
+  an inbox, and `ktrl tag edit folder <machine>/<folder> --add x` tags
+  a folder, which every inbox in it shows as `folder_tags`. The inbox or folder
+  must exist (`not_found` otherwise), and its tags go when it is deleted.
+- `ktrl workflow list [--machine <name>]` shows the workflows (with their
+  errors) and the nodes of each, with the time and error of a source's last
+  poll and the error of a deliver node whose inbox is missing.
+  `ktrl workflow create <title>` makes an empty workflow with a generated id,
+  and `ktrl workflow delete <workflow>` removes the file and keeps the items.
+- `ktrl workflow get [<machine>/]<workflow>` prints the file as written
+  (`text`) with its `error`, and the same workflow as a `graph`
   (`{name, nodes: [{id, type, pos, fields}], wires: [{from, out, to}]}`), the
-  `ports` of each node and the `types` of node a sheet can hold with their
-  fields. `graph` is null when the text does not parse. `ktrl inbox sheet put
-  [<machine>/]<sheet> --text <yaml>` (or `--graph <json>`, never both) checks
-  the sheet in full (YAML, wires and the code of every script) and, only if it
-  is good, writes the file in one step and applies it at once. A graph is
-  written by the daemon in the standard layout, so a graph editor never writes
-  YAML; it drops the comments of a file that had any (`comments_dropped:
-  true`). A bad sheet is `invalid` with the first problem and writes nothing.
-  It makes the sheet when none has that name; `local` is not a sheet name.
-- `ktrl inbox preview [<machine>/]<sheet> [--text <yaml>] [--input <json>]`
-  runs the sheet, or the unsaved `--text`, and commits nothing: no items, no
-  memberships and no `kv` writes (those stay in memory for the run, and `state`
-  starts empty). Each source node's input is its last poll, or the shared
-  GitHub client's answer (or one command run) when it has none; `--input '{"<source node>": [msg, ...]}'` replaces a
-  source's messages. The answer lists `nodes` in run order, each with
-  `received`, `emitted` (per port: `count` and up to 20 `sample` messages),
-  `dropped`, `logs`, `error` and, for an inbox node, the `items` ids that would
-  land.
-- `ktrl inbox seen <machine>/<sheet>/<node> [--up-to <ms>]` marks an inbox seen up to a
+  `ports` of each node, the `node_errors` of the running version and the `types`
+  of node a workflow can hold with their fields. `graph` is null when the text
+  does not parse. `ktrl workflow put [<machine>/]<workflow> --text <yaml>` (or
+  `--graph <json>`, never both) checks the workflow in full (YAML, wires and the
+  code of every script) and, only if it is good, writes the file in one step and
+  applies it at once. A graph is written by the daemon in the standard layout,
+  so a graph editor never writes YAML; it drops the comments of a file that had
+  any (`comments_dropped: true`). A bad workflow is `invalid` with the first
+  problem and writes nothing. It makes the workflow when none has that id.
+- `ktrl workflow preview [<machine>/]<workflow> [--text <yaml> | --graph <json>]
+  [--input <json>]` runs the workflow, or the unsaved `--text` or `--graph`, and
+  commits nothing: no items, no memberships and no `kv` writes (those stay in
+  memory for the run, and `state` starts empty). Each source node's input is its
+  last poll, or the shared GitHub client's answer (or one command run) when it
+  has none; `--input '{"<source node>": [msg, ...]}'` replaces a source's
+  messages. The answer lists `nodes` in run order, each with `received`,
+  `emitted` (per port: `count` and up to 20 `sample` messages), `dropped`,
+  `logs`, `error` and, for a deliver node, the `items` ids that would land.
+- `ktrl inbox seen <machine>/<inbox> [--up-to <ms>]` marks an inbox seen up to a
   time (default now).
-- `ktrl inbox refresh [--sheet <machine>/<sheet> | --inbox <machine>/<sheet>/<node>]`
-  polls sources of that machine now, whatever their interval.
+- `ktrl workflow refresh [--workflow <machine>/<id> | --inbox <machine>/<id>]`
+  polls the sources of that workflow, or of the workflows that deliver to that
+  inbox, now, whatever their interval.
+- `ktrl workflow migrate [--dry-run]` turns the old `inbox/<sheet>.yaml` sheets
+  into workflows and inboxes. The daemon does it once at start when
+  `inbox/*.yaml` exists and `workflows/` does not: each sheet becomes a workflow
+  with a generated id, each inbox node an inbox, each distinct folder name a
+  folder, and the items, events, seen marks, tags and script `kv` rows follow to
+  the new ids. Each sheet file is renamed to `.yaml.migrated`; nothing is
+  deleted. `--dry-run` prints the plan and the row counts and changes nothing.
+  Set `KTRLR_WORKFLOW_MIGRATE=manual` in the daemon's environment to skip the
+  start-up run.
 - Every one but `list` takes `--machine`; without it the machine in the id
   decides, else `local`.
-  `ktrl events --topic inbox` follows `inbox.changed`, `inbox.item` and
-  `inbox.sheet`.
+  `ktrl events --topic inbox` follows `inbox.changed`, `inbox.item`,
+  `inbox.deleted`, `inbox.folder.changed`, `inbox.folder.deleted` and
+  `workflow.changed`.
 
 The window shows the inbox only while the `inbox` feature is on (`feature.set
 {"id": "inbox", "enabled": true}`); the daemon, `ktrl` and MCP always have it.
@@ -3279,7 +3321,7 @@ sheet the daemon refused shows its error under its heading, not as a toast
   with Cmd (Ctrl off macOS) and the scroll wheel or the +/- buttons; Fit shows
   the whole graph. A sheet the daemon refused shows its error in a band under
   the top bar, over the last good graph. It reads again when the sheet changes
-  (`inbox_sheet.get`). The tab is named after the sheet's `name` once it is
+  (`workflow.get`). The tab is named after the sheet's `name` once it is
   read. The view has one header row (name, machine, "Unsaved changes",
   Preview, Revert, Save) and no pane header above it. It edits the layout,
   the wiring and the nodes' fields (not their ids, and it adds or removes no
@@ -3288,7 +3330,7 @@ sheet the daemon refused shows its error under its heading, not as a toast
   port it would land on; a wire into the node's own node or a copy of one is
   refused, and a drop elsewhere cancels), click a wire to select it and press
   Delete or Backspace to remove it. Edits stay in the view until Save (Cmd+S,
-  Ctrl+S off macOS) writes the whole graph with `inbox_sheet.put`, with every
+  Ctrl+S off macOS) writes the whole graph with `workflow.put`, with every
   node's place, so the file shows what the canvas showed. Revert drops the
   edits. While there are edits, the top bar says "Unsaved changes"; a change on
   disk meanwhile is not drawn over them (a note says so, and Save overwrites
@@ -3298,7 +3340,7 @@ sheet the daemon refused shows its error under its heading, not as a toast
   node's fields from the daemon's type catalog: text, number and, for a
   script's `code`, a monospace text area; "(optional)" marks the optional ones
   and the default is the placeholder. An edit is unsaved until Save, which
-  sends it in `graph.nodes[].fields`. Preview runs `inbox.preview` on the saved
+  sends it in `graph.nodes[].fields`. Preview runs `workflow.preview` on the saved
   sheet (it takes text, not a graph, so with unsaved edits the button is faded
   with "Save to preview"): each card gets a count line (`3 in · 2/1 out · 0
   dropped` for a script, items for an inbox), and the drawer of the selected

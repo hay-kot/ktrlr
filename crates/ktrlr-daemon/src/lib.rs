@@ -20,6 +20,7 @@ mod forwards;
 mod github;
 mod herdr_labels;
 mod inbox;
+mod inbox_migrate;
 mod item_tags;
 mod kv;
 pub mod hive_import;
@@ -142,11 +143,35 @@ pub struct DaemonOptions {
     pub tea_config: PathBuf,
     /// How often the daemon reads each session's pull request. GitHub rate limits calls and a view of one machine needs no faster answer, so production reads every minute; tests shorten it.
     pub pr_poll: Duration,
+    /// Whether the daemon turns old `inbox/*.yaml` sheets into workflows at start. `KTRLR_WORKFLOW_MIGRATE=manual` turns it off, so
+    /// `workflow.migrate` (with `--dry-run`) can print the plan first.
+    pub migrate_workflows: bool,
 }
 
 impl DaemonOptions {
     pub fn new(paths: Paths) -> Self {
-        DaemonOptions { paths, queue_len: 1024, heartbeat: Duration::from_secs(15), write_timeout: Duration::from_secs(30), on_config: None, terminals: None, machines: None, installer: None, claude_config_dir: None, trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)), clock: scheduler::system_clock(), seed_builtins: true, gh_program: PathBuf::from("gh"), curl_program: PathBuf::from("curl"), tea_config: std::env::home_dir().unwrap_or_default().join(".config/tea/config.yml"), pr_poll: Duration::from_secs(60) }
+        DaemonOptions {
+            paths,
+            queue_len: 1024,
+            heartbeat: Duration::from_secs(15),
+            write_timeout: Duration::from_secs(30),
+            on_config: None,
+            terminals: None,
+            machines: None,
+            installer: None,
+            claude_config_dir: None,
+            trash: Arc::new(|path| trash::delete(path).map_err(std::io::Error::other)),
+            clock: scheduler::system_clock(),
+            seed_builtins: true,
+            gh_program: PathBuf::from("gh"),
+            curl_program: PathBuf::from("curl"),
+            tea_config: std::env::home_dir()
+                .unwrap_or_default()
+                .join(".config/tea/config.yml"),
+            pr_poll: Duration::from_secs(60),
+            migrate_workflows: std::env::var("KTRLR_WORKFLOW_MIGRATE")
+                .map_or(true, |mode| mode != "manual"),
+        }
     }
 }
 
@@ -168,7 +193,7 @@ pub struct State {
     pub(crate) pins_changed: Arc<herdr_labels::Wake>,
     /// This machine's key/value records. In memory until the daemon opens `kv.db`.
     pub(crate) kv: kv::KvStore,
-    /// The inbox sheets, their sources and the items. In memory until the daemon opens `inbox.db`.
+    /// The inboxes, the workflows with their sources, and the items. In memory until the daemon opens `inbox.db`.
     pub(crate) inbox: inbox::InboxState,
 }
 

@@ -6502,16 +6502,16 @@ impl AppWindow {
                 // The daemon refreshes only this machine without a target, so the panel's sheets name every machine's.
                 let targets: Vec<Value> = match (Self::arg(a, "inbox").filter(|v| !v.is_empty()), Self::arg(a, "sheet").filter(|v| !v.is_empty())) {
                     (Some(inbox), _) => vec![json!({ "inbox": inbox })],
-                    (None, Some(sheet)) => vec![json!({ "sheet": sheet })],
+                    (None, Some(sheet)) => vec![json!({ "workflow": sheet })],
                     (None, None) if self.focused_inbox_view(window, cx).is_some() => vec![json!({ "inbox": self.focused_inbox_view(window, cx).unwrap_or_default() })],
                     (None, None) => {
                         let sheets = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).sheet_ids()).unwrap_or_default();
-                        if sheets.is_empty() { vec![json!({})] } else { sheets.into_iter().map(|s| json!({ "sheet": s })).collect() }
+                        if sheets.is_empty() { vec![json!({})] } else { sheets.into_iter().map(|s| json!({ "workflow": s })).collect() }
                     }
                 };
                 cx.spawn_in(window, async move |this, cx| {
                     for params in targets {
-                        let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox.refresh", params) }).await;
+                        let result = cx.background_executor().spawn(async move { crate::daemon::call("workflow.refresh", params) }).await;
                         if let Err(e) = result {
                             let _ = this.update_in(cx, |this, window, cx| this.command_error("inbox.refresh", &e.message, window, cx));
                         }

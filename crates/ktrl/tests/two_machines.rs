@@ -3004,12 +3004,12 @@ fn two_machines_port_close() {
     assert_eq!(m.local.json(&["port", "close", REMOTE, &port.to_string()])["closed"], false);
 }
 
-// ---- inbox -----------------------------------------------------------------
+// ---- inbox and workflows -----------------------------------------------------
 //
-// Every machine runs its own inbox. Both hold the sheet `work`, its inbox `work/mine` and an item with the id `i-same0001` for the same pull request,
-// with different titles. Each runs a stub `gh` that answers its own title, so no daemon polls GitHub.
+// Every machine runs its own inboxes and workflows. Both hold the workflow `work`, its inbox `in-same0001` and an item with the id `i-same0001` for the
+// same pull request, with different titles. Each runs a stub `gh` that answers its own title, so no daemon polls GitHub.
 
-const INBOX_SHEET: &str = "name: Work\nnodes:\n  - {id: prs, type: github, query: \"is:open is:pr author:@me\"}\n  - {id: mine, type: inbox, title: My PRs}\nwires:\n  - {from: prs, to: mine}\n";
+const WORKFLOW: &str = "name: Work\nnodes:\n  - {id: prs, type: github, query: \"is:open is:pr author:@me\"}\n  - {id: mine, type: deliver, inbox: in-same0001}\nwires:\n  - {from: prs, to: mine}\n";
 
 fn pr_answer(prs: &[(u32, &str)]) -> String {
     let nodes: Vec<Value> = prs
@@ -3021,26 +3021,37 @@ fn pr_answer(prs: &[(u32, &str)]) -> String {
     json!({"data": {"s0": page, "s1": page}}).to_string()
 }
 
-/// Writes the sheet, the stub `gh` and the stored item `i-same0001` before the daemon of `scratch` starts.
+/// Writes the workflow, the stub `gh`, the inbox `in-same0001` and the stored item `i-same0001` before the daemon of `scratch` starts.
 fn seed_inbox(scratch: &Scratch, title: &str) {
     let answer = pr_answer(&[(7, title)]);
     scratch.install_gh(&answer);
-    std::fs::create_dir_all(scratch.path("config/inbox")).unwrap();
-    scratch.write_file("config/inbox/work.yaml", INBOX_SHEET);
+    std::fs::create_dir_all(scratch.path("config/workflows")).unwrap();
+    scratch.write_file("config/workflows/work.yaml", WORKFLOW);
     std::fs::create_dir_all(scratch.path("data")).unwrap();
     let database = scratch.path("data/inbox.db");
     {
         let mut store = inbox::InboxStore::open(&database).unwrap();
+        let made = store.create_inbox("My PRs", None, 1).unwrap();
         let root: Value = serde_json::from_str(&answer).unwrap();
         let seen = inbox::github::parse_nodes(root["data"]["s0"]["nodes"].as_array().unwrap(), "github.com");
         let (id, _) = store.upsert(&seen[0], 1).unwrap();
-        store.replace_source("work/prs", &["work/mine".to_owned()], &[id], &[]).unwrap();
+        store
+            .replace_source("work/prs", std::slice::from_ref(&made.id), &[id], &[])
+            .unwrap();
     }
     // Ids are random, and the point is two machines that hold the same one.
     let db = rusqlite::Connection::open(&database).unwrap();
-    db.execute("UPDATE items SET id = 'i-same0001'", []).unwrap();
-    db.execute("UPDATE memberships SET item_id = 'i-same0001'", []).unwrap();
-    db.execute("UPDATE item_events SET item_id = 'i-same0001'", []).unwrap();
+    db.execute("UPDATE items SET id = 'i-same0001'", [])
+        .unwrap();
+    db.execute(
+        "UPDATE memberships SET item_id = 'i-same0001', inbox = 'in-same0001'",
+        [],
+    )
+    .unwrap();
+    db.execute("UPDATE item_events SET item_id = 'i-same0001'", [])
+        .unwrap();
+    db.execute("UPDATE inboxes SET id = 'in-same0001'", [])
+        .unwrap();
 }
 
 fn inbox_machines() -> Machines {
@@ -3048,8 +3059,10 @@ fn inbox_machines() -> Machines {
     seed_inbox(&machines.local, "Local PR");
     seed_inbox(&machines.remote, "Box PR");
     machines.link(json!({}));
-    // Each daemon has made its first poll, so no poll of the seeded sheet is still to come.
-    wait_for("both daemons to poll once", || machines.local.gh_calls() >= 1 && machines.remote.gh_calls() >= 1);
+    // Each daemon has made its first poll, so no poll of the seeded workflow is still to come.
+    wait_for("both daemons to poll once", || {
+        machines.local.gh_calls() >= 1 && machines.remote.gh_calls() >= 1
+    });
     machines
 }
 
@@ -3061,27 +3074,42 @@ fn item_titles(listed: &Value) -> Vec<&str> {
 fn two_machines_inbox_list() {
     let machines = inbox_machines();
     let all = machines.local.json(&["inbox", "list"]);
-    assert_eq!(all["sheets"], json!([{"id": "work", "machine": "local", "name": "Work", "error": null}, {"id": "work", "machine": REMOTE, "name": "Work", "error": null}]), "{all}");
     assert_eq!(
         all["inboxes"],
         json!([
-            {"id": "local/work/mine", "machine": "local", "sheet": "work", "node": "mine", "title": "My PRs", "folder": null, "unread": 1, "open": 1, "tags": [], "folder_tags": []},
-            {"id": "box/work/mine", "machine": REMOTE, "sheet": "work", "node": "mine", "title": "My PRs", "folder": null, "unread": 1, "open": 1, "tags": [], "folder_tags": []}
+            {"id": "local/in-same0001", "machine": "local", "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "tags": [], "folder_tags": []},
+            {"id": "box/in-same0001", "machine": REMOTE, "title": "My PRs", "folder": null, "position": 0, "unread": 1, "open": 1, "tags": [], "folder_tags": []}
         ])
     );
-    let sources: Vec<(&str, &str)> = all["sources"].as_array().unwrap().iter().map(|row| (row["id"].as_str().unwrap(), row["machine"].as_str().unwrap())).collect();
-    assert_eq!(sources, [("local/work/prs", "local"), ("box/work/prs", REMOTE)], "{all}");
-    let states: Vec<(&str, &str)> = all["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap())).collect();
-    assert_eq!(states, [("local", "connected"), (REMOTE, "connected")], "{all}");
+    let states: Vec<(&str, &str)> = all["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        states,
+        [("local", "connected"), (REMOTE, "connected")],
+        "{all}"
+    );
 
     let there = machines.local.json(&["inbox", "list", "--machine", REMOTE]);
     assert_eq!(there["inboxes"].as_array().unwrap().len(), 1, "{there}");
-    assert_eq!(there["inboxes"][0]["id"], "box/work/mine");
-    let here = machines.local.json(&["inbox", "list", "--machine", "local"]);
-    assert_eq!(here["inboxes"][0]["id"], "local/work/mine", "{here}");
+    assert_eq!(there["inboxes"][0]["id"], "box/in-same0001");
+    let here = machines
+        .local
+        .json(&["inbox", "list", "--machine", "local"]);
+    assert_eq!(here["inboxes"][0]["id"], "local/in-same0001", "{here}");
 
     let own = machines.remote.json(&["inbox", "list"]);
-    assert_eq!((own["inboxes"][0]["id"].as_str(), own["machines"][0]["name"].as_str()), (Some("local/work/mine"), Some("local")), "the remote lists only its own: {own}");
+    assert_eq!(
+        (
+            own["inboxes"][0]["id"].as_str(),
+            own["machines"][0]["name"].as_str()
+        ),
+        (Some("local/in-same0001"), Some("local")),
+        "the remote lists only its own: {own}"
+    );
     assert_eq!(own["inboxes"].as_array().unwrap().len(), 1);
 
     let unknown = machines.local.run(&["inbox", "list", "--machine", "nowhere"]);
@@ -3100,40 +3128,183 @@ fn two_machines_inbox_list_shows_an_offline_machine_without_rows() {
 }
 
 #[test]
+fn two_machines_workflow_list() {
+    let machines = inbox_machines();
+    let all = machines.local.json(&["workflow", "list"]);
+    assert_eq!(
+        all["workflows"],
+        json!([{"id": "local/work", "machine": "local", "title": "Work", "error": null}, {"id": "box/work", "machine": REMOTE, "title": "Work", "error": null}]),
+        "{all}"
+    );
+    let sources: Vec<(&str, &str, &str)> = all["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap(),
+                row["machine"].as_str().unwrap(),
+                row["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            ("local/work/prs", "local", "github"),
+            ("local/work/mine", "local", "deliver"),
+            ("box/work/prs", REMOTE, "github"),
+            ("box/work/mine", REMOTE, "deliver")
+        ],
+        "{all}"
+    );
+
+    let there = machines
+        .local
+        .json(&["workflow", "list", "--machine", REMOTE]);
+    assert_eq!(there["workflows"].as_array().unwrap().len(), 1, "{there}");
+    assert_eq!(there["workflows"][0]["id"], "box/work");
+    let own = machines.remote.json(&["workflow", "list"]);
+    assert_eq!(
+        own["workflows"][0]["id"], "local/work",
+        "the remote lists only its own: {own}"
+    );
+    let unknown = machines
+        .local
+        .run(&["workflow", "list", "--machine", "nowhere"]);
+    assert_eq!(unknown.status.code(), Some(3), "{}", stderr(&unknown));
+}
+
+#[test]
 fn two_machines_inbox_item_list() {
     let machines = inbox_machines();
-    let there = machines.local.json(&["inbox", "item", "list", "box/work/mine"]);
-    assert_eq!((item_titles(&there), there["machine"].as_str(), there["inbox"].as_str()), (vec!["Box PR"], Some(REMOTE), Some("box/work/mine")), "{there}");
-    let row = &there["items"][0];
-    assert_eq!((row["id"].as_str(), row["machine"].as_str(), row["unread"].as_bool(), row["payload"]["id"].as_str()), (Some("box/i-same0001"), Some(REMOTE), Some(true), Some("acme/app#7")), "{row}");
-
-    let by_flag = machines.local.json(&["inbox", "item", "list", "work/mine", "--machine", REMOTE]);
-    assert_eq!(item_titles(&by_flag), ["Box PR"], "{by_flag}");
-
-    let here = machines.local.json(&["inbox", "item", "list", "work/mine"]);
-    assert_eq!((item_titles(&here), here["items"][0]["id"].as_str(), here["inbox"].as_str()), (vec!["Local PR"], Some("local/i-same0001"), Some("local/work/mine")), "a bare id is local: {here}");
-    let named = machines.local.json(&["inbox", "item", "list", "local/work/mine"]);
+    let there = machines
+        .local
+        .json(&["inbox", "item", "list", "box/in-same0001"]);
+    assert_eq!(
+        (
+            item_titles(&there),
+            there["machine"].as_str(),
+            there["inbox"].as_str()
+        ),
+        (vec!["Box PR"], Some(REMOTE), Some("box/in-same0001")),
+        "{there}"
+    );
+    let by_flag =
+        machines
+            .local
+            .json(&["inbox", "item", "list", "in-same0001", "--machine", REMOTE]);
+    assert_eq!(
+        (item_titles(&by_flag), by_flag["inbox"].as_str()),
+        (vec!["Box PR"], Some("box/in-same0001")),
+        "{by_flag}"
+    );
+    let here = machines
+        .local
+        .json(&["inbox", "item", "list", "in-same0001"]);
+    assert_eq!(
+        (
+            item_titles(&here),
+            here["items"][0]["id"].as_str(),
+            here["inbox"].as_str()
+        ),
+        (
+            vec!["Local PR"],
+            Some("local/i-same0001"),
+            Some("local/in-same0001")
+        ),
+        "a bare id is local: {here}"
+    );
+    let named = machines
+        .local
+        .json(&["inbox", "item", "list", "local/in-same0001"]);
     assert_eq!(item_titles(&named), ["Local PR"]);
-    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])), ["Box PR"]);
+    assert_eq!(
+        item_titles(
+            &machines
+                .remote
+                .json(&["inbox", "item", "list", "in-same0001"])
+        ),
+        ["Box PR"]
+    );
 
-    let clash = machines.local.run(&["inbox", "item", "list", "box/work/mine", "--machine", "local"]);
+    let clash = machines.local.run(&[
+        "inbox",
+        "item",
+        "list",
+        "box/in-same0001",
+        "--machine",
+        "local",
+    ]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
-    let missing = machines.local.run(&["inbox", "item", "list", "box/work/none"]);
+    let missing = machines
+        .local
+        .run(&["inbox", "item", "list", "box/in-none0000"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
 
 #[test]
 fn two_machines_inbox_item_show() {
     let machines = inbox_machines();
-    let by_id = machines.local.json(&["inbox", "item", "show", "box/i-same0001"]);
-    assert_eq!((by_id["id"].as_str(), by_id["machine"].as_str(), by_id["title"].as_str(), by_id["inboxes"].clone()), (Some("box/i-same0001"), Some(REMOTE), Some("Box PR"), json!(["box/work/mine"])), "the id names the machine: {by_id}");
-    let by_flag = machines.local.json(&["inbox", "item", "show", "i-same0001", "--machine", REMOTE]);
-    assert_eq!((by_flag["id"].as_str(), by_flag["title"].as_str()), (Some("box/i-same0001"), Some("Box PR")), "{by_flag}");
-    let here = machines.local.json(&["inbox", "item", "show", "local/i-same0001"]);
-    assert_eq!((here["id"].as_str(), here["title"].as_str(), here["inboxes"].clone()), (Some("local/i-same0001"), Some("Local PR"), json!(["local/work/mine"])), "{here}");
-    assert_eq!(machines.local.json(&["inbox", "item", "show", "i-same0001"])["title"], "Local PR", "a bare id is local");
+    let by_id = machines
+        .local
+        .json(&["inbox", "item", "show", "box/i-same0001"]);
+    assert_eq!(
+        (
+            by_id["id"].as_str(),
+            by_id["machine"].as_str(),
+            by_id["title"].as_str(),
+            by_id["inboxes"].clone()
+        ),
+        (
+            Some("box/i-same0001"),
+            Some(REMOTE),
+            Some("Box PR"),
+            json!(["box/in-same0001"])
+        ),
+        "{by_id}"
+    );
+    let by_flag =
+        machines
+            .local
+            .json(&["inbox", "item", "show", "i-same0001", "--machine", REMOTE]);
+    assert_eq!(
+        (by_flag["id"].as_str(), by_flag["title"].as_str()),
+        (Some("box/i-same0001"), Some("Box PR")),
+        "{by_flag}"
+    );
+    let here = machines
+        .local
+        .json(&["inbox", "item", "show", "local/i-same0001"]);
+    assert_eq!(
+        (
+            here["id"].as_str(),
+            here["title"].as_str(),
+            here["inboxes"].clone()
+        ),
+        (
+            Some("local/i-same0001"),
+            Some("Local PR"),
+            json!(["local/in-same0001"])
+        ),
+        "{here}"
+    );
+    assert_eq!(
+        machines
+            .local
+            .json(&["inbox", "item", "show", "i-same0001"])["title"],
+        "Local PR",
+        "a bare id is local"
+    );
 
-    let clash = machines.local.run(&["inbox", "item", "show", "box/i-same0001", "--machine", "local"]);
+    let clash = machines.local.run(&[
+        "inbox",
+        "item",
+        "show",
+        "box/i-same0001",
+        "--machine",
+        "local",
+    ]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
     let missing = machines.local.run(&["inbox", "item", "show", "box/i-nothere0"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
@@ -3143,128 +3314,615 @@ fn two_machines_inbox_item_show() {
 fn two_machines_inbox_seen() {
     let machines = inbox_machines();
     let (mut events, snapshot) = subscribe_to(&machines.local, &["inbox"]);
-    assert_eq!(snapshot["result"]["snapshot"]["inbox"], json!([{"machine": "local", "inbox": "local/work/mine", "unread": 1, "open": 1}]), "{snapshot}");
-    let box_snapshot = events.next_line(Duration::from_secs(10), |line| line["method"] == "snapshot").expect("a snapshot for box");
-    assert_eq!(box_snapshot["params"]["snapshot"]["inbox"], json!([{"machine": REMOTE, "inbox": "box/work/mine", "unread": 1, "open": 1}]), "{box_snapshot}");
+    assert_eq!(
+        snapshot["result"]["snapshot"]["inbox"],
+        json!([{"machine": "local", "inbox": "local/in-same0001", "unread": 1, "open": 1}]),
+        "{snapshot}"
+    );
+    let box_snapshot = events
+        .next_line(Duration::from_secs(10), |line| line["method"] == "snapshot")
+        .expect("a snapshot for box");
+    assert_eq!(
+        box_snapshot["params"]["snapshot"]["inbox"],
+        json!([{"machine": REMOTE, "inbox": "box/in-same0001", "unread": 1, "open": 1}]),
+        "{box_snapshot}"
+    );
 
-    let seen = machines.local.json(&["inbox", "seen", "box/work/mine"]);
-    assert_eq!((seen["machine"].as_str(), seen["inbox"].as_str(), seen["unread"].as_u64(), seen["open"].as_u64()), (Some(REMOTE), Some("box/work/mine"), Some(0), Some(1)), "{seen}");
-    let event = events.next_line(Duration::from_secs(10), |line| line["method"] == "event" && line["params"]["type"] == "inbox.changed").expect("inbox.changed from box");
+    let seen = machines.local.json(&["inbox", "seen", "box/in-same0001"]);
+    assert_eq!(
+        (
+            seen["machine"].as_str(),
+            seen["inbox"].as_str(),
+            seen["unread"].as_u64(),
+            seen["open"].as_u64()
+        ),
+        (Some(REMOTE), Some("box/in-same0001"), Some(0), Some(1)),
+        "{seen}"
+    );
+    let event = events
+        .next_line(Duration::from_secs(10), |line| {
+            line["method"] == "event" && line["params"]["type"] == "inbox.changed"
+        })
+        .expect("inbox.changed from box");
     assert_eq!(event["params"]["machine"], REMOTE);
-    assert_eq!(event["params"]["data"], json!({"machine": REMOTE, "inbox": "box/work/mine", "unread": 0, "open": 1}), "{event}");
-    assert_eq!(machines.remote.json(&["inbox", "list"])["inboxes"][0]["unread"], 0, "box's own view");
+    assert_eq!(
+        event["params"]["data"],
+        json!({"machine": REMOTE, "inbox": "box/in-same0001", "unread": 0, "open": 1}),
+        "{event}"
+    );
+    assert_eq!(
+        machines.remote.json(&["inbox", "list"])["inboxes"][0]["unread"],
+        0,
+        "box's own view"
+    );
     let all = machines.local.json(&["inbox", "list"]);
     assert_eq!((all["inboxes"][0]["unread"].as_u64(), all["inboxes"][1]["unread"].as_u64()), (Some(1), Some(0)), "only box's inbox is marked: {all}");
 
-    let again = machines.local.json(&["inbox", "seen", "work/mine", "--machine", REMOTE, "--up-to", "0"]);
-    assert_eq!((again["machine"].as_str(), again["unread"].as_u64()), (Some(REMOTE), Some(1)), "{again}");
-    let local = machines.local.json(&["inbox", "seen", "work/mine"]);
-    assert_eq!((local["machine"].as_str(), local["inbox"].as_str(), local["unread"].as_u64()), (Some("local"), Some("local/work/mine"), Some(0)), "a bare id is local: {local}");
-    assert_eq!(machines.remote.json(&["inbox", "list"])["inboxes"][0]["unread"], 1, "box is untouched by the local mark");
+    let again = machines.local.json(&[
+        "inbox",
+        "seen",
+        "in-same0001",
+        "--machine",
+        REMOTE,
+        "--up-to",
+        "0",
+    ]);
+    assert_eq!(
+        (again["machine"].as_str(), again["unread"].as_u64()),
+        (Some(REMOTE), Some(1)),
+        "{again}"
+    );
+    let local = machines.local.json(&["inbox", "seen", "in-same0001"]);
+    assert_eq!(
+        (
+            local["machine"].as_str(),
+            local["inbox"].as_str(),
+            local["unread"].as_u64()
+        ),
+        (Some("local"), Some("local/in-same0001"), Some(0)),
+        "a bare id is local: {local}"
+    );
+    assert_eq!(
+        machines.remote.json(&["inbox", "list"])["inboxes"][0]["unread"],
+        1,
+        "box is untouched by the local mark"
+    );
 
-    let clash = machines.local.run(&["inbox", "seen", "box/work/mine", "--machine", "local"]);
+    let clash = machines
+        .local
+        .run(&["inbox", "seen", "box/in-same0001", "--machine", "local"]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
-    let none = machines.local.run(&["inbox", "seen", "box/work/nowhere"]);
+    let none = machines.local.run(&["inbox", "seen", "box/in-nowhere0"]);
     assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
 }
 
 #[test]
-fn two_machines_inbox_refresh() {
+fn two_machines_inbox_create_update_and_delete() {
+    let machines = inbox_machines();
+    let made = machines
+        .local
+        .json(&["inbox", "create", "On box", "--machine", REMOTE]);
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert!(
+        id.starts_with("box/in-") && made["machine"] == REMOTE,
+        "{made}"
+    );
+    let bare = id.strip_prefix("box/").unwrap();
+    let on_box = machines.remote.json(&["inbox", "list"]);
+    assert!(
+        on_box["inboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == format!("local/{bare}") && row["title"] == "On box"),
+        "the remote keeps it: {on_box}"
+    );
+    let here = machines
+        .local
+        .json(&["inbox", "list", "--machine", "local"]);
+    assert_eq!(
+        here["inboxes"].as_array().unwrap().len(),
+        1,
+        "nothing was made here: {here}"
+    );
+
+    let renamed = machines
+        .local
+        .json(&["inbox", "update", &id, "--title", "Renamed"]);
+    assert_eq!(
+        (
+            renamed["id"].as_str(),
+            renamed["title"].as_str(),
+            renamed["machine"].as_str()
+        ),
+        (Some(id.as_str()), Some("Renamed"), Some(REMOTE)),
+        "{renamed}"
+    );
+    let by_flag = machines.local.json(&[
+        "inbox",
+        "update",
+        bare,
+        "--machine",
+        REMOTE,
+        "--title",
+        "Again",
+    ]);
+    assert_eq!(by_flag["id"], id.as_str(), "{by_flag}");
+    let clash = machines
+        .local
+        .run(&["inbox", "update", &id, "--machine", "local", "--title", "x"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
+    let missing = machines
+        .local
+        .run(&["inbox", "update", "box/in-nowhere0", "--title", "x"]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+
+    // A deliver node names in-same0001 on both machines, so deleting it is refused until forced, and only on the machine asked.
+    let refused = machines.local.run(&["inbox", "delete", "box/in-same0001"]);
+    assert_eq!(refused.status.code(), Some(4), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("work"), "{}", stderr(&refused));
+    let forced = machines
+        .local
+        .json(&["inbox", "delete", "box/in-same0001", "--force"]);
+    assert_eq!(
+        (forced["id"].as_str(), forced["machine"].as_str()),
+        (Some("box/in-same0001"), Some(REMOTE)),
+        "{forced}"
+    );
+    let all = machines.local.json(&["inbox", "list"]);
+    let ids: Vec<&str> = all["inboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        ids.contains(&"local/in-same0001") && !ids.contains(&"box/in-same0001"),
+        "{all}"
+    );
+    let plain = machines.local.json(&["inbox", "delete", &id]);
+    assert_eq!(
+        plain["id"],
+        id.as_str(),
+        "an inbox no workflow names goes without force: {plain}"
+    );
+}
+
+#[test]
+fn two_machines_inbox_folder_create_update_and_delete() {
+    let machines = inbox_machines();
+    let made = machines
+        .local
+        .json(&["inbox", "folder", "create", "Reviews", "--machine", REMOTE]);
+    let folder = made["id"].as_str().unwrap().to_owned();
+    assert!(
+        folder.starts_with("box/fo-") && made["machine"] == REMOTE,
+        "{made}"
+    );
+    assert_eq!(
+        machines
+            .local
+            .json(&["inbox", "list", "--machine", "local"])["folders"],
+        json!([]),
+        "nothing was made here"
+    );
+    let listed = machines.local.json(&["inbox", "list"]);
+    assert_eq!(listed["folders"][0]["id"], folder.as_str(), "{listed}");
+
+    let moved = machines
+        .local
+        .json(&["inbox", "update", "box/in-same0001", "--folder", &folder]);
+    assert_eq!(moved["folder"], folder.as_str(), "{moved}");
+    let renamed =
+        machines
+            .local
+            .json(&["inbox", "folder", "update", &folder, "--name", "Reviewing"]);
+    assert_eq!(
+        (renamed["id"].as_str(), renamed["name"].as_str()),
+        (Some(folder.as_str()), Some("Reviewing")),
+        "{renamed}"
+    );
+    let clash = machines.local.run(&[
+        "inbox",
+        "folder",
+        "update",
+        &folder,
+        "--machine",
+        "local",
+        "--name",
+        "x",
+    ]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
+
+    let deleted = machines.local.json(&["inbox", "folder", "delete", &folder]);
+    assert_eq!(
+        (deleted["id"].as_str(), deleted["moved"].clone()),
+        (Some(folder.as_str()), json!(["box/in-same0001"])),
+        "{deleted}"
+    );
+    let after = machines.local.json(&["inbox", "list", "--machine", REMOTE]);
+    assert!(
+        after["inboxes"][0]["folder"].is_null() && after["folders"] == json!([]),
+        "{after}"
+    );
+    let missing = machines.local.run(&["inbox", "folder", "delete", &folder]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
+fn two_machines_workflow_refresh() {
     let machines = inbox_machines();
     let (local_before, box_before) = (machines.local.gh_calls(), machines.remote.gh_calls());
-    machines.remote.set_gh_answer(&pr_answer(&[(7, "Box PR"), (8, "Box PR two")]));
-    let refreshed = machines.local.json(&["inbox", "refresh", "--sheet", "box/work"]);
-    assert_eq!((refreshed["machine"].as_str(), refreshed["sources"].clone()), (Some(REMOTE), json!(["box/work/prs"])), "{refreshed}");
-    wait_for("box to poll again and list both", || item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])).len() == 2);
+    machines
+        .remote
+        .set_gh_answer(&pr_answer(&[(7, "Box PR"), (8, "Box PR two")]));
+    let refreshed = machines
+        .local
+        .json(&["workflow", "refresh", "--workflow", "box/work"]);
+    assert_eq!(
+        (refreshed["machine"].as_str(), refreshed["sources"].clone()),
+        (Some(REMOTE), json!(["box/work/prs"])),
+        "{refreshed}"
+    );
+    wait_for("box to poll again and list both", || {
+        item_titles(
+            &machines
+                .remote
+                .json(&["inbox", "item", "list", "in-same0001"]),
+        )
+        .len()
+            == 2
+    });
     assert!(machines.remote.gh_calls() > box_before);
-    assert_eq!(item_titles(&machines.local.json(&["inbox", "item", "list", "work/mine"])), ["Local PR"], "the local inbox is not polled");
-    assert_eq!(machines.local.gh_calls(), local_before, "the hub's own source is not asked to poll");
+    assert_eq!(
+        item_titles(
+            &machines
+                .local
+                .json(&["inbox", "item", "list", "in-same0001"])
+        ),
+        ["Local PR"],
+        "the local inbox is not polled"
+    );
+    assert_eq!(
+        machines.local.gh_calls(),
+        local_before,
+        "the hub's own source is not asked to poll"
+    );
 
     machines.remote.set_gh_answer(&pr_answer(&[(7, "Box PR")]));
-    let by_flag = machines.local.json(&["inbox", "refresh", "--inbox", "work/mine", "--machine", REMOTE]);
+    let by_flag = machines.local.json(&[
+        "workflow",
+        "refresh",
+        "--inbox",
+        "in-same0001",
+        "--machine",
+        REMOTE,
+    ]);
     assert_eq!(by_flag["machine"], REMOTE, "{by_flag}");
-    wait_for("the refresh to reach box", || item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])).len() == 1);
+    wait_for("the refresh to reach box", || {
+        item_titles(
+            &machines
+                .remote
+                .json(&["inbox", "item", "list", "in-same0001"]),
+        )
+        .len()
+            == 1
+    });
     assert_eq!(machines.local.gh_calls(), local_before);
 
-    machines.local.set_gh_answer(&pr_answer(&[(7, "Local PR"), (9, "Local PR two")]));
-    let here = machines.local.json(&["inbox", "refresh", "--inbox", "work/mine"]);
-    assert_eq!((here["machine"].as_str(), here["sources"].clone()), (Some("local"), json!(["local/work/prs"])), "no machine means local: {here}");
-    wait_for("the local poll", || machines.local.gh_calls() > local_before);
+    machines
+        .local
+        .set_gh_answer(&pr_answer(&[(7, "Local PR"), (9, "Local PR two")]));
+    let here = machines
+        .local
+        .json(&["workflow", "refresh", "--inbox", "in-same0001"]);
+    assert_eq!(
+        (here["machine"].as_str(), here["sources"].clone()),
+        (Some("local"), json!(["local/work/prs"])),
+        "no machine means local: {here}"
+    );
+    wait_for("the local poll", || {
+        machines.local.gh_calls() > local_before
+    });
 
-    let clash = machines.local.run(&["inbox", "refresh", "--sheet", "box/work", "--machine", "local"]);
+    let clash = machines.local.run(&[
+        "workflow",
+        "refresh",
+        "--workflow",
+        "box/work",
+        "--machine",
+        "local",
+    ]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
-    let none = machines.local.run(&["inbox", "refresh", "--sheet", "box/nowhere"]);
+    let none = machines
+        .local
+        .run(&["workflow", "refresh", "--workflow", "box/nowhere"]);
     assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
 }
 
 #[test]
-fn two_machines_inbox_sheet_get() {
+fn two_machines_workflow_get() {
     let machines = inbox_machines();
-    let there = machines.local.json(&["inbox", "sheet", "get", "box/work"]);
-    assert_eq!((there["id"].as_str(), there["machine"].as_str(), there["text"].as_str(), there["error"].clone()), (Some("work"), Some(REMOTE), Some(INBOX_SHEET), Value::Null), "{there}");
-    machines.remote.write_file("config/inbox/work.yaml", &format!("# box only\n{INBOX_SHEET}"));
-    wait_for("the edit to reach the remote sheet", || machines.remote.json(&["inbox", "sheet", "get", "work"])["text"].as_str().is_some_and(|text| text.starts_with("# box only")));
-    let here = machines.local.json(&["inbox", "sheet", "get", "work"]);
-    assert_eq!((here["machine"].as_str(), here["text"].as_str()), (Some("local"), Some(INBOX_SHEET)), "the local sheet is its own: {here}");
+    let there = machines.local.json(&["workflow", "get", "box/work"]);
+    assert_eq!(
+        (
+            there["id"].as_str(),
+            there["machine"].as_str(),
+            there["text"].as_str(),
+            there["error"].clone()
+        ),
+        (Some("box/work"), Some(REMOTE), Some(WORKFLOW), Value::Null),
+        "{there}"
+    );
+    machines.remote.write_file(
+        "config/workflows/work.yaml",
+        &format!("# box only\n{WORKFLOW}"),
+    );
+    wait_for("the edit to reach the remote workflow", || {
+        machines.remote.json(&["workflow", "get", "work"])["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("# box only"))
+    });
+    let here = machines.local.json(&["workflow", "get", "work"]);
+    assert_eq!(
+        (here["machine"].as_str(), here["text"].as_str()),
+        (Some("local"), Some(WORKFLOW)),
+        "the local workflow is its own: {here}"
+    );
 
-    let none = machines.local.run(&["inbox", "sheet", "get", "box/nowhere"]);
+    let none = machines.local.run(&["workflow", "get", "box/nowhere"]);
     assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
-    let clash = machines.local.run(&["inbox", "sheet", "get", "box/work", "--machine", "local"]);
+    let clash = machines
+        .local
+        .run(&["workflow", "get", "box/work", "--machine", "local"]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
 }
 
 #[test]
-fn two_machines_inbox_sheet_put() {
+fn two_machines_workflow_create_and_delete() {
     let machines = inbox_machines();
-    let text = INBOX_SHEET.replace("My PRs", "Box only");
-    let put = machines.local.json(&["inbox", "sheet", "put", "box/extra", "--text", &text]);
-    assert_eq!((put["id"].as_str(), put["machine"].as_str(), put["created"].clone()), (Some("extra"), Some(REMOTE), json!(true)), "{put}");
-    assert_eq!(std::fs::read_to_string(machines.remote.path("config/inbox/extra.yaml")).unwrap(), text, "the remote wrote its own file");
-    assert!(!machines.local.path("config/inbox/extra.yaml").exists(), "nothing was written here");
-    let listed = machines.local.json(&["inbox", "list", "--machine", REMOTE]);
-    assert!(listed["sheets"].as_array().unwrap().iter().any(|sheet| sheet["id"] == "extra"), "applied on the remote at once: {listed}");
-    assert_eq!(machines.local.run(&["inbox", "sheet", "get", "extra"]).status.code(), Some(3));
+    let made = machines
+        .local
+        .json(&["workflow", "create", "On box", "--machine", REMOTE]);
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert!(
+        id.starts_with("box/wf-") && made["machine"] == REMOTE,
+        "{made}"
+    );
+    let bare = id.strip_prefix("box/").unwrap();
+    assert!(
+        machines
+            .remote
+            .path(&format!("config/workflows/{bare}.yaml"))
+            .exists(),
+        "the remote wrote its own file"
+    );
+    assert!(
+        !machines
+            .local
+            .path(&format!("config/workflows/{bare}.yaml"))
+            .exists(),
+        "nothing was written here"
+    );
+    wait_for("the new workflow to list", || {
+        machines
+            .local
+            .json(&["workflow", "list", "--machine", REMOTE])["workflows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id.as_str())
+    });
 
-    // A graph is written by the machine that holds the sheet, in its own layout.
-    let got = machines.local.json(&["inbox", "sheet", "get", "box/extra"]);
-    assert_eq!(got["graph"]["nodes"][1], json!({"id": "mine", "type": "inbox", "pos": null, "fields": {"title": "Box only"}}), "{got}");
+    let deleted = machines.local.json(&["workflow", "delete", &id]);
+    assert_eq!(
+        (deleted["id"].as_str(), deleted["machine"].as_str()),
+        (Some(id.as_str()), Some(REMOTE)),
+        "{deleted}"
+    );
+    assert!(
+        !machines
+            .remote
+            .path(&format!("config/workflows/{bare}.yaml"))
+            .exists()
+    );
+    let again = machines.local.run(&["workflow", "delete", &id]);
+    assert_eq!(again.status.code(), Some(3), "{}", stderr(&again));
+    let clash = machines
+        .local
+        .run(&["workflow", "delete", "box/work", "--machine", "local"]);
+    assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
+    assert_eq!(
+        item_titles(
+            &machines
+                .local
+                .json(&["inbox", "item", "list", "box/in-same0001"])
+        ),
+        ["Box PR"],
+        "deleting a workflow of box keeps its inbox items"
+    );
+}
+
+#[test]
+fn two_machines_workflow_put() {
+    let machines = inbox_machines();
+    let text = WORKFLOW.replace("name: Work", "name: Box only");
+    let put = machines
+        .local
+        .json(&["workflow", "put", "box/extra", "--text", &text]);
+    assert_eq!(
+        (
+            put["id"].as_str(),
+            put["machine"].as_str(),
+            put["created"].clone()
+        ),
+        (Some("box/extra"), Some(REMOTE), json!(true)),
+        "{put}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(machines.remote.path("config/workflows/extra.yaml")).unwrap(),
+        text,
+        "the remote wrote its own file"
+    );
+    assert!(
+        !machines.local.path("config/workflows/extra.yaml").exists(),
+        "nothing was written here"
+    );
+    let listed = machines
+        .local
+        .json(&["workflow", "list", "--machine", REMOTE]);
+    assert!(
+        listed["workflows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|workflow| workflow["id"] == "box/extra"),
+        "applied on the remote at once: {listed}"
+    );
+    assert_eq!(
+        machines
+            .local
+            .run(&["workflow", "get", "extra"])
+            .status
+            .code(),
+        Some(3)
+    );
+
+    // A graph is written by the machine that holds the workflow, in its own layout.
+    let got = machines.local.json(&["workflow", "get", "box/extra"]);
+    assert_eq!(
+        got["graph"]["nodes"][1],
+        json!({"id": "mine", "type": "deliver", "pos": null, "fields": {"inbox": "in-same0001"}}),
+        "{got}"
+    );
     assert_eq!(got["ports"]["prs"], json!({"inputs": 0, "outputs": 1}));
     let mut graph = got["graph"].clone();
     graph["nodes"][1]["pos"] = json!([10, 20]);
-    graph["nodes"][1]["fields"]["title"] = json!("Moved");
-    let by_graph = machines.local.json(&["inbox", "sheet", "put", "box/extra", "--graph", &graph.to_string()]);
-    assert_eq!((by_graph["machine"].as_str(), by_graph["created"].clone(), by_graph["comments_dropped"].clone()), (Some(REMOTE), json!(false), json!(false)), "{by_graph}");
-    let written = std::fs::read_to_string(machines.remote.path("config/inbox/extra.yaml")).unwrap();
-    assert!(written.contains("  - id: mine\n    type: inbox\n    title: Moved\n    pos: [10, 20]\n"), "{written}");
-    assert!(!machines.local.path("config/inbox/extra.yaml").exists());
-    let both = machines.local.run(&["inbox", "sheet", "put", "box/extra", "--text", &text, "--graph", &graph.to_string()]);
+    let by_graph = machines.local.json(&[
+        "workflow",
+        "put",
+        "box/extra",
+        "--graph",
+        &graph.to_string(),
+    ]);
+    assert_eq!(
+        (
+            by_graph["machine"].as_str(),
+            by_graph["created"].clone(),
+            by_graph["comments_dropped"].clone()
+        ),
+        (Some(REMOTE), json!(false), json!(false)),
+        "{by_graph}"
+    );
+    let written =
+        std::fs::read_to_string(machines.remote.path("config/workflows/extra.yaml")).unwrap();
+    assert!(
+        written.contains(
+            "  - id: mine\n    type: deliver\n    inbox: in-same0001\n    pos: [10, 20]\n"
+        ),
+        "{written}"
+    );
+    assert!(!machines.local.path("config/workflows/extra.yaml").exists());
+    let both = machines.local.run(&[
+        "workflow",
+        "put",
+        "box/extra",
+        "--text",
+        &text,
+        "--graph",
+        &graph.to_string(),
+    ]);
     assert_eq!(both.status.code(), Some(2), "{}", stderr(&both));
-    let neither = machines.local.run(&["inbox", "sheet", "put", "box/extra"]);
+    let neither = machines.local.run(&["workflow", "put", "box/extra"]);
     assert_eq!(neither.status.code(), Some(2), "{}", stderr(&neither));
     let text = written;
 
-    let bad = machines.local.run(&["inbox", "sheet", "put", "box/extra", "--text", "nodes: ["]);
+    let bad = machines
+        .local
+        .run(&["workflow", "put", "box/extra", "--text", "nodes: ["]);
     assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
-    assert_eq!(machines.local.json(&["inbox", "sheet", "get", "box/extra"])["text"], text.as_str(), "a refused text writes nothing");
-    let local = machines.local.json(&["inbox", "sheet", "put", "mine", "--text", &INBOX_SHEET.replace("My PRs", "Local only")]);
-    assert_eq!((local["machine"].as_str(), local["created"].clone()), (Some("local"), json!(true)), "no machine means local: {local}");
-    assert!(machines.local.path("config/inbox/mine.yaml").exists());
+    assert_eq!(
+        machines.local.json(&["workflow", "get", "box/extra"])["text"],
+        text.as_str(),
+        "a refused text writes nothing"
+    );
+    let local = machines.local.json(&[
+        "workflow",
+        "put",
+        "mine",
+        "--text",
+        &WORKFLOW.replace("name: Work", "name: Local only"),
+    ]);
+    assert_eq!(
+        (local["machine"].as_str(), local["created"].clone()),
+        (Some("local"), json!(true)),
+        "no machine means local: {local}"
+    );
+    assert!(machines.local.path("config/workflows/mine.yaml").exists());
 }
 
 #[test]
-fn two_machines_inbox_preview() {
+fn two_machines_workflow_preview() {
     let machines = inbox_machines();
-    let there = machines.local.json(&["inbox", "preview", "box/work"]);
-    assert_eq!((there["machine"].as_str(), there["sheet"].as_str()), (Some(REMOTE), Some("work")), "{there}");
-    assert_eq!(there["nodes"][0]["emitted"][0]["sample"][0]["title"], "Box PR", "the remote's own last poll: {there}");
+    let there = machines.local.json(&["workflow", "preview", "box/work"]);
+    assert_eq!(
+        (there["machine"].as_str(), there["workflow"].as_str()),
+        (Some(REMOTE), Some("box/work")),
+        "{there}"
+    );
+    assert_eq!(
+        there["nodes"][0]["emitted"][0]["sample"][0]["title"], "Box PR",
+        "the remote's own last poll: {there}"
+    );
     assert_eq!(there["nodes"][1]["items"], json!(["acme/app#7"]));
-    let here = machines.local.json(&["inbox", "preview", "work"]);
-    assert_eq!((here["machine"].as_str(), here["nodes"][0]["emitted"][0]["sample"][0]["title"].as_str()), (Some("local"), Some("Local PR")), "{here}");
+    let here = machines.local.json(&["workflow", "preview", "work"]);
+    assert_eq!(
+        (
+            here["machine"].as_str(),
+            here["nodes"][0]["emitted"][0]["sample"][0]["title"].as_str()
+        ),
+        (Some("local"), Some("Local PR")),
+        "{here}"
+    );
 
-    let input = machines.local.json(&["inbox", "preview", "box/work", "--input", r#"{"prs": [{"id": "acme/app#40", "title": "Given"}]}"#]);
-    assert_eq!(input["nodes"][1]["items"], json!(["acme/app#40"]), "{input}");
-    let none = machines.local.run(&["inbox", "preview", "box/nowhere"]);
+    let input = machines.local.json(&[
+        "workflow",
+        "preview",
+        "box/work",
+        "--input",
+        r#"{"prs": [{"id": "acme/app#40", "title": "Given"}]}"#,
+    ]);
+    assert_eq!(
+        input["nodes"][1]["items"],
+        json!(["acme/app#40"]),
+        "{input}"
+    );
+    let none = machines.local.run(&["workflow", "preview", "box/nowhere"]);
     assert_eq!(none.status.code(), Some(3), "{}", stderr(&none));
+}
+
+#[test]
+fn two_machines_workflow_migrate() {
+    let machines = inbox_machines();
+    // Both daemons start with a `workflows/` folder, so nothing is pending, and the answer says which machine looked.
+    let there = machines
+        .local
+        .json(&["workflow", "migrate", "--dry-run", "--machine", REMOTE]);
+    assert_eq!(
+        (
+            there["machine"].as_str(),
+            there["dry_run"].clone(),
+            there["pending"].clone()
+        ),
+        (Some(REMOTE), json!(true), json!(false)),
+        "{there}"
+    );
+    let here = machines.local.json(&["workflow", "migrate", "--dry-run"]);
+    assert_eq!(
+        (here["machine"].as_str(), here["pending"].clone()),
+        (Some("local"), json!(false)),
+        "{here}"
+    );
 }
 
 #[test]
@@ -3273,54 +3931,210 @@ fn two_machines_inbox_item_archive() {
     let archived = machines.local.json(&["inbox", "item", "archive", "box/i-same0001"]);
     assert_eq!((archived["id"].as_str(), archived["machine"].as_str(), archived["archived"].as_bool(), archived["archived_actor"].as_str()), (Some("box/i-same0001"), Some(REMOTE), Some(true), Some("manual")), "{archived}");
     let all = machines.local.json(&["inbox", "list"]);
-    assert_eq!((all["inboxes"][0]["open"].as_u64(), all["inboxes"][1]["open"].as_u64()), (Some(1), Some(0)), "only box's inbox lost the item: {all}");
-    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])), Vec::<&str>::new());
-    assert_eq!(item_titles(&machines.local.json(&["inbox", "item", "list", "work/mine"])), ["Local PR"]);
-    let listed = machines.local.json(&["inbox", "item", "list", "box/work/mine", "--archived"]);
-    assert_eq!((item_titles(&listed), listed["items"][0]["id"].as_str(), listed["items"][0]["archived_reason"].as_str()), (vec!["Box PR"], Some("box/i-same0001"), Some("manual")), "{listed}");
-    let shown = machines.local.json(&["inbox", "item", "show", "box/i-same0001"]);
+    assert_eq!(
+        (
+            all["inboxes"][0]["open"].as_u64(),
+            all["inboxes"][1]["open"].as_u64()
+        ),
+        (Some(1), Some(0)),
+        "only box's inbox lost the item: {all}"
+    );
+    assert_eq!(
+        item_titles(
+            &machines
+                .remote
+                .json(&["inbox", "item", "list", "in-same0001"])
+        ),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        item_titles(
+            &machines
+                .local
+                .json(&["inbox", "item", "list", "in-same0001"])
+        ),
+        ["Local PR"]
+    );
+    let listed = machines
+        .local
+        .json(&["inbox", "item", "list", "box/in-same0001", "--archived"]);
+    assert_eq!(
+        (
+            item_titles(&listed),
+            listed["items"][0]["id"].as_str(),
+            listed["items"][0]["archived_reason"].as_str()
+        ),
+        (vec!["Box PR"], Some("box/i-same0001"), Some("manual")),
+        "{listed}"
+    );
+    let shown = machines
+        .local
+        .json(&["inbox", "item", "show", "box/i-same0001"]);
     assert_eq!(shown["archived_actor"], "manual", "{shown}");
 
-    let back = machines.local.json(&["inbox", "item", "archive", "i-same0001", "--archived", "false", "--machine", REMOTE]);
-    assert_eq!((back["id"].as_str(), back["archived"].as_bool()), (Some("box/i-same0001"), Some(false)), "{back}");
-    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])), ["Box PR"]);
+    let back = machines.local.json(&[
+        "inbox",
+        "item",
+        "archive",
+        "i-same0001",
+        "--archived",
+        "false",
+        "--machine",
+        REMOTE,
+    ]);
+    assert_eq!(
+        (back["id"].as_str(), back["archived"].as_bool()),
+        (Some("box/i-same0001"), Some(false)),
+        "{back}"
+    );
+    assert_eq!(
+        item_titles(
+            &machines
+                .remote
+                .json(&["inbox", "item", "list", "in-same0001"])
+        ),
+        ["Box PR"]
+    );
 
-    let here = machines.local.json(&["inbox", "item", "archive", "i-same0001"]);
-    assert_eq!((here["id"].as_str(), here["machine"].as_str()), (Some("local/i-same0001"), Some("local")), "a bare id is local: {here}");
-    assert_eq!(item_titles(&machines.remote.json(&["inbox", "item", "list", "work/mine"])), ["Box PR"], "box is untouched");
-    let clash = machines.local.run(&["inbox", "item", "archive", "box/i-same0001", "--machine", "local"]);
+    let here = machines
+        .local
+        .json(&["inbox", "item", "archive", "i-same0001"]);
+    assert_eq!(
+        (here["id"].as_str(), here["machine"].as_str()),
+        (Some("local/i-same0001"), Some("local")),
+        "a bare id is local: {here}"
+    );
+    assert_eq!(
+        item_titles(
+            &machines
+                .remote
+                .json(&["inbox", "item", "list", "in-same0001"])
+        ),
+        ["Box PR"],
+        "box is untouched"
+    );
+    let clash = machines.local.run(&[
+        "inbox",
+        "item",
+        "archive",
+        "box/i-same0001",
+        "--machine",
+        "local",
+    ]);
     assert_eq!(clash.status.code(), Some(2), "{}", stderr(&clash));
     let missing = machines.local.run(&["inbox", "item", "archive", "box/i-nothere0"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }
 
 #[test]
-fn two_machines_tag_an_inbox_and_a_folder_on_the_machine_that_runs_the_sheet() {
+fn two_machines_tag_an_inbox_and_a_folder_on_the_machine_that_keeps_them() {
     let machines = inbox_machines();
-    let with_folder = INBOX_SHEET.replace("title: My PRs", "title: My PRs, folder: Pull requests");
-    for scratch in [&machines.local, &machines.remote] {
-        scratch.write_file("config/inbox/work.yaml", &with_folder);
-    }
-    wait_for("both sheets to name the folder", || machines.local.json(&["inbox", "list"])["folders"].as_array().is_some_and(|rows| rows.len() == 2));
+    let local_folder = machines
+        .local
+        .json(&["inbox", "folder", "create", "Pull requests"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let box_folder = machines.local.json(&[
+        "inbox",
+        "folder",
+        "create",
+        "Pull requests",
+        "--machine",
+        REMOTE,
+    ])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    machines
+        .local
+        .json(&["inbox", "update", "in-same0001", "--folder", &local_folder]);
+    machines.local.json(&[
+        "inbox",
+        "update",
+        "box/in-same0001",
+        "--folder",
+        &box_folder,
+    ]);
 
-    let edited = machines.local.json(&["tag", "edit", "inbox", "box/work/mine", "--add", "urgent"]);
-    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some("box/work/mine"), json!(["urgent"])), "{edited}");
-    let set = machines.local.json(&["tag", "set", "folder", "box/work/Pull requests", "--tag", "team"]);
-    assert_eq!((set["id"].as_str(), set["tags"].clone()), (Some("box/work/Pull requests"), json!(["team"])), "{set}");
-    let local = machines.local.json(&["tag", "edit", "inbox", "work/mine", "--add", "mine"]);
-    assert_eq!((local["id"].as_str(), local["tags"].clone()), (Some("local/work/mine"), json!(["mine"])), "a bare id is local: {local}");
+    let edited =
+        machines
+            .local
+            .json(&["tag", "edit", "inbox", "box/in-same0001", "--add", "urgent"]);
+    assert_eq!(
+        (edited["id"].as_str(), edited["tags"].clone()),
+        (Some("box/in-same0001"), json!(["urgent"])),
+        "{edited}"
+    );
+    let set = machines
+        .local
+        .json(&["tag", "set", "folder", &box_folder, "--tag", "team"]);
+    assert_eq!(
+        (set["id"].as_str(), set["tags"].clone()),
+        (Some(box_folder.as_str()), json!(["team"])),
+        "{set}"
+    );
+    let local = machines
+        .local
+        .json(&["tag", "edit", "inbox", "in-same0001", "--add", "mine"]);
+    assert_eq!(
+        (local["id"].as_str(), local["tags"].clone()),
+        (Some("local/in-same0001"), json!(["mine"])),
+        "a bare id is local: {local}"
+    );
 
     let all = machines.local.json(&["inbox", "list"]);
-    let rows: Vec<(&str, Value, Value)> = all["inboxes"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["tags"].clone(), r["folder_tags"].clone())).collect();
-    assert_eq!(rows, [("local", json!(["mine"]), json!([])), (REMOTE, json!(["urgent"]), json!(["team"]))], "{all}");
-    let folders: Vec<(&str, &str)> = all["folders"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap())).collect();
-    assert_eq!(folders, [("local/work/Pull requests", "local"), ("box/work/Pull requests", REMOTE)], "{all}");
+    let rows: Vec<(&str, Value, Value)> = all["inboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["machine"].as_str().unwrap(),
+                r["tags"].clone(),
+                r["folder_tags"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("local", json!(["mine"]), json!([])),
+            (REMOTE, json!(["urgent"]), json!(["team"]))
+        ],
+        "{all}"
+    );
+    let folders: Vec<(&str, &str)> = all["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        folders,
+        [
+            (local_folder.as_str(), "local"),
+            (box_folder.as_str(), REMOTE)
+        ],
+        "{all}"
+    );
     let own = machines.remote.json(&["inbox", "list"]);
     assert_eq!(own["inboxes"][0]["tags"], json!(["urgent"]), "box holds its own tags");
 
     let counted = machines.local.json(&["tag", "list"]);
-    let urgent = counted["tags"].as_array().unwrap().iter().find(|r| r["tag"] == "urgent").unwrap();
-    assert_eq!((urgent["machine"].as_str(), urgent["inboxes"].as_u64()), (Some(REMOTE), Some(1)), "{counted}");
-    let missing = machines.local.run(&["tag", "edit", "inbox", "box/work/nowhere", "--add", "x"]);
+    let urgent = counted["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["tag"] == "urgent")
+        .unwrap();
+    assert_eq!(
+        (urgent["machine"].as_str(), urgent["inboxes"].as_u64()),
+        (Some(REMOTE), Some(1)),
+        "{counted}"
+    );
+    let missing = machines
+        .local
+        .run(&["tag", "edit", "inbox", "box/in-nowhere0", "--add", "x"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
 }

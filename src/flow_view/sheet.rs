@@ -1,4 +1,4 @@
-//! An inbox sheet as the flow view reads it: the `inbox_sheet.get` answer cut down to what the
+//! An inbox sheet as the flow view reads it: the `workflow.get` answer cut down to what the
 //! canvas draws. The daemon owns the shapes (`InboxSheetGetOut` in `ktrlr-ops`).
 
 use serde_json::{Map, Value};

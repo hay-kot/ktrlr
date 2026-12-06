@@ -4667,8 +4667,122 @@
       "toolset": "sessions"
     },
     {
+      "effect": "write",
+      "guidance": "An inbox exists on its own. Workflows deliver into it with a `deliver` node that names its id, and other producers can post into it. Answers the id.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "The folder to put it in, as `<machine>/<id>` or `<id>`. Default: none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine that keeps the inbox. Default: the machine the folder names, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "The name people see.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "InboxCreateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.create",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The generated id, `<machine>/in-3k9x0abq`.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "title"
+        ],
+        "title": "InboxCreateOut",
+        "type": "object"
+      },
+      "summary": "Make an inbox with a generated id",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "Refused while a deliver node of a workflow on the machine names the inbox: the error lists the workflows. With force it deletes anyway. The items stay in the store; other inboxes keep theirs.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "force": {
+            "description": "Delete it although a workflow still delivers to it. Those deliver nodes then show \"no inbox ... on this machine\".",
+            "type": "boolean"
+          },
+          "inbox": {
+            "description": "The inbox, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the inbox. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "inbox"
+        ],
+        "title": "InboxDeleteIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine"
+        ],
+        "title": "InboxDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete an inbox with its memberships, seen mark and tags",
+      "toolset": "inbox"
+    },
+    {
       "effect": "read",
-      "guidance": "Every machine has its own sheets: the YAML files in the inbox folder of its config home. Each machine polls them with its own logins, so the same sheet name on two machines is two inboxes. Every row names its machine, and the ids start with it. Each inbox node of a sheet is an inbox, shown with its unread and open counts. A machine that is offline shows in machines and has no rows. Each source node is shown with its last poll and the error of that poll. A sheet whose newest edit was refused shows its error and keeps running as before.",
+      "guidance": "An inbox is a destination on one machine, with or without a workflow that feeds it. Every machine keeps its own, so every row names its machine, and the ids start with it. Each inbox is shown with its unread and open counts, its folder and its tags. A folder shows even when it holds no inbox. A machine that is offline shows in machines and has no rows. Workflows are listed by workflow.list.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -4688,10 +4802,10 @@
       "output_schema": {
         "$defs": {
           "FolderRow": {
-            "description": "A folder some inbox nodes of a sheet name with `folder:`.",
+            "description": "A named group of inboxes on one machine.",
             "properties": {
               "id": {
-                "description": "`<machine>/<sheet>/<folder>`: `local/work/Pull requests`. It is the id `tag.edit folder` takes.",
+                "description": "`<machine>/<id>`: `local/fo-3k9x0abq`. It is the id `tag.edit folder` takes.",
                 "type": "string"
               },
               "machine": {
@@ -4700,8 +4814,9 @@
               "name": {
                 "type": "string"
               },
-              "sheet": {
-                "type": "string"
+              "position": {
+                "format": "int64",
+                "type": "integer"
               },
               "tags": {
                 "items": {
@@ -4713,8 +4828,8 @@
             "required": [
               "id",
               "machine",
-              "sheet",
               "name",
+              "position",
               "tags"
             ],
             "type": "object"
@@ -4722,7 +4837,7 @@
           "InboxRow": {
             "properties": {
               "folder": {
-                "description": "The group the sheet gives the inbox, if any.",
+                "description": "The id of the folder the inbox sits in (`<machine>/fo-...`), if any.",
                 "type": [
                   "string",
                   "null"
@@ -4736,13 +4851,10 @@
                 "type": "array"
               },
               "id": {
-                "description": "`<machine>/<sheet>/<node>`: `local/work/mine`, `box/work/mine`.",
+                "description": "`<machine>/<id>`: `local/in-3k9x0abq`, `box/in-3k9x0abq`. The id is generated and never changes.",
                 "type": "string"
               },
               "machine": {
-                "type": "string"
-              },
-              "node": {
                 "type": "string"
               },
               "open": {
@@ -4751,8 +4863,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
-              "sheet": {
-                "type": "string"
+              "position": {
+                "description": "Where the inbox sits among the others: lower first.",
+                "format": "int64",
+                "type": "integer"
               },
               "tags": {
                 "description": "The inbox's own tags, in the order they were added. Edit them with `tag.edit inbox <id>`.",
@@ -4762,6 +4876,7 @@
                 "type": "array"
               },
               "title": {
+                "description": "The name people see. A rename changes only this.",
                 "type": "string"
               },
               "unread": {
@@ -4774,9 +4889,8 @@
             "required": [
               "id",
               "machine",
-              "sheet",
-              "node",
               "title",
+              "position",
               "unread",
               "open",
               "tags",
@@ -4868,77 +4982,6 @@
             ],
             "type": "object"
           },
-          "SheetRow": {
-            "properties": {
-              "error": {
-                "description": "Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "id": {
-                "description": "The sheet file's name without `.yaml`. The same name can be a sheet on several machines: the row's `machine` tells them apart.",
-                "type": "string"
-              },
-              "machine": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "machine",
-              "name"
-            ],
-            "type": "object"
-          },
-          "SourceRow": {
-            "properties": {
-              "error": {
-                "description": "Why the last poll failed; null when it worked. A failed poll leaves the inboxes as they were.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "id": {
-                "description": "`<machine>/<sheet>/<node>`.",
-                "type": "string"
-              },
-              "kind": {
-                "description": "The node type: `github`, `exec` or `script`.",
-                "type": "string"
-              },
-              "last_poll_at": {
-                "description": "When the source was last polled, in milliseconds since the Unix epoch. Null before the first poll.",
-                "format": "int64",
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "machine": {
-                "type": "string"
-              },
-              "node": {
-                "type": "string"
-              },
-              "sheet": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "machine",
-              "sheet",
-              "node",
-              "kind"
-            ],
-            "type": "object"
-          },
           "Timestamp": {
             "format": "date-time",
             "type": "string"
@@ -4947,7 +4990,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "folders": {
-            "description": "The folders of the sheets' inboxes, by sheet and name.",
+            "description": "Every folder, also an empty one.",
             "items": {
               "$ref": "#/$defs/FolderRow"
             },
@@ -4965,241 +5008,17 @@
               "$ref": "#/$defs/MachineStatus"
             },
             "type": "array"
-          },
-          "sheets": {
-            "items": {
-              "$ref": "#/$defs/SheetRow"
-            },
-            "type": "array"
-          },
-          "sources": {
-            "items": {
-              "$ref": "#/$defs/SourceRow"
-            },
-            "type": "array"
           }
         },
         "required": [
-          "sheets",
           "inboxes",
           "folders",
-          "sources",
           "machines"
         ],
         "title": "InboxListOut",
         "type": "object"
       },
-      "summary": "List the inbox sheets, inboxes and sources of every machine with unread counts",
-      "toolset": "inbox"
-    },
-    {
-      "effect": "read",
-      "guidance": "Runs the sheet, or the unsaved `text`, on each source's last polled messages (one poll when a source has none yet, whose answer is not stored). `input` replaces them for the sources it names. Commits nothing: no items, no memberships, and the `kv` writes of the scripts stay in memory for the run. Script `state` starts empty.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "input": {
-            "additionalProperties": true,
-            "description": "Messages to run instead of the sources' last polls: a JSON object of source node to a list of messages.",
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "machine": {
-            "description": "The machine that holds the sheet. Default: the machine part of the id, else `local`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sheet": {
-            "description": "The sheet, as `<sheet>` or `<machine>/<sheet>`.",
-            "type": "string"
-          },
-          "text": {
-            "description": "Run this text instead of the sheet's file. It is not saved.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "sheet"
-        ],
-        "title": "InboxPreviewIn",
-        "type": "object"
-      },
-      "layer": "core",
-      "name": "inbox.preview",
-      "output_schema": {
-        "$defs": {
-          "PreviewNode": {
-            "properties": {
-              "dropped": {
-                "description": "Messages in that produced no message out: dropped by the script, or lost to its error.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "emitted": {
-                "description": "One entry per output port: a source has one, a script its `outputs`, an inbox none.",
-                "items": {
-                  "$ref": "#/$defs/PreviewPort"
-                },
-                "type": "array"
-              },
-              "error": {
-                "description": "The last error of a script call. The message that caused it was dropped and the others still ran.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "id": {
-                "description": "The node's id in the sheet.",
-                "type": "string"
-              },
-              "items": {
-                "description": "For an inbox node: the ids (`owner/repo#7`) of the items that would be in it. Empty for other nodes.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "kind": {
-                "description": "`github`, `script` or `inbox`.",
-                "type": "string"
-              },
-              "logs": {
-                "description": "What `console.log` wrote, at most 200 lines.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "received": {
-                "description": "How many messages the node took in. A source takes none.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "id",
-              "kind",
-              "received",
-              "emitted",
-              "dropped",
-              "logs",
-              "items"
-            ],
-            "type": "object"
-          },
-          "PreviewPort": {
-            "properties": {
-              "count": {
-                "description": "How many messages left through this port.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "sample": {
-                "description": "The first 20 of them.",
-                "items": true,
-                "type": "array"
-              }
-            },
-            "required": [
-              "count",
-              "sample"
-            ],
-            "type": "object"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "machine": {
-            "type": "string"
-          },
-          "nodes": {
-            "description": "The nodes in the order they ran.",
-            "items": {
-              "$ref": "#/$defs/PreviewNode"
-            },
-            "type": "array"
-          },
-          "sheet": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "machine",
-          "sheet",
-          "nodes"
-        ],
-        "title": "InboxPreviewOut",
-        "type": "object"
-      },
-      "summary": "Run an inbox sheet without saving anything",
-      "toolset": "inbox"
-    },
-    {
-      "effect": "write",
-      "guidance": "Wakes the poller for every source of a sheet or every source that feeds an inbox, whatever their interval. Without either, it wakes every source.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "inbox": {
-            "description": "Poll the sources that feed this inbox (`<machine>/<sheet>/<node>`).",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "machine": {
-            "description": "The machine whose sources to poll. Default: the machine the sheet or inbox id names, else `local`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sheet": {
-            "description": "Poll the sources of this sheet, as `<sheet>` or `<machine>/<sheet>`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "title": "InboxRefreshIn",
-        "type": "object"
-      },
-      "layer": "core",
-      "name": "inbox.refresh",
-      "output_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "machine": {
-            "type": "string"
-          },
-          "sources": {
-            "description": "The sources the poller was told to read now, as `<machine>/<sheet>/<node>`. The poll runs after the answer: read the items again, or wait for `inbox.changed`.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "machine",
-          "sources"
-        ],
-        "title": "InboxRefreshOut",
-        "type": "object"
-      },
-      "summary": "Poll inbox sources now",
+      "summary": "List the inboxes and folders of every machine with unread counts",
       "toolset": "inbox"
     },
     {
@@ -5209,7 +5028,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "inbox": {
-            "description": "The inbox, as `<machine>/<sheet>/<node>`. A bare `<sheet>/<node>` is this machine's.",
+            "description": "The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.",
             "type": "string"
           },
           "machine": {
@@ -5271,6 +5090,266 @@
         "type": "object"
       },
       "summary": "Mark an inbox seen up to a time",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "Only the title, folder and position change. The id never does. A folder must be on the same machine as the inbox.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "The folder to move it to, as `<machine>/<id>` or `<id>`. An empty text takes it out of its folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inbox": {
+            "description": "The inbox, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the inbox. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position": {
+            "description": "Where it sits among the inboxes: lower first.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "A new title. The id stays, so workflows and tags keep working.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "inbox"
+        ],
+        "title": "InboxUpdateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.update",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "The generated id, `<machine>/in-3k9x0abq`.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "title"
+        ],
+        "title": "InboxCreateOut",
+        "type": "object"
+      },
+      "summary": "Rename an inbox, move it to a folder or change its position",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "A folder exists on its own and stays when it is empty. Put an inbox in it with inbox.create or inbox.update.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that keeps the folder. Default: `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "The folder's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "InboxFolderCreateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_folder.create",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "`<machine>/fo-3k9x0abq`.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "name",
+          "position"
+        ],
+        "title": "InboxFolderOut",
+        "type": "object"
+      },
+      "summary": "Make an inbox folder with a generated id",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "The inboxes stay, with no folder. The folder's tags go with it.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "The folder, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the folder. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "InboxFolderDeleteIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_folder.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "moved": {
+            "description": "The inboxes that sat in the folder and have none now, as `<machine>/<id>`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "moved"
+        ],
+        "title": "InboxFolderDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete an inbox folder and move its inboxes out of it",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "folder": {
+            "description": "The folder, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the folder. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "A new name. The id stays.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "position": {
+            "description": "Where it sits among the folders: lower first.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "title": "InboxFolderUpdateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_folder.update",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "`<machine>/fo-3k9x0abq`.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "name",
+          "position"
+        ],
+        "title": "InboxFolderOut",
+        "type": "object"
+      },
+      "summary": "Rename an inbox folder or change its position",
       "toolset": "inbox"
     },
     {
@@ -5366,7 +5445,7 @@
             ]
           },
           "inbox": {
-            "description": "The inbox, as `<machine>/<sheet>/<node>`. A bare `<sheet>/<node>` is this machine's.",
+            "description": "The inbox, as `<machine>/<id>`. A bare `<id>` is this machine's.",
             "type": "string"
           },
           "limit": {
@@ -5603,7 +5682,7 @@
             "type": "string"
           },
           "inboxes": {
-            "description": "The inboxes the item is in, as `<machine>/<sheet>/<node>`.",
+            "description": "The inboxes the item is in, as `<machine>/<id>`.",
             "items": {
               "type": "string"
             },
@@ -5660,444 +5739,6 @@
         "type": "object"
       },
       "summary": "Show one inbox item with its payload, its archive and its recent events",
-      "toolset": "inbox"
-    },
-    {
-      "effect": "read",
-      "guidance": "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put, and the same sheet as a graph of nodes, wires and positions with the node types and ports, so a graph editor never reads or writes YAML. A sheet whose newest text was refused answers that text with its error.",
-      "input_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "machine": {
-            "description": "The machine that holds the sheet. Default: the machine part of the id, else `local`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sheet": {
-            "description": "The sheet, as `<sheet>` or `<machine>/<sheet>`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "sheet"
-        ],
-        "title": "InboxSheetGetIn",
-        "type": "object"
-      },
-      "layer": "core",
-      "name": "inbox_sheet.get",
-      "output_schema": {
-        "$defs": {
-          "GraphNode": {
-            "additionalProperties": false,
-            "properties": {
-              "fields": {
-                "additionalProperties": true,
-                "default": {},
-                "description": "Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.",
-                "type": "object"
-              },
-              "id": {
-                "type": "string"
-              },
-              "pos": {
-                "default": null,
-                "description": "Where the editor drew the node, `[x, y]`. Null when it has no place yet.",
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "maxItems": 2,
-                "minItems": 2,
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
-              "type": {
-                "description": "The node type: `github`, `script` or `inbox`. `types` in the `inbox_sheet.get` answer lists them.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "type"
-            ],
-            "type": "object"
-          },
-          "GraphWire": {
-            "additionalProperties": false,
-            "properties": {
-              "from": {
-                "type": "string"
-              },
-              "out": {
-                "default": 0,
-                "description": "The output port of `from`. Default 0.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "to": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "from",
-              "to"
-            ],
-            "type": "object"
-          },
-          "NodeField": {
-            "properties": {
-              "default": {
-                "description": "The value a missing field takes. Null when there is none."
-              },
-              "kind": {
-                "description": "`string`, `text`, `number`, `duration`, `code` or `enum`.",
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "options": {
-                "description": "For an `enum`: the values it takes.",
-                "items": {
-                  "type": "string"
-                },
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
-              "required": {
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "name",
-              "kind",
-              "required",
-              "default"
-            ],
-            "type": "object"
-          },
-          "NodePorts": {
-            "properties": {
-              "inputs": {
-                "description": "0 for a source, else 1.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "outputs": {
-                "description": "How many output ports the node has: 1 for a source, the `outputs` of a script, 0 for an inbox.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "inputs",
-              "outputs"
-            ],
-            "type": "object"
-          },
-          "NodeTypeRow": {
-            "properties": {
-              "fields": {
-                "description": "In the order the file writes them.",
-                "items": {
-                  "$ref": "#/$defs/NodeField"
-                },
-                "type": "array"
-              },
-              "inputs": {
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "kind": {
-                "description": "`source`, `script` or `inbox`.",
-                "type": "string"
-              },
-              "outputs": {
-                "description": "A script's default: the node's own `outputs` field decides.",
-                "format": "uint",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "type": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "kind",
-              "inputs",
-              "outputs",
-              "fields"
-            ],
-            "type": "object"
-          },
-          "SheetGraph": {
-            "additionalProperties": false,
-            "properties": {
-              "name": {
-                "default": null,
-                "description": "The sheet's name as the file has it. Null when the file has none, which shows the sheet's id.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "nodes": {
-                "description": "In the order of the file.",
-                "items": {
-                  "$ref": "#/$defs/GraphNode"
-                },
-                "type": "array"
-              },
-              "wires": {
-                "default": [],
-                "items": {
-                  "$ref": "#/$defs/GraphWire"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "nodes"
-            ],
-            "type": "object"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "error": {
-            "description": "Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "graph": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/SheetGraph"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The file as nodes and wires, for an editor. Null when the text does not parse (see `error`)."
-          },
-          "id": {
-            "description": "The sheet's name, the file name without `.yaml`.",
-            "type": "string"
-          },
-          "machine": {
-            "type": "string"
-          },
-          "ports": {
-            "additionalProperties": {
-              "$ref": "#/$defs/NodePorts"
-            },
-            "description": "The ports of each node of `graph`, by node id. Empty when `graph` is null.",
-            "type": "object"
-          },
-          "text": {
-            "description": "The file as it is on disk, comments and all.",
-            "type": "string"
-          },
-          "types": {
-            "description": "The node types a sheet can hold, with their fields: what an editor's palette offers.",
-            "items": {
-              "$ref": "#/$defs/NodeTypeRow"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "machine",
-          "text",
-          "ports",
-          "types"
-        ],
-        "title": "InboxSheetGetOut",
-        "type": "object"
-      },
-      "summary": "Read an inbox sheet as YAML text and as a graph",
-      "toolset": "inbox"
-    },
-    {
-      "effect": "write",
-      "guidance": "Takes the sheet as `text` (the YAML) or as a `graph` (nodes, wires and positions; the daemon writes the YAML in the standard layout and drops comments), never both. Checks it first: the YAML, the wires and the code of every script node. One that does not pass is refused as `invalid` with the first problem, and nothing is written. A good one replaces the file in one step and takes effect at once, as if the file was edited.",
-      "input_schema": {
-        "$defs": {
-          "GraphNode": {
-            "additionalProperties": false,
-            "properties": {
-              "fields": {
-                "additionalProperties": true,
-                "default": {},
-                "description": "Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.",
-                "type": "object"
-              },
-              "id": {
-                "type": "string"
-              },
-              "pos": {
-                "default": null,
-                "description": "Where the editor drew the node, `[x, y]`. Null when it has no place yet.",
-                "items": {
-                  "format": "double",
-                  "type": "number"
-                },
-                "maxItems": 2,
-                "minItems": 2,
-                "type": [
-                  "array",
-                  "null"
-                ]
-              },
-              "type": {
-                "description": "The node type: `github`, `script` or `inbox`. `types` in the `inbox_sheet.get` answer lists them.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "id",
-              "type"
-            ],
-            "type": "object"
-          },
-          "GraphWire": {
-            "additionalProperties": false,
-            "properties": {
-              "from": {
-                "type": "string"
-              },
-              "out": {
-                "default": 0,
-                "description": "The output port of `from`. Default 0.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "to": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "from",
-              "to"
-            ],
-            "type": "object"
-          },
-          "SheetGraph": {
-            "additionalProperties": false,
-            "properties": {
-              "name": {
-                "default": null,
-                "description": "The sheet's name as the file has it. Null when the file has none, which shows the sheet's id.",
-                "type": [
-                  "string",
-                  "null"
-                ]
-              },
-              "nodes": {
-                "description": "In the order of the file.",
-                "items": {
-                  "$ref": "#/$defs/GraphNode"
-                },
-                "type": "array"
-              },
-              "wires": {
-                "default": [],
-                "items": {
-                  "$ref": "#/$defs/GraphWire"
-                },
-                "type": "array"
-              }
-            },
-            "required": [
-              "nodes"
-            ],
-            "type": "object"
-          }
-        },
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "graph": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/SheetGraph"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The sheet as a graph: the daemon writes the YAML. A file with comments loses them (`comments_dropped`). Give this or `text`, not both."
-          },
-          "machine": {
-            "description": "The machine that holds the sheet. Default: the machine part of the id, else `local`.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "sheet": {
-            "description": "The sheet, as `<sheet>` or `<machine>/<sheet>`. A sheet that does not exist is made. `local` is not a sheet name.",
-            "type": "string"
-          },
-          "text": {
-            "description": "The whole file, as YAML. Give this or `graph`, not both.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "sheet"
-        ],
-        "title": "InboxSheetPutIn",
-        "type": "object"
-      },
-      "layer": "core",
-      "name": "inbox_sheet.put",
-      "output_schema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "comments_dropped": {
-            "description": "True when `graph` replaced a file that had comments: the graph has none, so they are gone.",
-            "type": "boolean"
-          },
-          "created": {
-            "description": "True when no file of this name existed before.",
-            "type": "boolean"
-          },
-          "id": {
-            "type": "string"
-          },
-          "machine": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "machine",
-          "created",
-          "comments_dropped"
-        ],
-        "title": "InboxSheetPutOut",
-        "type": "object"
-      },
-      "summary": "Write an inbox sheet and apply it now",
       "toolset": "inbox"
     },
     {
@@ -23383,7 +23024,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. An inbox or folder must be in a sheet of its machine now; its tags stay when the sheet or node goes, so a file that comes back finds them. A folder is the name an inbox node gives with `folder:`, and tagging one tags it for every inbox in it. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
+      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. An inbox or folder must exist on its machine; its tags go when it is deleted. Tagging a folder tags it for every inbox in it. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
       "input_schema": {
         "$defs": {
           "TagKind": {
@@ -23406,12 +23047,12 @@
               },
               {
                 "const": "inbox",
-                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "description": "An inbox, by its id: `in-3k9x0abq` or `box/in-3k9x0abq`.",
                 "type": "string"
               },
               {
                 "const": "folder",
-                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
               }
             ]
@@ -23473,12 +23114,12 @@
               },
               {
                 "const": "inbox",
-                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "description": "An inbox, by its id: `in-3k9x0abq` or `box/in-3k9x0abq`.",
                 "type": "string"
               },
               {
                 "const": "folder",
-                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
               }
             ]
@@ -23725,12 +23366,12 @@
               },
               {
                 "const": "inbox",
-                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "description": "An inbox, by its id: `in-3k9x0abq` or `box/in-3k9x0abq`.",
                 "type": "string"
               },
               {
                 "const": "folder",
-                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
               }
             ]
@@ -23786,12 +23427,12 @@
               },
               {
                 "const": "inbox",
-                "description": "An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.",
+                "description": "An inbox, by its id: `in-3k9x0abq` or `box/in-3k9x0abq`.",
                 "type": "string"
               },
               {
                 "const": "folder",
-                "description": "A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.",
+                "description": "An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.",
                 "type": "string"
               }
             ]
@@ -25885,6 +25526,1240 @@
       },
       "summary": "Type text into a terminal and press enter",
       "toolset": "terminals"
+    },
+    {
+      "effect": "write",
+      "guidance": "Writes `workflows/<id>.yaml` with the title and no nodes, and answers the id. Add nodes with workflow.put.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that keeps the workflow. Default: `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "description": "The title people see. It becomes the file's `name:`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "WorkflowCreateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.create",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "description": "The generated id, `<machine>/wf-3k9x0abq`. It never changes.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "title"
+        ],
+        "title": "WorkflowCreateOut",
+        "type": "object"
+      },
+      "summary": "Make an empty workflow with a generated id",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "write",
+      "guidance": "Removes the workflow's file and its script `kv` rows. The items it delivered stay in their inboxes: they stop getting updates, and archive by hand or through retention.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that holds the workflow. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow"
+        ],
+        "title": "WorkflowDeleteIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.delete",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine"
+        ],
+        "title": "WorkflowDeleteOut",
+        "type": "object"
+      },
+      "summary": "Delete a workflow and keep the items it delivered",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "read",
+      "guidance": "Answers the file as written, so an editor can change it and send it back with workflow.put, and the same workflow as a graph of nodes, wires and positions with the node types and ports, so a graph editor never reads or writes YAML. A workflow whose newest text was refused answers that text with its error.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine that holds the workflow. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow"
+        ],
+        "title": "WorkflowGetIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.get",
+      "output_schema": {
+        "$defs": {
+          "GraphNode": {
+            "additionalProperties": false,
+            "properties": {
+              "fields": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.",
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "pos": {
+                "default": null,
+                "description": "Where the editor drew the node, `[x, y]`. Null when it has no place yet.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "type": {
+                "description": "The node type: `github`, `exec`, `script` or `deliver`. `types` in the `workflow.get` answer lists them.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "type"
+            ],
+            "type": "object"
+          },
+          "GraphWire": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "out": {
+                "default": 0,
+                "description": "The output port of `from`. Default 0.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "NodeField": {
+            "properties": {
+              "default": {
+                "description": "The value a missing field takes. Null when there is none."
+              },
+              "kind": {
+                "description": "`string`, `text`, `number`, `duration`, `code` or `enum`.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "options": {
+                "description": "For an `enum`: the values it takes.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "required",
+              "default"
+            ],
+            "type": "object"
+          },
+          "NodePorts": {
+            "properties": {
+              "inputs": {
+                "description": "0 for a source, else 1.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outputs": {
+                "description": "How many output ports the node has: 1 for a source, the `outputs` of a script, 0 for a deliver node.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "inputs",
+              "outputs"
+            ],
+            "type": "object"
+          },
+          "NodeTypeRow": {
+            "properties": {
+              "fields": {
+                "description": "In the order the file writes them.",
+                "items": {
+                  "$ref": "#/$defs/NodeField"
+                },
+                "type": "array"
+              },
+              "inputs": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "description": "`source`, `script` or `deliver`.",
+                "type": "string"
+              },
+              "outputs": {
+                "description": "A script's default: the node's own `outputs` field decides.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "kind",
+              "inputs",
+              "outputs",
+              "fields"
+            ],
+            "type": "object"
+          },
+          "WorkflowGraph": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "default": null,
+                "description": "The workflow's title as the file's `name:` has it. Null when the file has none, which shows the workflow's id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "nodes": {
+                "description": "In the order of the file.",
+                "items": {
+                  "$ref": "#/$defs/GraphNode"
+                },
+                "type": "array"
+              },
+              "wires": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/GraphWire"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "error": {
+            "description": "Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The file as nodes and wires, for an editor. Null when the text does not parse (see `error`)."
+          },
+          "id": {
+            "description": "The workflow's id, the file name without `.yaml`.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "node_errors": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "What is wrong with a node of the running workflow, by node id: a deliver node whose inbox is missing or on another machine. A node that works has no entry.",
+            "type": "object"
+          },
+          "ports": {
+            "additionalProperties": {
+              "$ref": "#/$defs/NodePorts"
+            },
+            "description": "The ports of each node of `graph`, by node id. Empty when `graph` is null.",
+            "type": "object"
+          },
+          "text": {
+            "description": "The file as it is on disk, comments and all.",
+            "type": "string"
+          },
+          "types": {
+            "description": "The node types a workflow can hold, with their fields: what an editor's palette offers.",
+            "items": {
+              "$ref": "#/$defs/NodeTypeRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "text",
+          "ports",
+          "types",
+          "node_errors"
+        ],
+        "title": "WorkflowGetOut",
+        "type": "object"
+      },
+      "summary": "Read a workflow as YAML text and as a graph",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "read",
+      "guidance": "Every machine has its own workflows: the YAML files in the workflows folder of its config home. Each machine polls them with its own logins. Every row names its machine, and the ids start with it. Each source node is shown with its last poll and the error of that poll, and a deliver node whose inbox is missing shows that error. A machine that is offline shows in machines and has no rows. A workflow whose newest edit was refused shows its error and keeps running as before.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "Only this machine's workflows. Default: every linked machine, and this one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "WorkflowListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.list",
+      "output_schema": {
+        "$defs": {
+          "LinkState": {
+            "description": "The state of the daemon's link to a machine.",
+            "oneOf": [
+              {
+                "const": "connecting",
+                "description": "The relays are starting, or waiting for hello.",
+                "type": "string"
+              },
+              {
+                "const": "connected",
+                "description": "Hello matched and the events stream is alive.",
+                "type": "string"
+              },
+              {
+                "const": "offline",
+                "description": "The relay ended, the connect failed, or no heartbeat came for the silence limit.",
+                "type": "string"
+              },
+              {
+                "const": "incompatible",
+                "description": "The machine speaks another protocol generation, or has no machine id.",
+                "type": "string"
+              },
+              {
+                "const": "identity_changed",
+                "description": "The name reaches a daemon with another machine id than before. `machine.connect` with accept takes the new one.",
+                "type": "string"
+              },
+              {
+                "const": "needs_login",
+                "description": "Core says the machine's ssh login needs an answer.",
+                "type": "string"
+              },
+              {
+                "const": "host_key",
+                "description": "ssh refused the host key.",
+                "type": "string"
+              },
+              {
+                "const": "not_installed",
+                "description": "ktrl is not installed on the machine at the expected path.",
+                "type": "string"
+              }
+            ]
+          },
+          "MachineStatus": {
+            "description": "How one machine took part in a merged list.",
+            "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When the rows of this machine were true. Set for rows that came from the hub's cache."
+              },
+              "error": {
+                "description": "Why the machine gave no live rows.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "stale": {
+                "description": "The rows of this machine come from the hub's cache, not from the machine.",
+                "type": "boolean"
+              },
+              "state": {
+                "$ref": "#/$defs/LinkState",
+                "description": "The link's state: connected, offline, and so on."
+              }
+            },
+            "required": [
+              "name",
+              "state"
+            ],
+            "type": "object"
+          },
+          "SourceRow": {
+            "properties": {
+              "error": {
+                "description": "Why the last poll failed, or what is wrong with the node (a deliver node whose inbox is missing); null when it works. A failed poll leaves the inboxes as they were.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<machine>/<workflow>/<node>`.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "The node type: `github`, `exec`, `script` or `deliver`.",
+                "type": "string"
+              },
+              "last_poll_at": {
+                "description": "When the source was last polled, in milliseconds since the Unix epoch. Null before the first poll, and for a node that is not a source.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "machine": {
+                "type": "string"
+              },
+              "node": {
+                "type": "string"
+              },
+              "workflow": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "workflow",
+              "node",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "WorkflowRow": {
+            "properties": {
+              "error": {
+                "description": "Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<machine>/<id>`: `local/wf-3k9x0abq`, `box/wf-3k9x0abq`.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "title": {
+                "description": "The `name:` of the file, or the id when it has none.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "title"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machines": {
+            "description": "Every machine asked, with whether it answered. A machine that is offline has a row here and none above.",
+            "items": {
+              "$ref": "#/$defs/MachineStatus"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "description": "Every node of every workflow, with its status.",
+            "items": {
+              "$ref": "#/$defs/SourceRow"
+            },
+            "type": "array"
+          },
+          "workflows": {
+            "items": {
+              "$ref": "#/$defs/WorkflowRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "workflows",
+          "sources",
+          "machines"
+        ],
+        "title": "WorkflowListOut",
+        "type": "object"
+      },
+      "summary": "List the workflows and their nodes of every machine, with poll status and errors",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "write",
+      "guidance": "The daemon runs this once at start, when `inbox/*.yaml` exists and `workflows/` does not (set KTRLR_WORKFLOW_MIGRATE=manual in the daemon's environment to skip that and run it with this op). Each sheet becomes a workflow with a generated id; each inbox node becomes an inbox, and each distinct folder name becomes a folder. Items, events, seen marks, tags and script `kv` rows follow to the new ids. The sheet files are renamed to `.yaml.migrated`: nothing is deleted. With dry_run it prints the plan and the row counts and changes nothing.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dry_run": {
+            "description": "Print what the migration would do and change nothing.",
+            "type": "boolean"
+          },
+          "machine": {
+            "description": "The machine whose files to migrate. Default: `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "WorkflowMigrateIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.migrate",
+      "output_schema": {
+        "$defs": {
+          "MigratedInbox": {
+            "properties": {
+              "folder": {
+                "description": "The folder's name, when the node had one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "description": "The inbox node as the sheet named it: `<sheet>/<node>`.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The generated inbox id. A dry run shows `in-<new>`: the id is made when the migration runs.",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "id",
+              "title"
+            ],
+            "type": "object"
+          },
+          "MigratedSheet": {
+            "properties": {
+              "error": {
+                "description": "Why the sheet cannot be translated. It moves to `workflows/<sheet>.yaml` as it is and shows its error there.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "inboxes": {
+                "items": {
+                  "$ref": "#/$defs/MigratedInbox"
+                },
+                "type": "array"
+              },
+              "sheet": {
+                "description": "The file `inbox/<sheet>.yaml`, without `.yaml`.",
+                "type": "string"
+              },
+              "title": {
+                "description": "The workflow's title: the sheet's `name:`, else its file name.",
+                "type": "string"
+              },
+              "workflow": {
+                "description": "The generated workflow id. A dry run shows `wf-<new>`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sheet",
+              "workflow",
+              "title",
+              "inboxes"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "exec_items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "folders": {
+            "description": "The folder names the inbox nodes gave, one folder each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kv_rows": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "marks": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "memberships": {
+            "description": "Rows `inbox.db` rewrites: memberships (inbox and source ids), seen marks, exec items (their scope) and script `kv` rows.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "pending": {
+            "description": "Whether `inbox/*.yaml` exists and `workflows/` does not. A migration that is not pending changes nothing.",
+            "type": "boolean"
+          },
+          "sheets": {
+            "items": {
+              "$ref": "#/$defs/MigratedSheet"
+            },
+            "type": "array"
+          },
+          "tagged": {
+            "description": "Tagged inboxes and folders in `sessions.db` that move to the new ids.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "dry_run",
+          "pending",
+          "sheets",
+          "folders",
+          "memberships",
+          "marks",
+          "exec_items",
+          "kv_rows",
+          "tagged"
+        ],
+        "title": "WorkflowMigrateOut",
+        "type": "object"
+      },
+      "summary": "Turn the old inbox sheets into workflows and inboxes with generated ids",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "read",
+      "guidance": "Runs the workflow, or the unsaved `text` or `graph`, on each source's last polled messages (one poll when a source has none yet, whose answer is not stored). `input` replaces them for the sources it names. Commits nothing: no items, no memberships, and the `kv` writes of the scripts stay in memory for the run. Script `state` starts empty.",
+      "input_schema": {
+        "$defs": {
+          "GraphNode": {
+            "additionalProperties": false,
+            "properties": {
+              "fields": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.",
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "pos": {
+                "default": null,
+                "description": "Where the editor drew the node, `[x, y]`. Null when it has no place yet.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "type": {
+                "description": "The node type: `github`, `exec`, `script` or `deliver`. `types` in the `workflow.get` answer lists them.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "type"
+            ],
+            "type": "object"
+          },
+          "GraphWire": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "out": {
+                "default": 0,
+                "description": "The output port of `from`. Default 0.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "WorkflowGraph": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "default": null,
+                "description": "The workflow's title as the file's `name:` has it. Null when the file has none, which shows the workflow's id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "nodes": {
+                "description": "In the order of the file.",
+                "items": {
+                  "$ref": "#/$defs/GraphNode"
+                },
+                "type": "array"
+              },
+              "wires": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/GraphWire"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Run this graph instead of the workflow's file, as an editor holds it before it saves. It is not saved. Give this or `text`, not both."
+          },
+          "input": {
+            "additionalProperties": true,
+            "description": "Messages to run instead of the sources' last polls: a JSON object of source node to a list of messages.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine that holds the workflow. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Run this text instead of the workflow's file. It is not saved. Give this or `graph`, not both.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>` or `<id>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow"
+        ],
+        "title": "WorkflowPreviewIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.preview",
+      "output_schema": {
+        "$defs": {
+          "PreviewNode": {
+            "properties": {
+              "dropped": {
+                "description": "Messages in that produced no message out: dropped by the script, or lost to its error.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "emitted": {
+                "description": "One entry per output port: a source has one, a script its `outputs`, a deliver node none.",
+                "items": {
+                  "$ref": "#/$defs/PreviewPort"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "The last error of a script call. The message that caused it was dropped and the others still ran.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The node's id in the workflow.",
+                "type": "string"
+              },
+              "items": {
+                "description": "For a deliver node: the ids (`owner/repo#7`) of the items that would be in it. Empty for other nodes.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "`github`, `exec`, `script` or `deliver`.",
+                "type": "string"
+              },
+              "logs": {
+                "description": "What `console.log` wrote, at most 200 lines.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "received": {
+                "description": "How many messages the node took in. A source takes none.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "received",
+              "emitted",
+              "dropped",
+              "logs",
+              "items"
+            ],
+            "type": "object"
+          },
+          "PreviewPort": {
+            "properties": {
+              "count": {
+                "description": "How many messages left through this port.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sample": {
+                "description": "The first 20 of them.",
+                "items": true,
+                "type": "array"
+              }
+            },
+            "required": [
+              "count",
+              "sample"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "nodes": {
+            "description": "The nodes in the order they ran.",
+            "items": {
+              "$ref": "#/$defs/PreviewNode"
+            },
+            "type": "array"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "workflow",
+          "nodes"
+        ],
+        "title": "WorkflowPreviewOut",
+        "type": "object"
+      },
+      "summary": "Run a workflow without saving anything",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "write",
+      "guidance": "Takes the workflow as `text` (the YAML) or as a `graph` (nodes, wires and positions; the daemon writes the YAML in the standard layout and drops comments), never both. Checks it first: the YAML, the wires and the code of every script node. One that does not pass is refused as `invalid` with the first problem, and nothing is written. A good one replaces the file in one step and takes effect at once, as if the file was edited.",
+      "input_schema": {
+        "$defs": {
+          "GraphNode": {
+            "additionalProperties": false,
+            "properties": {
+              "fields": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.",
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "pos": {
+                "default": null,
+                "description": "Where the editor drew the node, `[x, y]`. Null when it has no place yet.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "type": {
+                "description": "The node type: `github`, `exec`, `script` or `deliver`. `types` in the `workflow.get` answer lists them.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "type"
+            ],
+            "type": "object"
+          },
+          "GraphWire": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "out": {
+                "default": 0,
+                "description": "The output port of `from`. Default 0.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "WorkflowGraph": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "default": null,
+                "description": "The workflow's title as the file's `name:` has it. Null when the file has none, which shows the workflow's id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "nodes": {
+                "description": "In the order of the file.",
+                "items": {
+                  "$ref": "#/$defs/GraphNode"
+                },
+                "type": "array"
+              },
+              "wires": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/GraphWire"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkflowGraph"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workflow as a graph: the daemon writes the YAML. A file with comments loses them (`comments_dropped`). Give this or `text`, not both."
+          },
+          "machine": {
+            "description": "The machine that holds the workflow. Default: the machine part of the id, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "The whole file, as YAML. Give this or `graph`, not both.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow": {
+            "description": "The workflow, as `<machine>/<id>` or `<id>`. A workflow that does not exist is made (`workflow.create` makes one with a generated id).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow"
+        ],
+        "title": "WorkflowPutIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.put",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "comments_dropped": {
+            "description": "True when `graph` replaced a file that had comments: the graph has none, so they are gone.",
+            "type": "boolean"
+          },
+          "created": {
+            "description": "True when no file of this name existed before.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "created",
+          "comments_dropped"
+        ],
+        "title": "WorkflowPutOut",
+        "type": "object"
+      },
+      "summary": "Write a workflow and apply it now",
+      "toolset": "workflow"
+    },
+    {
+      "effect": "write",
+      "guidance": "Wakes the poller for every source of a workflow, or every source of the workflows that deliver to an inbox, whatever their interval. Without either, it wakes every source.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inbox": {
+            "description": "Poll the sources of the workflows that deliver to this inbox (`<machine>/<id>`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose sources to poll. Default: the machine the workflow or inbox id names, else `local`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflow": {
+            "description": "Poll the sources of this workflow, as `<machine>/<id>` or `<id>`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "WorkflowRefreshIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "workflow.refresh",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "sources": {
+            "description": "The sources the poller was told to read now, as `<machine>/<workflow>/<node>`. The poll runs after the answer: read the items again, or wait for `inbox.changed`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "sources"
+        ],
+        "title": "WorkflowRefreshOut",
+        "type": "object"
+      },
+      "summary": "Poll workflow sources now",
+      "toolset": "workflow"
     },
     {
       "effect": "write",

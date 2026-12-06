@@ -1,4 +1,4 @@
-//! A workflow sheet: one YAML file of nodes and the wires between them.
+//! A workflow: one YAML file of nodes and the wires between them.
 //!
 //! ```yaml
 //! name: Work
@@ -8,14 +8,14 @@
 //!     query: "is:open is:pr author:@me archived:false"
 //!     interval: 1m
 //!     pos: [80, 120]
-//!   - id: mine
-//!     type: inbox
-//!     title: My PRs
+//!   - id: to-mine
+//!     type: deliver
+//!     inbox: in-3k9x0abq
 //! wires:
-//!   - { from: my-prs, to: mine }
+//!   - { from: my-prs, to: to-mine }
 //! ```
 //!
-//! `github` is one source type. `exec` is another: it runs a shell command on the machine that owns the sheet and reads a JSON array
+//! `github` is one source type. `exec` is another: it runs a shell command on the machine that owns the workflow and reads a JSON array
 //! of objects from its stdout, each with a unique `id`.
 //!
 //! ```yaml
@@ -28,7 +28,9 @@
 //!     interval: 5m        # default 5m, at least 60s
 //! ```
 //!
-//! A `script` node sits between a source and an inbox: `code` is the body of `function (msg, node, state, kv) { ... }`, `outputs`
+//! A `deliver` node puts what reaches it into an inbox that exists on its own: `inbox` is the inbox's id, bare or `<machine>/<id>`.
+//!
+//! A `script` node sits between a source and a deliver node: `code` is the body of `function (msg, node, state, kv) { ... }`, `outputs`
 //! is how many ports it has, and a wire names the port it leaves from with `out` (default 0).
 //!
 //! Decoding is strict: an unknown key in a node is an error, so a typo never reads as a default.
@@ -49,9 +51,10 @@ pub const MAX_EXEC_ENV: usize = 32;
 pub use flows::{DEFAULT_TIMEOUT, MAX_OUTPUTS, MAX_TIMEOUT, MIN_TIMEOUT};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Sheet {
+pub struct Workflow {
     /// The file's stem.
     pub id: String,
+    /// The title people see.
     pub name: String,
     pub nodes: Vec<Node>,
     pub wires: Vec<Wire>,
@@ -68,7 +71,7 @@ pub struct Node {
 pub enum NodeKind {
     Source(Source),
     Script(Script),
-    Inbox(InboxNode),
+    Deliver(Deliver),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +90,7 @@ pub enum Source {
 }
 
 impl Source {
-    /// The node `type` in the sheet file, which is also the `key_kind` of the items the source makes.
+    /// The node `type` in the workflow file, which is also the `key_kind` of the items the source makes.
     pub fn type_name(&self) -> &'static str {
         match self {
             Source::Github(_) => "github",
@@ -102,7 +105,7 @@ impl Source {
         }
     }
 
-    /// The `key_scope` of the items the source makes, `address` being the source node's `<sheet>/<node>`. Two exec nodes never
+    /// The `key_scope` of the items the source makes, `address` being the source node's `<workflow>/<node>`. Two exec nodes never
     /// share items, because each command has its own ids.
     pub fn key_scope(&self, address: &str) -> String {
         match self {
@@ -123,7 +126,7 @@ pub struct Exec {
     /// Run as `sh -c <command>`. It is never templated.
     pub command: String,
     pub timeout: Duration,
-    /// A directory on the sheet's machine: absolute, or starting with `~/`.
+    /// A directory on the workflow's machine: absolute, or starting with `~/`.
     pub cwd: Option<String>,
     /// Added to the daemon's environment.
     pub env: BTreeMap<String, String>,
@@ -139,10 +142,21 @@ pub struct Github {
     pub account: Option<String>,
 }
 
+/// A node that puts its messages into an inbox that exists on its own.
 #[derive(Debug, Clone, PartialEq)]
-pub struct InboxNode {
-    pub title: String,
-    pub folder: Option<String>,
+pub struct Deliver {
+    /// The inbox's id as written: `in-3k9x0abq`, or `<machine>/in-3k9x0abq`.
+    pub inbox: String,
+}
+
+impl Deliver {
+    /// The machine part of `inbox`, when it has one, and the inbox's id.
+    pub fn target(&self) -> (Option<&str>, &str) {
+        match self.inbox.split_once('/') {
+            Some((machine, id)) => (Some(machine), id),
+            None => (None, &self.inbox),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,18 +174,18 @@ impl Github {
     }
 }
 
-impl Sheet {
+impl Workflow {
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.iter().find(|node| node.id == id)
     }
 
-    /// The address of a node outside its sheet: `<sheet>/<node>`.
+    /// The address of a node outside its workflow: `<workflow>/<node>`.
     pub fn address(&self, node: &str) -> String {
         format!("{}/{node}", self.id)
     }
 
-    /// The inbox nodes a source node can reach, through script nodes or not, in the order of the nodes.
-    pub fn inboxes_of(&self, source: &str) -> Vec<&Node> {
+    /// The deliver nodes a source node can reach, through script nodes or not, in the order of the nodes.
+    pub fn deliveries_of(&self, source: &str) -> Vec<&Node> {
         let mut seen: Vec<&str> = vec![source];
         let mut pending: Vec<&str> = vec![source];
         while let Some(from) = pending.pop() {
@@ -182,10 +196,15 @@ impl Sheet {
                 }
             }
         }
-        self.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Inbox(_)) && seen.contains(&node.id.as_str())).collect()
+        self.nodes
+            .iter()
+            .filter(|node| {
+                matches!(node.kind, NodeKind::Deliver(_)) && seen.contains(&node.id.as_str())
+            })
+            .collect()
     }
 
-    /// The nodes in an order where every wire goes from an earlier node to a later one. Sheet parsing refuses cycles, so every
+    /// The nodes in an order where every wire goes from an earlier node to a later one. Workflow parsing refuses cycles, so every
     /// node is in the answer.
     pub fn topological_order(&self) -> Vec<&Node> {
         let mut waiting: Vec<usize> = self.nodes.iter().map(|node| self.wires.iter().filter(|wire| wire.to == node.id).count()).collect();
@@ -214,7 +233,7 @@ impl Sheet {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawSheet {
+struct RawWorkflow {
     name: Option<String>,
     nodes: Vec<Value>,
     #[serde(default)]
@@ -259,23 +278,28 @@ struct RawScript {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawInbox {
-    title: String,
-    folder: Option<String>,
+struct RawDeliver {
+    inbox: String,
 }
 
-/// A sheet's id is its file's stem: letters, digits, `-`, `_` and `.`. `local` is taken: a hub that lists the inboxes of another
-/// machine rewrites a leading `local/` in ids it forwards, and an inbox address `<sheet>/<node>` must survive that.
+/// A workflow's id is its file's stem: letters, digits, `-`, `_` and `.`.
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id != "local" && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-/// Reads `text` as the sheet `id`. The error names the first problem, with the node it is in.
-pub fn parse(id: &str, text: &str) -> Result<Sheet, String> {
+/// Reads `text` as the workflow `id`. The error names the first problem, with the node it is in.
+pub fn parse(id: &str, text: &str) -> Result<Workflow, String> {
     if !valid_id(id) {
-        return Err(format!("{id:?} is not a sheet name: use letters, digits, '-', '_' and '.' in the file name, and not `local`"));
+        return Err(format!(
+            "{id:?} is not a workflow id: use letters, digits, '-', '_' and '.' in the file name"
+        ));
     }
-    let raw: RawSheet = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    let raw: RawWorkflow = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
     let mut nodes: Vec<Node> = Vec::new();
     for (index, value) in raw.nodes.into_iter().enumerate() {
         let node = parse_node(value).map_err(|e| format!("nodes[{index}]: {e}"))?;
@@ -292,7 +316,12 @@ pub fn parse(id: &str, text: &str) -> Result<Sheet, String> {
         let outputs = match &from.kind {
             NodeKind::Source(_) => 1,
             NodeKind::Script(script) => script.outputs,
-            NodeKind::Inbox(_) => return Err(format!("wires[{index}]: {} -> {}: an inbox node has no output", wire.from, wire.to)),
+            NodeKind::Deliver(_) => {
+                return Err(format!(
+                    "wires[{index}]: {} -> {}: a deliver node has no output",
+                    wire.from, wire.to
+                ));
+            }
         };
         if let NodeKind::Source(source) = &to.kind {
             return Err(format!("wires[{index}]: {} -> {}: a {} node takes no input", wire.from, wire.to, source.type_name()));
@@ -300,14 +329,39 @@ pub fn parse(id: &str, text: &str) -> Result<Sheet, String> {
         if out >= outputs {
             return Err(format!("wires[{index}]: {} has {outputs} {}, so out {out} does not exist", wire.from, if outputs == 1 { "output" } else { "outputs" }));
         }
-        wires.push(Wire { from: wire.from, out, to: wire.to });
+        wires.push(Wire {
+            from: wire.from,
+            out,
+            to: wire.to,
+        });
     }
-    let sheet = Sheet { id: id.to_owned(), name: raw.name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| id.to_owned()), nodes, wires };
-    if sheet.topological_order().len() != sheet.nodes.len() {
-        let stuck: Vec<&str> = sheet.nodes.iter().filter(|node| !sheet.topological_order().iter().any(|done| done.id == node.id)).map(|node| node.id.as_str()).collect();
-        return Err(format!("the wires make a cycle through {}", stuck.join(", ")));
+    let workflow = Workflow {
+        id: id.to_owned(),
+        name: raw
+            .name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.to_owned()),
+        nodes,
+        wires,
+    };
+    if workflow.topological_order().len() != workflow.nodes.len() {
+        let stuck: Vec<&str> = workflow
+            .nodes
+            .iter()
+            .filter(|node| {
+                !workflow
+                    .topological_order()
+                    .iter()
+                    .any(|done| done.id == node.id)
+            })
+            .map(|node| node.id.as_str())
+            .collect();
+        return Err(format!(
+            "the wires make a cycle through {}",
+            stuck.join(", ")
+        ));
     }
-    Ok(sheet)
+    Ok(workflow)
 }
 
 fn parse_node(value: Value) -> Result<Node, String> {
@@ -323,8 +377,12 @@ fn parse_node(value: Value) -> Result<Node, String> {
         "github" => NodeKind::Source(Source::Github(github(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "exec" => NodeKind::Source(Source::Exec(exec(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "script" => NodeKind::Script(script(rest).map_err(|e| format!("node {id:?}: {e}"))?),
-        "inbox" => NodeKind::Inbox(inbox(rest).map_err(|e| format!("node {id:?}: {e}"))?),
-        other => return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, exec, script, inbox)")),
+        "deliver" => NodeKind::Deliver(deliver(rest).map_err(|e| format!("node {id:?}: {e}"))?),
+        other => {
+            return Err(format!(
+                "node {id:?}: {other:?} is not a node type this version reads (github, exec, script, deliver)"
+            ));
+        }
     };
     Ok(Node { id, pos, kind })
 }
@@ -434,16 +492,14 @@ pub fn parse_timeout(text: &str) -> Result<Duration, String> {
     count.checked_mul(millis).map(Duration::from_millis).ok_or_else(|| format!("timeout {text:?} is too long"))
 }
 
-fn inbox(rest: Value) -> Result<InboxNode, String> {
-    let raw: RawInbox = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
-    if raw.title.trim().is_empty() {
-        return Err("title is empty".into());
+fn deliver(rest: Value) -> Result<Deliver, String> {
+    let raw: RawDeliver = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    let inbox = raw.inbox.trim().to_owned();
+    let parts: Vec<&str> = inbox.split('/').collect();
+    if parts.len() > 2 || parts.iter().any(|part| part.is_empty()) {
+        return Err(format!("inbox {inbox:?} is an inbox id, or <machine>/<id>"));
     }
-    let folder = raw.folder.map(|f| f.trim().to_owned()).filter(|f| !f.is_empty());
-    if folder.as_deref().is_some_and(|f| f.contains('/')) {
-        return Err("folder has a '/': a folder is addressed as <machine>/<sheet>/<folder>".into());
-    }
-    Ok(InboxNode { title: raw.title.trim().to_owned(), folder })
+    Ok(Deliver { inbox })
 }
 
 /// `90s`, `1m`, `2h` or `1d`.
@@ -462,38 +518,63 @@ pub fn parse_interval(text: &str) -> Result<Duration, String> {
     count.checked_mul(seconds).map(Duration::from_secs).ok_or_else(|| format!("interval {text:?} is too long"))
 }
 
-/// The inbox nodes of every sheet by address, for a lookup from an inbox id.
-pub fn inboxes<'a>(sheets: impl IntoIterator<Item = &'a Sheet>) -> BTreeMap<String, (&'a Sheet, &'a Node)> {
-    let mut found = BTreeMap::new();
-    for sheet in sheets {
-        for node in sheet.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Inbox(_))) {
-            found.insert(sheet.address(&node.id), (sheet, node));
-        }
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const GOOD: &str = "name: Work\nnodes:\n  - id: my-prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n    interval: 2m\n    limit: 30\n    pos: [80, 120]\n  - id: mine\n    type: inbox\n    title: My PRs\n    folder: Pull requests\nwires:\n  - { from: my-prs, to: mine }\n";
+    const GOOD: &str = "name: Work\nnodes:\n  - id: my-prs\n    type: github\n    query: \"is:open is:pr author:@me\"\n    interval: 2m\n    limit: 30\n    pos: [80, 120]\n  - id: mine\n    type: deliver\n    inbox: in-3k9x0abq\nwires:\n  - { from: my-prs, to: mine }\n";
 
     #[test]
-    fn a_sheet_reads_its_nodes_wires_and_defaults() {
-        let sheet = parse("work", GOOD).unwrap();
-        assert_eq!((sheet.id.as_str(), sheet.name.as_str()), ("work", "Work"));
-        let NodeKind::Source(Source::Github(github)) = &sheet.nodes[0].kind else { panic!("a github node") };
-        assert_eq!((github.limit, github.interval, github.account.as_deref()), (30, Duration::from_secs(120), None));
-        assert_eq!(sheet.nodes[0].pos, Some([80.0, 120.0]));
-        let NodeKind::Inbox(inbox) = &sheet.nodes[1].kind else { panic!("an inbox node") };
-        assert_eq!((inbox.title.as_str(), inbox.folder.as_deref()), ("My PRs", Some("Pull requests")));
-        assert_eq!(sheet.inboxes_of("my-prs").len(), 1);
+    fn a_workflow_reads_its_nodes_wires_and_defaults() {
+        let workflow = parse("work", GOOD).unwrap();
+        assert_eq!(
+            (workflow.id.as_str(), workflow.name.as_str()),
+            ("work", "Work")
+        );
+        let NodeKind::Source(Source::Github(github)) = &workflow.nodes[0].kind else {
+            panic!("a github node")
+        };
+        assert_eq!(
+            (github.limit, github.interval, github.account.as_deref()),
+            (30, Duration::from_secs(120), None)
+        );
+        assert_eq!(workflow.nodes[0].pos, Some([80.0, 120.0]));
+        let NodeKind::Deliver(deliver) = &workflow.nodes[1].kind else {
+            panic!("a deliver node")
+        };
+        assert_eq!(deliver.target(), (None, "in-3k9x0abq"));
+        assert_eq!(workflow.deliveries_of("my-prs").len(), 1);
 
-        let bare = parse("w", "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: B}\nwires: [{from: a, to: b}]\n").unwrap();
-        assert_eq!(bare.name, "w", "a sheet without a name takes its file's");
-        let NodeKind::Source(Source::Github(github)) = &bare.nodes[0].kind else { panic!() };
-        assert_eq!((github.limit, github.interval), (DEFAULT_LIMIT, DEFAULT_INTERVAL));
+        let remote = parse(
+            "w",
+            "nodes:\n  - {id: d, type: deliver, inbox: \"box/in-1\"}\n",
+        )
+        .unwrap();
+        let NodeKind::Deliver(deliver) = &remote.nodes[0].kind else {
+            panic!()
+        };
+        assert_eq!(deliver.target(), (Some("box"), "in-1"));
+        for bad in ["a/b/c", "/x", "x/", " "] {
+            assert!(
+                parse(
+                    "w",
+                    &format!("nodes:\n  - {{id: d, type: deliver, inbox: \"{bad}\"}}\n")
+                )
+                .unwrap_err()
+                .contains("inbox"),
+                "{bad}"
+            );
+        }
+
+        let bare = parse("w", "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-b}\nwires: [{from: a, to: b}]\n").unwrap();
+        assert_eq!(bare.name, "w", "a workflow without a name takes its file's");
+        let NodeKind::Source(Source::Github(github)) = &bare.nodes[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            (github.limit, github.interval),
+            (DEFAULT_LIMIT, DEFAULT_INTERVAL)
+        );
     }
 
     #[test]
@@ -506,22 +587,67 @@ mod tests {
             ("nodes:\n  - {id: a, type: script, code: x, timeout: 2m}\n", "timeout"),
             ("nodes:\n  - {id: a, type: script, code: x, timeout: soon}\n", "timeout"),
             ("nodes:\n  - {id: a, type: script, code: \" \"}\n", "empty"),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x}\nwires: [{from: b, to: a}]\n", "takes no input"),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x, outputs: 2}\n  - {id: c, type: inbox, title: T}\nwires: [{from: a, to: b}, {from: b, out: 2, to: c}]\n", "does not exist"),
-            ("nodes:\n  - {id: a, type: script, code: x}\n  - {id: b, type: script, code: x}\nwires: [{from: a, to: b}, {from: b, to: a}]\n", "cycle"),
-            ("nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n", "cycle"),
-            ("nodes:\n  - {id: a, type: github, query: x, extra: 1}\n", "extra"),
-            ("nodes:\n  - {id: a, type: inbox, title: T, query: x}\n", "query"),
+            (
+                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x}\nwires: [{from: b, to: a}]\n",
+                "takes no input",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: script, code: x, outputs: 2}\n  - {id: c, type: deliver, inbox: in-t}\nwires: [{from: a, to: b}, {from: b, out: 2, to: c}]\n",
+                "does not exist",
+            ),
+            (
+                "nodes:\n  - {id: a, type: script, code: x}\n  - {id: b, type: script, code: x}\nwires: [{from: a, to: b}, {from: b, to: a}]\n",
+                "cycle",
+            ),
+            (
+                "nodes:\n  - {id: a, type: script, code: x}\nwires: [{from: a, to: a}]\n",
+                "cycle",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x, extra: 1}\n",
+                "extra",
+            ),
+            (
+                "nodes:\n  - {id: a, type: deliver, inbox: in-t, query: x}\n",
+                "query",
+            ),
             ("nodes:\n  - {id: a, type: github}\n", "query"),
-            ("nodes:\n  - {id: a, type: github, query: x, limit: 101}\n", "limit"),
-            ("nodes:\n  - {id: a, type: github, query: x, limit: 0}\n", "limit"),
-            ("nodes:\n  - {id: a, type: github, query: x, interval: 30s}\n", "interval"),
-            ("nodes:\n  - {id: a, type: github, query: x, interval: soon}\n", "interval"),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: a, type: inbox, title: T}\n", "two nodes"),
-            ("nodes:\n  - {id: a/b, type: inbox, title: T}\n", "node id"),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: a, to: c}]\n", "no node \"c\""),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: b, to: a}]\n", "no output"),
-            ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: a, out: 1, to: b}]\n", "does not exist"),
+            (
+                "nodes:\n  - {id: a, type: github, query: x, limit: 101}\n",
+                "limit",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x, limit: 0}\n",
+                "limit",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x, interval: 30s}\n",
+                "interval",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x, interval: soon}\n",
+                "interval",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: a, type: deliver, inbox: in-t}\n",
+                "two nodes",
+            ),
+            (
+                "nodes:\n  - {id: a/b, type: deliver, inbox: in-t}\n",
+                "node id",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: a, to: c}]\n",
+                "no node \"c\"",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: b, to: a}]\n",
+                "no output",
+            ),
+            (
+                "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: deliver, inbox: in-t}\nwires: [{from: a, out: 1, to: b}]\n",
+                "does not exist",
+            ),
             ("nodes:\n  - {id: a, type: exec, timeout: 5s}\n", "command"),
             ("nodes:\n  - {id: a, type: exec, command: x}\n", "timeout"),
             ("nodes:\n  - {id: a, type: exec, command: \" \", timeout: 5s}\n", "command is empty"),
@@ -546,34 +672,93 @@ mod tests {
             let error = parse("w", text).unwrap_err();
             assert!(error.contains(expect), "{text:?} gave {error:?}, wanted {expect:?}");
         }
-        assert!(parse("local", GOOD).is_err() && parse("a/b", GOOD).is_err() && parse(".x", GOOD).is_err());
+        assert!(parse("a/b", GOOD).is_err() && parse(".x", GOOD).is_err());
     }
 
     #[test]
     fn an_exec_node_reads_its_fields_and_defaults() {
-        let sheet = parse("w", "nodes:\n  - id: e\n    type: exec\n    command: ./list.sh --all\n    timeout: 90s\n    cwd: ~/code\n    env: {A: b, C: d}\n    interval: 2m\n  - {id: d, type: exec, command: x, timeout: 500ms, cwd: /srv}\n  - {id: m, type: inbox, title: M}\nwires: [{from: e, to: m}]\n").unwrap();
-        let NodeKind::Source(source @ Source::Exec(exec)) = &sheet.nodes[0].kind else { panic!("an exec node") };
-        assert_eq!((exec.command.as_str(), exec.timeout, exec.cwd.as_deref(), exec.interval), ("./list.sh --all", Duration::from_secs(90), Some("~/code"), Duration::from_secs(120)));
-        assert_eq!(exec.env, BTreeMap::from([("A".to_owned(), "b".to_owned()), ("C".to_owned(), "d".to_owned())]));
-        assert_eq!((source.type_name(), source.key_scope("w/e"), source.answers_completely()), ("exec", "w/e".to_owned(), true));
-        let NodeKind::Source(Source::Exec(defaults)) = &sheet.nodes[1].kind else { panic!() };
-        assert_eq!((defaults.interval, defaults.env.len(), defaults.timeout), (DEFAULT_EXEC_INTERVAL, 0, Duration::from_millis(500)));
+        let workflow = parse("w", "nodes:\n  - id: e\n    type: exec\n    command: ./list.sh --all\n    timeout: 90s\n    cwd: ~/code\n    env: {A: b, C: d}\n    interval: 2m\n  - {id: d, type: exec, command: x, timeout: 500ms, cwd: /srv}\n  - {id: m, type: deliver, inbox: in-m}\nwires: [{from: e, to: m}]\n").unwrap();
+        let NodeKind::Source(source @ Source::Exec(exec)) = &workflow.nodes[0].kind else {
+            panic!("an exec node")
+        };
+        assert_eq!(
+            (
+                exec.command.as_str(),
+                exec.timeout,
+                exec.cwd.as_deref(),
+                exec.interval
+            ),
+            (
+                "./list.sh --all",
+                Duration::from_secs(90),
+                Some("~/code"),
+                Duration::from_secs(120)
+            )
+        );
+        assert_eq!(
+            exec.env,
+            BTreeMap::from([
+                ("A".to_owned(), "b".to_owned()),
+                ("C".to_owned(), "d".to_owned())
+            ])
+        );
+        assert_eq!(
+            (
+                source.type_name(),
+                source.key_scope("w/e"),
+                source.answers_completely()
+            ),
+            ("exec", "w/e".to_owned(), true)
+        );
+        let NodeKind::Source(Source::Exec(defaults)) = &workflow.nodes[1].kind else {
+            panic!()
+        };
+        assert_eq!(
+            (defaults.interval, defaults.env.len(), defaults.timeout),
+            (DEFAULT_EXEC_INTERVAL, 0, Duration::from_millis(500))
+        );
         let many: String = (0..=MAX_EXEC_ENV).map(|n| format!("V{n}: x, ")).collect();
         assert!(parse("w", &format!("nodes:\n  - {{id: a, type: exec, command: x, timeout: 5s, env: {{{many}}}}}\n")).unwrap_err().contains("at most 32"));
         let github = Source::Github(Github { query: "q".into(), limit: 1, interval: DEFAULT_INTERVAL, account: Some("ghe.example".into()) });
         assert_eq!((github.type_name(), github.key_scope("w/g"), github.answers_completely()), ("github", "ghe.example".to_owned(), false));
     }
 
-    const ROUTED: &str = "nodes:\n  - {id: src, type: github, query: x}\n  - {id: split, type: script, outputs: 2, timeout: 500ms, code: \"return [msg, null];\"}\n  - {id: a, type: inbox, title: A}\n  - {id: b, type: inbox, title: B}\nwires:\n  - {from: src, to: split}\n  - {from: split, out: 0, to: a}\n  - {from: split, out: 1, to: b}\n";
+    const ROUTED: &str = "nodes:\n  - {id: src, type: github, query: x}\n  - {id: split, type: script, outputs: 2, timeout: 500ms, code: \"return [msg, null];\"}\n  - {id: a, type: deliver, inbox: in-a}\n  - {id: b, type: deliver, inbox: in-b}\nwires:\n  - {from: src, to: split}\n  - {from: split, out: 0, to: a}\n  - {from: split, out: 1, to: b}\n";
 
     #[test]
     fn a_script_node_sits_between_a_source_and_inboxes() {
-        let sheet = parse("w", ROUTED).unwrap();
-        let NodeKind::Script(script) = &sheet.nodes[1].kind else { panic!("a script node") };
-        assert_eq!((script.outputs, script.timeout, script.code.as_str()), (2, Duration::from_millis(500), "return [msg, null];"));
-        assert_eq!(sheet.wires[2], Wire { from: "split".into(), out: 1, to: "b".into() });
-        assert_eq!(sheet.inboxes_of("src").iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
-        assert_eq!(sheet.topological_order().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["src", "split", "a", "b"]);
+        let workflow = parse("w", ROUTED).unwrap();
+        let NodeKind::Script(script) = &workflow.nodes[1].kind else {
+            panic!("a script node")
+        };
+        assert_eq!(
+            (script.outputs, script.timeout, script.code.as_str()),
+            (2, Duration::from_millis(500), "return [msg, null];")
+        );
+        assert_eq!(
+            workflow.wires[2],
+            Wire {
+                from: "split".into(),
+                out: 1,
+                to: "b".into()
+            }
+        );
+        assert_eq!(
+            workflow
+                .deliveries_of("src")
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(
+            workflow
+                .topological_order()
+                .iter()
+                .map(|n| n.id.as_str())
+                .collect::<Vec<_>>(),
+            ["src", "split", "a", "b"]
+        );
         let defaults = parse("w", "nodes:\n  - {id: s, type: script, code: x}\n").unwrap();
         let NodeKind::Script(script) = &defaults.nodes[0].kind else { panic!() };
         assert_eq!((script.outputs, script.timeout), (1, DEFAULT_TIMEOUT));

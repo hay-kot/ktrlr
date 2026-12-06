@@ -32,10 +32,10 @@ fn set_machine(slot: &mut Value, machine: &str) {
     }
 }
 
-/// An inbox address as the wire shows it: `work/mine` of `box` as `box/work/mine`. One that already names a machine stays,
-/// except a remote's own `local/work/mine`, which moves to the remote's name. A sheet cannot be called `local`, so the first
-/// part of a three-part address is always a machine.
-pub(crate) fn qualify_inbox(machine: &str, address: &str) -> String {
+/// A node address as the wire shows it: `wf-3k9x0abq/prs` of `box` as `box/wf-3k9x0abq/prs`. One that already names a machine stays,
+/// except a remote's own `local/wf-3k9x0abq/prs`, which moves to the remote's name. Workflow ids are generated, so a first part that
+/// starts a three-part address is always a machine.
+pub(crate) fn qualify_node(machine: &str, address: &str) -> String {
     match address.split('/').count() {
         2 => format!("{machine}/{address}"),
         3 if machine != LOCAL => format!("{machine}/{}", address.split_once('/').map_or(address, |(_, rest)| rest)),
@@ -43,16 +43,15 @@ pub(crate) fn qualify_inbox(machine: &str, address: &str) -> String {
     }
 }
 
-fn qualify_inbox_field(machine: &str, object: &mut Value, key: &str) {
-    if let Some(Value::String(address)) = object.get_mut(key) {
-        *address = qualify_inbox(machine, address);
-    }
-}
-
-fn qualify_inbox_ids(machine: &str, object: &mut Value, key: &str) {
-    for address in object.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+fn qualify_node_ids(machine: &str, object: &mut Value, key: &str) {
+    for address in object
+        .get_mut(key)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
         if let Value::String(text) = address {
-            *text = qualify_inbox(machine, text);
+            *text = qualify_node(machine, text);
         }
     }
 }
@@ -91,8 +90,8 @@ fn qualify_address(machine: &str, address: &mut String) {
 /// A tagged item of `machine`, as a `tag.changed` event and the `tags` snapshot carry it: its id or address gets the machine.
 pub(crate) fn tag_item(machine: &str, row: &mut Value) {
     if matches!(row["kind"].as_str(), Some("inbox" | "folder")) {
-        // `<sheet>/<node>` has a slash already, so it needs its own rule; this one also names the hub's own machine.
-        qualify_inbox_field(machine, row, "id");
+        // Inbox and folder ids are records like any other, so the hub's own are `local/<id>` too.
+        qualify_field(machine, row, "id");
     } else if machine != LOCAL {
         qualify_field(machine, row, "id");
     }
@@ -337,19 +336,34 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }
-            qualify_inbox_field(machine, data, "inbox");
+            qualify_field(machine, data, "inbox");
+            qualify_id_field(machine, data, "folder");
         }
-        "inbox.sheet" => {
+        "inbox.deleted" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }
+            qualify_field(machine, data, "inbox");
+        }
+        "inbox.folder.changed" | "inbox.folder.deleted" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "folder");
+            qualify_ids(machine, data, "moved");
+        }
+        "workflow.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "workflow");
         }
         "inbox.item" => {
             if let Some(slot) = data.get_mut("machine") {
                 set_machine(slot, machine);
             }
             qualify_field(machine, data, "item");
-            qualify_inbox_ids(machine, data, "inboxes");
+            qualify_ids(machine, data, "inboxes");
         }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
@@ -422,13 +436,96 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
-    "inbox.list", "inbox.preview", "inbox.refresh", "inbox.seen", "inbox_sheet.get", "inbox_sheet.put", "inbox_item.archive", "inbox_item.list", "inbox_item.show",
-    "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.reply", "review.seen", "review.send", "review.state", "review.uncomment", "review.viewed",
-    "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.comment", "drive.comments", "drive.comments_sent", "drive.projects", "drive.search", "drive.send_comments", "drive.show", "drive.uncomment", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
-    "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
-    "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
-    "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.archive", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
-    "task.restore", "task.show", "task.update", "workspace.add", "workspace.create", "workspace.delete", "workspace.library", "workspace.list", "workspace.show",
+    "inbox.create",
+    "inbox.delete",
+    "inbox.list",
+    "inbox.seen",
+    "inbox.update",
+    "inbox_folder.create",
+    "inbox_folder.delete",
+    "inbox_folder.update",
+    "inbox_item.archive",
+    "inbox_item.list",
+    "inbox_item.show",
+    "workflow.create",
+    "workflow.delete",
+    "workflow.get",
+    "workflow.list",
+    "workflow.migrate",
+    "workflow.preview",
+    "workflow.put",
+    "workflow.refresh",
+    "review.clear",
+    "review.comment",
+    "review.dismiss",
+    "review.list",
+    "review.put",
+    "review.reply",
+    "review.seen",
+    "review.send",
+    "review.state",
+    "review.uncomment",
+    "review.viewed",
+    "diff.branches",
+    "diff.changes",
+    "diff.context",
+    "diff.files",
+    "diff.locate",
+    "drive.comment",
+    "drive.comments",
+    "drive.comments_sent",
+    "drive.projects",
+    "drive.search",
+    "drive.send_comments",
+    "drive.show",
+    "drive.uncomment",
+    "machine.add",
+    "machine.update",
+    "notification.list",
+    "notification.raise",
+    "run.cancel",
+    "run.exec",
+    "run.list",
+    "run.logs",
+    "run.retry",
+    "run.show",
+    "schedule.list",
+    "schedule.own",
+    "schedule.pause",
+    "schedule.resume",
+    "schedule.run",
+    "session.create",
+    "session.delete",
+    "session.end",
+    "session.list",
+    "session.open",
+    "session.prune",
+    "session.read",
+    "session.recycle",
+    "session.risk",
+    "session.show",
+    "session.start",
+    "session.stop",
+    "session.update",
+    "session.wait",
+    "tag.edit",
+    "tag.set",
+    "task.archive",
+    "task.comment",
+    "task.create",
+    "task.delete",
+    "task.list",
+    "task.next",
+    "task.prune",
+    "task.restore",
+    "task.show",
+    "task.update",
+    "workspace.add",
+    "workspace.create",
+    "workspace.delete",
+    "workspace.library",
+    "workspace.list",
+    "workspace.show",
     "workspace.update",
 ];
 
@@ -455,7 +552,11 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
     } else if method.starts_with("review.") {
         review_reply(machine, method, reply);
-    } else if method.starts_with("inbox.") || method.starts_with("inbox_item.") || method.starts_with("inbox_sheet.") {
+    } else if method.starts_with("inbox.")
+        || method.starts_with("inbox_item.")
+        || method.starts_with("inbox_folder.")
+        || method.starts_with("workflow.")
+    {
         inbox_reply(machine, method, reply);
     } else if method.starts_with("diff.") {
         if let Some(slot) = reply.get_mut("machine") {
@@ -467,11 +568,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
     } else if method.starts_with("drive.") {
         drive_reply(machine, method, reply);
     } else if matches!(method, "tag.edit" | "tag.set") {
-        if matches!(reply["kind"].as_str(), Some("inbox" | "folder")) {
-            qualify_inbox_field(machine, reply, "id");
-        } else {
-            qualify_field(machine, reply, "id");
-        }
+        qualify_field(machine, reply, "id");
     } else if method.starts_with("notification.") {
         // A row's id is a number of the hub's history, and its target ids are bare on the row's own `machine`.
     } else {
@@ -486,29 +583,73 @@ pub(crate) fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
     }
     match method {
         "inbox.list" => {
-            for key in ["sheets", "inboxes", "folders", "sources"] {
-                for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+            for key in ["inboxes", "folders"] {
+                for row in reply
+                    .get_mut(key)
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
                     set_machine(&mut row["machine"], machine);
-                    if key != "sheets" {
-                        qualify_inbox_field(machine, row, "id");
+                    qualify_field(machine, row, "id");
+                    qualify_id_field(machine, row, "folder");
+                }
+            }
+        }
+        "inbox.create" | "inbox.update" => {
+            qualify_field(machine, reply, "id");
+            qualify_id_field(machine, reply, "folder");
+        }
+        "inbox.delete"
+        | "inbox_folder.create"
+        | "inbox_folder.update"
+        | "workflow.create"
+        | "workflow.delete"
+        | "workflow.get"
+        | "workflow.put"
+        | "inbox_item.archive" => qualify_field(machine, reply, "id"),
+        "inbox_folder.delete" => {
+            qualify_field(machine, reply, "id");
+            qualify_ids(machine, reply, "moved");
+        }
+        "workflow.list" => {
+            for key in ["workflows", "sources"] {
+                for row in reply
+                    .get_mut(key)
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    set_machine(&mut row["machine"], machine);
+                    if key == "workflows" {
+                        qualify_field(machine, row, "id");
+                    } else {
+                        if let Some(Value::String(address)) = row.get_mut("id") {
+                            *address = qualify_node(machine, address);
+                        }
                     }
                 }
             }
         }
+        "workflow.preview" => qualify_field(machine, reply, "workflow"),
+        "workflow.refresh" => qualify_node_ids(machine, reply, "sources"),
         "inbox_item.list" => {
-            qualify_inbox_field(machine, reply, "inbox");
-            for row in reply.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+            qualify_field(machine, reply, "inbox");
+            for row in reply
+                .get_mut("items")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
                 set_machine(&mut row["machine"], machine);
                 qualify_field(machine, row, "id");
             }
         }
-        "inbox_item.archive" => qualify_field(machine, reply, "id"),
         "inbox_item.show" => {
             qualify_field(machine, reply, "id");
-            qualify_inbox_ids(machine, reply, "inboxes");
+            qualify_ids(machine, reply, "inboxes");
         }
-        "inbox.seen" => qualify_inbox_field(machine, reply, "inbox"),
-        "inbox.refresh" => qualify_inbox_ids(machine, reply, "sources"),
+        "inbox.seen" => qualify_field(machine, reply, "inbox"),
         _ => {}
     }
 }
@@ -592,7 +733,7 @@ pub(crate) fn inbox_summary(machine: &str, row: &mut Value) {
     if let Some(slot) = row.get_mut("machine") {
         set_machine(slot, machine);
     }
-    qualify_inbox_field(machine, row, "inbox");
+    qualify_field(machine, row, "inbox");
 }
 
 /// A row of the `reviews` snapshot.

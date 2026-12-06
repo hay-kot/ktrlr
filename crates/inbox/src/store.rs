@@ -6,7 +6,6 @@ use serde_json::Value;
 
 use crate::classify::{self, Classification, Transition};
 
-const ID_PREFIX: &str = "i-";
 const ID_LENGTH: usize = 8;
 const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -50,6 +49,14 @@ CREATE TABLE node_kv (
   sheet TEXT NOT NULL, node TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, expires_at INTEGER,
   PRIMARY KEY (sheet, node, key));
 CREATE INDEX node_kv_expires ON node_kv(expires_at) WHERE expires_at IS NOT NULL;
+", "
+CREATE TABLE folders (
+  machine TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (machine, id));
+CREATE TABLE inboxes (
+  machine TEXT NOT NULL, id TEXT NOT NULL, title TEXT NOT NULL, folder TEXT, position INTEGER NOT NULL, created_at INTEGER NOT NULL,
+  PRIMARY KEY (machine, id));
+ALTER TABLE node_kv RENAME COLUMN sheet TO workflow;
 "];
 
 /// Archived items older than this are deleted with their events and memberships.
@@ -61,6 +68,8 @@ pub const EVENTS_PER_ITEM: i64 = 500;
 pub enum InboxError {
     #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
     #[error("database is newer than this ktrl; update ktrl")]
     TooNew,
     #[error("database error: {0}")]
@@ -123,6 +132,57 @@ pub struct ItemEvent {
     pub summary: String,
     pub detail: Value,
     pub created_at: i64,
+}
+
+/// An inbox as `inbox.db` keeps it. Its id is generated and never changes; the title is the name people see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxRecord {
+    pub id: String,
+    pub title: String,
+    /// The id of the folder it sits in.
+    pub folder: Option<String>,
+    pub position: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRecord {
+    pub id: String,
+    pub name: String,
+    pub position: i64,
+}
+
+/// A sheet file that becomes the workflow `workflow`: the rows that name the sheet by its file name name the workflow now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetMove {
+    pub sheet: String,
+    pub workflow: String,
+}
+
+/// An inbox node of a sheet (`from` is `<sheet>/<node>`) that becomes the inbox `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxMove {
+    pub from: String,
+    pub id: String,
+    pub title: String,
+    pub folder: Option<String>,
+}
+
+/// The id rewrite that turns the stores' sheet-shaped ids into generated ones. Applying it twice changes nothing the second time.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Migration {
+    pub sheets: Vec<SheetMove>,
+    pub folders: Vec<FolderRecord>,
+    pub inboxes: Vec<InboxMove>,
+}
+
+/// How many rows a `Migration` rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MigrationCounts {
+    pub memberships: usize,
+    pub marks: usize,
+    pub exec_items: usize,
+    pub kv_rows: usize,
 }
 
 /// What `prune` removed.
@@ -318,17 +378,32 @@ impl InboxStore {
         Ok(Pruned { items, events })
     }
 
-    /// Makes `source` put exactly `items` into each of `inboxes`. A row for an item the source no longer returns, or for an inbox
-    /// it is no longer wired to, goes away, except for an item in `keep`, which stays in the inboxes it already is in (an archived
-    /// item that left the search). Returns the inboxes whose items changed.
-    pub fn replace_source(&mut self, source: &str, inboxes: &[String], items: &[String], keep: &[String]) -> Result<Vec<String>, InboxError> {
-        let routes: Vec<(String, Vec<String>)> = inboxes.iter().map(|inbox| (inbox.clone(), items.to_vec())).collect();
+    /// Makes `source` put exactly `items` into each of `inboxes`. A row for an item the source no longer returns goes away, except
+    /// for an item in `keep`, which stays in the inboxes it already is in (an archived item that left the search). An inbox the
+    /// source does not deliver to any more keeps what it holds. Returns the inboxes whose items changed.
+    pub fn replace_source(
+        &mut self,
+        source: &str,
+        inboxes: &[String],
+        items: &[String],
+        keep: &[String],
+    ) -> Result<Vec<String>, InboxError> {
+        let routes: Vec<(String, Vec<String>)> = inboxes
+            .iter()
+            .map(|inbox| (inbox.clone(), items.to_vec()))
+            .collect();
         self.replace_source_routed(source, &routes, keep)
     }
 
-    /// Like `replace_source`, for a source whose sheet sends different items to different inboxes: each route is an inbox and the
-    /// items `source` puts into it. An inbox with no route is one the source no longer reaches.
-    pub fn replace_source_routed(&mut self, source: &str, routes: &[(String, Vec<String>)], keep: &[String]) -> Result<Vec<String>, InboxError> {
+    /// Like `replace_source`, for a source whose workflow sends different items to different inboxes: each route is an inbox and the
+    /// items `source` puts into it. Only the inboxes with a route change: a source that is not wired to an inbox any more, or whose
+    /// workflow is gone, leaves the items it put there in place.
+    pub fn replace_source_routed(
+        &mut self,
+        source: &str,
+        routes: &[(String, Vec<String>)],
+        keep: &[String],
+    ) -> Result<Vec<String>, InboxError> {
         let tx = self.conn.transaction()?;
         let mut changed: Vec<String> = Vec::new();
         let existing: Vec<(String, String)> = {
@@ -338,8 +413,11 @@ impl InboxStore {
         let wanted = |inbox: &str, item: &str| routes.iter().any(|(i, items)| i == inbox && items.iter().any(|it| it == item));
         for (inbox, item) in &existing {
             let routed = routes.iter().any(|(i, _)| i == inbox);
-            if !(routed && (wanted(inbox, item) || keep.iter().any(|k| k == item))) {
-                tx.execute("DELETE FROM memberships WHERE source = ? AND inbox = ? AND item_id = ?", params![source, inbox, item])?;
+            if routed && !(wanted(inbox, item) || keep.iter().any(|k| k == item)) {
+                tx.execute(
+                    "DELETE FROM memberships WHERE source = ? AND inbox = ? AND item_id = ?",
+                    params![source, inbox, item],
+                )?;
                 note(&mut changed, inbox);
             }
         }
@@ -355,44 +433,344 @@ impl InboxStore {
         Ok(changed)
     }
 
-    /// Removes the memberships of the sources of `sheet` that are not in `live`: a source or an inbox left the sheet file.
-    /// Returns the inboxes that lost items.
-    pub fn retain_sources(&mut self, sheet: &str, live: &[String]) -> Result<Vec<String>, InboxError> {
-        let prefix = format!("{sheet}/");
+    /// The folders of this machine, in the order people put them.
+    pub fn folders(&self) -> Result<Vec<FolderRecord>, InboxError> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, name, position FROM folders WHERE machine = ? ORDER BY position, name, id",
+        )?;
+        let rows = statement.query_map(params![LOCAL], |row| {
+            Ok(FolderRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                position: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn has_folder(&self, id: &str) -> Result<bool, InboxError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM folders WHERE machine = ? AND id = ?",
+                params![LOCAL, id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn create_folder(&mut self, name: &str) -> Result<FolderRecord, InboxError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(InboxError::Invalid("a folder needs a name".into()));
+        }
+        let id = new_folder_id();
+        let position: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM folders WHERE machine = ?",
+            params![LOCAL],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO folders (machine, id, name, position) VALUES (?, ?, ?, ?)",
+            params![LOCAL, id, name, position],
+        )?;
+        Ok(FolderRecord {
+            id,
+            name: name.to_owned(),
+            position,
+        })
+    }
+
+    pub fn update_folder(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        position: Option<i64>,
+    ) -> Result<FolderRecord, InboxError> {
+        let current = self
+            .folders()?
+            .into_iter()
+            .find(|folder| folder.id == id)
+            .ok_or_else(|| no_folder(id))?;
+        let name = name.map_or(current.name, |name| name.trim().to_owned());
+        if name.is_empty() {
+            return Err(InboxError::Invalid("a folder needs a name".into()));
+        }
+        let position = position.unwrap_or(current.position);
+        self.conn.execute(
+            "UPDATE folders SET name = ?, position = ? WHERE machine = ? AND id = ?",
+            params![name, position, LOCAL, id],
+        )?;
+        Ok(FolderRecord {
+            id: id.to_owned(),
+            name,
+            position,
+        })
+    }
+
+    /// Deletes a folder and moves its inboxes out of it. Returns the inboxes that moved.
+    pub fn delete_folder(&mut self, id: &str) -> Result<Vec<String>, InboxError> {
         let tx = self.conn.transaction()?;
-        let stale: Vec<(String, String)> = {
-            let mut statement = tx.prepare("SELECT DISTINCT inbox, source FROM memberships WHERE substr(source, 1, ?) = ?")?;
-            statement.query_map(params![prefix.chars().count() as i64, prefix], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?
+        let moved: Vec<String> = {
+            let mut statement = tx.prepare(
+                "SELECT id FROM inboxes WHERE machine = ? AND folder = ? ORDER BY position, id",
+            )?;
+            statement
+                .query_map(params![LOCAL, id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
         };
-        let mut changed = Vec::new();
-        for (inbox, source) in stale.into_iter().filter(|(_, source)| !live.contains(source)) {
-            tx.execute("DELETE FROM memberships WHERE source = ? AND inbox = ?", params![source, inbox])?;
-            note(&mut changed, &inbox);
+        if tx.execute(
+            "DELETE FROM folders WHERE machine = ? AND id = ?",
+            params![LOCAL, id],
+        )? == 0
+        {
+            return Err(no_folder(id));
+        }
+        tx.execute(
+            "UPDATE inboxes SET folder = NULL WHERE machine = ? AND folder = ?",
+            params![LOCAL, id],
+        )?;
+        tx.commit()?;
+        Ok(moved)
+    }
+
+    /// The inboxes of this machine, in the order people put them.
+    pub fn inboxes(&self) -> Result<Vec<InboxRecord>, InboxError> {
+        let mut statement = self.conn.prepare("SELECT id, title, folder, position, created_at FROM inboxes WHERE machine = ? ORDER BY position, created_at, id")?;
+        let rows = statement.query_map(params![LOCAL], |row| {
+            Ok(InboxRecord {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                folder: row.get(2)?,
+                position: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn inbox(&self, id: &str) -> Result<InboxRecord, InboxError> {
+        self.inboxes()?
+            .into_iter()
+            .find(|inbox| inbox.id == id)
+            .ok_or_else(|| no_inbox(id))
+    }
+
+    pub fn has_inbox(&self, id: &str) -> Result<bool, InboxError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM inboxes WHERE machine = ? AND id = ?",
+                params![LOCAL, id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn create_inbox(
+        &mut self,
+        title: &str,
+        folder: Option<&str>,
+        now: i64,
+    ) -> Result<InboxRecord, InboxError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(InboxError::Invalid("an inbox needs a title".into()));
+        }
+        if let Some(folder) = folder
+            && !self.has_folder(folder)?
+        {
+            return Err(no_folder(folder));
+        }
+        let id = new_inbox_id();
+        let position: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM inboxes WHERE machine = ?",
+            params![LOCAL],
+            |row| row.get(0),
+        )?;
+        self.conn.execute("INSERT INTO inboxes (machine, id, title, folder, position, created_at) VALUES (?, ?, ?, ?, ?, ?)", params![LOCAL, id, title, folder, position, now])?;
+        Ok(InboxRecord {
+            id,
+            title: title.to_owned(),
+            folder: folder.map(str::to_owned),
+            position,
+            created_at: now,
+        })
+    }
+
+    /// Changes an inbox's title, folder (`Some(None)` takes it out of its folder) or position. The id stays.
+    pub fn update_inbox(
+        &mut self,
+        id: &str,
+        title: Option<&str>,
+        folder: Option<Option<&str>>,
+        position: Option<i64>,
+    ) -> Result<InboxRecord, InboxError> {
+        let current = self.inbox(id)?;
+        let title = title.map_or(current.title.clone(), |title| title.trim().to_owned());
+        if title.is_empty() {
+            return Err(InboxError::Invalid("an inbox needs a title".into()));
+        }
+        let folder = match folder {
+            None => current.folder.clone(),
+            Some(None) => None,
+            Some(Some(folder)) if self.has_folder(folder)? => Some(folder.to_owned()),
+            Some(Some(folder)) => return Err(no_folder(folder)),
+        };
+        let position = position.unwrap_or(current.position);
+        self.conn.execute(
+            "UPDATE inboxes SET title = ?, folder = ?, position = ? WHERE machine = ? AND id = ?",
+            params![title, folder, position, LOCAL, id],
+        )?;
+        Ok(InboxRecord {
+            title,
+            folder,
+            position,
+            ..current
+        })
+    }
+
+    /// Deletes an inbox with its memberships and its seen mark, in one transaction. The items stay in the store: other inboxes may hold
+    /// them, and an item that no inbox holds is archived or pruned like any other.
+    pub fn delete_inbox(&mut self, id: &str) -> Result<(), InboxError> {
+        let tx = self.conn.transaction()?;
+        if tx.execute(
+            "DELETE FROM inboxes WHERE machine = ? AND id = ?",
+            params![LOCAL, id],
+        )? == 0
+        {
+            return Err(no_inbox(id));
+        }
+        tx.execute("DELETE FROM memberships WHERE inbox = ?", params![id])?;
+        tx.execute(
+            "DELETE FROM marks WHERE machine = ? AND inbox = ?",
+            params![LOCAL, id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// How many rows `migration` would rewrite, for a dry run.
+    pub fn count_migration(&self, migration: &Migration) -> Result<MigrationCounts, InboxError> {
+        let mut counts = MigrationCounts::default();
+        let count = |sql: &str, value: &str| -> Result<usize, InboxError> {
+            Ok(self
+                .conn
+                .query_row(sql, params![value], |row| row.get::<_, i64>(0))?
+                as usize)
+        };
+        for inbox in &migration.inboxes {
+            counts.memberships += count(
+                "SELECT COUNT(*) FROM memberships WHERE inbox = ?",
+                &inbox.from,
+            )?;
+            counts.marks += count("SELECT COUNT(*) FROM marks WHERE inbox = ?", &inbox.from)?;
+        }
+        for sheet in &migration.sheets {
+            let prefix = format!("{}/", sheet.sheet);
+            let length = prefix.chars().count() as i64;
+            counts.memberships += self.conn.query_row(
+                "SELECT COUNT(*) FROM memberships WHERE substr(source, 1, ?) = ?",
+                params![length, prefix],
+                |row| row.get::<_, i64>(0),
+            )? as usize;
+            counts.exec_items += self.conn.query_row("SELECT COUNT(*) FROM items WHERE key_kind = 'exec' AND substr(key_scope, 1, ?) = ?", params![length, prefix], |row| row.get::<_, i64>(0))? as usize;
+            counts.kv_rows += count(
+                "SELECT COUNT(*) FROM node_kv WHERE workflow = ?",
+                &sheet.sheet,
+            )?;
+        }
+        Ok(counts)
+    }
+
+    /// Rewrites the ids of a sheet-shaped store in one transaction: the folders and inboxes the sheets named become records, and the
+    /// memberships, marks, exec item scopes and `kv` rows move to the new ids. Items and events stay as they are.
+    pub fn apply_migration(&mut self, migration: &Migration, now: i64) -> Result<(), InboxError> {
+        let tx = self.conn.transaction()?;
+        for folder in &migration.folders {
+            tx.execute(
+                "INSERT OR IGNORE INTO folders (machine, id, name, position) VALUES (?, ?, ?, ?)",
+                params![LOCAL, folder.id, folder.name, folder.position],
+            )?;
+        }
+        for (position, inbox) in migration.inboxes.iter().enumerate() {
+            tx.execute(
+                "INSERT OR IGNORE INTO inboxes (machine, id, title, folder, position, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                params![LOCAL, inbox.id, inbox.title, inbox.folder, position as i64, now],
+            )?;
+            tx.execute(
+                "UPDATE memberships SET inbox = ? WHERE inbox = ?",
+                params![inbox.id, inbox.from],
+            )?;
+            tx.execute(
+                "UPDATE marks SET inbox = ? WHERE machine = ? AND inbox = ?",
+                params![inbox.id, LOCAL, inbox.from],
+            )?;
+        }
+        for sheet in &migration.sheets {
+            let prefix = format!("{}/", sheet.sheet);
+            let length = prefix.chars().count() as i64;
+            let next = format!("{}/", sheet.workflow);
+            tx.execute("UPDATE memberships SET source = ?1 || substr(source, ?2 + 1) WHERE substr(source, 1, ?2) = ?3", params![next, length, prefix])?;
+            tx.execute("UPDATE items SET key_scope = ?1 || substr(key_scope, ?2 + 1) WHERE key_kind = 'exec' AND substr(key_scope, 1, ?2) = ?3", params![next, length, prefix])?;
+            tx.execute(
+                "UPDATE node_kv SET workflow = ? WHERE workflow = ?",
+                params![sheet.workflow, sheet.sheet],
+            )?;
         }
         tx.commit()?;
-        Ok(changed)
+        Ok(())
     }
 
     /// The JSON text a script node stored under `key`, if it is set and has not expired at `now`.
-    pub fn kv_get(&self, sheet: &str, node: &str, key: &str, now: i64) -> Result<Option<String>, InboxError> {
+    pub fn kv_get(
+        &self,
+        workflow: &str,
+        node: &str,
+        key: &str,
+        now: i64,
+    ) -> Result<Option<String>, InboxError> {
         Ok(self
             .conn
-            .query_row("SELECT value FROM node_kv WHERE sheet = ? AND node = ? AND key = ? AND (expires_at IS NULL OR expires_at > ?)", params![sheet, node, key, now], |row| row.get(0))
+            .query_row("SELECT value FROM node_kv WHERE workflow = ? AND node = ? AND key = ? AND (expires_at IS NULL OR expires_at > ?)", params![workflow, node, key, now], |row| row.get(0))
             .optional()?)
     }
 
     /// The live keys of a script node that start with `prefix`, sorted. At most `limit + 1` come back, so a caller can tell a cut.
-    pub fn kv_keys(&self, sheet: &str, node: &str, prefix: &str, now: i64, limit: usize) -> Result<Vec<String>, InboxError> {
+    pub fn kv_keys(
+        &self,
+        workflow: &str,
+        node: &str,
+        prefix: &str,
+        now: i64,
+        limit: usize,
+    ) -> Result<Vec<String>, InboxError> {
         let mut statement = self.conn.prepare(
-            "SELECT key FROM node_kv WHERE sheet = ? AND node = ? AND substr(key, 1, ?) = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT ?",
+            "SELECT key FROM node_kv WHERE workflow = ? AND node = ? AND substr(key, 1, ?) = ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT ?",
         )?;
-        let keys = statement.query_map(params![sheet, node, prefix.chars().count() as i64, prefix, now, limit as i64 + 1], |row| row.get(0))?;
+        let keys = statement.query_map(
+            params![
+                workflow,
+                node,
+                prefix.chars().count() as i64,
+                prefix,
+                now,
+                limit as i64 + 1
+            ],
+            |row| row.get(0),
+        )?;
         Ok(keys.collect::<Result<_, _>>()?)
     }
 
     /// Writes the staged `kv` changes of one successful call in one transaction. A write is `(node, key, value, expires_at)`; a
     /// `None` value deletes the key.
-    pub fn kv_commit(&mut self, sheet: &str, writes: &[(String, String, Option<String>, Option<i64>)]) -> Result<(), InboxError> {
+    pub fn kv_commit(
+        &mut self,
+        workflow: &str,
+        writes: &[(String, String, Option<String>, Option<i64>)],
+    ) -> Result<(), InboxError> {
         if writes.is_empty() {
             return Ok(());
         }
@@ -400,25 +778,36 @@ impl InboxStore {
         for (node, key, value, expires_at) in writes {
             match value {
                 Some(value) => tx.execute(
-                    "INSERT INTO node_kv (sheet, node, key, value, expires_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (sheet, node, key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at",
-                    params![sheet, node, key, value, expires_at],
+                    "INSERT INTO node_kv (workflow, node, key, value, expires_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (workflow, node, key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at",
+                    params![workflow, node, key, value, expires_at],
                 )?,
-                None => tx.execute("DELETE FROM node_kv WHERE sheet = ? AND node = ? AND key = ?", params![sheet, node, key])?,
+                None => tx.execute("DELETE FROM node_kv WHERE workflow = ? AND node = ? AND key = ?", params![workflow, node, key])?,
             };
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Deletes the `kv` rows of the nodes of `sheet` that are not in `live`: a script node left the sheet file, or the sheet is gone.
-    pub fn kv_retain_nodes(&mut self, sheet: &str, live: &[String]) -> Result<usize, InboxError> {
+    /// Deletes the `kv` rows of the nodes of `workflow` that are not in `live`: a script node left the workflow file, or the workflow is gone.
+    pub fn kv_retain_nodes(
+        &mut self,
+        workflow: &str,
+        live: &[String],
+    ) -> Result<usize, InboxError> {
         let nodes: Vec<String> = {
-            let mut statement = self.conn.prepare("SELECT DISTINCT node FROM node_kv WHERE sheet = ?")?;
-            statement.query_map(params![sheet], |row| row.get(0))?.collect::<Result<_, _>>()?
+            let mut statement = self
+                .conn
+                .prepare("SELECT DISTINCT node FROM node_kv WHERE workflow = ?")?;
+            statement
+                .query_map(params![workflow], |row| row.get(0))?
+                .collect::<Result<_, _>>()?
         };
         let mut removed = 0;
         for node in nodes.iter().filter(|node| !live.contains(node)) {
-            removed += self.conn.execute("DELETE FROM node_kv WHERE sheet = ? AND node = ?", params![sheet, node])?;
+            removed += self.conn.execute(
+                "DELETE FROM node_kv WHERE workflow = ? AND node = ?",
+                params![workflow, node],
+            )?;
         }
         Ok(removed)
     }
@@ -501,6 +890,14 @@ fn write_event(tx: &rusqlite::Transaction<'_>, item_id: &str, class: &Classifica
     Ok(())
 }
 
+fn no_inbox(id: &str) -> InboxError {
+    InboxError::NotFound(format!("no inbox {id:?}"))
+}
+
+fn no_folder(id: &str) -> InboxError {
+    InboxError::NotFound(format!("no folder {id:?}"))
+}
+
 fn note(list: &mut Vec<String>, inbox: &str) {
     if !list.iter().any(|known| known == inbox) {
         list.push(inbox.to_owned());
@@ -529,18 +926,42 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
-/// A new item id: `i-` and eight base-36 characters.
-pub fn new_id() -> String {
-    let mut out = String::from(ID_PREFIX);
+/// A new id: `prefix` and eight random base-36 characters, the shape task ids have (`t-txymzjpa`).
+fn random_id(prefix: &str) -> String {
+    let mut out = String::from(prefix);
     // 252 is the largest multiple of 36 that fits in a byte; higher bytes are rejected so no character is likelier.
-    while out.len() < ID_PREFIX.len() + ID_LENGTH {
+    while out.len() < prefix.len() + ID_LENGTH {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("the OS random source is available");
-        for byte in bytes.into_iter().filter(|b| *b < 252).take(ID_PREFIX.len() + ID_LENGTH - out.len()) {
+        for byte in bytes
+            .into_iter()
+            .filter(|b| *b < 252)
+            .take(prefix.len() + ID_LENGTH - out.len())
+        {
             out.push(ID_ALPHABET[usize::from(byte) % ID_ALPHABET.len()] as char);
         }
     }
     out
+}
+
+/// A new item id: `i-` and eight base-36 characters.
+pub fn new_id() -> String {
+    random_id("i-")
+}
+
+/// A new inbox id: `in-` and eight base-36 characters. It never changes, and no other daemon is likely to make the same one.
+pub fn new_inbox_id() -> String {
+    random_id("in-")
+}
+
+/// A new folder id: `fo-` and eight base-36 characters.
+pub fn new_folder_id() -> String {
+    random_id("fo-")
+}
+
+/// A new workflow id: `wf-` and eight base-36 characters.
+pub fn new_workflow_id() -> String {
+    random_id("wf-")
 }
 
 #[cfg(test)]
@@ -591,14 +1012,36 @@ mod tests {
         let changed = store.replace_source("w/prs", &inboxes(&["w/mine", "w/all"]), &[one.clone(), two.clone()], &[]).unwrap();
         assert_eq!(changed, ["w/mine", "w/all"]);
         assert_eq!(store.counts("w/mine").unwrap().open, 2);
-        assert!(store.replace_source("w/prs", &inboxes(&["w/mine", "w/all"]), &[one.clone(), two.clone()], &[]).unwrap().is_empty(), "the same snapshot changes nothing");
+        assert!(
+            store
+                .replace_source(
+                    "w/prs",
+                    &inboxes(&["w/mine", "w/all"]),
+                    &[one.clone(), two.clone()],
+                    &[]
+                )
+                .unwrap()
+                .is_empty(),
+            "the same snapshot changes nothing"
+        );
 
-        let changed = store.replace_source("w/prs", &inboxes(&["w/mine"]), std::slice::from_ref(&two), &[]).unwrap();
-        assert_eq!(changed, ["w/mine", "w/all"], "one item left, and one inbox is no longer wired");
+        let changed = store
+            .replace_source(
+                "w/prs",
+                &inboxes(&["w/mine"]),
+                std::slice::from_ref(&two),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            changed,
+            ["w/mine"],
+            "one item left; the inbox that is not wired any more keeps what it holds"
+        );
         assert_eq!(store.counts("w/mine").unwrap().open, 1);
-        assert_eq!(store.counts("w/all").unwrap().open, 0);
-        assert_eq!(store.inboxes_of(&one).unwrap(), Vec::<String>::new());
-        assert_eq!(store.inboxes_of(&two).unwrap(), ["w/mine"]);
+        assert_eq!(store.counts("w/all").unwrap().open, 2);
+        assert_eq!(store.inboxes_of(&one).unwrap(), ["w/all"]);
+        assert_eq!(store.inboxes_of(&two).unwrap(), ["w/all", "w/mine"]);
     }
 
     #[test]
@@ -612,14 +1055,217 @@ mod tests {
     }
 
     #[test]
-    fn a_source_that_left_the_sheet_loses_its_memberships_and_other_sheets_keep_theirs() {
+    fn inboxes_and_folders_are_records_with_generated_ids_and_a_delete_takes_the_inbox_with_its_rows()
+     {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let folder = store.create_folder(" Work ").unwrap();
+        assert!(
+            folder.id.starts_with("fo-") && folder.id.len() == 11 && folder.name == "Work",
+            "{folder:?}"
+        );
+        let mine = store.create_inbox("Mine", Some(&folder.id), 10).unwrap();
+        let loose = store.create_inbox("Loose", None, 20).unwrap();
+        assert!(mine.id.starts_with("in-") && mine.id.len() == 11 && mine.id != loose.id);
+        assert!(matches!(
+            store.create_inbox("X", Some("fo-nope"), 1),
+            Err(InboxError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.create_inbox(" ", None, 1),
+            Err(InboxError::Invalid(_))
+        ));
+        assert_eq!(
+            store
+                .inboxes()
+                .unwrap()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Mine", "Loose"]
+        );
+
+        let renamed = store
+            .update_inbox(&mine.id, Some("Mine now"), Some(None), None)
+            .unwrap();
+        assert_eq!(
+            (
+                renamed.id.as_str(),
+                renamed.title.as_str(),
+                renamed.folder.as_deref()
+            ),
+            (mine.id.as_str(), "Mine now", None),
+            "a rename keeps the id"
+        );
+        store
+            .update_inbox(&mine.id, None, Some(Some(&folder.id)), Some(5))
+            .unwrap();
+        assert_eq!(store.delete_folder(&folder.id).unwrap(), [mine.id.clone()]);
+        assert_eq!(
+            store.inbox(&mine.id).unwrap().folder,
+            None,
+            "a folder's inboxes move out with it"
+        );
+
+        let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
+        store
+            .replace_source(
+                "wf-a/prs",
+                std::slice::from_ref(&mine.id),
+                std::slice::from_ref(&one),
+                &[],
+            )
+            .unwrap();
+        store
+            .replace_source(
+                "wf-a/prs",
+                std::slice::from_ref(&loose.id),
+                std::slice::from_ref(&one),
+                &[],
+            )
+            .unwrap();
+        store.set_seen(&mine.id, 5).unwrap();
+        store.delete_inbox(&mine.id).unwrap();
+        assert_eq!(
+            (
+                store.has_inbox(&mine.id).unwrap(),
+                store.seen_up_to("local", &mine.id).unwrap()
+            ),
+            (false, 0)
+        );
+        assert_eq!(
+            store.inboxes_of(&one).unwrap(),
+            [loose.id.clone()],
+            "the item stays in the other inbox"
+        );
+        assert!(matches!(
+            store.delete_inbox(&mine.id),
+            Err(InboxError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn a_source_that_is_gone_leaves_its_items_in_the_inbox() {
         let mut store = InboxStore::open_in_memory().unwrap();
         let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
-        store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&one), &[]).unwrap();
-        store.replace_source("w2/a", &inboxes(&["w2/in"]), std::slice::from_ref(&one), &[]).unwrap();
-        assert_eq!(store.retain_sources("w", &[]).unwrap(), ["w/in"]);
-        assert_eq!((store.counts("w/in").unwrap().open, store.counts("w2/in").unwrap().open), (0, 1));
-        assert!(store.retain_sources("w2", &inboxes(&["w2/a"])).unwrap().is_empty());
+        let inbox = store.create_inbox("In", None, 1).unwrap().id;
+        store
+            .replace_source(
+                "wf-a/a",
+                std::slice::from_ref(&inbox),
+                std::slice::from_ref(&one),
+                &[],
+            )
+            .unwrap();
+        assert!(
+            store
+                .replace_source_routed("wf-a/a", &[], &[])
+                .unwrap()
+                .is_empty(),
+            "a source with no route changes nothing"
+        );
+        assert_eq!(store.counts(&inbox).unwrap().open, 1);
+    }
+
+    #[test]
+    fn a_migration_moves_ids_once_and_a_second_run_changes_nothing() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (one, _) = store.upsert(&observation("a/b#1", "One", 1000), 1).unwrap();
+        let exec = Observation {
+            key_kind: "exec".into(),
+            key_scope: "work/builds".into(),
+            key_id: "b1".into(),
+            ..observation("x", "Build", 1)
+        };
+        let (build, _) = store.upsert(&exec, 1).unwrap();
+        store
+            .replace_source(
+                "work/prs",
+                &inboxes(&["work/mine"]),
+                std::slice::from_ref(&one),
+                &[],
+            )
+            .unwrap();
+        store
+            .replace_source(
+                "work/builds",
+                &inboxes(&["work/mine"]),
+                std::slice::from_ref(&build),
+                &[],
+            )
+            .unwrap();
+        store.set_seen("work/mine", 7).unwrap();
+        store
+            .kv_commit(
+                "work",
+                &[("split".into(), "k".into(), Some("1".into()), None)],
+            )
+            .unwrap();
+        let migration = Migration {
+            sheets: vec![SheetMove {
+                sheet: "work".into(),
+                workflow: "wf-aaaaaaaa".into(),
+            }],
+            folders: vec![FolderRecord {
+                id: "fo-bbbbbbbb".into(),
+                name: "PRs".into(),
+                position: 0,
+            }],
+            inboxes: vec![InboxMove {
+                from: "work/mine".into(),
+                id: "in-cccccccc".into(),
+                title: "Mine".into(),
+                folder: Some("fo-bbbbbbbb".into()),
+            }],
+        };
+        assert_eq!(
+            store.count_migration(&migration).unwrap(),
+            MigrationCounts {
+                memberships: 4,
+                marks: 1,
+                exec_items: 1,
+                kv_rows: 1
+            }
+        );
+        assert_eq!(store.inboxes().unwrap().len(), 0, "counting writes nothing");
+
+        store.apply_migration(&migration, 99).unwrap();
+        store.apply_migration(&migration, 100).unwrap();
+        assert_eq!(store.counts("in-cccccccc").unwrap().open, 2);
+        assert_eq!(store.seen_up_to("local", "in-cccccccc").unwrap(), 7);
+        assert_eq!(store.get(&build).unwrap().key_scope, "wf-aaaaaaaa/builds");
+        assert_eq!(
+            store.get(&one).unwrap().key_scope,
+            "github.com",
+            "a github item's scope is its host"
+        );
+        assert_eq!(
+            store
+                .kv_get("wf-aaaaaaaa", "split", "k", 0)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            store
+                .absent_members("wf-aaaaaaaa/builds", &[])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.inboxes().unwrap(),
+            [InboxRecord {
+                id: "in-cccccccc".into(),
+                title: "Mine".into(),
+                folder: Some("fo-bbbbbbbb".into()),
+                position: 0,
+                created_at: 99
+            }]
+        );
+        assert_eq!(
+            store.count_migration(&migration).unwrap(),
+            MigrationCounts::default()
+        );
     }
 
     #[test]
@@ -825,8 +1471,19 @@ mod tests {
         assert_eq!(absent.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), [one.clone()]);
         store.replace_source("w/a", &inboxes(&["w/in"]), std::slice::from_ref(&two), std::slice::from_ref(&one)).unwrap();
         assert_eq!(store.inboxes_of(&one).unwrap(), ["w/in"]);
-        store.replace_source("w/a", &inboxes(&["w/other"]), std::slice::from_ref(&two), std::slice::from_ref(&one)).unwrap();
-        assert_eq!(store.inboxes_of(&one).unwrap(), Vec::<String>::new(), "an inbox the source left drops even a kept item");
+        store
+            .replace_source(
+                "w/a",
+                &inboxes(&["w/other"]),
+                std::slice::from_ref(&two),
+                std::slice::from_ref(&one),
+            )
+            .unwrap();
+        assert_eq!(
+            store.inboxes_of(&one).unwrap(),
+            ["w/in"],
+            "an inbox the source left keeps what it holds"
+        );
     }
 
     #[test]
@@ -875,11 +1532,25 @@ mod tests {
         assert_eq!(store.kv_get("w", "a", "seen/1", 0).unwrap().as_deref(), Some("3"), "a set replaces");
         assert_eq!(store.kv_get("w", "a", "seen/2", 0).unwrap(), None, "a delete removes");
         assert_eq!(store.kv_prune(10_000).unwrap(), 0);
-        store.kv_commit("w", &writes(&[("a", "gone", Some("1"), Some(5))])).unwrap();
-        assert_eq!(store.kv_prune(10_000).unwrap(), 1, "expired rows are deleted");
-        assert_eq!(store.kv_retain_nodes("w", &["a".to_owned()]).unwrap(), 1, "node b left the sheet");
+        store
+            .kv_commit("w", &writes(&[("a", "gone", Some("1"), Some(5))]))
+            .unwrap();
+        assert_eq!(
+            store.kv_prune(10_000).unwrap(),
+            1,
+            "expired rows are deleted"
+        );
+        assert_eq!(
+            store.kv_retain_nodes("w", &["a".to_owned()]).unwrap(),
+            1,
+            "node b left the workflow"
+        );
         assert_eq!(store.kv_get("w", "b", "x", 0).unwrap(), None);
-        assert_eq!(store.kv_get("other", "a", "seen/1", 0).unwrap().as_deref(), Some("9"), "another sheet's rows stay");
+        assert_eq!(
+            store.kv_get("other", "a", "seen/1", 0).unwrap().as_deref(),
+            Some("9"),
+            "another workflow's rows stay"
+        );
         assert_eq!(store.kv_keys("w", "a", "", 0, 1).unwrap().len(), 1);
     }
 }

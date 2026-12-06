@@ -57,7 +57,11 @@ fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Re
             let mut state = inner.state();
             let exists = if kind == TagKind::Inbox { state.inbox.has_inbox(id) } else { state.inbox.has_folder(id) };
             if !exists {
-                return Err(RpcError::new(ErrorKind::NotFound, format!("no {wanted} {id:?} in the sheets of this machine")).hint("inbox.list shows the inboxes and folders"));
+                return Err(RpcError::new(
+                    ErrorKind::NotFound,
+                    format!("no {wanted} {id:?} on this machine"),
+                )
+                .hint("inbox.list shows the inboxes and folders"));
             }
             let tags = write(&mut state, (LOCAL_MACHINE, item_kind, id), change)?;
             state.hub.publish(Topic::Tags, "tag.changed", row(wanted, id, &tags));
@@ -88,7 +92,7 @@ fn publish_terminal(state: &mut State, address: &str, tags: &[String]) {
 }
 
 /// The tagged terminals, inboxes and folders of this machine, as the `tags` topic's snapshot. A tag on an inbox or folder that no
-/// sheet has now stays in the table but is not shown.
+/// inbox has now stays in the table but is not shown.
 pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
     let tagged = state.sessions.tagged(ItemKind::Terminal).map_err(session_error)?;
     let mut rows: Vec<Value> = tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, address, tags)| terminal_row(&address, &tags)).collect();

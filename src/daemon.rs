@@ -765,7 +765,7 @@ impl Shared {
             if let Some(path) = data["path"].as_str() {
                 *self.file_changes.entry((machine.clone(), path.to_owned())).or_default() += 1;
             }
-        } else if kind.starts_with("inbox.") {
+        } else if kind.starts_with("inbox.") || kind == "workflow.changed" {
             self.inbox_changes += 1;
         } else if kind == "diff.changed" {
             if let Some(session) = data["session"].as_str() {
@@ -1788,15 +1788,15 @@ mod tests {
     fn only_a_daemon_json_event_is_a_config_error_and_inbox_events_are_counted() {
         let mut s = Shared::new();
         let event = |seq: u64, kind: &str, data: Value| Event { seq, machine: LOCAL_MACHINE.into(), kind: kind.into(), data };
-        s.apply_event(event(1, "config.invalid", json!({"file": "inbox/work.yaml", "error": "bad wire"})));
+        s.apply_event(event(1, "config.invalid", json!({"file": "workflows/work.yaml", "error": "bad wire"})));
         assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None), "a sheet's error is for the inbox panel, not a toast");
         s.apply_event(event(2, "config.invalid", json!({"file": "daemon.json", "error": "bad"})));
         assert_eq!(s.config_error_news.take().as_deref(), Some("bad"));
-        s.apply_event(event(3, "config.changed", json!({"file": "inbox/work.yaml", "error": null})));
+        s.apply_event(event(3, "config.changed", json!({"file": "workflows/work.yaml", "error": null})));
         assert_eq!(s.config_error.as_deref(), Some("bad"), "a good sheet does not clear the daemon.json error");
         assert_eq!(s.inbox_changes, 0);
         s.apply_event(event(4, "inbox.changed", json!({"inbox": "work/mine"})));
-        s.apply_event(event(5, "inbox.sheet", json!({"sheet": "work"})));
+        s.apply_event(event(5, "workflow.changed", json!({"workflow": "work"})));
         assert_eq!(s.inbox_changes, 2);
         s.apply_event(event(6, "tag.changed", json!({"kind": "terminal", "id": "t7", "tags": ["x"]})));
         assert_eq!(s.inbox_changes, 2, "a terminal's tags are not the panel's");

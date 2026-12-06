@@ -27,9 +27,9 @@ pub enum TagKind {
     Terminal,
     /// A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.
     Task,
-    /// An inbox of a sheet, by its id: `work/mine` or `box/work/mine`.
+    /// An inbox, by its id: `in-3k9x0abq` or `box/in-3k9x0abq`.
     Inbox,
-    /// A folder of a sheet's inboxes, by `<sheet>/<folder>`: `work/Pull requests` or `box/work/Pull requests`.
+    /// An inbox folder, by its id: `fo-3k9x0abq` or `box/fo-3k9x0abq`.
     Folder,
 }
 
@@ -104,7 +104,7 @@ impl Op for TagEdit {
         guidance: "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
                    Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. \
                    A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. \
-                   An inbox or folder must be in a sheet of its machine now; its tags stay when the sheet or node goes, so a file that comes back finds them. A folder is the name an inbox node gives with `folder:`, and tagging one tags it for every inbox in it. \
+                   An inbox or folder must exist on its machine; its tags go when it is deleted. Tagging a folder tags it for every inbox in it. \
                    A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
     };
     type In = TagEditIn;

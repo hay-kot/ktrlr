@@ -247,8 +247,8 @@ pub enum Topic {
     Notifications,
     /// Reviews of sessions' diffs: `review.changed {machine, session, review, open, unseen}` after any review write, with the counts the session tree shows.
     Reviews,
-    /// The inbox of the home machine: `inbox.changed {machine, inbox, unread, open}` after an inbox's items or seen mark change,
-    /// `inbox.item {machine, item, inboxes}` after an item is made or changes, and `inbox.sheet {machine, sheet, error}` after a sheet file is read.
+    /// The inbox of the home machine: `inbox.changed {machine, inbox, unread, open}` after an inbox's items or seen mark change or the inbox is made or changed (then also `title` and `folder`),
+    /// `inbox.item {machine, item, inboxes}` after an item is made or changes, `inbox.deleted {machine, inbox}`, `inbox.folder.changed {machine, folder, name}` and `inbox.folder.deleted {machine, folder, moved}` after an inbox or folder is made, changed or deleted, and `workflow.changed {machine, workflow, error}` after a workflow file is read.
     Inbox,
 }
 

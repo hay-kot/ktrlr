@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::Observation;
 use crate::github::{DEFAULT_HOST, NODE_FIELDS, parse_nodes};
-use crate::sheet::Github;
+use crate::workflow::Github;
 
 /// Items per search page.
 pub const PAGE_SIZE: usize = 25;

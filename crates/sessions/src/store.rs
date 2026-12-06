@@ -307,6 +307,30 @@ impl SessionStore {
         Ok(tags)
     }
 
+    /// Moves the tags of each `(old, new)` target of `kind` on `machine` to the new target, in one transaction. Tags the new target
+    /// has already stay first, and a tag both have is kept once. Running it again moves nothing. Answers how many targets moved.
+    pub fn move_item_tags(
+        &mut self,
+        machine: &str,
+        kind: ItemKind,
+        moves: &[(String, String)],
+    ) -> Result<usize, SessionError> {
+        let tx = self.conn.transaction()?;
+        let mut moved = 0;
+        for (old, new) in moves.iter().filter(|(old, new)| old != new) {
+            let tags = read_tags(&tx, (machine, kind, old))?;
+            if tags.is_empty() {
+                continue;
+            }
+            let merged = tags::apply(&read_tags(&tx, (machine, kind, new))?, &tags, &[])?;
+            write_tags(&tx, (machine, kind, new), &merged)?;
+            write_tags(&tx, (machine, kind, old), &[])?;
+            moved += 1;
+        }
+        tx.commit()?;
+        Ok(moved)
+    }
+
     /// Drops the tags of the terminals on `machine` that are not in `live`, and answers their addresses.
     /// Core hands an ended terminal's address to the next one, so tags that outlived it would land on a stranger.
     pub fn retain_terminal_tags(&mut self, machine: &str, live: &std::collections::BTreeSet<String>) -> Result<Vec<String>, SessionError> {
@@ -1078,6 +1102,52 @@ mod tests {
         let live: std::collections::BTreeSet<String> = ["t1".to_string()].into();
         assert_eq!(store.retain_terminal_tags("local", &live).unwrap(), ["t7"]);
         assert!(store.tagged(ItemKind::Terminal).unwrap().is_empty(), "an ended terminal's tags go");
+    }
+
+    #[test]
+    fn tags_move_to_a_new_target_merge_with_its_own_and_a_second_move_changes_nothing() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        store
+            .set_item_tags(
+                ("local", ItemKind::Folder, "work/PRs"),
+                &["Work".into(), "ui".into()],
+            )
+            .unwrap();
+        store
+            .set_item_tags(
+                ("local", ItemKind::Folder, "home/PRs"),
+                &["work".into(), "home".into()],
+            )
+            .unwrap();
+        let moves = [
+            ("work/PRs".to_owned(), "fo-1".to_owned()),
+            ("home/PRs".to_owned(), "fo-1".to_owned()),
+            ("none/x".to_owned(), "fo-2".to_owned()),
+        ];
+        assert_eq!(
+            store
+                .move_item_tags("local", ItemKind::Folder, &moves)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            store
+                .item_tags(("local", ItemKind::Folder, "fo-1"))
+                .unwrap(),
+            ["Work", "ui", "home"]
+        );
+        assert!(
+            store
+                .item_tags(("local", ItemKind::Folder, "work/PRs"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .move_item_tags("local", ItemKind::Folder, &moves)
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

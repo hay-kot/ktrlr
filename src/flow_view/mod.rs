@@ -1,10 +1,10 @@
 //! The flow view: one inbox sheet as a graph of nodes and wires. It opens as a tab
 //! (`{ "view": "flow", "props": { "sheet": "<machine>/<sheet>" } }`) from `flow.open` or a click
 //! on a sheet's heading in the Inbox panel. The daemon owns the sheet: the view reads
-//! `inbox_sheet.get` and reads again when an `inbox.*` event moves `daemon::inbox_changes`. The
+//! `workflow.get` and reads again when an `inbox.*` event moves `daemon::inbox_changes`. The
 //! person moves nodes, draws or removes wires and edits a node's fields in a drawer on a local draft,
-//! and Save sends the whole graph through `inbox_sheet.put`. Preview runs the saved sheet through
-//! `inbox.preview` and shows what each node took in and sent on.
+//! and Save sends the whole graph through `workflow.put`. Preview runs the saved sheet through
+//! `workflow.preview` and shows what each node took in and sent on.
 
 pub mod edit;
 pub mod geometry;
@@ -82,7 +82,7 @@ enum Missing {
 }
 
 fn fetch(sheet: &str) -> Fetched {
-    match daemon::call("inbox_sheet.get", json!({ "sheet": sheet })) {
+    match daemon::call("workflow.get", json!({ "workflow": sheet })) {
         Ok(reply) => Ok(Sheet::from_reply(&reply)),
         Err(e) if e.data.kind == ktrlr_proto::ErrorKind::NotFound => Err(Missing::NotFound),
         Err(e) => Err(Missing::Failed(e.message)),
@@ -353,7 +353,7 @@ impl FlowView {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { daemon::call("inbox_sheet.put", json!({ "sheet": sheet_id, "graph": put })) }).await;
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.put", json!({ "workflow": sheet_id, "graph": put })) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.saving = false;
                 match result {
@@ -371,7 +371,7 @@ impl FlowView {
         .detach();
     }
 
-    /// Runs the saved sheet on each source's last poll. `inbox.preview` takes the sheet's text, not a
+    /// Runs the saved sheet on each source's last poll. `workflow.preview` takes the sheet's text, not a
     /// graph, so a draft with edits has nothing to run until it is saved.
     fn run_preview(&mut self, cx: &mut Context<Self>) {
         if self.dirty() || self.saving || self.previewing || self.graph().is_none() {
@@ -385,7 +385,7 @@ impl FlowView {
         }
         let sheet = self.sheet.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { daemon::call("inbox.preview", json!({ "sheet": sheet })) }).await;
+            let result = cx.background_executor().spawn(async move { daemon::call("workflow.preview", json!({ "workflow": sheet })) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.previewing = false;
                 match result {

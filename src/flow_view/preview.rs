@@ -1,4 +1,4 @@
-//! What `inbox.preview` answers, cut down to what the canvas and the drawer show.
+//! What `workflow.preview` answers, cut down to what the canvas and the drawer show.
 
 use serde_json::Value;
 

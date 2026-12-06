@@ -1,5 +1,5 @@
 //! The inbox: items that sources bring in, the inboxes they sit in, and a seen mark per inbox.
-//! This crate keeps them in SQLite, reads the workflow sheet files, maps GitHub search answers to items and reads what an exec command prints.
+//! This crate keeps them in SQLite, reads the workflow files, maps GitHub search answers to items and reads what an exec command prints.
 //! It starts no processes: the daemon polls the sources and writes what they return here.
 
 pub mod classify;
@@ -8,7 +8,11 @@ pub mod github;
 pub mod github_client;
 pub mod graph;
 pub mod route;
-pub mod sheet;
 mod store;
+pub mod workflow;
 
-pub use store::{ARCHIVED_RETENTION_MS, Archive, EVENTS_PER_ITEM, Counts, Cursor, InboxError, InboxStore, Item, ItemEvent, ItemRow, Observation, Outcome, Pruned, new_id};
+pub use store::{
+    ARCHIVED_RETENTION_MS, Archive, Counts, Cursor, EVENTS_PER_ITEM, FolderRecord, InboxError,
+    InboxMove, InboxRecord, InboxStore, Item, ItemEvent, ItemRow, Migration, MigrationCounts,
+    Observation, Outcome, Pruned, SheetMove, new_folder_id, new_id, new_inbox_id, new_workflow_id,
+};
