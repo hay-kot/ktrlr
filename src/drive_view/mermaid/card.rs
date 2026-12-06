@@ -1,7 +1,9 @@
 //! The diagram card the reader draws for a Mermaid fence, and the error block for one Mermaid
 //! refuses. The card shows the diagram at 100% (fitted to the card, never enlarged), which the
-//! controls zoom and a drag pans.
+//! controls zoom and a drag pans. The same card fills the full-screen overlay, where it takes the
+//! overlay's size instead of the reader's column.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -171,12 +173,62 @@ fn end_drag(state: &Entity<CardState>, cx: &mut App) {
 /// A raster of the diagram, the diagram's size and the fit scale.
 type Shown = (Arc<RenderImage>, Size<f32>, f32);
 
+/// Asks the window to show a diagram full screen: its index among the document's diagrams and its
+/// Mermaid text. A reader's block renderer must be `Send + Sync`, so this is too.
+pub type OpenFullScreen = Arc<dyn Fn(usize, String, &mut App) + Send + Sync>;
+
+/// What the card's size comes from.
+#[derive(Clone, Copy)]
+pub enum Sizing {
+    /// The reader: as wide as its text column (px), as tall as the fitted diagram.
+    Column(Pixels),
+    /// Full screen: exactly this much (px), however tall the diagram is.
+    Fixed(gpui::Size<Pixels>),
+}
+
+impl Sizing {
+    /// The space above and below the card: the reader's blocks have it, the full-screen card fills its area.
+    fn margin(self) -> f32 {
+        match self {
+            Sizing::Column(_) => 6.0,
+            Sizing::Fixed(_) => 0.0,
+        }
+    }
+
+    /// The card in design px for a diagram of `diagram` (none while nothing is drawn yet).
+    fn card(self, diagram: Option<Size<f32>>) -> Size<f32> {
+        let ui_zoom = crate::settings::zoom();
+        match self {
+            Sizing::Column(column) => {
+                let width = f32::from(column) / ui_zoom;
+                gpui::size(width, diagram.map_or(MIN_HEIGHT, |d| card_height(d, width)))
+            }
+            Sizing::Fixed(size) => {
+                gpui::size(f32::from(size.width) / ui_zoom, f32::from(size.height) / ui_zoom)
+            }
+        }
+    }
+}
+
+/// How a card's full-screen control acts.
+#[derive(Clone)]
+pub enum FullScreen {
+    /// Nothing to show a diagram in (the release notes have no Drive pane): no control, since one
+    /// that never acts is a dead button. It never appears later, so nothing shifts.
+    Unavailable,
+    /// Opens the diagram full screen.
+    Enter(Rc<dyn Fn(&mut Window, &mut App)>),
+    /// Closes the full-screen diagram this card is in.
+    Exit(Rc<dyn Fn(&mut Window, &mut App)>),
+}
+
 /// A diagram's card, or the error block when Mermaid refused it. `key` is the fence's source
-/// offset, which keys its state; `column` is the text column's width in px.
+/// offset, which keys its state.
 pub fn render(
     source: &str,
     key: usize,
-    column: Pixels,
+    sizing: Sizing,
+    full_screen: FullScreen,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -185,37 +237,50 @@ pub fn render(
     });
     let (diagram, entry) = Diagrams::get(cx, source, state.entity_id());
     let zoom = crate::settings::zoom();
-    let width = f32::from(column) / zoom;
+    let draw = |shown: Option<Shown>, opacity: f32, card_size: Size<f32>, cx: &App| {
+        card(&state, key, card_size, sizing.margin(), shown, opacity, &full_screen, cx).into_any_element()
+    };
     match entry {
         Entry::Failed(error) => failed(source, &error).into_any_element(),
         Entry::Ready { size, .. } => {
-            let height = card_height(size, width);
-            let fitted = fit(size, gpui::size(width, height));
+            let card_size = sizing.card(Some(size));
+            let fitted = fit(size, card_size);
             let scale = window.scale_factor() * zoom * fitted * state.read(cx).zoom.scale();
-            let card_size = gpui::size(width, height);
             match Diagrams::raster(cx, diagram, scale, state.entity_id()) {
-                Some(image) => card(&state, key, card_size, Some((image, size, fitted)), 1.0, cx).into_any_element(),
+                Some(image) => draw(Some((image, size, fitted)), 1.0, card_size, cx),
                 // The first frame after a theme change has the new diagram but not its raster yet.
-                None => card(&state, key, card_size, stale(cx, source, diagram, width), STALE_OPACITY, cx).into_any_element(),
+                None => match stale(cx, source, diagram, sizing) {
+                    Some(shown) => draw(Some(shown), STALE_OPACITY, card_size, cx),
+                    None => draw(None, STALE_OPACITY, card_size, cx),
+                },
             }
         }
-        Entry::Pending => match stale(cx, source, diagram, width) {
+        Entry::Pending => match stale(cx, source, diagram, sizing) {
             Some(shown) => {
-                let card_size = gpui::size(width, card_height(shown.1, width));
-                card(&state, key, card_size, Some(shown), STALE_OPACITY, cx).into_any_element()
+                let card_size = sizing.card(Some(shown.1));
+                draw(Some(shown), STALE_OPACITY, card_size, cx)
             }
-            None => card(&state, key, gpui::size(width, MIN_HEIGHT), None, 1.0, cx).into_any_element(),
+            None => draw(None, 1.0, sizing.card(None), cx),
         },
     }
 }
 
-/// Another theme's raster of the diagram, fitted to the column, while this theme's renders.
-fn stale(cx: &App, source: &str, current: Key, width: f32) -> Option<Shown> {
+/// Another theme's raster of the diagram, fitted to the card, while this theme's renders.
+fn stale(cx: &App, source: &str, current: Key, sizing: Sizing) -> Option<Shown> {
     let (size, image) = Diagrams::stale(cx, source, current)?;
-    Some((image, size, fit(size, gpui::size(width, card_height(size, width)))))
+    Some((image, size, fit(size, sizing.card(Some(size)))))
 }
 
-fn card(state: &Entity<CardState>, key: usize, card_size: Size<f32>, diagram: Option<Shown>, opacity: f32, cx: &App) -> Div {
+fn card(
+    state: &Entity<CardState>,
+    key: usize,
+    card_size: Size<f32>,
+    margin: f32,
+    diagram: Option<Shown>,
+    opacity: f32,
+    full_screen: &FullScreen,
+    cx: &App,
+) -> Div {
     let dots = mix(c("chrome"), c("foreground"), 0.12);
     let grid = canvas(
         |_, _, _| (),
@@ -270,6 +335,7 @@ fn card(state: &Entity<CardState>, key: usize, card_size: Size<f32>, diagram: Op
     let released_outside = state.clone();
     frame()
         .py_0()
+        .my(z(margin))
         .relative()
         .h(z(card_size.height))
         .w_full()
@@ -306,7 +372,7 @@ fn card(state: &Entity<CardState>, key: usize, card_size: Size<f32>, diagram: Op
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| end_drag(&released_outside, cx))
         .child(grid)
         .children(drawn)
-        .child(controls(state, key, zoom, geometry))
+        .child(controls(state, key, zoom, geometry, full_screen))
 }
 
 /// Element ids are global, and a document holds several cards: a shared id would share the
@@ -315,9 +381,15 @@ fn element_id(name: &'static str, key: usize) -> ElementId {
     ElementId::NamedInteger(name.into(), key as u64)
 }
 
-/// Zoom out, the percent and zoom in: live when there is a diagram to zoom, faded at the ends of
-/// `STEPS`.
-fn controls(state: &Entity<CardState>, key: usize, zoom: Zoom, geometry: Option<Geometry>) -> Div {
+/// Zoom out, the percent, zoom in and full screen. Zoom is live when there is a diagram to zoom
+/// and fades at the ends of `STEPS`; full screen fades when there is no pane to show it in.
+fn controls(
+    state: &Entity<CardState>,
+    key: usize,
+    zoom: Zoom,
+    geometry: Option<Geometry>,
+    full_screen: &FullScreen,
+) -> Div {
     let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
     let off = |button: Stateful<Div>| button.cursor_default().opacity(DISABLED_OPACITY);
     let step = |id: &'static str, icon: Icon, label: &'static str, target: Option<Zoom>| {
@@ -383,6 +455,24 @@ fn controls(state: &Entity<CardState>, key: usize, zoom: Zoom, geometry: Option<
         .child(step("mermaid-zoom-out", Icon::Minus, "Zoom out", zoom.out()))
         .child(percent)
         .child(step("mermaid-zoom-in", Icon::Plus, "Zoom in", zoom.into()))
+        .children(full_screen_button(key, full_screen))
+}
+
+fn full_screen_button(key: usize, full_screen: &FullScreen) -> Option<Stateful<Div>> {
+    let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
+    let id = element_id("mermaid-full-screen", key);
+    let button = |icon: Icon| ui::icon_button(id.clone(), icon, false).debug_selector(|| "mermaid-full-screen".into());
+    match full_screen {
+        FullScreen::Unavailable => None,
+        FullScreen::Enter(action) => {
+            let action = action.clone();
+            Some(button(Icon::Expand).tooltip(tip("Full screen")).on_click(move |_, window, cx| action(window, cx)))
+        }
+        FullScreen::Exit(action) => {
+            let action = action.clone();
+            Some(button(Icon::Collapse).tooltip(tip("Exit full screen")).on_click(move |_, window, cx| action(window, cx)))
+        }
+    }
 }
 
 /// What a fence Mermaid refused shows: no card, the reason, then the source.
@@ -466,6 +556,9 @@ pub fn code_block(heading: &str, source: &str, marked: Option<usize>) -> Div {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use gpui::prelude::*;
     use gpui::{
         Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
@@ -474,7 +567,7 @@ mod tests {
 
     use super::{
         MAX_HEIGHT, MIN_HEIGHT, RenderError, STEPS, Zoom, card_height, clamp_pan, failure_heading, fit,
-        render, zoom_about_center,
+        render, zoom_about_center, FullScreen, Sizing,
     };
     use crate::settings::z;
 
@@ -560,13 +653,13 @@ mod tests {
         assert_eq!(zoom_about_center(point(0.0, 0.0), 1.0, 4.0), point(0.0, 0.0));
     }
 
-    struct Probe(&'static str);
+    struct Probe(&'static str, FullScreen);
 
     impl Render for Probe {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .size_full()
-                .child(render(self.0, 0, px(700.0), window, cx))
+                .child(render(self.0, 0, Sizing::Column(px(700.0)), self.1.clone(), window, cx))
         }
     }
 
@@ -581,7 +674,7 @@ mod tests {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         let theme = cx.update(|cx| testing::install(cx, |_| testing::tiny()));
-        let (probe, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B"));
+        let (probe, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
         cx.run_until_parked();
         draw(cx);
         cx.run_until_parked();
@@ -649,7 +742,7 @@ mod tests {
         use super::super::testing;
         cx.update(ktrlr_shell::init);
         cx.update(|cx| testing::install(cx, |_| testing::tiny()));
-        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B"));
+        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", FullScreen::Unavailable));
         for _ in 0..3 {
             draw(cx);
             cx.run_until_parked();
@@ -751,7 +844,7 @@ mod tests {
                 })
             })
         });
-        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A --> [oops\n  B"));
+        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A --> [oops\n  B", FullScreen::Unavailable));
         draw(cx);
         cx.run_until_parked();
         draw(cx);
@@ -760,5 +853,46 @@ mod tests {
             cx.debug_bounds("mermaid-marked-line").is_some(),
             "line 2 is marked"
         );
+    }
+
+    fn counted(cx: &mut TestAppContext, full_screen: impl Fn(Rc<Cell<usize>>) -> FullScreen) -> (Rc<Cell<usize>>, &mut VisualTestContext) {
+        use super::super::testing;
+        cx.update(ktrlr_shell::init);
+        cx.update(|cx| testing::install(cx, |_| testing::tiny()));
+        let calls = Rc::new(Cell::new(0));
+        let full = full_screen(calls.clone());
+        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B", full));
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        (calls, cx)
+    }
+
+    #[gpui::test]
+    fn the_full_screen_button_runs_its_action_and_is_dead_without_one(cx: &mut TestAppContext) {
+        let (calls, cx) = counted(cx, |calls| FullScreen::Enter(Rc::new(move |_, _| calls.set(calls.get() + 1))));
+        click(cx, "mermaid-full-screen");
+        assert_eq!(calls.get(), 1);
+
+        let (calls, cx) = counted(cx, |calls| FullScreen::Exit(Rc::new(move |_, _| calls.set(calls.get() + 10))));
+        click(cx, "mermaid-full-screen");
+        assert_eq!(calls.get(), 10, "the exit control runs its own action");
+
+        let (_, cx) = counted(cx, |_| FullScreen::Unavailable);
+        assert!(cx.debug_bounds("mermaid-full-screen").is_none(), "no dead control where nothing can show it");
+    }
+
+    #[test]
+    fn a_fixed_card_is_the_size_it_is_given_and_a_column_card_follows_the_diagram() {
+        let ui = crate::settings::zoom();
+        let fixed = Sizing::Fixed(gpui::size(px(1000.0 * ui), px(600.0 * ui)));
+        assert_eq!(fixed.card(Some(size(200.0, 100.0))), size(1000.0, 600.0));
+        assert_eq!(fixed.card(None), size(1000.0, 600.0));
+        assert_eq!(fixed.margin(), 0.0);
+        let column = Sizing::Column(px(800.0 * ui));
+        assert_eq!(column.card(Some(size(400.0, 200.0))), size(800.0, 248.0));
+        assert_eq!(column.card(None), size(800.0, MIN_HEIGHT));
+        assert!((fit(size(2000.0, 1000.0), fixed.card(None)) - 0.476).abs() < 1e-3, "100% fits the overlay");
     }
 }

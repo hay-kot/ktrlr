@@ -589,6 +589,18 @@ mod tests {
     }
 
     #[test]
+    fn the_diagram_view_kind_exists_only_while_drive_is_on() {
+        reset_for_test();
+        assert!(!views().iter().any(|v| v.kind == "diagram"));
+        install(parse(r#"{ "drive": true }"#).unwrap());
+        let kind = views().into_iter().find(|v| v.kind == "diagram").expect("a diagram kind");
+        assert_eq!(kind.view, "diagram");
+        assert_eq!(kind.places, ["commands"], "no menu lists it");
+        install(parse(r#"{ "drive": false }"#).unwrap());
+        assert!(!views().iter().any(|v| v.kind == "diagram"));
+    }
+
+    #[test]
     fn the_sessions_tree_stands_in_for_the_spaces_list() {
         reset_for_test();
         assert!(node_enabled("sessions") && !node_enabled("spaces"));

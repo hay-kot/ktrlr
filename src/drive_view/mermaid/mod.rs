@@ -5,6 +5,7 @@
 //! for a fence's diagram and its raster.
 
 pub mod card;
+pub mod view;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};

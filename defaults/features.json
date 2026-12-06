@@ -39,7 +39,7 @@
       "title": "Drive",
       "about": "Plans, research and notes as files in each repo's .hive folder, searchable and readable in a pane.",
       "default": false,
-      "adds": { "pages": [{ "layout": "drive", "title": "Drive", "icon": "drive", "single": true }], "views": [{ "kind": "drive", "title": "Drive", "icon": "drive", "view": "drive", "where": ["sessions"] }], "commands": ["drive.open"] }
+      "adds": { "pages": [{ "layout": "drive", "title": "Drive", "icon": "drive", "single": true }], "views": [{ "kind": "drive", "title": "Drive", "icon": "drive", "view": "drive", "where": ["sessions"] }, { "kind": "diagram", "title": "Diagram", "icon": "drive", "view": "diagram", "where": ["commands"] }], "commands": ["drive.open"] }
     }
   ]
 }

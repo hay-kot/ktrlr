@@ -14,7 +14,7 @@ use gpui_base::markdown_ast::Node as Md;
 use gpui_base::{MarkdownExtensions, MarkdownNode};
 use serde::Deserialize;
 
-use super::mermaid::card::{self, ColumnWidth};
+use super::mermaid::card::{self, ColumnWidth, FullScreen, OpenFullScreen, Sizing};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon};
 
@@ -252,8 +252,9 @@ pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
 }
 
 /// The reader's Markdown extensions: the fence parser and its renderer. `column` is the reader's
-/// text column, which sizes a diagram card.
-pub fn extensions(column: ColumnWidth) -> MarkdownExtensions {
+/// text column, which sizes a diagram card. `full_screen` shows a diagram full screen; without it
+/// the cards' full-screen control is disabled.
+pub fn extensions(column: ColumnWidth, full_screen: Option<OpenFullScreen>) -> MarkdownExtensions {
     MarkdownExtensions::default()
         .block_parser(|node, cx| {
             let Md::Code(code) = node else { return None };
@@ -280,7 +281,16 @@ pub fn extensions(column: ColumnWidth) -> MarkdownExtensions {
                 Some(Fence::Tree(tree)) => render_tree(tree, key, window, cx),
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
-                Some(Fence::Mermaid { source, .. }) => card::render(source, key, column.get(), window, cx),
+                Some(Fence::Mermaid { source, index }) => {
+                    let full_screen = match &full_screen {
+                        Some(open) => {
+                            let (open, source, index) = (open.clone(), source.clone(), *index);
+                            FullScreen::Enter(std::rc::Rc::new(move |_, cx| open(index, source.clone(), cx)))
+                        }
+                        None => FullScreen::Unavailable,
+                    };
+                    card::render(source, key, Sizing::Column(column.get()), full_screen, window, cx)
+                }
                 Some(Fence::Invalid { lang, error, source }) => render_invalid(lang, error, source),
                 Some(Fence::Header(header)) => super::reader::render_header(header, window, cx),
                 None => div().into_any_element(),

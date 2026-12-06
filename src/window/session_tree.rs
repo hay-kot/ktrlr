@@ -184,6 +184,10 @@ impl AppWindow {
                 Some((editor, _)) => editor.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            crate::drive_view::mermaid::view::VIEW => match self.diagram_views.get(block) {
+                Some((diagram, _)) => diagram.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             crate::run_view::VIEW => match self.run_views.get(block) {
                 Some((run, _)) => run.clone().into_any_element(),
                 None => div().into_any_element(),

@@ -754,6 +754,8 @@ pub struct AppWindow {
     /// A Runs view per Runs pane in a tab, narrowed to the session the pane's props name.
     /// The workspace editor of each workspace pane in a tab, by pane id, with the subscription that carries its Delete and its renames.
     workspace_views: HashMap<String, (Entity<crate::workspace_view::WorkspaceView>, Subscription)>,
+    /// The diagram view of each `diagram` block (the full-screen overlay's), by block id, with the subscription that carries its Close.
+    diagram_views: HashMap<String, (Entity<crate::drive_view::mermaid::view::DiagramView>, Subscription)>,
     /// Drive panes in tabs, by pane id.
     drive_views: HashMap<String, (Entity<crate::drive_view::DriveView>, Subscription)>,
     /// The Drive page's view: made the first time a page shows it, and kept, so switching pages keeps its place.
@@ -831,6 +833,9 @@ pub struct AppWindow {
     /// Where each terminal row of the session tree was drawn, so a drag can lift the whole row.
     tree_rows: crate::ui::Anchors,
 }
+
+/// The id `drive.diagram` gives the Drive page's view in its overlay id: it is no pane.
+const DRIVE_PAGE: &str = "page";
 
 /// `drive.diagrams --out`: each SVG as `diagram-<index>.svg` in `out`, which is made if missing.
 fn write_diagram_files(out: &std::path::Path, svgs: &[(usize, Arc<str>)]) -> Result<(), String> {
@@ -965,6 +970,7 @@ impl AppWindow {
             tasks_views: HashMap::new(),
             pane_views: HashMap::new(),
             run_views: HashMap::new(),
+            diagram_views: HashMap::new(),
             workspace_views: HashMap::new(),
             drive_views: HashMap::new(),
             drive_page: None,
@@ -1805,6 +1811,27 @@ impl AppWindow {
             self.workspace_views.insert(pane, (view, subscription));
         }
         self.sync_drive_views(window, cx);
+        self.sync_diagram_views(window, cx);
+    }
+
+    fn sync_diagram_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::drive_view::mermaid::view::{DiagramView, DiagramViewEvent, VIEW};
+        let blocks = self.view_blocks(VIEW);
+        self.diagram_views.retain(|id, _| blocks.iter().any(|(b, _)| b == id));
+        for (block, props) in blocks {
+            if self.diagram_views.contains_key(&block) {
+                continue;
+            }
+            let view = cx.new(|_| DiagramView::from_props(&props));
+            let subscription = cx.subscribe_in(&view, window, |this, view, _: &DiagramViewEvent, window, cx| {
+                let Some(block) = this.diagram_views.iter().find(|(_, (v, _))| v == view).map(|(block, _)| block.clone()) else { return };
+                let overlay = this.overlays.iter().find(|o| o.layout.as_ref().is_some_and(|l| l.panes().iter().any(|n| n.id == block))).map(|o| o.id.clone());
+                if let Some(id) = overlay {
+                    this.close_overlay(&id, window, cx);
+                }
+            });
+            self.diagram_views.insert(block, (view, subscription));
+        }
     }
 
     fn drive_backend() -> std::sync::Arc<dyn crate::drive_view::Backend> {
@@ -1825,6 +1852,7 @@ impl AppWindow {
                 match event {
                     crate::drive_view::DriveEvent::Opened { project, path, title } => this.drive_pane_opened(&pane, project, path.as_deref(), title.as_deref(), window, cx),
                     crate::drive_view::DriveEvent::Focused => this.take_pane_focus(&pane, cx),
+                    crate::drive_view::DriveEvent::ShowDiagram { index, source } => this.show_diagram(&pane, view, *index, Some(source.clone()), window, cx),
                 }
             });
             self.drive_views.insert(pane, (view, subscription));
@@ -1839,7 +1867,11 @@ impl AppWindow {
             return view.clone();
         }
         let view = cx.new(|cx| crate::drive_view::DriveView::new(Self::drive_backend(), &Value::Null, window, cx));
-        let subscription = cx.subscribe(&view, |_, _, _: &crate::drive_view::DriveEvent, _| {});
+        let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::drive_view::DriveEvent, window, cx| {
+            if let crate::drive_view::DriveEvent::ShowDiagram { index, source } = event {
+                this.show_diagram(DRIVE_PAGE, view, *index, Some(source.clone()), window, cx);
+            }
+        });
         self.drive_page = Some((view.clone(), subscription));
         view
     }
@@ -1871,6 +1903,44 @@ impl AppWindow {
         view.update(cx, |view, cx| view.snapshot(out, cx, Box::new(move |result| done(result.map(|()| json!({ "snapshot": written }))))));
     }
 
+    /// The Drive view a diagram command means: `pane`, else the first Drive view on screen that shows a Markdown document.
+    fn markdown_drive_view(&self, args: &Value, cx: &App) -> Result<Entity<crate::drive_view::DriveView>, String> {
+        match Self::arg(args, "pane") {
+            Some(pane) => self.drive_views.get(pane).map(|(view, _)| view.clone()).ok_or_else(|| format!("no Drive pane {pane:?}")),
+            None => self.drive_views_on_screen().into_iter().find(|view| view.read(cx).shows_markdown()).ok_or_else(|| "no Markdown document on screen".to_owned()),
+        }
+    }
+
+    /// `drive.diagram`: a document's `index`-th diagram full screen.
+    fn drive_diagram(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let index = args.get("index").and_then(Value::as_u64).ok_or("drive.diagram needs index: the diagram's number from 0 (see drive.diagrams)")? as usize;
+        let view = self.markdown_drive_view(args, cx)?;
+        let pane = self.drive_views.iter().find(|(_, (v, _))| *v == view).map_or_else(|| DRIVE_PAGE.to_owned(), |(pane, _)| pane.clone());
+        let overlay = self.open_diagram(&pane, &view, index, None, window, cx)?;
+        Ok(json!({ "overlay": overlay }))
+    }
+
+    /// A Drive view's card asked for full screen.
+    fn show_diagram(&mut self, pane: &str, view: &Entity<crate::drive_view::DriveView>, index: usize, source: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.open_diagram(pane, view, index, source, window, cx) {
+            tracing::warn!("full screen diagram: {error}");
+        }
+    }
+
+    fn open_diagram(&mut self, pane: &str, view: &Entity<crate::drive_view::DriveView>, index: usize, source: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<String, String> {
+        let props = view.read(cx).diagram_props(index, source)?;
+        Ok(self.open_diagram_overlay(pane, props, window, cx))
+    }
+
+    /// Opens a modal overlay holding one `diagram` view block with `props`, replacing the one open for the same pane and diagram. Answers the overlay's id.
+    fn open_diagram_overlay(&mut self, pane: &str, props: Value, window: &mut Window, cx: &mut Context<Self>) -> String {
+        let id = format!("diagram:{pane}:{}", props["index"].as_u64().unwrap_or(0));
+        self.remove_overlay(&id, window, cx);
+        let spec = json!({ "kind": "dialog", "width": 0.94, "height": 0.94, "layout": { "type": "block", "content": { "view": crate::drive_view::mermaid::view::VIEW, "props": props } } });
+        self.open_overlay(id.clone(), spec, window, cx);
+        id
+    }
+
     /// `drive.diagrams`: the Mermaid fences of a Drive pane's Markdown document, and with `out` their SVG files.
     fn drive_diagrams(&mut self, args: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
         let out = match Self::arg(args, "out").map(std::path::PathBuf::from) {
@@ -1879,18 +1949,7 @@ impl AppWindow {
             }
             out => out,
         };
-        let view = match Self::arg(args, "pane") {
-            Some(pane) => self
-                .drive_views
-                .get(pane)
-                .map(|(view, _)| view.clone())
-                .ok_or_else(|| format!("no Drive pane {pane:?}"))?,
-            None => self
-                .drive_views_on_screen()
-                .into_iter()
-                .find(|view| view.read(cx).shows_markdown())
-                .ok_or("no Markdown document on screen")?,
-        };
+        let view = self.markdown_drive_view(args, cx)?;
         let (report, svgs) = view.update(cx, |view, cx| view.diagrams(cx))?;
         if let Some(out) = out {
             write_diagram_files(&out, &svgs)?;
@@ -5555,6 +5614,10 @@ impl AppWindow {
             }
             "drive.diagrams" => {
                 let r = self.drive_diagrams(a, cx);
+                self.answer(r);
+            }
+            "drive.diagram" => {
+                let r = self.drive_diagram(a, window, cx);
                 self.answer(r);
             }
             "drive.snapshot" => {
@@ -11512,6 +11575,73 @@ mod tests {
         assert!(errors[..3].iter().all(|e| e.starts_with("drive.snapshot needs out")), "{errors:?}");
         assert_eq!(errors[3], "no HTML document on screen");
         assert_eq!(errors[4], "no Drive pane \"nope\"");
+    }
+
+    #[test]
+    fn a_full_screen_diagram_is_a_modal_overlay_holding_one_diagram_block() {
+        in_own_process("full_screen_diagram");
+    }
+
+    #[gpui::test]
+    fn full_screen_diagram(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("full_screen_diagram") {
+            return;
+        }
+        cx.update(ktrlr_shell::init);
+        cx.update(|cx| crate::drive_view::mermaid::testing::install(cx, |_| crate::drive_view::mermaid::testing::tiny()));
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let props = json!({ "project": "local/drive/a/app", "path": "plans/plan.md", "index": 1, "source": "flowchart LR\n  A-->B" });
+        let id = view.update_in(cx, |this, window, cx| this.open_diagram_overlay("p1", props.clone(), window, cx));
+        assert_eq!(id, "diagram:p1:1");
+        view.update(cx, |this, _| {
+            assert_eq!(this.overlays.len(), 1);
+            let overlay = &this.overlays[0];
+            assert!(overlay.kind.modal_keys() && !overlay.holds_terminal());
+            assert_eq!(overlay.size, gpui::size(0.94, 0.94));
+            let blocks = this.view_blocks("diagram");
+            assert_eq!(blocks.len(), 1);
+            assert_eq!(blocks[0].1, props, "the block carries the project with its machine, the path, the index and the text");
+            assert!(this.diagram_views.contains_key(&blocks[0].0), "render_view has a DiagramView to draw");
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        assert!(cx.debug_bounds("diagram-close").is_some(), "the header's X is drawn");
+        assert!(cx.debug_bounds("mermaid-card").is_some(), "the card fills the overlay");
+
+        view.update_in(cx, |this, window, cx| this.open_diagram_overlay("p1", props.clone(), window, cx));
+        view.update(cx, |this, _| {
+            assert_eq!(this.overlays.len(), 1, "opening it again replaces it");
+            assert_eq!(this.diagram_views.len(), 1);
+        });
+        view.update_in(cx, |this, window, cx| this.open_diagram_overlay("p1", json!({ "index": 2, "source": "x" }), window, cx));
+        view.update(cx, |this, _| assert_eq!(this.overlays.len(), 2, "another diagram is another overlay"));
+        view.update_in(cx, |this, window, cx| this.run_as("overlay.close", json!({}), false, window, cx));
+        view.update(cx, |this, _| assert_eq!(this.overlays.len(), 1));
+
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        view.update(cx, |this, _| {
+            assert!(this.overlays.is_empty(), "Escape closes it");
+            assert!(this.diagram_views.is_empty(), "closing drops the view");
+        });
+
+        let errors: Vec<String> = view.update(cx, |this, cx| {
+            [json!({ "index": 9 }), json!({ "index": 0, "pane": "nope" }), json!({})]
+                .iter()
+                .map(|args| {
+                    let view = this.markdown_drive_view(args, cx);
+                    view.err().unwrap_or_else(|| "found".into())
+                })
+                .collect()
+        });
+        assert_eq!(errors, ["no Markdown document on screen", "no Drive pane \"nope\"", "no Markdown document on screen"]);
     }
 
     #[test]

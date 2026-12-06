@@ -405,6 +405,8 @@ reader. Unlike an HTML page it is part of the window's own frame, so `shot` show
 `state` (ready, pending or failed, with `error` and `error_line`) and size, and `--out`
 writes `diagram-<index>.svg` for each ready one. A pending diagram settles in
 milliseconds: ask again before a `shot`.
+`ktrlr do drive.diagram '{"index":0}'` shows one full screen in a modal overlay (a
+`shot` then shows it at 94% of the window); `ktrlr do overlay.close` closes it.
 
 `ktrlr record <seconds> [file.mp4] [--fps n]` takes `shot` frames for that
 long (default 10 fps) and encodes them with ffmpeg, which must be installed.

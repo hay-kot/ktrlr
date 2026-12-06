@@ -46,6 +46,8 @@ pub enum DriveEvent {
     /// The page took the keyboard (a click in it). AppKit delivers that click to the web view, so
     /// the pane's own mouse listener never sees it.
     Focused,
+    /// A diagram card's full-screen button: the window shows diagram `index`, whose text is `source`.
+    ShowDiagram { index: usize, source: String },
 }
 
 impl EventEmitter<DriveEvent> for DriveView {}
@@ -380,6 +382,27 @@ impl DriveView {
         }
     }
 
+    /// The props of the `diagram` view for the open document's `index`-th Mermaid fence, which is
+    /// what the full-screen overlay holds. `source` is the fence's text when the caller has it
+    /// already (the card's button), else it is read from the document.
+    pub fn diagram_props(&self, index: usize, source: Option<String>) -> Result<Value, String> {
+        let body = self.markdown_body().ok_or("no Markdown document on screen")?;
+        let source = match source {
+            Some(source) => source,
+            None => fences::mermaid_fences(body)
+                .into_iter()
+                .nth(index)
+                .map(|fence| fence.source)
+                .ok_or_else(|| format!("no diagram {index}"))?,
+        };
+        Ok(serde_json::json!({
+            "project": self.project,
+            "path": self.path,
+            "index": index,
+            "source": source,
+        }))
+    }
+
     /// `drive.diagrams`: where each Mermaid fence of the open Markdown document stands, and the SVG
     /// text of every ready one by its index.
     pub fn diagrams(
@@ -604,7 +627,13 @@ impl DriveView {
                 Some((_, state)) => reader::code_view(state).into_any_element(),
                 None => div().into_any_element(),
             },
-            (Kind::Markdown, Some(state)) => reader::column(state, self.pane_width.clone(), self.column_width.clone()).into_any_element(),
+            (Kind::Markdown, Some(state)) => {
+                let this = cx.weak_entity();
+                let full_screen: mermaid::card::OpenFullScreen = Arc::new(move |index, source, cx| {
+                    this.update(cx, |_, cx| cx.emit(DriveEvent::ShowDiagram { index, source })).ok();
+                });
+                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen)).into_any_element()
+            }
             _ => div().into_any_element(),
         };
         div().flex().flex_col().size_full().child(top_bar(toggle, Some(doc))).child(div().flex_1().min_h_0().child(body)).into_any_element()
@@ -1233,5 +1262,39 @@ mod tests {
                 .map(|(report, _)| report),
             Err("no Markdown document on screen".to_owned())
         );
+    }
+
+    #[gpui::test]
+    fn a_documents_diagram_gives_the_props_the_full_screen_view_holds(cx: &mut gpui::TestAppContext) {
+        let (_, _, view, cx) = diagram_view(cx);
+        view.update(cx, |v, _| {
+            assert_eq!(
+                v.diagram_props(1, None),
+                Ok(json!({ "project": v.project, "path": "plan.md", "index": 1, "source": "sequenceDiagram\n  A->>B: hi" }))
+            );
+            assert_eq!(v.diagram_props(9, None), Err("no diagram 9".to_owned()));
+            assert_eq!(v.diagram_props(3, None), Err("no diagram 3".to_owned()), "a fence in a list item is no diagram");
+            assert_eq!(v.diagram_props(0, Some("held".into())).unwrap()["source"], "held", "the card's own text wins, with no second lookup");
+        });
+    }
+
+    #[gpui::test]
+    fn the_cards_full_screen_button_shows_its_diagram(cx: &mut gpui::TestAppContext) {
+        use gpui::Modifiers;
+        let (_, _, view, cx) = diagram_view(cx);
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = events.clone();
+        cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::DriveEvent, _| log.borrow_mut().push(event.clone())).detach());
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let at = cx.debug_bounds("mermaid-full-screen").expect("a full screen button").center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        let events = events.borrow();
+        let Some(super::DriveEvent::ShowDiagram { index, source }) = events.last() else { panic!("no ShowDiagram in {events:?}") };
+        let wanted = super::fences::mermaid_fences(DIAGRAMS);
+        assert_eq!(*source, wanted[*index].source, "the index and the text are the same fence's");
     }
 }
