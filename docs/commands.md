@@ -618,6 +618,14 @@ Open an inbox as a tab: the inbox view with its items newest first under Today, 
 |---|---|
 | `inbox` | no |
 
+## `flow.open`
+
+Open an inbox sheet as a tab: the flow view, a read-only graph of the sheet's nodes (sources, scripts, inboxes) and the wires between them. Drag the canvas to pan, scroll with Cmd (Ctrl off macOS) held or use the +/- buttons to zoom, and Fit shows the whole graph. sheet is `<machine>/<sheet>` as the Inbox panel lists it, or a bare `<sheet>` for this machine. A tab that shows the sheet already is shown instead. A click on a sheet's heading in the Inbox panel does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `sheet` | yes |
+
 ## `inbox.refresh`
 
 Poll the inbox sources now (`inbox.refresh` of the daemon): the sources that feed inbox (`<machine>/<sheet>/<node>`), or those of sheet (`<machine>/<sheet>`), or without either the focused inbox tab's inbox (the `r` key), else every sheet the panel lists, on every machine. It answers at once; the items come in as the poll finishes. Needs the inbox feature.
