@@ -6692,8 +6692,26 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "Review": {
-            "description": "A review of a session's diff with its comments.",
+            "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
               "agent": {
                 "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -6721,6 +6739,17 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
               },
               "head": {
                 "description": "The session's HEAD commit when the review was written.",
@@ -6753,6 +6782,11 @@
               },
               "status": {
                 "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
               },
               "summary": {
                 "type": "string"
@@ -6831,6 +6865,21 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
           },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
@@ -7144,8 +7193,26 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "Review": {
-            "description": "A review of a session's diff with its comments.",
+            "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
               "agent": {
                 "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -7173,6 +7240,17 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
               },
               "head": {
                 "description": "The session's HEAD commit when the review was written.",
@@ -7205,6 +7283,11 @@
               },
               "status": {
                 "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
               },
               "summary": {
                 "type": "string"
@@ -7283,6 +7366,21 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
           },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
@@ -7647,6 +7745,24 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "LinkState": {
             "description": "The state of the daemon's link to a machine.",
             "oneOf": [
@@ -7732,7 +7848,7 @@
             "type": "object"
           },
           "Review": {
-            "description": "A review of a session's diff with its comments.",
+            "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
               "agent": {
                 "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -7760,6 +7876,17 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
               },
               "head": {
                 "description": "The session's HEAD commit when the review was written.",
@@ -7792,6 +7919,11 @@
               },
               "status": {
                 "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
               },
               "summary": {
                 "type": "string"
@@ -7870,6 +8002,21 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
           },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
@@ -8267,6 +8414,24 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "ReviewStatus": {
             "description": "Where a review stands. A person has at most one `draft` per session.",
             "oneOf": [
@@ -8321,6 +8486,21 @@
             ],
             "type": "string"
           },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
+          },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
             "properties": {
@@ -8352,7 +8532,7 @@
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "description": "A review of a session's diff with its comments.",
+        "description": "A review of a session's diff or of a document, with its comments.",
         "properties": {
           "agent": {
             "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -8380,6 +8560,17 @@
           },
           "created_at": {
             "$ref": "#/$defs/Timestamp"
+          },
+          "doc": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DocRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The document, for a `doc` review."
           },
           "head": {
             "description": "The session's HEAD commit when the review was written.",
@@ -8412,6 +8603,11 @@
           },
           "status": {
             "$ref": "#/$defs/ReviewStatus"
+          },
+          "subject": {
+            "$ref": "#/$defs/Subject",
+            "default": "diff",
+            "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
           },
           "summary": {
             "type": "string"
@@ -8642,8 +8838,26 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "Review": {
-            "description": "A review of a session's diff with its comments.",
+            "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
               "agent": {
                 "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -8671,6 +8885,17 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
               },
               "head": {
                 "description": "The session's HEAD commit when the review was written.",
@@ -8703,6 +8928,11 @@
               },
               "status": {
                 "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
               },
               "summary": {
                 "type": "string"
@@ -8781,6 +9011,21 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
           },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
@@ -9157,8 +9402,26 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "Review": {
-            "description": "A review of a session's diff with its comments.",
+            "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
               "agent": {
                 "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -9186,6 +9449,17 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
               },
               "head": {
                 "description": "The session's HEAD commit when the review was written.",
@@ -9218,6 +9492,11 @@
               },
               "status": {
                 "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
               },
               "summary": {
                 "type": "string"
@@ -9296,6 +9575,21 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
           },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
@@ -9600,8 +9894,26 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "Review": {
-            "description": "A review of a session's diff with its comments.",
+            "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
               "agent": {
                 "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -9629,6 +9941,17 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
               },
               "head": {
                 "description": "The session's HEAD commit when the review was written.",
@@ -9661,6 +9984,11 @@
               },
               "status": {
                 "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
               },
               "summary": {
                 "type": "string"
@@ -9739,6 +10067,21 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
           },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
@@ -10053,8 +10396,26 @@
             ],
             "type": "string"
           },
+          "DocRef": {
+            "description": "A document in a Drive project.",
+            "properties": {
+              "path": {
+                "description": "The document's path in the project.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The Drive project folder, such as `hay-kot/ktrlr`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "path"
+            ],
+            "type": "object"
+          },
           "Review": {
-            "description": "A review of a session's diff with its comments.",
+            "description": "A review of a session's diff or of a document, with its comments.",
             "properties": {
               "agent": {
                 "description": "The agent that wrote it (`claude`, `codex`, `pi`), or empty when unknown.",
@@ -10082,6 +10443,17 @@
               },
               "created_at": {
                 "$ref": "#/$defs/Timestamp"
+              },
+              "doc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/DocRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The document, for a `doc` review."
               },
               "head": {
                 "description": "The session's HEAD commit when the review was written.",
@@ -10114,6 +10486,11 @@
               },
               "status": {
                 "$ref": "#/$defs/ReviewStatus"
+              },
+              "subject": {
+                "$ref": "#/$defs/Subject",
+                "default": "diff",
+                "description": "What the review is about. A `doc` review has no session and its `target` holds no meaning."
               },
               "summary": {
                 "type": "string"
@@ -10192,6 +10569,21 @@
               "deletions"
             ],
             "type": "string"
+          },
+          "Subject": {
+            "description": "What a review is about.",
+            "oneOf": [
+              {
+                "const": "diff",
+                "description": "A session's changes.",
+                "type": "string"
+              },
+              {
+                "const": "doc",
+                "description": "A document in a Drive project.",
+                "type": "string"
+              }
+            ]
           },
           "Target": {
             "description": "A diff to read: a base plus the optional ref or commit it needs.",
