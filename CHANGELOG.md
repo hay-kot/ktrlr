@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.59] - 2026-12-06
+
+### Features
+- A bell in the page bar opens your notification history: rows grouped by day, filters with counts, search, an unread toggle and Mark all read. A click goes to the terminal or session on its machine.
+- Mermaid diagrams in Drive open full screen.
+- [CLI only] See what a machine's Hive setup can bring over before you import it: repo folders, agents, rules, Drive, agent workspaces and the look. Try it: `ktrl hive inventory --machine <name>`.
+
+### Improvements
+- Edit and confirm dialogs share one dialog look.
+
+### Fixes
+- `ktrl daemon stop` no longer times out when a linked machine starts a new daemon right after the old one stops.
+
 ## [0.1.58] - 2026-12-06
 
 ### Features
