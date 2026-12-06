@@ -243,7 +243,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Tasks
     } else if event.kind.starts_with("workspace.") || event.kind.starts_with("schedule.") {
         Topic::Workspaces
-    } else if event.kind.starts_with("drive.") {
+    } else if event.kind.starts_with("drive.") || event.kind.starts_with("file.") {
         Topic::Drive
     } else if event.kind.starts_with("tag.") {
         Topic::Tags

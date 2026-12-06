@@ -2275,6 +2275,58 @@
       "toolset": "drive"
     },
     {
+      "effect": "read",
+      "guidance": "Send file.changed { machine, path } on the drive topic each time the file changes, is replaced or is removed, about 200 ms after the last write of a burst. The watch is a lease: it ends lease_secs after the last file.watch for the path, so call it again before then to keep it. The path is absolute on the machine that holds the file; its folder must exist, and the file need not. A folder or a relative path is invalid. machine picks the machine (default local); the hub watches the file there and forwards its events.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the file: local, or a machine's name from machine.list. Default: local.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The file's absolute path on that machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FileWatchIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "file.watch",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "lease_secs": {
+            "description": "Seconds until the watch ends unless file.watch is called for the file again.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "machine": {
+            "description": "The machine that holds the file.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "lease_secs"
+        ],
+        "title": "FileWatchOut",
+        "type": "object"
+      },
+      "summary": "Watch one file of a machine by its absolute path for changes",
+      "toolset": "drive"
+    },
+    {
       "effect": "write",
       "guidance": "Merges the asked groups of that machine's Hive config into its daemon.json in one write and copies Hive's agent workspaces into ktrlr's agent workspaces folder. Nothing existing changes: repo folders are appended, agent profiles and rules (by pattern) the machine already has are kept, the Drive root is set only when none is, and a workspace folder that exists is not copied. A second identical import adds nothing. Before it changes daemon.json it copies the file to daemon.json.bak-hive-<time> and answers that path as backup. dry_run reports the same results and writes nothing. Run hive.inventory first to see the groups. look is not importable here.",
       "input_schema": {

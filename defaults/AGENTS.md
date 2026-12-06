@@ -2859,7 +2859,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `machine`; symlinks are followed. A relative path, a folder, a file over 2 MiB
   or one that is not UTF-8 is refused. `ktrl file bytes <path> [--machine box]`
   prints any file, images too, as `drive file` does: `mime`, `size` and its
-  bytes as base64 in `data`, up to 8 MiB.
+  bytes as base64 in `data`, up to 8 MiB. `ktrl file watch <path> [--machine box]`
+  sends `file.changed` with `machine` and `path` on the `drive` topic each time
+  the file changes, for `lease_secs` (10 minutes); call it again to keep it.
 - A file link, `ktrlr://file/<machine>/<absolute path>` (each segment
   %-encoded, `local` for the computer that opens it, e.g.
   `ktrlr://file/box/home/me/notes/plan.md`), opens that file in a Drive reader
@@ -2868,7 +2870,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `file bytes` for the images and files beside it that a page uses). A
   click on one in a terminal opens it, macOS opens the app for one clicked in a
   browser or another app, and `ktrlr do link.open --url <link>` opens one. A
-  tab that shows the file already comes forward instead.
+  tab that shows the file already comes forward instead, and an open tab reads
+  the file again when it changes on its machine.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;

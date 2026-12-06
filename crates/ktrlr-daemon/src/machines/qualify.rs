@@ -285,6 +285,11 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 set_machine(slot, machine);
             }
         }
+        "file.changed" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+        }
         "drive.show" => {
             qualify_field(machine, data, "session");
             drive_project_id(machine, data, "project");
@@ -384,7 +389,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         task_reply(machine, method, reply);
     } else if method.starts_with("workspace.") {
         workspace_reply(machine, method, reply);
-    } else if matches!(method, "rules.resolve" | "machine.which" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "hive.inventory" | "hive.import" | "repo_folder.suggest" | "repo_folder.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes") {
+    } else if matches!(method, "rules.resolve" | "machine.which" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "hive.inventory" | "hive.import" | "repo_folder.suggest" | "repo_folder.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "file.read" | "file.bytes" | "file.watch") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }

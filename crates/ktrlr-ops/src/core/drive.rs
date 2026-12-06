@@ -295,6 +295,50 @@ impl Op for FileBytes {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct FileWatchIn {
+    /// The file's absolute path on that machine.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The machine that holds the file: local, or a machine's name from machine.list. Default: local.
+    #[serde(default = "local_machine")]
+    #[arg(long, default_value = crate::core::machines::LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for FileWatchIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        FileReadIn { path: self.path.clone(), machine: self.machine.clone() }.validate()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileWatchOut {
+    /// The machine that holds the file.
+    pub machine: String,
+    pub path: String,
+    /// Seconds until the watch ends unless file.watch is called for the file again.
+    pub lease_secs: u64,
+}
+
+pub struct FileWatch;
+
+impl Op for FileWatch {
+    const SPEC: Spec = Spec {
+        name: "file.watch",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Watch one file of a machine by its absolute path for changes",
+        guidance: "Send file.changed { machine, path } on the drive topic each time the file changes, is replaced or is removed, about 200 ms after the last write of a burst. \
+                   The watch is a lease: it ends lease_secs after the last file.watch for the path, so call it again before then to keep it. \
+                   The path is absolute on the machine that holds the file; its folder must exist, and the file need not. A folder or a relative path is invalid. \
+                   machine picks the machine (default local); the hub watches the file there and forwards its events.",
+    };
+    type In = FileWatchIn;
+    type Out = FileWatchOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DriveFileIn {
     /// The project's id from drive.projects: `<machine>/drive/<project>`.
     #[arg(index = 1)]

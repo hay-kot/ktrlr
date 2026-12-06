@@ -13,6 +13,7 @@ mod claude_trust;
 pub mod config;
 mod drive;
 mod events;
+mod file_watch;
 mod forge;
 mod forwards;
 mod herdr_labels;
@@ -91,6 +92,7 @@ pub fn all_handlers(router: &mut Router) {
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);
+    file_watch::handlers(router);
     agents::agent_handlers(router);
     repo_folders::repo_folder_handlers(router);
     setup_check::setup_handlers(router);
@@ -188,6 +190,7 @@ struct Inner {
     op_ids: op_ids::OpIds,
     workspaces: agent_workspaces::Workspaces,
     drive_watch: drive::DriveWatch,
+    file_watch: file_watch::FileWatch,
     drive_index: drive::Indexer,
     scheduler: scheduler::Scheduler,
     runs: run_service::Runs,
@@ -248,6 +251,7 @@ impl Daemon {
             op_ids: op_ids::OpIds::open(&options.paths.data_home.join("op_ids.db"))?,
             workspaces: agent_workspaces::Workspaces::new(&options.paths.config_home),
             drive_watch: drive::DriveWatch::default(),
+            file_watch: file_watch::FileWatch::default(),
             drive_index: drive::Indexer::open(&options.paths.data_home.join("drive-index.db"))?,
             scheduler: scheduler::Scheduler::new(&options.paths.data_home),
             runs: run_service::Runs::new(),

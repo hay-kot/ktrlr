@@ -2556,6 +2556,26 @@ fn two_machines_file_bytes() {
 }
 
 #[test]
+fn two_machines_file_watch() {
+    let machines = Machines::new();
+    machines.remote.write_file("plan.md", "first\n");
+    let path = machines.remote.path("plan.md").to_string_lossy().into_owned();
+    machines.link(json!({}));
+    let (mut events, _) = subscribe_to(&machines.local, &["drive"]);
+    let watched = machines.local.json(&["file", "watch", &path, "--machine", REMOTE]);
+    assert_eq!((watched["machine"].as_str(), watched["path"].as_str()), (Some(REMOTE), Some(path.as_str())), "{watched}");
+    assert!(watched["lease_secs"].as_u64().is_some_and(|secs| secs > 0), "{watched}");
+    // FSEvents can report what happened just before a watch started; only events after the edit count.
+    std::thread::sleep(Duration::from_millis(500));
+    while events.next_line(Duration::from_millis(300), |line| line["params"]["type"] == "file.changed").is_some() {}
+    machines.remote.write_file("plan.md", "second\n");
+    let event = events.next_line(Duration::from_secs(10), |line| line["method"] == "event" && line["params"]["type"] == "file.changed").expect("file.changed from box");
+    assert_eq!(event["params"]["data"], json!({ "machine": REMOTE, "path": path }), "{event}");
+    let missing = machines.local.run(&["file", "watch", "/no/such/folder/plan.md", "--machine", REMOTE]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+}
+
+#[test]
 fn two_machines_file_read() {
     let machines = Machines::new();
     machines.remote.write_file("plan.md", "---\ntitle: Box plan\n---\nthere\n");

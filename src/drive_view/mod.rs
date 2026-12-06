@@ -49,6 +49,8 @@ const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 const NOTE_ROW_HEIGHT: f32 = 30.0;
 /// How many files the tree's Recent section lists.
 const RECENT: usize = 8;
+/// Well inside `file.watch`'s ten-minute lease, so one late renewal does not end the watch.
+const FILE_LEASE_RENEWAL: std::time::Duration = std::time::Duration::from_secs(4 * 60);
 /// The hover group of a tree or Recent row: its "..." button shows while the row is hovered.
 const ROW: &str = "drive-row";
 /// The hover group of the Files heading.
@@ -87,6 +89,10 @@ enum Load<T> {
 pub struct DriveView {
     /// Set for a linked file outside Drive (`machine`, absolute `path`): the view reads only that file, with no tree and no Drive actions.
     file: Option<(String, String)>,
+    /// The `file.changed` count of the linked file at its last read: a read again when it moves.
+    file_seen: u64,
+    /// Renews the linked file's watch on its machine while the view is open.
+    _file_lease: Option<Task<()>>,
     backend: Arc<dyn Backend>,
     projects: Load<Projects>,
     project: Option<String>,
@@ -272,6 +278,8 @@ impl DriveView {
         let file = props["file"].as_str().map(|path| (props["machine"].as_str().unwrap_or(crate::daemon::LOCAL_MACHINE).to_owned(), path.to_owned()));
         let mut view = DriveView {
             file,
+            file_seen: 0,
+            _file_lease: None,
             backend,
             projects: Load::Loading,
             // `open` below sets it: set here, `open` would see no change and never load the tree.
@@ -311,6 +319,12 @@ impl DriveView {
             _watch: watch,
         };
         if view.file.is_some() {
+            view._file_lease = Some(cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(FILE_LEASE_RENEWAL).await;
+                if this.update(cx, |this, cx| this.watch_file(cx)).is_err() {
+                    break;
+                }
+            }));
             view.read_file(window, cx);
             return view;
         }
@@ -996,10 +1010,12 @@ impl DriveView {
         }
     }
 
-    /// Reads the linked file of a file view again.
+    /// Reads the linked file of a file view again, and asks its machine to tell when it changes.
     fn read_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((machine, path)) = self.file.clone() else { return };
         self.connects = crate::daemon::connects();
+        self.file_seen = crate::daemon::file_changes(&machine, &path);
+        self.watch_file(cx);
         if !matches!(self.document, Some(Load::Ready(_))) {
             self.document = Some(Load::Loading);
         }
@@ -1011,6 +1027,19 @@ impl DriveView {
             cx.notify();
         });
         cx.notify();
+    }
+
+    /// Starts or renews the linked file's watch. A failure only costs live updates, so it is logged, not shown.
+    fn watch_file(&mut self, cx: &mut Context<Self>) {
+        let Some((machine, path)) = self.file.clone() else { return };
+        let backend = self.backend.clone();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = backend.watch_file(&machine, &path) {
+                    tracing::debug!(%machine, %path, error = %e, "cannot watch the linked file");
+                }
+            })
+            .detach();
     }
 
     fn show_html(&mut self, doc: &Document, window: &mut Window, cx: &mut Context<Self>) {
@@ -1183,9 +1212,10 @@ impl DriveView {
 
     /// A `drive.changed` (or any daemon change) came in: read again what it touched.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A linked file has no Drive events: it is read again when the daemon comes back or an earlier read failed.
-        if self.file.is_some() {
-            if crate::daemon::connects() != self.connects || matches!(self.document, Some(Load::Failed(_))) {
+        // A linked file has no Drive events: it is read again when its machine says it changed, when the daemon
+        // comes back or when an earlier read failed.
+        if let Some((machine, path)) = &self.file {
+            if crate::daemon::file_changes(machine, path) != self.file_seen || crate::daemon::connects() != self.connects || matches!(self.document, Some(Load::Failed(_))) {
                 self.read_file(window, cx);
             }
             return;
@@ -1956,6 +1986,25 @@ mod tests {
         cx.run_until_parked();
         let asked: Vec<_> = FILES_ASKED.lock().unwrap().iter().filter(|(_, path)| path.contains("images-test")).cloned().collect();
         assert_eq!(asked, vec![("file::box::".to_owned(), "/srv/images-test/shots/a.png".to_owned())], "the relative image is read on the file's machine, beside the file; a web image is not");
+    }
+
+    #[gpui::test]
+    fn a_linked_file_reads_again_when_its_machine_says_it_changed(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![]), body: Mutex::new("# First\n".into()), modified: Mutex::new(String::new()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let props = json!({ "machine": "box", "file": "/srv/live-test/plan.md" });
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        cx.run_until_parked();
+        *fake.body.lock().unwrap() = "# Second\n".into();
+        let body = |v: &DriveView| match &v.document {
+            Some(super::Load::Ready(doc)) => doc.body.clone(),
+            _ => panic!("the file is read"),
+        };
+        crate::daemon::count_file_change_for_test("box", "/srv/live-test/plan.md");
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| body(v)), "# Second\n", "file.changed for the file reads it again");
     }
 
     #[gpui::test]

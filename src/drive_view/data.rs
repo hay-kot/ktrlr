@@ -276,6 +276,11 @@ pub trait Backend: Send + Sync + 'static {
         let _ = (machine, path);
         Err(ReadError::Other(no_daemon().message))
     }
+    /// Asks `machine` to send `file.changed` for the file at `path` for a while (`file.watch`, a lease).
+    fn watch_file(&self, machine: &str, path: &str) -> Result<(), String> {
+        let _ = (machine, path);
+        Ok(())
+    }
 }
 
 const FILE_FOLDER: &str = "file::";
@@ -366,6 +371,10 @@ impl Backend for DaemonBackend {
     fn read_file(&self, machine: &str, path: &str) -> Result<Document, ReadError> {
         let reply = crate::daemon::call("file.read", json!({ "machine": machine, "path": path })).map_err(read_error)?;
         Ok(Document::from_file_json(&reply))
+    }
+
+    fn watch_file(&self, machine: &str, path: &str) -> Result<(), String> {
+        crate::daemon::call("file.watch", json!({ "machine": machine, "path": path })).map(drop).map_err(|e| e.message)
     }
 
     fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
