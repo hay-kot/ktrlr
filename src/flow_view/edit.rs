@@ -169,13 +169,13 @@ mod tests {
                 "nodes": [
                     { "id": "prs", "type": "github", "pos": [10, 20], "fields": { "query": "is:open" } },
                     { "id": "split", "type": "script", "pos": null, "fields": { "outputs": 2 } },
-                    { "id": "mine", "type": "inbox", "pos": null, "fields": {} },
-                    { "id": "team", "type": "inbox", "pos": null, "fields": {} }
+                    { "id": "mine", "type": "deliver", "pos": null, "fields": {} },
+                    { "id": "team", "type": "deliver", "pos": null, "fields": {} }
                 ],
                 "wires": [ { "from": "prs", "to": "split" }, { "from": "split", "to": "mine" } ]
             },
             "ports": { "prs": { "inputs": 0, "outputs": 1 }, "split": { "inputs": 1, "outputs": 2 }, "mine": { "inputs": 1, "outputs": 0 }, "team": { "inputs": 1, "outputs": 0 } },
-            "types": [ { "type": "github", "kind": "source" }, { "type": "script", "kind": "script" }, { "type": "inbox", "kind": "inbox" } ]
+            "types": [ { "type": "github", "kind": "source" }, { "type": "script", "kind": "script" }, { "type": "deliver", "kind": "deliver" } ]
         })
     }
 

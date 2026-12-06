@@ -10,7 +10,7 @@ use super::geometry::{NodeShape, Point};
 pub enum Kind {
     Source,
     Script,
-    Inbox,
+    Deliver,
 }
 
 impl Kind {
@@ -18,7 +18,7 @@ impl Kind {
         match kind {
             "source" => Some(Kind::Source),
             "script" => Some(Kind::Script),
-            "inbox" => Some(Kind::Inbox),
+            "deliver" => Some(Kind::Deliver),
             _ => None,
         }
     }
@@ -28,7 +28,7 @@ impl Kind {
         match self {
             Kind::Source => "info",
             Kind::Script => "accent",
-            Kind::Inbox => "git_added",
+            Kind::Deliver => "git_added",
         }
     }
 }
@@ -149,7 +149,7 @@ fn graph(reply: &Value) -> Graph {
                     let ports = &reply["ports"][id.as_str()];
                     let count = |key: &str, default: usize| ports[key].as_u64().map_or(default, |n| n as usize);
                     let pos = node["pos"].as_array().and_then(|p| Some((p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32)));
-                    let shape = NodeShape { pos, inputs: count("inputs", usize::from(kind != Kind::Source)), outputs: count("outputs", usize::from(kind != Kind::Inbox)) };
+                    let shape = NodeShape { pos, inputs: count("inputs", usize::from(kind != Kind::Source)), outputs: count("outputs", usize::from(kind != Kind::Deliver)) };
                     let fields = node["fields"].as_object().cloned().unwrap_or_default();
                     Node { id, node_type, kind, shape, fields }
                 })
@@ -210,8 +210,8 @@ mod tests {
                 "nodes": [
                     { "id": "prs", "type": "github", "pos": [10.0, 20.0], "fields": {} },
                     { "id": "split", "type": "script", "pos": null, "fields": { "outputs": 2 } },
-                    { "id": "mine", "type": "inbox", "pos": null, "fields": {} },
-                    { "id": "team", "type": "inbox", "fields": {} }
+                    { "id": "mine", "type": "deliver", "pos": null, "fields": {} },
+                    { "id": "team", "type": "deliver", "fields": {} }
                 ],
                 "wires": [
                     { "from": "prs", "to": "split" },
@@ -224,7 +224,7 @@ mod tests {
             "types": [
                 { "type": "github", "kind": "source", "fields": [] },
                 { "type": "script", "kind": "script", "fields": [] },
-                { "type": "inbox", "kind": "inbox", "fields": [] }
+                { "type": "deliver", "kind": "deliver", "fields": [] }
             ]
         })
     }
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!((sheet.title(), sheet.machine.as_str(), sheet.error.as_deref()), ("Work", "box", None));
         let graph = sheet.graph.unwrap();
         let kinds: Vec<Kind> = graph.nodes.iter().map(|n| n.kind).collect();
-        assert_eq!(kinds, [Kind::Source, Kind::Script, Kind::Inbox, Kind::Inbox]);
+        assert_eq!(kinds, [Kind::Source, Kind::Script, Kind::Deliver, Kind::Deliver]);
         assert_eq!(graph.nodes[0].shape.pos, Some((10.0, 20.0)));
         assert_eq!(graph.nodes[1].shape.pos, None);
         assert_eq!((graph.nodes[1].shape.inputs, graph.nodes[1].shape.outputs), (1, 2));

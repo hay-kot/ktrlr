@@ -83,7 +83,6 @@ fn catalog() -> Vec<NodeType> {
             outputs: 0,
             fields: vec![field("inbox", "string", true, None)],
         },
-        NodeType { name: "inbox", kind: "inbox", inputs: 1, outputs: 0, fields: vec![field("title", "string", true, None), field("folder", "string", false, None)] },
     ]
 }
 

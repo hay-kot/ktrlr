@@ -6559,7 +6559,7 @@ fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
         once["text"],
         "a second put changes nothing"
     );
-    let standard = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n  - id: by-repo\n    type: script\n    code: |\n      return msg.repo === 'acme/app' ? [msg, null] : [null, msg];\n    outputs: 2\n  - id: app\n    type: deliver\n    inbox: {app}\n  - id: other\n    type: deliver\n    inbox: {other}\nwires:\n  - { from: prs, to: by-repo }\n  - { from: by-repo, to: app }\n  - { from: by-repo, out: 1, to: other }\n";
+    let standard = format!("name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n  - id: by-repo\n    type: script\n    code: |\n      return msg.repo === 'acme/app' ? [msg, null] : [null, msg];\n    outputs: 2\n  - id: app\n    type: deliver\n    inbox: {app}\n  - id: other\n    type: deliver\n    inbox: {other}\nwires:\n  - {{ from: prs, to: by-repo }}\n  - {{ from: by-repo, to: app }}\n  - {{ from: by-repo, out: 1, to: other }}\n");
     assert_eq!(once["text"], standard);
 
     // Moving nodes is a put: positions are written inline, and the sheet keeps running.
