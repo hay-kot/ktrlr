@@ -1,5 +1,20 @@
 # ktrlr changelog
 
+## [0.1.88] - 2026-12-06
+
+### Features
+
+- [CLI only] Inbox sheets can route items through JavaScript script nodes, to filter, split and change items: for example, one inbox per repository from one search. Preview a sheet or an unsaved edit on the last polled items without changing anything, and write a sheet only after it checks in full. Try it: `ktrl inbox preview <sheet>`
+
+### Fixes
+
+- A drag that starts in a text block but off its letters now selects text, so the Drive reader shows its Comment button for it.
+
+### Improvements
+
+- The Drive comment composer floats beside your selection and can be dragged. Comment cards are compact, show their lines and one line of the quote, and a click on a card scrolls the reader to its text.
+- A stopped daemon lets go of its file watches and wakes its git and pull request pollers at once, instead of after their next sleep.
+
 ## [0.1.87] - 2026-12-06
 
 ### Features
