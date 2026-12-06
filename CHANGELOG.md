@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.94] - 2026-12-06
+
+### Improvements
+
+- The guide your agents read explains how GitHub inbox sources share requests, how dropped items are looked up, and what a rate-limit pause looks like, and the command reference now lists `flow.open`.
+
 ## [0.1.93] - 2026-12-06
 
 ### Fixes
