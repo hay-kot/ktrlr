@@ -1,5 +1,23 @@
 # ktrlr changelog
 
+## [0.1.99] - 2026-12-06
+
+### Features
+
+- Workflows are separate from inboxes. A workflow holds the sources and scripts and delivers items to any inbox, and an inbox is a destination of its own that several workflows can feed. Workflows have their own sidebar section, where you can open, create, refresh and delete them, and the flow view is now the workflow view.
+- [CLI only] Create, rename, move and delete inboxes and folders without a workflow. Deleting an inbox that a workflow still feeds needs `--force`, and deleting a workflow keeps the items it delivered. Try it: `ktrl inbox create <title>`
+
+### Fixes
+
+- Scrolling with the pointer in the margins beside a Drive document scrolls the document, as a browser page does.
+- A Drive document's text runs to the bottom edge of the pane instead of stopping above an empty band.
+
+### Improvements
+
+- Drive documents are easier to read: body text in a softer ink with headings brighter, more line height, smaller headings, tighter code blocks, and tables drawn as rules between rows, after Hive's reader. The default `drive.reader.line_spacing` is 1.65.
+
+- On its first start, the daemon migrates your existing inbox sheets to workflows and inboxes, and keeps your items, folders, tags and read marks. The old sheet file stays beside it as `<name>.yaml.migrated`. Try it: `ktrl workflow migrate --dry-run`
+
 ## [0.1.98] - 2026-12-06
 
 ### Fixes
