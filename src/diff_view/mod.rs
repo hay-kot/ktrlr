@@ -1747,7 +1747,7 @@ impl DiffView {
 
     fn markdown_sized(&self, key: &str, size: f32) -> AnyElement {
         match self.markdown.get(key) {
-            Some(state) => TextView::new(state).text_size(z(size)).into_any_element(),
+            Some(state) => TextView::new(state).text_size(z(size)).code_block_actions(ui::copy_button::for_code_block).into_any_element(),
             None => div().into_any_element(),
         }
     }

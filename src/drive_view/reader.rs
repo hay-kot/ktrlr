@@ -53,10 +53,7 @@ pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Opt
         .selectable(true)
         .markdown_extensions(super::fences::extensions(column, full_screen))
         .shared_code_block_highlighter(fence_highlighter())
-        .code_block_actions(|block, _, _| {
-            let code = block.code();
-            ui::icon_button("copy", Icon::Copy, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Copy".into())).into()).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
-        })
+        .code_block_actions(ui::copy_button::for_code_block)
 }
 
 /// Syntax colors from the theme, as the shipped `files` mod gives its editor.
