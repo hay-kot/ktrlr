@@ -4,6 +4,11 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input, Popup } from "gpui-base";
 import { hc, exec, run, daemonMachines, daemonCall, theme, themes, features, fonts, updates, telemetry, settings, layout, pages, layoutOptions, unavailableLayoutOptions, layouts, shared, appHome, readTextFile, writeTextFile, pickFiles, soundProblem, props, closeOverlay, notify, window, TagInput } from "ktrlr";
 
+// The Alerts page's control column: as wide as the widest control there (an option picker, 256).
+const CONTROL_COLUMN = 260;
+const COLUMN = { column: true };
+const BELOW = { below: true };
+
 const I = (name) => `frame/settings/${name}.svg`;
 
 const SECTIONS = [
@@ -259,8 +264,16 @@ export default class Settings extends View {
       .when(Boolean(caption), (el) => el.child(this.caption(t, caption)));
   }
 
-  // One setting: what it is on the left, the control on the right.
-  row(t, title, about, control) {
+  // One setting: what it is on the left, the control on the right. With `column`, the control sits in a
+  // fixed-width column, so a page's controls start at one x; `below` puts it under the text instead, for a
+  // group of boxes that would wrap.
+  row(t, title, about, control, { column = false, below = false } = {}) {
+    if (below) {
+      return v_flex().w_full().px(16).py(12).gap(3)
+        .child(div().text_size(13.5).text_color(t.foreground).child(title))
+        .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about)))
+        .child(div().pt(8).child(control));
+    }
     return h_flex()
       .w_full()
       .min_h(52)
@@ -340,7 +353,7 @@ export default class Settings extends View {
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click(onClick)
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.dim));
   }
 
   // Look -----------------------------------------------------------------
@@ -1151,13 +1164,13 @@ export default class Settings extends View {
     const quiet = n.quiet_hours;
     const rows = [
       this.row(t, "Desktop notifications", "An OS notification when you're not looking at the agent. \"In the back\" waits until Ktrlr is not the active window, unless the session or agent is set to Always.",
-        this.layoutOptionPicker(t, "st-n-desktop", NOTIFY_DESKTOP, n.desktop, (value, cx) => this.setNotifications({ desktop: value }, cx), {})),
+        this.layoutOptionPicker(t, "st-n-desktop", NOTIFY_DESKTOP, n.desktop, (value, cx) => this.setNotifications({ desktop: value }, cx), {}), COLUMN),
       ...(window()?.platform === "macos"
-        ? [this.row(t, "Bounce the Dock", "Once, when an agent needs you and Ktrlr is in the back.", this.toggle(t, "st-n-bounce", n.dock_bounce, set({ dock_bounce: !n.dock_bounce })))]
+        ? [this.row(t, "Bounce the Dock", "Once, when an agent needs you and Ktrlr is in the back.", this.toggle(t, "st-n-bounce", n.dock_bounce, set({ dock_bounce: !n.dock_bounce })), COLUMN)]
         : []),
-      this.row(t, "Events", "Which events tell you. Anything raised by a mod or ktrl notify always does.", this.checks(t, "st-n-event", NOTIFY_EVENTS, n.events, list("events"))),
-      this.row(t, "Kinds", "Where they come from.", this.checks(t, "st-n-kind", NOTIFY_KINDS, n.kinds, list("kinds"))),
-      this.row(t, "Do not disturb", "Only a toast, no sound, desktop notification or Dock bounce.", this.toggle(t, "st-n-dnd", n.do_not_disturb, set({ do_not_disturb: !n.do_not_disturb }))),
+      this.row(t, "Events", "Which events tell you. Anything raised by a mod or ktrl notify always does.", this.checks(t, "st-n-event", NOTIFY_EVENTS, n.events, list("events")), BELOW),
+      this.row(t, "Kinds", "Where they come from.", this.checks(t, "st-n-kind", NOTIFY_KINDS, n.kinds, list("kinds")), BELOW),
+      this.row(t, "Do not disturb", "Only a toast, no sound, desktop notification or Dock bounce.", this.toggle(t, "st-n-dnd", n.do_not_disturb, set({ do_not_disturb: !n.do_not_disturb })), COLUMN),
       this.row(t, "Quiet hours", "The same as Do not disturb between these times on this computer.",
         h_flex().gap(8).items_center()
           .child(this.clockField(t, this.quietFrom, !quiet))
@@ -1166,9 +1179,9 @@ export default class Settings extends View {
           .child(this.toggle(t, "st-n-quiet", Boolean(quiet), (_e, cx) => {
             const [from, to] = [this.quietFrom.value(), this.quietTo.value()];
             this.setNotifications({ quiet_hours: quiet ? null : { from: CLOCK.test(from) ? from : DEFAULT_QUIET.from, to: CLOCK.test(to) ? to : DEFAULT_QUIET.to } }, cx);
-          }))),
+          })), COLUMN),
       this.row(t, "Muted tags", "Sessions, chats and terminals with one of these tags never notify.",
-        div().w(260).when(this.loaded, (el) => el.child(TagInput.new("st-n-tags", { tags: n.mute_tags, placeholder: "Add a tag", shared: "settings.mute_tags" })))),
+        div().w(CONTROL_COLUMN).when(this.loaded, (el) => el.child(TagInput.new("st-n-tags", { tags: n.mute_tags, placeholder: "Add a tag", shared: "settings.mute_tags" }))), COLUMN),
     ];
     return this.group(t, "Notifications", rows, "Every notification stays in the history whatever you pick here. Mute one session or agent from its right-click menu.");
   }
@@ -1207,6 +1220,7 @@ export default class Settings extends View {
           "Sound",
           "One sound for every notification. Do not disturb, quiet hours and muted items stay silent.",
           this.layoutOptionPicker(t, "st-sound", SOUND_CHOICES, value, (choice, cx) => this.chooseSound(choice, cx), {}),
+          COLUMN,
       ),
       this.row(
           t,
@@ -1215,6 +1229,7 @@ export default class Settings extends View {
           h_flex().gap(8)
             .child(this.button(t, "st-sound-preview", "Preview", () => run("sound.preview"), value === "none"))
             .child(this.button(t, "st-sound-reset", "Reset", () => run("sound.set", { path: null }), !name)),
+          COLUMN,
       ),
     ], "Pick a .wav, .mp3, .m4a, .aiff or .caf file. Ktrlr keeps a copy, so it still plays if the original moves."));
   }
@@ -1464,7 +1479,9 @@ export default class Settings extends View {
               .child(
                 div()
                   .px(compact ? 14 : 28)
-                  .py(compact ? 16 : 22)
+                  .pt(compact ? 16 : 22)
+                  // Room under the last caption, so the end of a page never sits on the panel's edge.
+                  .pb(compact ? 32 : 44)
                   .child(
                     this.section === "setup"
                       ? this.setupSection(t, cx)
