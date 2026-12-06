@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, InputState, Input } from "gpui-base";
-import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, daemonCall, daemonMachines, knownAgents, updates } from "ktrlr";
+import { spaces, run, theme, props, closeOverlay, setShared, shared, hc, appHome, readTextFile, writeTextFile, settings, layout, keys, window, daemonCall, daemonMachines, knownAgents, updates, nextCommand } from "ktrlr";
 
 const I = (name) => `frame/welcome/${name}.svg`;
 const W = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -142,6 +142,14 @@ export default class Welcome extends View {
     };
     startWhenConnected(cx);
     cx.timer.every(500, startWhenConnected);
+    // `ktrlr do frame-welcome.next` / `frame-welcome.back` act as Enter and Left, so an agent can walk the steps.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "next") this.page === PAGES ? this.start() : this.next(cx);
+        else if (command === "back") this.go(this.page - 1, cx);
+      }
+    });
     // Machines added meanwhile (the Add a machine dialog) appear.
     cx.timer.every(3000, (cx) => {
       if (this.page !== PAGES) return;
