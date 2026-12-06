@@ -1,0 +1,31 @@
+// A stand-in for the host's shell() in Bun tests of the shipped mods. Mods read status and sizes
+// from it when they load, so a harness without it fails before any test runs. The sizes are
+// placeholders, not src/ui/tokens.rs: no test here checks a pixel value from them. Each status word
+// maps to a theme token of the same name, and agent ranks keep blocked highest, as src/status.rs does.
+const RANK: Record<string, number> = { blocked: 3, working: 2, done: 1, idle: 0 };
+
+function family(withRank = false) {
+  return new Proxy({}, {
+    get: (_, word) => typeof word === "string"
+      ? { token: word, label: word, tone: "neutral", ...(withRank ? { rank: RANK[word] ?? 0 } : {}) }
+      : undefined,
+  });
+}
+
+export function shellStub(extra: Record<string, unknown> = {}) {
+  return {
+    bar: 40,
+    tab: { height: 28, radius: 8 },
+    text: { micro: 10, caption: 11, detail: 12, label: 12.5, body: 13, field: 13, title: 15, heading: 17 },
+    radius: { sm: 4, md: 6, lg: 8, xl: 12 },
+    fade: { disabled: 0.45, inactive: 0.55, held: 0.6 },
+    tint: { wash: 0.08, fill: 0.16, edge: 0.32 },
+    row: { tree: 30, indent: 16, sectionHeader: 30, list: 30, listTall: 44, menu: 28 },
+    icon: { row: 14, rowButton: 22, header: 14, headerButton: 24, chevron: 12 },
+    motion: { micro: 80, short: 160, spin: 900 },
+    status: {
+      agent: family(true), level: family(), pr: family(), ci: family(), file: family(), run: family(), link: family(),
+    },
+    ...extra,
+  };
+}

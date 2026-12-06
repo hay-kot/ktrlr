@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { shellStub } from "./shell-stub";
 import { readFile } from "node:fs/promises";
 
 // Renders the shipped session tab bar without a window and clicks its +.
@@ -59,7 +60,7 @@ async function tabBar(space: Record<string, unknown> | null) {
     svg: (path: string) => { const el = new Element(); el.calls.path = [path]; return el; },
     Reorder: class { plan() { return null; } tab(el: Element) { return el; } down() {} },
     spaces: () => space ? [{ tabs: [], ...space, active: true }] : [], panes: () => [],
-    run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => ({ bar: 40, tab: { height: 28, radius: 8 } }),
+    run: (...args: unknown[]) => ran.push(args), openOverlay: (spec: unknown) => opened.push(spec), theme: () => ({}), shell: () => shellStub(),
   };
   const SessionTabs = new Function(...Object.keys(values), await source("main.js", "SessionTabs"))(...Object.values(values));
   const view = new SessionTabs();

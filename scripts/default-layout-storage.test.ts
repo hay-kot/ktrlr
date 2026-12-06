@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { shellStub } from "./shell-stub";
 
 async function load(mod: string, file: string, name: string, bindings = {}) {
   const url = new URL("../defaults/mods/" + mod + "/" + file, import.meta.url);
@@ -19,6 +20,7 @@ async function harness() {
     },
     run: (...args: unknown[]) => actions.push(args),
     agents: () => [],
+    shell: () => shellStub(),
   };
   const cx = {
     notify() {},
