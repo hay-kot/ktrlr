@@ -6,14 +6,18 @@
 // `actions` ([{ label, name, args }]) shows them as buttons instead: each runs
 // its command and dismisses (no `name`: just dismisses), and a click on the
 // body does nothing. With `sticky` it stays until dismissed. An `error` one
-// (an agent that needs you) carries an amber bar on its left edge.
+// (an agent that needs you) carries the blocked bar flush on its left edge, as
+// the bell popup's rows do, over a faint blocked tint.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay, daemonCall, run, theme } from "ktrlr";
 
-// An info dot is the accent (amber in the hive themes); an error toast's bar keeps it apart from blocked.
+// An info dot is the accent (amber in the hive themes, Hayden); an error toast's bar and tint keep it apart from blocked.
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
+
+// The colour at about 8%, when it is a plain #rrggbb.
+const tint = (color) => /^#[0-9a-f]{6}$/i.test(color) ? `${color}14` : null;
 
 export default class Toast extends View {
   init(_props, cx) {
@@ -28,6 +32,7 @@ export default class Toast extends View {
   render(cx) {
     const t = theme();
     const p = props() ?? {};
+    const needs = p.level === "error";
     const login = /^([a-z0-9][a-z0-9_.-]{0,31}) needs login; run hc machine login \1$/.exec(p.body ?? "");
     const command = login ? `hc machine login ${login[1]}` : null;
     const text = (value) => p.fitHeight
@@ -42,9 +47,10 @@ export default class Toast extends View {
       .pr(30)
       .items_center()
       .relative()
-      // Inset, so it clears the frame's rounded corners.
-      .when(p.level === "error", (el) => el.child(div().id("toast-bar").absolute().left(6).top(10).bottom(10).w(2).rounded(1).bg(t.blocked)))
       .bg(t.popover)
+      // The frame's content mask is square: the tint keeps its rounded corners, and the bar stops where they start.
+      .when(needs && Boolean(tint(t.blocked)), (el) => el.child(div().id("toast-tint").absolute().inset_0().rounded(7).bg(tint(t.blocked))))
+      .when(needs, (el) => el.child(div().id("toast-bar").absolute().left(0).top(8).bottom(8).w(2).bg(t.blocked)))
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_hover((over, cx) => { this.hovered = over; cx.notify(); })

@@ -2710,8 +2710,11 @@ fn a_blocked_toast_has_an_amber_bar_and_every_mark_sits_level_with_the_title(cx:
             let bar = bar.unwrap_or_else(|| panic!("no bar: {tree}"));
             assert_eq!(attr(bar, "bg").as_ref(), Some(&dot), "a blocked toast's bar is its amber dot's color: {tree}");
             assert!(bar.contains(".absolute") && bar.contains(".w[Number(2.0)]"), "the bar is a 2 px strip over the edge, not a border: {tree}");
+            assert!(bar.contains(".left[Number(0.0)]"), "the bar sits flush on the edge, as the bell popup's rows: {tree}");
+            assert!(tree.contains("\"toast-tint\""), "a blocked toast is tinted, so it reads apart from an amber info toast: {tree}");
         } else {
             assert!(bar.is_none(), "{level}: no bar: {tree}");
+            assert!(!tree.contains("\"toast-tint\""), "{level}: no tint: {tree}");
         }
         if level == "info" {
             let accent = crate::settings::theme()["accent"].clone();
@@ -2750,7 +2753,7 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
 }
 
 /// t-q6qdtv72: Settings sits on the theme's own page colour, its section list on the bars' colour and its
-/// cards on the floating surface; what is selected takes `focus`, the same colour in light and dark.
+/// cards on the floating surface; the selected section is a quiet selection in `focus`, as every tree.
 #[gpui::test]
 fn settings_uses_the_themes_surfaces_and_focus_for_what_is_selected(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
