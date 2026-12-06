@@ -17,7 +17,8 @@ use crate::ui::{self, Icon, Tone};
 const CARD: &str = "tasks-card";
 
 /// The narrowest a column gets: past this the board scrolls sideways, so the detail panel never hides a column.
-const COLUMN_MIN: f32 = 200.0;
+/// At 160 the four columns fit beside the panel's default width (42%) in a 1280 px window.
+const COLUMN_MIN: f32 = 160.0;
 
 /// Done alone can hold thousands of cards; past this a column says how many more.
 const CARDS_PER_COLUMN: usize = 200;
