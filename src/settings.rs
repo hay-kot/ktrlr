@@ -574,12 +574,17 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("info", "ansi4"),
     // Errors and destructive actions: the palette's red.
     ("danger", "ansi1"),
+    // Something to look at that is neither failing nor waiting on the person (status::Level::Warning).
+    ("warning", "ansi3"),
     // A selected page or pane tab, and a tab under the pointer: one tab style for both bars (ui::shell).
     ("tab_selected", "raised"),
     ("tab_hover", "hover"),
     // A session's status bar: changed lines and a pull request's checks (after `danger`, which they start from).
     ("git_added", "working"),
     ("git_removed", "danger"),
+    // A changed and a renamed file (status::FileChange): the warm status colour and the neutral blue.
+    ("git_modified", "blocked"),
+    ("git_renamed", "info"),
     ("ci_pass", "working"),
     ("ci_fail", "danger"),
     ("ci_pending", "blocked"),
@@ -1022,6 +1027,19 @@ fn every_theme_draws_the_section_band_lighter_than_its_well() {
     let (p, o) = palette("hive-light").unwrap();
     let light = resolve(&p, &o);
     assert_eq!((light["section_header"].as_str(), light["section_body"].as_str()), ("#f6f8fa", "#eceff4"));
+}
+
+/// Every status (crate::status) is drawn in a token every theme has.
+#[test]
+fn every_theme_has_every_status_token() {
+    let shipped = THEMES.iter().map(|(name, text)| (name.to_string(), parse_theme_file(name, text).unwrap()));
+    let presets = PRESETS.iter().map(|name| (name.to_string(), palette(name).unwrap()));
+    for (name, (p, o)) in presets.chain(shipped) {
+        let t = resolve(&p, &o);
+        for token in crate::status::tokens() {
+            assert!(t.get(token).and_then(|v| parse_hex(v)).is_some(), "{name} has no {token}");
+        }
+    }
 }
 
 /// A diff's row tints sit between the page and the change color in every theme, so they read as a tint and not a fill.

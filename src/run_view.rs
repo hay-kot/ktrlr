@@ -14,11 +14,12 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::settings::{self, color as c, z};
-use crate::ui::{self, Icon, Tone, time};
+use crate::status::RunStatus;
+use crate::ui::mono;
+use crate::ui::{self, Icon, Tone, sidebar_icons, time};
 
 pub const VIEW: &str = "run";
 
-const SPINNER: &[u8] = include_bytes!("../assets/sessions/spinner.svg");
 /// Lines drawn per step: the newest. Copy log still copies every line held.
 const SHOWN_LINES: usize = 1000;
 /// `run.logs` pages are this long; the catch-up asks again until one is short.
@@ -49,10 +50,6 @@ pub fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
 }
 
-fn mono() -> SharedString {
-    settings::get().font_family.clone().into()
-}
-
 /// A step starts open when it is running or failed.
 fn open_by_default(status: &str) -> bool {
     matches!(status, "running" | "queued" | "failed")
@@ -60,14 +57,7 @@ fn open_by_default(status: &str) -> bool {
 
 /// The words on the status badge, and its tone.
 pub fn badge(status: &str) -> (&'static str, Tone) {
-    match status {
-        "running" => ("Running", Tone::Accent),
-        "queued" => ("Queued", Tone::Neutral),
-        "succeeded" => ("Succeeded", Tone::Success),
-        "failed" => ("Failed", Tone::Danger),
-        "cancelled" => ("Cancelled", Tone::Neutral),
-        _ => ("Unknown", Tone::Neutral),
-    }
+    RunStatus::parse(status).map_or(("Unknown", Tone::Neutral), |s| (s.label(), s.tone()))
 }
 
 /// `kind · machine · started HH:MM:SS · duration`
@@ -195,18 +185,13 @@ impl RunView {
 }
 
 pub fn step_status_icon(status: &str) -> AnyElement {
+    let status = RunStatus::parse(status).unwrap_or(RunStatus::Queued);
+    let (size, color) = (sidebar_icons::ROW_ICON, c(status.token()));
     match status {
-        "running" => svg()
-            .data(SPINNER)
-            .size(z(14.0))
-            .flex_none()
-            .text_color(c("working"))
-            .with_timed_transformation(TimedTransformation::rotation(std::time::Duration::from_millis(900), Transformation::default()).with_max_fps(30.0))
-            .into_any_element(),
-        "succeeded" => ui::icon(Icon::StatusDone, 14.0, c("working")).into_any_element(),
-        "failed" => ui::icon(Icon::StatusCancelled, 14.0, ui::danger()).into_any_element(),
-        "cancelled" => ui::icon(Icon::StatusCancelled, 14.0, c("dim")).into_any_element(),
-        _ => ui::icon(Icon::StatusOpen, 14.0, c("dim")).into_any_element(),
+        RunStatus::Running => ui::status_mark::spinner(size, color).into_any_element(),
+        RunStatus::Succeeded => ui::icon(Icon::StatusDone, size, color).into_any_element(),
+        RunStatus::Failed | RunStatus::Cancelled => ui::icon(Icon::StatusCancelled, size, color).into_any_element(),
+        RunStatus::Queued => ui::icon(Icon::StatusOpen, size, color).into_any_element(),
     }
 }
 
@@ -257,8 +242,8 @@ impl Render for RunView {
         let base = div().id("run-view").size_full().flex().flex_col().bg(c("surface")).text_color(c("foreground")).font_family(settings::get().ui_font_family.clone());
         let found = daemon::with_runs(|r| r.run(&self.run_id).cloned().zip(Some((r.steps(&self.run_id).to_vec(), r.lines_of(&self.run_id)))));
         let Some((run, (steps, lines))) = found else {
-            let message = self.error.clone().unwrap_or_else(|| "Loading the run\u{2026}".into());
-            return base.items_center().justify_center().text_size(z(13.0)).text_color(c("dim")).child(message).into_any_element();
+            let load: ui::Load<()> = self.error.clone().map_or(ui::Load::Loading, |e| ui::Load::Failed(e.into()));
+            return base.children(ui::load_note("run-note", &load, |_| false, "", ui::Place::Pane)).into_any_element();
         };
         let status = text(&run, "status").to_owned();
         let running = matches!(status.as_str(), "running" | "queued");

@@ -7,20 +7,20 @@
 //! clicks and keys into the window's own commands.
 
 use super::row_window;
-use super::section_size::{self, SECTION_HEADER};
+use super::section_size;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
 use crate::sessions::tree::{Action, Key, LooseTerminal, NodeId, Row};
 use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
+use crate::status::AgentStatus;
 use crate::ui::{self, Icon, Tip, hover_only, icon, sidebar_icons};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 /// Below this the sidebar is a rail: sessions as marks, no tree.
 const RAIL: f32 = 160.0;
@@ -48,9 +48,6 @@ const PINNED_EMPTY: &str = "Pin sessions and terminals here.";
 const ROW: &str = "sessions-row";
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
-const CHECK: &[u8] = include_bytes!("../../assets/sessions/check.svg");
-const SPINNER: &[u8] = include_bytes!("../../assets/sessions/spinner.svg");
-const ALERT: &[u8] = include_bytes!("../../assets/sessions/alert.svg");
 const SHUT: &[u8] = include_bytes!("../../assets/sessions/chevron-right.svg");
 
 /// A terminal row in hand: dropping it on another row of its session moves
@@ -585,46 +582,42 @@ impl AppWindow {
             Section::Inbox => "Inbox".to_owned(),
             Section::Workflows => "Workflows".to_owned(),
         };
-        let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
-        let count = div().when(count > 0, |d| d.text_color(c("dim")).child(count.to_string()));
-        let title = div().flex_1().min_w_0().truncate().child(label).into_any_element();
-        div()
-            .id(heading_id)
-            .h(z(SECTION_HEADER))
-            .flex_none()
-            .px(z(16.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .bg(c("section_header"))
-            .border_b_1()
-            .border_color(c("border"))
-            .text_size(z(12.5))
-            .text_color(c("foreground"))
+        let mut actions = Vec::new();
+        match kind {
+            Section::Sessions => actions.push(self.sort_button(cx).into_any_element()),
+            Section::Chats => actions.push(self.workspaces_button(cx).into_any_element()),
+            Section::Inbox => actions.push(
+                sidebar_icons::header_button("inbox-refresh-all", Icon::Retry)
+                    .tooltip(|_, cx| cx.new(|_| Tip("Refresh".into())).into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| this.run("inbox.refresh", json!({}), window, cx)))
+                    .into_any_element(),
+            ),
+            Section::Workflows => actions.push(
+                sidebar_icons::header_button("workflows-new", Icon::Plus)
+                    .tooltip(|_, cx| cx.new(|_| Tip("New workflow".into())).into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| this.run("workflow.new", json!({}), window, cx)))
+                    .into_any_element(),
+            ),
+            Section::Pinned => {}
+        }
+        if !pinned && !inbox && !workflows {
+            actions.push(
+                sidebar_icons::header_button("sessions-new", Icon::Plus)
+                    .debug_selector(|| "sessions-new".to_owned())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        ui::section_header(heading_id, label, actions, Some(count), folded)
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_sections_menu(Some(&menu_section), window, cx);
             }))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
-            .child(title)
-            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(kind == Section::Sessions, |d| d.child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(inbox, |d| d.child(
-                sidebar_icons::header_button("inbox-refresh-all", Icon::Retry)
-                    .tooltip(|_, cx| cx.new(|_| Tip("Refresh".into())).into())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.run("inbox.refresh", json!({}), window, cx))),
-            )).when(workflows, |d| d.child(
-                sidebar_icons::header_button("workflows-new", Icon::Plus)
-                    .tooltip(|_, cx| cx.new(|_| Tip("New workflow".into())).into())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.run("workflow.new", json!({}), window, cx))),
-            )).when(!pinned && !inbox && !workflows, |d| d.child(
-                sidebar_icons::header_button("sessions-new", Icon::Plus)
-                    .debug_selector(|| "sessions-new".to_owned())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx))),
-            )))
-            .child(div().flex_none().flex().items_center().gap(z(8.0)).ml(z(8.0)).child(count).child(chevron))
     }
 
     /// The Chats heading's folder button: a menu that makes a workspace or registers an existing folder.
@@ -1215,7 +1208,7 @@ impl AppWindow {
                     .gap(z(5.0))
                     .text_size(z(11.5))
                     .text_color(tone)
-                    .when(note.busy, |d| d.child(spinner(sidebar_icons::ROW_ICON, c("dim"))))
+                    .when(note.busy, |d| d.child(ui::status_mark::spinner(sidebar_icons::ROW_ICON, c("dim"))))
                     .child(div().min_w_0().truncate().child(note.text.clone()))
                     .when_some(note.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into()))
                     // A call the machine did not answer: the note repeats it, with the same key.
@@ -1551,16 +1544,6 @@ fn trailing_status(status: Option<&'static str>, closes: bool) -> Option<AnyElem
     Some(div().flex_none().flex().items_center().when(closes, |d| ui::hidden_on_hover(d, ROW)).child(icon).into_any_element())
 }
 
-/// Moved in the scene each frame without re-rendering the window.
-fn spinner(size: f32, color: Hsla) -> impl IntoElement {
-    glyph(SPINNER, size, color).with_timed_transformation(TimedTransformation::rotation(Duration::from_millis(900), Transformation::default()).with_max_fps(30.0))
-}
-
 fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
-    Some(match status? {
-        "working" => spinner(sidebar_icons::ROW_ICON, c("working")).into_any_element(),
-        "blocked" => glyph(ALERT, sidebar_icons::ROW_ICON, c("blocked")).into_any_element(),
-        "done" => glyph(CHECK, sidebar_icons::ROW_ICON, c("accent")).into_any_element(),
-        _ => glyph(CHECK, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
-    })
+    Some(ui::status_mark(AgentStatus::parse(status?)?, sidebar_icons::ROW_ICON))
 }

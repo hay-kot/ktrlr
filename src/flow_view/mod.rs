@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::daemon;
 use crate::settings::{self, color as c, z};
+use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Button, ButtonKind, Icon};
 use geometry::{FIT_PADDING, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, NodeShape, Point, Viewport, ZOOM_STEP};
@@ -54,10 +55,6 @@ const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "\u{2318}S" } else { "Ctr
 
 fn default_text(value: &Value) -> String {
     value.as_str().map_or_else(|| value.to_string(), str::to_owned)
-}
-
-fn mono() -> SharedString {
-    settings::get().font_family.clone().into()
 }
 
 /// A workflow is `<machine>/<id>`, or a bare `<id>` for this machine. Answers the first form.

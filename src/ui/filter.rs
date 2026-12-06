@@ -18,7 +18,8 @@ use gpui_base::input::{InputEvent, InputState};
 
 use super::select::{fuzzy_score, popover_chrome, row, search_row};
 use super::{Icon, MenuAt, icon, input_style, placed, warm};
-use crate::settings::{self, color as c, z};
+use super::mono;
+use crate::settings::{color as c, z};
 
 const WIDTH: f32 = 280.0;
 const ROW_HEIGHT: f32 = 36.0;
@@ -307,10 +308,6 @@ impl FilterMenu {
             })
             .collect()
     }
-}
-
-fn mono() -> SharedString {
-    settings::get().font_family.clone().into()
 }
 
 pub fn checkbox(checked: bool) -> Div {

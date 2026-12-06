@@ -2086,6 +2086,13 @@ Rules:
 - A bar or a tab a mod draws takes its size from `shell()`: `bar` is the
   height of the page bar and of every bar right under it, `tab` the height
   and radius of a page or pane tab, so a mod's bar lines up with the app's.
+  `shell()` also has the app's scales (`text`, `radius`, `fade`, `tint`,
+  `row`, `icon`, `motion`): name a step, e.g. `text_size(shell().text.body)`,
+  instead of a number. `shell().status` says how each status reads (agent,
+  notification level, pull request, CI, changed file, run, machine link):
+  its theme token, words and chip tone, e.g.
+  `theme()[shell().status.agent.blocked.token]`, so a mod's status matches
+  the app's.
   `Badge.new(id, { count })`, `Chip.new(id, { label })` and
   `SectionLabel.new(id, { text })` from `ktrlr` are the app's own count
   badge, quiet chip and sentence-case heading; wrap one in a div for clicks.

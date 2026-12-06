@@ -378,13 +378,7 @@ fn window_name(m: &Model, pane: &str) -> Option<String> {
 
 /// A daemon status word as the tree's `&'static str`.
 pub(crate) fn static_status(word: Option<&str>) -> Option<&'static str> {
-    match word? {
-        "blocked" => Some("blocked"),
-        "done" => Some("done"),
-        "working" => Some("working"),
-        "idle" => Some("idle"),
-        _ => None,
-    }
+    crate::status::AgentStatus::parse(word?).map(crate::status::AgentStatus::as_str)
 }
 
 /// Whether a space is a coding session's, which the tree lists; the sidebar

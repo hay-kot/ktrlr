@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use crate::daemon;
 use crate::run_view::text;
 use crate::settings::{self, color as c, z};
+use crate::status::{CiState, PrState};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, QueryEvent, QueryField, Tone, sidebar_icons, time};
 use query::Query;
@@ -262,21 +263,11 @@ fn kind_icon(kind: &str) -> Icon {
 
 /// The type icon's color: the item's state, as the chips tint it.
 fn kind_tint(item: &Item) -> Hsla {
-    match (item.state.as_str(), text(&item.payload, "review")) {
-        ("merged", _) => c("accent"),
-        ("closed", _) => ui::danger(),
-        (_, "draft") => c("dim"),
-        ("open", _) => c("working"),
-        _ => c("dim"),
-    }
+    c(PrState::parse(&item.state, text(&item.payload, "review")).map_or("dim", PrState::token))
 }
 
 fn state_tone(state: &str) -> Tone {
-    match state {
-        "open" => Tone::Success,
-        "merged" => Tone::Accent,
-        _ => Tone::Neutral,
-    }
+    PrState::parse(state, "").map_or(Tone::Neutral, PrState::tone)
 }
 
 /// The words and tone of the review field the daemon sends, or None when there is nothing to say.
@@ -291,12 +282,7 @@ fn review_chip(review: &str) -> Option<(&'static str, Tone)> {
 }
 
 fn ci_chip(ci: &str) -> Option<(&'static str, Tone)> {
-    match ci {
-        "passing" => Some(("CI passing", Tone::Success)),
-        "failing" => Some(("CI failing", Tone::Danger)),
-        "pending" => Some(("CI pending", Tone::Accent)),
-        _ => None,
-    }
+    CiState::parse(ci).map(|s| (s.label(), s.tone()))
 }
 
 /// What the view asks the window to do: the window owns the command path and its error toasts.
@@ -835,7 +821,7 @@ impl InboxView {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(div().flex_none().h(z(ui::shell::BAR)).border_b_1().border_color(c("border")))
+                .child(ui::shell::bar())
                 .child(div().debug_selector(|| "inbox-detail-empty".into()).flex_1().min_h_0().child(ui::empty_state("No item selected", Some("Pick one in the list to see its details.".into()))))
                 .into_any_element();
         };

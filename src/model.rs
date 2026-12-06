@@ -176,15 +176,9 @@ pub struct Model {
     pub folder_info: HashMap<String, FolderInfo>,
 }
 
-/// Ktrlr's attention priority: blocked > done > working > idle > nothing.
+/// Ktrlr's attention priority: blocked > done > working > idle > nothing (`status::AgentStatus::rank`).
 pub fn priority(status: Option<&str>) -> u8 {
-    match status {
-        Some("blocked") => 4,
-        Some("done") => 3,
-        Some("working") => 2,
-        Some("idle") => 1,
-        _ => 0,
-    }
+    crate::status::rank(status)
 }
 
 impl Tab {

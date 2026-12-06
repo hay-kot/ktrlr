@@ -1647,28 +1647,10 @@ fn html_source(doc: &Document, code: Option<&Entity<gpui_base::input::EditorStat
     div().flex().flex_col().size_full().child(note).child(div().flex_1().min_h_0().child(source)).into_any_element()
 }
 
-/// A tree section's header band, as the sidebar's: the title, then the fold chevron at the right.
-/// `more` is a button that sits before the chevron and keeps its place when it is faded.
+/// A tree section's header band, as the sidebar's (`ui::section_header`). `more` is a button that sits
+/// before the chevron and keeps its place when it is faded.
 fn section_heading(id: &'static str, title: &'static str, folded: bool, more: Option<AnyElement>, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
-    div()
-        .id(id)
-        .debug_selector(move || id.into())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(z(6.0))
-        .h(z(34.0))
-        .px(z(16.0))
-        .bg(c("section_header"))
-        .border_b_1()
-        .border_color(c("border"))
-        .text_size(z(12.5))
-        .text_color(c("foreground"))
-        .cursor_pointer()
-        .on_click(on_click)
-        .child(div().flex_1().min_w_0().child(title))
-        .children(more)
-        .child(ui::icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim")))
+    ui::section_header(id, title, more.into_iter().collect(), None, folded).debug_selector(move || id.into()).cursor_pointer().on_click(on_click)
 }
 
 /// Whether the body opens with `title` as its first heading, which then names the document on its own.

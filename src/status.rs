@@ -1,0 +1,532 @@
+//! One owner for each kind of status the app shows: an agent's, a notification's level, a pull
+//! request's state, its CI, a changed file's, a run's and a machine link's. Each family turns the
+//! daemon's word into one value, and that value names its theme token, its words and its chip tone,
+//! so a status reads the same in the sidebar, a tab, a chip and a toast. Mods read the same table
+//! from `shell().status` (`spec`).
+//!
+//! A view never matches on a status word itself: it parses here and asks the value.
+
+use serde_json::{Map, Value, json};
+
+use crate::ui::Tone;
+
+/// An agent's status as a person should see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AgentStatus {
+    Working,
+    /// Waiting on the person: a question, a permission, or an error.
+    Blocked,
+    /// Finished a turn the person hasn't looked at.
+    Done,
+    Idle,
+}
+
+impl AgentStatus {
+    pub const ALL: [AgentStatus; 4] = [AgentStatus::Working, AgentStatus::Blocked, AgentStatus::Done, AgentStatus::Idle];
+
+    /// A shown status word (`model::State::status`, a daemon terminal's `status`). An agent in error
+    /// needs the person as much as a blocked one, so `error` is `Blocked`.
+    pub fn parse(word: &str) -> Option<AgentStatus> {
+        Some(match word {
+            "working" => AgentStatus::Working,
+            "blocked" | "error" => AgentStatus::Blocked,
+            "done" => AgentStatus::Done,
+            "idle" => AgentStatus::Idle,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AgentStatus::Working => "working",
+            AgentStatus::Blocked => "blocked",
+            AgentStatus::Done => "done",
+            AgentStatus::Idle => "idle",
+        }
+    }
+
+    /// How much it needs the person: blocked > done > working > idle. Lists sort by it and a group
+    /// shows its highest.
+    pub fn rank(self) -> u8 {
+        match self {
+            AgentStatus::Blocked => 4,
+            AgentStatus::Done => 3,
+            AgentStatus::Working => 2,
+            AgentStatus::Idle => 1,
+        }
+    }
+
+    /// The theme token its mark is drawn in. Done is the accent so a finished turn stands out until it
+    /// is seen; idle is quiet.
+    pub fn token(self) -> &'static str {
+        match self {
+            AgentStatus::Working => "working",
+            AgentStatus::Blocked => "blocked",
+            AgentStatus::Done => "accent",
+            AgentStatus::Idle => "dim",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentStatus::Working => "Working",
+            AgentStatus::Blocked => "Needs you",
+            AgentStatus::Done => "Done",
+            AgentStatus::Idle => "Idle",
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            AgentStatus::Working => Tone::Success,
+            AgentStatus::Blocked => Tone::Accent,
+            AgentStatus::Done | AgentStatus::Idle => Tone::Neutral,
+        }
+    }
+}
+
+/// The rank of a status word, 0 for none or a word that is not a status.
+pub fn rank(word: Option<&str>) -> u8 {
+    word.and_then(AgentStatus::parse).map_or(0, AgentStatus::rank)
+}
+
+/// How loud a notification or a toast is. Needing the person and something failing are different
+/// things: the first is the agent colour `blocked`, the second `danger`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Level {
+    NeedsYou,
+    Error,
+    Warning,
+    Info,
+    Success,
+}
+
+impl Level {
+    pub const ALL: [Level; 5] = [Level::NeedsYou, Level::Error, Level::Warning, Level::Info, Level::Success];
+
+    pub fn parse(word: &str) -> Option<Level> {
+        Some(match word {
+            "needs" | "needs_you" => Level::NeedsYou,
+            "error" => Level::Error,
+            "warning" => Level::Warning,
+            "info" => Level::Info,
+            "success" => Level::Success,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::NeedsYou => "needs",
+            Level::Error => "error",
+            Level::Warning => "warning",
+            Level::Info => "info",
+            Level::Success => "success",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Level::NeedsYou => "blocked",
+            Level::Error => "danger",
+            Level::Warning => "warning",
+            Level::Info => "accent",
+            Level::Success => "working",
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            Level::NeedsYou => Tone::Accent,
+            Level::Error => Tone::Danger,
+            Level::Warning | Level::Info => Tone::Neutral,
+            Level::Success => Tone::Success,
+        }
+    }
+}
+
+/// A pull request's state, with a draft counted apart from an open one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+impl PrState {
+    pub const ALL: [PrState; 4] = [PrState::Open, PrState::Draft, PrState::Merged, PrState::Closed];
+
+    /// The daemon's `state`, and its `review` when that says draft.
+    pub fn parse(state: &str, review: &str) -> Option<PrState> {
+        Some(match (state, review) {
+            ("merged", _) => PrState::Merged,
+            ("closed", _) => PrState::Closed,
+            ("open", "draft") | ("draft", _) => PrState::Draft,
+            ("open", _) => PrState::Open,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrState::Open => "open",
+            PrState::Draft => "draft",
+            PrState::Merged => "merged",
+            PrState::Closed => "closed",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            PrState::Open => "working",
+            PrState::Draft => "dim",
+            PrState::Merged => "accent",
+            PrState::Closed => "danger",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PrState::Open => "Open",
+            PrState::Draft => "Draft",
+            PrState::Merged => "Merged",
+            PrState::Closed => "Closed",
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            PrState::Open => Tone::Success,
+            PrState::Merged => Tone::Accent,
+            PrState::Closed => Tone::Danger,
+            PrState::Draft => Tone::Neutral,
+        }
+    }
+}
+
+/// A pull request's checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CiState {
+    Passing,
+    Failing,
+    Pending,
+}
+
+impl CiState {
+    pub const ALL: [CiState; 3] = [CiState::Passing, CiState::Failing, CiState::Pending];
+
+    pub fn parse(word: &str) -> Option<CiState> {
+        Some(match word {
+            "passing" | "pass" | "success" => CiState::Passing,
+            "failing" | "fail" | "failure" => CiState::Failing,
+            "pending" => CiState::Pending,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CiState::Passing => "passing",
+            CiState::Failing => "failing",
+            CiState::Pending => "pending",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            CiState::Passing => "ci_pass",
+            CiState::Failing => "ci_fail",
+            CiState::Pending => "ci_pending",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CiState::Passing => "CI passing",
+            CiState::Failing => "CI failing",
+            CiState::Pending => "CI pending",
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            CiState::Passing => Tone::Success,
+            CiState::Failing => Tone::Danger,
+            CiState::Pending => Tone::Accent,
+        }
+    }
+}
+
+/// How a file changed in a diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FileChange {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+impl FileChange {
+    pub const ALL: [FileChange; 4] = [FileChange::Added, FileChange::Modified, FileChange::Deleted, FileChange::Renamed];
+
+    /// A git status letter. Untracked counts as added and a type change as renamed, as the diff view
+    /// shows them.
+    pub fn parse(letter: &str) -> Option<FileChange> {
+        Some(match letter {
+            "A" | "U" | "?" => FileChange::Added,
+            "M" => FileChange::Modified,
+            "D" => FileChange::Deleted,
+            "R" | "T" | "C" => FileChange::Renamed,
+            _ => return None,
+        })
+    }
+
+    pub fn letter(self) -> &'static str {
+        match self {
+            FileChange::Added => "A",
+            FileChange::Modified => "M",
+            FileChange::Deleted => "D",
+            FileChange::Renamed => "R",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            FileChange::Added => "git_added",
+            FileChange::Modified => "git_modified",
+            FileChange::Deleted => "git_removed",
+            FileChange::Renamed => "git_renamed",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FileChange::Added => "Added",
+            FileChange::Modified => "Modified",
+            FileChange::Deleted => "Deleted",
+            FileChange::Renamed => "Renamed",
+        }
+    }
+}
+
+/// A run's or a run step's status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunStatus {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+impl RunStatus {
+    pub const ALL: [RunStatus; 5] = [RunStatus::Queued, RunStatus::Running, RunStatus::Succeeded, RunStatus::Failed, RunStatus::Cancelled];
+
+    pub fn parse(word: &str) -> Option<RunStatus> {
+        Some(match word {
+            "queued" | "pending" => RunStatus::Queued,
+            "running" => RunStatus::Running,
+            "succeeded" => RunStatus::Succeeded,
+            "failed" => RunStatus::Failed,
+            "cancelled" => RunStatus::Cancelled,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunStatus::Queued => "queued",
+            RunStatus::Running => "running",
+            RunStatus::Succeeded => "succeeded",
+            RunStatus::Failed => "failed",
+            RunStatus::Cancelled => "cancelled",
+        }
+    }
+
+    /// A running step is live work, the agents' working colour, not the warm accent.
+    pub fn token(self) -> &'static str {
+        match self {
+            RunStatus::Running | RunStatus::Succeeded => "working",
+            RunStatus::Failed => "danger",
+            RunStatus::Queued | RunStatus::Cancelled => "dim",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RunStatus::Queued => "Queued",
+            RunStatus::Running => "Running",
+            RunStatus::Succeeded => "Succeeded",
+            RunStatus::Failed => "Failed",
+            RunStatus::Cancelled => "Cancelled",
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            RunStatus::Running | RunStatus::Succeeded => Tone::Success,
+            RunStatus::Failed => Tone::Danger,
+            RunStatus::Queued | RunStatus::Cancelled => Tone::Neutral,
+        }
+    }
+}
+
+/// Whether the app can reach a machine's daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Link {
+    Connected,
+    Connecting,
+    /// Unreachable, or not installed there: its rows stay, faded (`tokens::fade::INACTIVE`).
+    Offline,
+}
+
+impl Link {
+    pub const ALL: [Link; 3] = [Link::Connected, Link::Connecting, Link::Offline];
+
+    /// A daemon machine's `state`.
+    pub fn parse(word: &str) -> Link {
+        match word {
+            "connected" => Link::Connected,
+            "connecting" | "starting" => Link::Connecting,
+            _ => Link::Offline,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Link::Connected => "connected",
+            Link::Connecting => "connecting",
+            Link::Offline => "offline",
+        }
+    }
+
+    pub fn token(self) -> &'static str {
+        match self {
+            Link::Connected => "working",
+            Link::Connecting => "blocked",
+            Link::Offline => "dim",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Link::Connected => "Connected",
+            Link::Connecting => "Connecting",
+            Link::Offline => "Offline",
+        }
+    }
+}
+
+/// Every theme token a status is drawn in, for the test that every theme has them.
+#[cfg(test)]
+pub fn tokens() -> Vec<&'static str> {
+    let mut all: Vec<&'static str> = AgentStatus::ALL.iter().map(|s| s.token()).collect();
+    all.extend(Level::ALL.iter().map(|l| l.token()));
+    all.extend(PrState::ALL.iter().map(|s| s.token()));
+    all.extend(CiState::ALL.iter().map(|s| s.token()));
+    all.extend(FileChange::ALL.iter().map(|s| s.token()));
+    all.extend(RunStatus::ALL.iter().map(|s| s.token()));
+    all.extend(Link::ALL.iter().map(|s| s.token()));
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+fn tone_name(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Neutral => "neutral",
+        Tone::Outline => "outline",
+        Tone::Accent => "accent",
+        Tone::Success => "success",
+        Tone::Danger => "danger",
+    }
+}
+
+fn table<T: Copy>(all: &[T], key: impl Fn(T) -> &'static str, entry: impl Fn(T) -> Value) -> Value {
+    Value::Object(all.iter().map(|&s| (key(s).to_owned(), entry(s))).collect::<Map<_, _>>())
+}
+
+/// The status tables as `shell().status` gives them to a mod: each family keyed by its word, with
+/// the theme token, the words, the chip tone and (for agents) the rank.
+pub fn spec() -> Value {
+    json!({
+        "agent": table(&AgentStatus::ALL, AgentStatus::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()), "rank": s.rank() })),
+        "level": table(&Level::ALL, Level::as_str, |l| json!({ "token": l.token(), "tone": tone_name(l.tone()) })),
+        "pr": table(&PrState::ALL, PrState::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
+        "ci": table(&CiState::ALL, CiState::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
+        "file": table(&FileChange::ALL, FileChange::letter, |s| json!({ "token": s.token(), "label": s.label() })),
+        "run": table(&RunStatus::ALL, RunStatus::as_str, |s| json!({ "token": s.token(), "label": s.label(), "tone": tone_name(s.tone()) })),
+        "link": table(&Link::ALL, Link::as_str, |s| json!({ "token": s.token(), "label": s.label() })),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_in_error_needs_the_person() {
+        assert_eq!(AgentStatus::parse("error"), Some(AgentStatus::Blocked));
+        assert_eq!(rank(Some("error")), rank(Some("blocked")));
+    }
+
+    #[test]
+    fn every_agent_status_round_trips_and_ranks_blocked_first() {
+        for s in AgentStatus::ALL {
+            assert_eq!(AgentStatus::parse(s.as_str()), Some(s));
+        }
+        let mut by_rank = AgentStatus::ALL;
+        by_rank.sort_by_key(|s| std::cmp::Reverse(s.rank()));
+        assert_eq!(by_rank, [AgentStatus::Blocked, AgentStatus::Done, AgentStatus::Working, AgentStatus::Idle]);
+        assert_eq!(rank(None), 0);
+        assert_eq!(rank(Some("sleeping")), 0);
+    }
+
+    #[test]
+    fn every_family_round_trips_its_word() {
+        for l in Level::ALL {
+            assert_eq!(Level::parse(l.as_str()), Some(l));
+        }
+        for s in PrState::ALL {
+            assert_eq!(PrState::parse(s.as_str(), ""), Some(s));
+        }
+        for s in CiState::ALL {
+            assert_eq!(CiState::parse(s.as_str()), Some(s));
+        }
+        for s in FileChange::ALL {
+            assert_eq!(FileChange::parse(s.letter()), Some(s));
+        }
+        for s in RunStatus::ALL {
+            assert_eq!(RunStatus::parse(s.as_str()), Some(s));
+        }
+        for s in Link::ALL {
+            assert_eq!(Link::parse(s.as_str()), s);
+        }
+    }
+
+    #[test]
+    fn needing_the_person_and_failing_are_different_colours() {
+        assert_ne!(Level::NeedsYou.token(), Level::Error.token());
+        assert_eq!(Level::Error.token(), "danger");
+        assert_eq!(Level::NeedsYou.token(), AgentStatus::Blocked.token());
+    }
+
+    #[test]
+    fn an_open_pr_with_a_draft_review_is_a_draft() {
+        assert_eq!(PrState::parse("open", "draft"), Some(PrState::Draft));
+        assert_eq!(PrState::parse("open", "approved"), Some(PrState::Open));
+    }
+
+    #[test]
+    fn the_mod_table_has_every_family_and_word() {
+        let spec = spec();
+        assert_eq!(spec["agent"]["blocked"]["label"], "Needs you");
+        assert_eq!(spec["agent"]["blocked"]["rank"], 4);
+        assert_eq!(spec["level"]["error"]["token"], "danger");
+        assert_eq!(spec["file"]["M"]["token"], "git_modified");
+        for family in ["agent", "level", "pr", "ci", "file", "run", "link"] {
+            assert!(spec[family].as_object().is_some_and(|m| !m.is_empty()), "{family}");
+        }
+    }
+}

@@ -52,6 +52,7 @@ mod setup;
 mod sound;
 mod spawn;
 mod sprites;
+mod status;
 mod run_view;
 mod diff_view;
 mod workspace_view;

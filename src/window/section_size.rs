@@ -45,8 +45,7 @@ fn weight(size: Option<Span>) -> f32 {
 
 /// Where each shown section lands in a column `column` px tall (separators already taken out).
 /// `header` is a folded section's height.
-/// Height of every sidebar section's header band, drawn by `tree_heading` and by sheet-side's `heading` (`HEADER` there).
-pub(super) const SECTION_HEADER: f32 = 34.0;
+pub(super) use crate::ui::tokens::size::SECTION_HEADER;
 
 pub(super) fn heights(column: f32, header: f32, sections: &[Section]) -> Vec<Height> {
     let filler = sections.iter().rposition(|s| !s.collapsed);

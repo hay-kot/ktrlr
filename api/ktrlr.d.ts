@@ -692,6 +692,34 @@ export function shell(): {
   /** A bar button's count badge: `top` px down and `left` px in from the button's top-left, so it
    *  covers the icon's top-right corner and a wider count grows to the right. */
   badge: { height: number; text: number; top: number; left: number };
+  /** Text sizes, smallest first: `body` for rows, menus and buttons, `field` for what a person types,
+   *  `title` for a dialog's title. Name a step instead of writing a number. */
+  text: { micro: number; caption: number; detail: number; label: number; body: number; field: number; title: number; heading: number };
+  radius: { sm: number; md: number; lg: number; xl: number };
+  /** Opacity for something that stays in place but steps back: `disabled` for a control that can't
+   *  act now (with a tooltip that says why), `inactive` for an offline machine's or a stale row,
+   *  `held` for a row in hand during a drag. */
+  fade: { disabled: number; inactive: number; held: number };
+  /** The alpha of a status colour washed over a surface: `wash` behind a row or toast, `fill` behind
+   *  a chip's text, `edge` for a border. */
+  tint: { wash: number; fill: number; edge: number };
+  row: { tree: number; indent: number; sectionHeader: number; list: number; listTall: number; menu: number };
+  icon: { row: number; rowButton: number; header: number; headerButton: number; chevron: number };
+  /** Durations in ms: `micro` for hover and focus, `short` for a state change, `spin` for one turn of
+   *  a working spinner. */
+  motion: { micro: number; short: number; spin: number };
+  /** How each status reads, keyed by its word: the theme token to draw it in, its words, its chip tone
+   *  and (agents) its rank, blocked highest. Use it instead of mapping a status yourself, e.g.
+   *  `theme()[shell().status.agent[a.status].token]`. */
+  status: {
+    agent: Record<"working" | "blocked" | "done" | "idle", { token: string; label: string; tone: string; rank: number }>;
+    level: Record<"needs" | "error" | "warning" | "info" | "success", { token: string; tone: string }>;
+    pr: Record<"open" | "draft" | "merged" | "closed", { token: string; label: string; tone: string }>;
+    ci: Record<"passing" | "failing" | "pending", { token: string; label: string; tone: string }>;
+    file: Record<"A" | "M" | "D" | "R", { token: string; label: string }>;
+    run: Record<"queued" | "running" | "succeeded" | "failed" | "cancelled", { token: string; label: string; tone: string }>;
+    link: Record<"connected" | "connecting" | "offline", { token: string; label: string }>;
+  };
 };
 
 /** The app's own components, drawn by Ktrlr in the theme's tokens, so a mod looks like the

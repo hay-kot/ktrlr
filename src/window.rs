@@ -22,6 +22,7 @@ use crate::layout::{Axis, Background as Paint, Content, Divider, Fit, HeaderCont
 use crate::model::{self, Tab, Model};
 use crate::mods::{self, Found, Instance, Request};
 use crate::settings;
+use crate::status::Level;
 use crate::layout_sync;
 use crate::terminal::{TerminalEvent, TerminalView, scroll_target};
 use gpui::prelude::FluentBuilder as _;
@@ -4771,7 +4772,7 @@ impl AppWindow {
 
     /// A row raised by `ktrl notify` or a mod: its own title and body, and a click goes to what it is about.
     fn raised(&mut self, row: &Value, address: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let needs = row["level"] == "needs";
+        let needs = row["level"].as_str().and_then(Level::parse) == Some(Level::NeedsYou);
         let mut notification = row_notification(row, if needs { "error" } else { "info" });
         let machine = row["machine"].as_str().filter(|m| !m.is_empty() && *m != crate::daemon::LOCAL_MACHINE);
         let session = row["session"].as_str().map(|s| crate::mirror::qualify(s, machine));

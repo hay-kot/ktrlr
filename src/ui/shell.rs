@@ -19,6 +19,8 @@ pub const SIDEBAR: f32 = 268.0;
 /// Every bar along the window's bottom edge (the sidebar footer, a session's status bar), so their top lines meet
 /// across the sidebar divider as the bars under the page bar do.
 pub const FOOTER: f32 = 32.0;
+/// A bar's padding at each end.
+pub const BAR_PAD: f32 = 12.0;
 pub const TAB: f32 = 28.0;
 pub const TAB_RADIUS: f32 = 8.0;
 
@@ -38,12 +40,24 @@ pub const BADGE_LEFT: f32 = 14.0;
 
 /// What `shell()` gives a mod.
 pub fn spec() -> serde_json::Value {
-    serde_json::json!({
+    let mut spec = serde_json::json!({
         "bar": BAR,
         "tab": { "height": TAB, "radius": TAB_RADIUS },
         "button": { "size": BUTTON, "radius": BUTTON_RADIUS, "icon": BUTTON_ICON },
         "badge": { "height": BADGE, "text": BADGE_TEXT, "top": BADGE_TOP, "left": BADGE_LEFT },
-    })
+        "status": crate::status::spec(),
+    });
+    if let (Some(spec), serde_json::Value::Object(scales)) = (spec.as_object_mut(), super::tokens::spec()) {
+        spec.extend(scales);
+    }
+    spec
+}
+
+/// A bar under the page bar (a toolbar, a list's search row, a pane's header): `BAR` tall whatever it
+/// holds, so its bottom line meets the next column's. It never grows: a row that can run out of room
+/// scrolls or truncates instead of wrapping.
+pub fn bar() -> Div {
+    div().flex().flex_none().items_center().gap(z(8.0)).h(z(BAR)).px(z(BAR_PAD)).border_b_1().border_color(c("border")).overflow_hidden()
 }
 
 /// How a bar button's icon reads: muted, or the theme's `blocked` red for something that is wrong.

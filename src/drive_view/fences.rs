@@ -16,6 +16,8 @@ use serde::Deserialize;
 
 use super::mermaid::card::{self, ColumnWidth, FullScreen, OpenFullScreen, Sizing};
 use crate::settings::{color as c, z};
+use crate::status::FileChange;
+pub(super) use crate::ui::mono;
 use crate::ui::{self, Icon};
 
 const NODE: &str = "ktrlr-fence";
@@ -302,10 +304,6 @@ pub(super) fn frame() -> Div {
     div().my(z(6.0)).py(z(6.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(12.5)).line_height(relative(1.4))
 }
 
-pub(super) fn mono() -> SharedString {
-    crate::settings::get().font_family.clone().into()
-}
-
 // ---- tree ----
 
 /// One row of the file tree: a folder or a file, at its depth.
@@ -370,12 +368,13 @@ pub fn tree_rows(tree: &Tree, folded: &HashSet<String>) -> Vec<TreeRow> {
 }
 
 fn status_mark(status: Status) -> (&'static str, Hsla) {
-    match status {
-        Status::Added => ("A", c("working")),
-        Status::Modified => ("M", c("blocked")),
-        Status::Deleted => ("D", ui::danger()),
-        Status::Renamed => ("R", c("accent")),
-    }
+    let change = match status {
+        Status::Added => FileChange::Added,
+        Status::Modified => FileChange::Modified,
+        Status::Deleted => FileChange::Deleted,
+        Status::Renamed => FileChange::Renamed,
+    };
+    (change.letter(), c(change.token()))
 }
 
 fn render_tree(tree: &Tree, key: usize, window: &mut Window, cx: &mut App) -> AnyElement {

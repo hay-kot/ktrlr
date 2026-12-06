@@ -22,6 +22,8 @@ use crate::daemon::{self, machine_of};
 use crate::new_session::{LOCAL, machine_label};
 use crate::sessions::Offline;
 use crate::settings::{self, color as c, z};
+use crate::status::Link;
+use crate::ui::mono;
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem};
 use query::Field;
@@ -183,10 +185,7 @@ fn assignable(sessions: &BTreeMap<String, Value>, repo: &str, machine: &str) -> 
     out.into_iter().take(8).map(|(_, name, id)| (id, name)).collect()
 }
 
-/// A tooltip that gives the reason a control is faded.
-pub(crate) fn tip(why: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_, cx| cx.new(|_| ui::Tip(why.clone().into())).into()
-}
+pub(crate) use crate::ui::tip;
 
 /// The other machines the daemon links to, with each one's link state.
 fn linked_machines() -> Vec<Value> {
@@ -318,10 +317,6 @@ fn opens_new_task(keystroke: &Keystroke, typing: bool) -> bool {
 fn opens_filter(keystroke: &Keystroke, typing: bool) -> bool {
     let m = keystroke.modifiers;
     !typing && keystroke.key == "f" && !m.platform && !m.control && !m.alt && !m.function
-}
-
-fn mono() -> SharedString {
-    settings::get().font_family.clone().into()
 }
 
 /// The detail panel's width is kept apart for the Tasks page and a Tasks pane in a session. Under
@@ -776,11 +771,12 @@ impl TasksView {
 
     fn toolbar(&self, counts: [usize; 4], cx: &mut Context<Self>) -> Div {
         let status = daemon::status();
-        let (dot, word) = match status.state {
-            "connected" if status.newer => (c("blocked"), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
-            "connected" => (c("working"), String::new()),
-            "starting" => (c("blocked"), "starting the daemon\u{2026}".to_owned()),
-            _ => (c("idle"), status.error.unwrap_or_else(|| "the daemon is not running".into())),
+        let link = Link::parse(status.state);
+        let (dot, word) = match link {
+            Link::Connected if status.newer => (c("blocked"), format!("daemon {} (newer than the app)", status.version.unwrap_or_default())),
+            Link::Connected => (c(link.token()), String::new()),
+            Link::Connecting => (c(link.token()), "starting the daemon\u{2026}".to_owned()),
+            Link::Offline => (c(link.token()), status.error.unwrap_or_else(|| "the daemon is not running".into())),
         };
         div()
             .flex()

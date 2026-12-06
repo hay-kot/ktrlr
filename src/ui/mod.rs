@@ -11,13 +11,16 @@ pub mod file_tree;
 pub mod filter;
 pub mod form;
 pub mod icons;
+pub mod load;
 pub mod query_field;
 pub mod select;
 pub mod shell;
 pub mod side_width;
 pub mod sidebar_icons;
+pub mod status_mark;
 pub mod tag_input;
 pub mod time;
+pub mod tokens;
 pub mod tree;
 
 use std::rc::Rc;
@@ -31,10 +34,13 @@ pub use button::{Button, ButtonKind};
 pub use dialog::Dialog;
 pub use filter::{FilterEvent, FilterField, FilterMenu, FilterValue};
 pub use icons::{Icon, icon, program_mark};
+pub use load::{Load, Place, load_note};
 pub use query_field::{QueryEvent, QueryField};
 pub use select::{Select, SelectEvent, SelectItem};
+pub use status_mark::status_mark;
 pub use tag_input::{TagInput, TagInputEvent};
 pub use time::{ago, ago_long};
+use tokens::{Tint, tint};
 
 /// A tooltip: one short line over a small control.
 pub struct Tip(pub SharedString);
@@ -71,13 +77,12 @@ pub enum Tone {
 
 impl Tone {
     fn colors(self) -> (Hsla, Option<Hsla>, Option<Hsla>) {
-        let tint = |color: Hsla, alpha: f32| Hsla { a: alpha, ..color };
         match self {
             Tone::Neutral => (c("chip_foreground"), Some(c("chip")), None),
             Tone::Outline => (c("muted"), None, Some(c("border"))),
-            Tone::Accent => (warm(), Some(tint(warm(), 0.14)), None),
-            Tone::Success => (c("working"), Some(tint(c("working"), 0.14)), None),
-            Tone::Danger => (danger(), Some(tint(danger(), 0.16)), None),
+            Tone::Accent => (warm(), Some(tint(warm(), Tint::Fill)), None),
+            Tone::Success => (c("working"), Some(tint(c("working"), Tint::Fill)), None),
+            Tone::Danger => (danger(), Some(tint(danger(), Tint::Fill)), None),
         }
     }
 }
@@ -131,6 +136,42 @@ pub fn count_badge(count: usize) -> Div {
         .text_size(z(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .child(if count > 99 { "99+".to_owned() } else { count.to_string() })
+}
+
+/// A tooltip builder for `.tooltip(..)`: one short line.
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+/// The person's monospace font, for code, paths and logs.
+pub fn mono() -> SharedString {
+    crate::settings::get().font_family.clone().into()
+}
+
+/// A sidebar section's header band (Hive's sidebar): the title, the section's `actions`, then its
+/// count and the fold chevron at the far right. The band is `tokens::size::SECTION_HEADER` tall, in
+/// `section_header` over a `border` line. sheet-side's `heading` draws the same in a mod. Clicks,
+/// right-click and drag belong to the caller.
+pub fn section_header(id: impl Into<ElementId>, title: impl Into<SharedString>, actions: Vec<AnyElement>, count: Option<usize>, folded: bool) -> Stateful<Div> {
+    let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
+    let count = div().when_some(count.filter(|n| *n > 0), |d, n| d.text_color(c("dim")).child(n.to_string()));
+    div()
+        .id(id.into())
+        .h(z(tokens::size::SECTION_HEADER))
+        .flex_none()
+        .px(z(16.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .bg(c("section_header"))
+        .border_b_1()
+        .border_color(c("border"))
+        .text_size(z(tokens::text::BODY))
+        .text_color(c("foreground"))
+        .child(div().flex_1().min_w_0().truncate().child(title.into()))
+        .child(div().flex_none().flex().items_center().gap(z(2.0)).children(actions))
+        .child(div().flex_none().flex().items_center().gap(z(8.0)).ml(z(8.0)).child(count).child(chevron))
 }
 
 /// A section's heading inside a view: sentence case and quiet, never caps.
@@ -318,8 +359,6 @@ pub fn list_row(id: impl Into<ElementId>, group: &'static str, selected: bool) -
         .when(!selected, |d| d.hover(|s| s.bg(c("hover"))))
 }
 
-/// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
-/// and at most a faint tint, so the tree's guide lines stay visible under it.
 /// A label being renamed, edited where it stands (Hive's inline rename): the
 /// same font and spot, the text selected, a cursor, no box. The field is as
 /// wide as its text (drawn once invisibly to take the space) and stops where
@@ -353,6 +392,8 @@ pub fn hidden_on_hover<E: InteractiveElement + Styled>(status: E, group: &'stati
     status.group_hover(group, |s| s.opacity(0.0))
 }
 
+/// The selected row of a tree (Hayden: Hive's look): a bar on its left edge
+/// and at most a faint tint, so the tree's guide lines stay visible under it.
 pub fn quiet_selection(row: Stateful<Div>) -> Stateful<Div> {
     left_bar(row, c("focus"), c("row_step")).text_color(c("focus"))
 }

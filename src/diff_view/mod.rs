@@ -20,6 +20,8 @@ use gpui_base::{TextView, TextViewState};
 use serde_json::{Value, json};
 
 use crate::settings::{self, color as c, z};
+use crate::status::FileChange;
+use crate::ui::mono;
 use crate::ui::select::{Select, SelectEvent, SelectItem};
 use crate::ui::side_width::{self, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, file_tree, shell, sidebar_icons};
@@ -216,17 +218,8 @@ pub struct DiffView {
     _subscriptions: Vec<Subscription>,
 }
 
-fn mono() -> SharedString {
-    settings::get().font_family.clone().into()
-}
-
 fn status_color(file: &ChangedFile) -> Hsla {
-    match file.letter() {
-        "A" | "U" => c("git_added"),
-        "D" => c("git_removed"),
-        "R" | "T" => c("info"),
-        _ => c("blocked"),
-    }
+    c(FileChange::parse(file.letter()).unwrap_or(FileChange::Modified).token())
 }
 
 fn short_ref(r: &str) -> String {

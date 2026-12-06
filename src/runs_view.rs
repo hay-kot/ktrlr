@@ -55,6 +55,8 @@ pub struct RunsView {
     anchors: ui::Anchors,
     scroll: ScrollHandle,
     list_width: SideWidth,
+    /// Whether `run.list` has answered: until it has, an empty list is loading, not empty.
+    listed: ui::Load<()>,
     _watch: Task<()>,
 }
 
@@ -96,7 +98,7 @@ impl RunsView {
                 }
             }
         });
-        let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), list_width: SideWidth::load(LIST), _watch: watch };
+        let view = RunsView { status: None, kind: None, session: None, selected: None, detail: None, menu: None, anchors: ui::Anchors::default(), scroll: ScrollHandle::new(), list_width: SideWidth::load(LIST), listed: if cfg!(test) { ui::Load::Ready(()) } else { ui::Load::Loading }, _watch: watch };
         view.refresh(cx);
         view
     }
@@ -107,11 +109,15 @@ impl RunsView {
         if cfg!(test) {
             return;
         }
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             let listed = cx.background_executor().spawn(async { daemon::call("run.list", json!({ "limit": LISTED })) }).await;
-            if let Ok(listed) = listed {
-                daemon::apply_listed_runs(&listed);
+            if let Ok(listed) = &listed {
+                daemon::apply_listed_runs(listed);
             }
+            this.update(cx, |view, cx| {
+                view.listed = ui::Load::from_result(listed.map(drop));
+                cx.notify();
+            })
         })
         .detach();
     }
@@ -329,7 +335,11 @@ impl Render for RunsView {
             .child(div().flex_1())
             .child(div().debug_selector(|| "runs-count".into()).flex_none().whitespace_nowrap().text_size(z(11.5)).text_color(c("dim")).child(format!("{} runs", shown.len())));
 
-        let empty = shown.is_empty().then_some(if all.is_empty() { "No runs yet." } else { "No runs match." });
+        let empty = match (shown.is_empty(), all.is_empty()) {
+            (false, _) => None,
+            (true, true) => ui::load_note("runs-list-note", &self.listed, |_| true, "No runs yet.", ui::Place::List),
+            (true, false) => Some(ui::empty_hint("No runs match.").into_any_element()),
+        };
         let rows: Vec<_> = shown.iter().map(|run| self.row(run, cx)).collect();
         let list = div()
             .id("runs-list")
@@ -338,7 +348,7 @@ impl Render for RunsView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .children(rows)
-            .when_some(empty, |d, text| d.child(ui::empty_hint(text).debug_selector(|| "runs-list-empty".into())));
+            .when_some(empty, |d, note| d.child(div().debug_selector(|| "runs-list-empty".into()).child(note)));
 
         let right = match &self.detail {
             Some((view, _)) => div().size_full().child(view.clone()).into_any_element(),
@@ -347,7 +357,7 @@ impl Render for RunsView {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(div().flex_none().h(z(ui::shell::BAR)).border_b_1().border_color(c("border")))
+                .child(ui::shell::bar())
                 .child(div().debug_selector(|| "runs-detail-empty".into()).flex_1().min_h_0().child(ui::empty_state("No run selected", Some("Pick one in the list to see its steps and log.".into()))))
                 .into_any_element(),
         };
