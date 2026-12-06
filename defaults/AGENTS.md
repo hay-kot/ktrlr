@@ -1651,7 +1651,9 @@ A page is a top tab: a whole layout (`layouts/<name>.json`) with its own
 sidebar, under a tab bar (the `page-bar` mod) with back and forward through
 the tabs shown and a + right after the last tab. Switching pages is
 `layout.switch` underneath. Each page shows its own session: Code the code sessions
-(and chats shown in Code), and a page remembers its last one.
+(and chats shown in Code), a page of yours with a pane area (a `{"tab": "active"}`
+block, such as a chats-only layout) the one you picked on it, and a page remembers
+its last one across switches and restarts.
 A form opened on a page stays on that page.
 
 The bell at the right end of the page bar opens the notification history, a

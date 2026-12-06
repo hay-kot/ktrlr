@@ -21,6 +21,8 @@ pub(super) struct LayoutFacts {
     pub page: Value,
     /// The mods the layout needs, frame mods left out, before checking which are installed.
     pub mods: Vec<String>,
+    /// The layout has a pane area (a block whose content is `tab`), where a session's terminals show.
+    pub pane_area: bool,
 }
 
 type Stamp = (SystemTime, u64);
@@ -48,7 +50,15 @@ fn facts_at(path: &Path) -> Option<Rc<LayoutFacts>> {
 
 fn parse(text: &str) -> LayoutFacts {
     let Ok(layout) = serde_json::from_str::<Value>(text) else { return LayoutFacts::default() };
-    LayoutFacts { page: layout["page"].clone(), mods: needed_mods(text, &layout) }
+    LayoutFacts { page: layout["page"].clone(), mods: needed_mods(text, &layout), pane_area: has_pane_area(&layout) }
+}
+
+fn has_pane_area(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.get("content").is_some_and(|c| c.get("tab").is_some()) || o.values().any(has_pane_area),
+        Value::Array(a) => a.iter().any(has_pane_area),
+        _ => false,
+    }
 }
 
 fn needed_mods(text: &str, layout: &Value) -> Vec<String> {
@@ -103,5 +113,15 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(facts_at(&path).is_none());
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_layout_has_a_pane_area_when_a_block_shows_the_active_tab() {
+        let chats = parse(r#"{ "id": "root", "type": "row", "children": [
+            { "id": "side", "type": "block", "content": { "view": "chats" } },
+            { "id": "main", "type": "block", "content": { "tab": "active", "pane": {} } } ] }"#);
+        assert!(chats.pane_area);
+        let tasks = parse(r#"{ "id": "root", "type": "block", "content": { "view": "tasks" }, "props": { "tab": "x" } }"#);
+        assert!(!tasks.pane_area, "a tab key outside a block's content is not a pane area");
     }
 }

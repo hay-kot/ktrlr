@@ -267,11 +267,17 @@ fn workspace_chats(workspace: &str) -> Vec<String> {
     chats.into_iter().map(|(_, _, id)| id).collect()
 }
 
-fn page_fits(page_kind: &str, page_tab: &str, space: &str) -> bool {
+/// Whether a page tab may show `space`: its own page space, or a session's when its layout has a
+/// pane area to show it in (Code, or a person's page such as a chats-only layout, t-hic95i9l).
+fn page_fits(page_kind: &str, page_tab: &str, space: &str, pane_area: bool) -> bool {
     if model::is_page_space(space) {
         return space == model::page_space(page_tab);
     }
-    page_kind == "code"
+    page_kind == "code" || pane_area
+}
+
+fn layout_has_pane_area(name: &str) -> bool {
+    layout_facts::layout_facts(name).is_some_and(|f| f.pane_area)
 }
 
 pub(crate) fn layout_names() -> Vec<String> {
@@ -2789,7 +2795,10 @@ impl AppWindow {
         let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) else { return };
         let usable = |id: &String| self.model.space(id).is_some() && !self.space_hidden(id) && self.page_shows(tab, id);
         let remembered = tab.space.clone().filter(usable);
-        let kept = self.model.active.clone().filter(usable);
+        // Another page with a pane area shows only what was picked on it: arriving there, the session
+        // Code just showed is Code's (hc-h79awjoi). Code tabs share sessions, so a new one takes it.
+        let inherits = !prefer_remembered || tab.kind == "code";
+        let kept = self.model.active.clone().filter(|id| inherits && usable(id));
         let own = model::page_space(&tab.id);
         let own = self.model.space(&own).map(|_| own);
         self.model.active = if prefer_remembered { remembered.or(kept) } else { kept.or(remembered) }.or(own);
@@ -2798,7 +2807,7 @@ impl AppWindow {
     /// Whether a page tab may show a space. Sessions the daemon has not listed yet fit, so a restart keeps what the window restored.
     fn page_shows(&self, tab: &crate::pages::Tab, space: &str) -> bool {
         let loaded = crate::daemon::with_sessions(|d| d.loaded);
-        !loaded && !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space)
+        !loaded && !model::is_page_space(space) || page_fits(&tab.kind, &tab.id, space, layout_has_pane_area(&tab.kind))
     }
 
     /// Puts the shown page tab's filter in the sidebar's filter field, and
@@ -11375,11 +11384,12 @@ mod tests {
     fn page_fits_by_kind() {
         use super::page_fits;
         let page = crate::model::page_space("tasks");
-        assert!(page_fits("code", "code", "s-1"));
-        assert!(page_fits("code", "code", "terminals"));
-        assert!(!page_fits("code", "code", &page), "another page's space");
-        assert!(!page_fits("tasks", "tasks", "s-1"));
-        assert!(page_fits("tasks", "tasks", &page));
+        assert!(page_fits("code", "code", "s-1", true));
+        assert!(page_fits("code", "code", "terminals", true));
+        assert!(!page_fits("code", "code", &page, true), "another page's space");
+        assert!(!page_fits("tasks", "tasks", "s-1", false));
+        assert!(page_fits("tasks", "tasks", &page, false));
+        assert!(page_fits("my-chats", "my-chats", "s-1", true), "a person's page with a pane area keeps a session");
     }
 
     #[test]
@@ -12020,6 +12030,27 @@ mod tests {
                 window.focus(&this.session_tree_focus, cx);
                 this.session_tree_by_keyboard = false;
             }
+        });
+
+        // t-hic95i9l: a person's page kind with a pane area (Hayden's chats-only layout) keeps the
+        // session it shows across a move to Code and back, and saves it for a restart.
+        let mine = json!({ "id":"root", "type":"row", "page": { "title": "My chats", "single": true }, "children":[
+            {"id":"side","type":"block","content":{"view":"chats"}}, {"id":"main","type":"block","content":{"tab":"active"}}] });
+        std::fs::write(crate::window::layout_path("my-chats"), mine.to_string()).unwrap();
+        view.update_in(cx, |this, window, cx| {
+            let a = crate::pages::load(&crate::pages::kinds()).open.first().expect("Code A").id.clone();
+            assert!(this.run_as("page.open", json!({ "kind": "my-chats" }), false, window, cx).get("error").is_none());
+            this.run_as("space.select", json!({ "id": "s-2" }), false, window, cx);
+            for _ in 0..2 {
+                this.run_as("page.select", json!({ "id": a }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some("s-1"), "Code A keeps its session");
+                this.run_as("page.select", json!({ "id": "my-chats" }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some("s-2"), "the chats page shows its session again");
+            }
+            this.run_as("page.select", json!({ "id": a }), false, window, cx);
+            let saved = crate::pages::load(&crate::pages::kinds());
+            assert_eq!(saved.get("my-chats").and_then(|t| t.space.as_deref()), Some("s-2"), "saved for a restart");
+            assert_eq!(saved.get(&a).and_then(|t| t.space.as_deref()), Some("s-1"));
         });
     }
 
