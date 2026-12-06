@@ -174,6 +174,8 @@ impl Catalog {
                 info::<agent::tags::TagEdit>(),
                 info::<agent::tags::TagSet>(),
                 info::<agent::tags::TagList>(),
+                info::<agent::agents::AgentDetect>(),
+                info::<agent::agents::AgentSet>(),
                 info::<agent::pins::PinAdd>(),
                 info::<agent::pins::PinRemove>(),
                 info::<agent::pins::PinMove>(),

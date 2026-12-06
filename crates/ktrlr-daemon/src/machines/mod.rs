@@ -767,6 +767,33 @@ fn which(input: MachineWhichIn) -> Result<MachineWhichOut, RpcError> {
     Ok(MachineWhichOut { machine: LOCAL.to_owned(), command: input.command, found })
 }
 
+/// Finds every program in one login shell here: one line `ktrlr-has:<program>:<path>` per program found.
+/// An alias does not count (a session starts its agent with `exec`, which cannot run one); a function does.
+const WHICH_ALL: &str = r#"shell=${SHELL:-/bin/sh}
+probe='for p in "$@"; do unalias -- "$p" 2>/dev/null; f=$(command -v "$p" 2>/dev/null) && printf "ktrlr-has:%s:%s\n" "$p" "$f"; done; exit 0'
+fish_probe='for p in $argv; set f (command -v $p 2>/dev/null); and printf "ktrlr-has:%s:%s\n" $p $f; end'
+case "${shell##*/}" in
+  fish) exec "$shell" -lic "$fish_probe" "$@" ;;
+  sh|bash|zsh|dash|ksh) exec "$shell" -lic "$probe" "$shell" "$@" ;;
+  *) exec sh -c "$probe" sh "$@" ;;
+esac"#;
+
+/// `which` for several programs in one shell start. Each answer is the path the
+/// shell printed, or None for a program it cannot find.
+pub(crate) fn which_all(commands: &[String]) -> Result<Vec<Option<String>>, String> {
+    if cfg!(windows) {
+        // No POSIX shell to ask: the program's own error says what is missing.
+        return Ok(commands.iter().cloned().map(Some).collect());
+    }
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", WHICH_ALL, "sh"]).args(commands);
+    let output = catalog::capture_command(command, None, Duration::from_secs(15)).map_err(|e| format!("cannot run a shell to look for agents: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Profiles may print too: only the marked lines count.
+    let found: Vec<(&str, &str)> = stdout.lines().filter_map(|line| line.trim().strip_prefix("ktrlr-has:")?.split_once(':')).collect();
+    Ok(commands.iter().map(|c| found.iter().find(|(p, _)| p == c).map(|(_, path)| path.to_string())).collect())
+}
+
 pub fn machine_handlers(router: &mut Router) {
     router.bind_free::<MachineList>(|inner, _, _| Ok(list(inner)));
     router.bind_free::<MachineAdd>(|inner, _, input| add(inner, input));

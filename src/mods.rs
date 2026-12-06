@@ -1341,12 +1341,16 @@ fn run_remote_with(machine: &str, command: &str, args: &[String], opts: ExecOpti
 
 /// The agents a machine can start (`knownAgents()`), asked at most once a minute.
 pub(crate) fn known_agents(on: Option<String>, list: Vec<Value>) -> Result<Value, String> {
+    known_agents_with(on, list, crate::programs::installed)
+}
+
+fn known_agents_with(on: Option<String>, list: Vec<Value>, installed: impl Fn(&[String], Option<&str>) -> Result<Vec<String>, String>) -> Result<Value, String> {
     type InstalledCache = std::collections::HashMap<Option<String>, (std::time::Instant, Vec<String>, Vec<String>)>;
     static SEEN: std::sync::Mutex<Option<InstalledCache>> = std::sync::Mutex::new(None);
     let commands: Vec<String> = list.iter().filter_map(|a| a["run"][0].as_str().map(str::to_owned)).collect();
     let cached = SEEN.lock().ok().and_then(|s| s.as_ref()?.get(&on).filter(|(at, checked, _)| at.elapsed().as_secs() < 60 && checked == &commands).map(|(_, _, v)| v.clone()));
     let have = if let Some(cached) = cached { cached } else {
-        let found = crate::programs::installed(&commands, on.as_deref())?;
+        let found = installed(&commands, on.as_deref())?;
         if let Ok(mut s) = SEEN.lock() {
             s.get_or_insert_with(std::collections::HashMap::new).insert(on.clone(), (std::time::Instant::now(), commands, found.clone()));
         }
@@ -2630,12 +2634,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn known_agents_uses_snapshot_and_refreshes_changed_commands() {
+        let fake = |commands: &[String], _: Option<&str>| -> Result<Vec<String>, String> { Ok(commands.iter().filter(|c| *c == "printf").cloned().collect()) };
         let snapshot = vec![json!({"key": "claude", "run": ["ktrlr_issue57_not_installed"]})];
-        let first = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap().unwrap();
+        let first = std::thread::spawn(move || known_agents_with(None, snapshot, fake)).join().unwrap().unwrap();
         assert_eq!(first[0]["run"], json!(["ktrlr_issue57_not_installed"]));
         assert_eq!(first[0]["installed"], false);
         let snapshot = vec![json!({"key": "claude", "run": ["printf"]}), json!({"key": "claude-alt", "run": ["printf"]})];
-        let next = std::thread::spawn(move || known_agents(None, snapshot)).join().unwrap().unwrap();
+        let next = std::thread::spawn(move || known_agents_with(None, snapshot, fake)).join().unwrap().unwrap();
         assert_eq!(next.as_array().unwrap().len(), 2);
         assert_eq!(next[0]["installed"], true);
         assert_eq!(next[1]["key"], "claude-alt");

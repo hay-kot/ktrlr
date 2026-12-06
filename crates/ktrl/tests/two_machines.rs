@@ -671,6 +671,47 @@ fn two_machines_machine_which() {
 }
 
 #[test]
+fn two_machines_agent_detect() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let here = machines.local.json(&["agent", "detect", "sh", "ktrlr-no-such-agent"]);
+    assert_eq!(here["machine"], "local", "{here}");
+    assert!(here["agents"][0]["command"] == "sh" && here["agents"][0]["found"].as_str().is_some_and(|f| f.ends_with("/sh")), "{here}");
+    assert!(here["agents"][1]["found"].is_null(), "{here}");
+    let there = machines.local.json(&["agent", "detect", "sh", "--machine", REMOTE]);
+    assert!(there["machine"] == REMOTE && there["agents"][0]["found"].as_str().is_some(), "the hub names the machine that answered: {there}");
+
+    let nowhere = machines.local.run(&["agent", "detect", "sh", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["agent", "detect", "two words"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
+fn two_machines_agent_set() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let set = machines.local.json(&["agent", "set", "claude", "--level", "full", "--default", "--machine", REMOTE]);
+    assert!(set["machine"] == REMOTE && set["default"] == "claude", "{set}");
+    assert_eq!(set["profile"]["flags"], json!(["--dangerously-skip-permissions"]), "{set}");
+    let there = machines.remote.json(&["rules", "resolve", "--remote", "acme/app"]);
+    assert_eq!(there["agent"]["command"], "claude --dangerously-skip-permissions", "the remote's own daemon.json has it: {there}");
+    let here = machines.local.json(&["rules", "resolve", "--remote", "acme/app"]);
+    assert_eq!(here["agent"]["command"], "claude", "this machine's daemon.json is untouched: {here}");
+
+    let nowhere = machines.local.run(&["agent", "set", "claude", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["agent", "set", "pi", "--level", "full"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn two_machines_repo_info() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);

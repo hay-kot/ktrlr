@@ -82,13 +82,29 @@ pub fn startable() -> Vec<Value> {
     })
 }
 
-/// Which of `commands` this machine can start, asked of the shell agents start
-/// in (so an app opened from the Dock finds what the person's terminal finds).
-/// On another machine (`on`): its login/interactive shell, as remote agents start.
+/// Which of `commands` a machine (`on`, default this one) can start: its daemon's
+/// `agent.detect`, which asks the login shell agents start in there.
 pub fn installed(commands: &[String], on: Option<&str>) -> Result<Vec<String>, String> {
     if commands.is_empty() {
         return Ok(Vec::new());
     }
+    // Windows runs no ktrl daemon yet (src/daemon.rs), here or on a machine: the app asks that shell itself.
+    let asked = if cfg!(windows) && on.is_none() { None } else { Some(detect(commands, on)) };
+    match asked {
+        Some(Ok(found)) => Ok(found),
+        Some(Err(e)) if !cfg!(windows) && on.is_none() => Err(e),
+        _ => installed_by_shell(commands, on),
+    }
+}
+
+fn detect(commands: &[String], on: Option<&str>) -> Result<Vec<String>, String> {
+    let reply = crate::daemon::call("agent.detect", json!({ "commands": commands, "machine": on.unwrap_or("local") })).map_err(|e| e.to_string())?;
+    let agents = reply["agents"].as_array().ok_or("agent.detect answered without agents")?;
+    Ok(agents.iter().filter(|a| !a["found"].is_null()).filter_map(|a| a["command"].as_str().map(str::to_owned)).collect())
+}
+
+/// The app's own check, for machines with no daemon to ask (Windows).
+fn installed_by_shell(commands: &[String], on: Option<&str>) -> Result<Vec<String>, String> {
     // Each found one as a marked line: an interactive shell may print its own
     // things (a prompt's escapes, a greeting) around the answer.
     let result = match on {

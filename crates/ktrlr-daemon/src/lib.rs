@@ -3,6 +3,7 @@
 //! `ktrlr-ops` and bound to a handler here.
 
 mod agent_sessions;
+mod agents;
 mod agent_workspaces;
 mod chats;
 pub mod config;
@@ -73,6 +74,7 @@ pub fn all_handlers(router: &mut Router) {
     rules_handlers(router);
     schedule_handlers(router);
     drive_handlers(router);
+    agents::agent_handlers(router);
 }
 
 /// Moves a folder to the Trash of this machine.

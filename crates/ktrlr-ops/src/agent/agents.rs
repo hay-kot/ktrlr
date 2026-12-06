@@ -1,0 +1,156 @@
+//! The coding agents a machine can run: which are installed there, and the
+//! profiles in that machine's `daemon.json` that sessions start them with.
+
+use clap::Args;
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::rules::AgentProfile;
+use super::sessions::TOOLSET;
+use crate::core::machines::LOCAL;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+fn local() -> String {
+    LOCAL.to_owned()
+}
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+fn check_program(command: &str) -> Result<(), RpcError> {
+    let command = command.trim();
+    if command.is_empty() || command.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') {
+        return Err(invalid(format!("{command:?} is not one program name, such as claude")));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AgentDetectIn {
+    /// The programs to look for, as a command line starts them (`claude codex pi`).
+    #[arg(index = 1, num_args = 1.., required = true)]
+    pub commands: Vec<String>,
+    /// The machine to look on. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for AgentDetectIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(invalid("give the machine's name"));
+        }
+        if self.commands.is_empty() {
+            return Err(invalid("give at least one program, such as claude"));
+        }
+        self.commands.iter().try_for_each(|c| check_program(c))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DetectedAgent {
+    pub command: String,
+    /// What `command -v` printed in the person's login shell there. None: not installed.
+    #[serde(default)]
+    pub found: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentDetectOut {
+    pub machine: String,
+    /// One per command asked for, in the order asked.
+    pub agents: Vec<DetectedAgent>,
+}
+
+pub struct AgentDetect;
+
+impl Op for AgentDetect {
+    const SPEC: Spec = Spec {
+        name: "agent.detect",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Find which agent programs are installed on a machine",
+        guidance: "Looks for every program in one login shell on that machine, as a session's terminal there would find it. \
+                   found is None for a program that is not installed. Use it to offer only the agents a machine can run.",
+    };
+    type In = AgentDetectIn;
+    type Out = AgentDetectOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct AgentSetIn {
+    /// The profile's name, the agent's id (`claude`, `codex`). Sessions, rules and agents.default name it.
+    #[arg(index = 1)]
+    pub name: String,
+    /// The program it runs. Default: the name for a new profile, the profile's own for an existing one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub command: Option<String>,
+    /// How much the agent may do without asking: ask, auto or full. Replaces the profile's permission flags and keeps its other flags.
+    /// Only agents with permission levels take it (claude, codex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub level: Option<String>,
+    /// Make it agents.default, the agent of a session that names none.
+    #[serde(default)]
+    #[arg(long)]
+    pub default: bool,
+    /// The machine whose daemon.json to change. Default: local, the daemon's own machine.
+    #[serde(default = "local")]
+    #[arg(long, default_value = LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for AgentSetIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(invalid("give the machine's name"));
+        }
+        let name = self.name.trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return Err(invalid("a profile name is letters, digits, - and _"));
+        }
+        if let Some(command) = &self.command
+            && command.trim().is_empty()
+        {
+            return Err(invalid("command cannot be empty"));
+        }
+        if let Some(level) = &self.level
+            && !["ask", "auto", "full"].contains(&level.as_str())
+        {
+            return Err(invalid(format!("level {level:?} is not ask, auto or full")));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AgentSetOut {
+    pub machine: String,
+    pub name: String,
+    pub profile: AgentProfile,
+    /// agents.default after the change.
+    #[serde(default)]
+    pub default: Option<String>,
+}
+
+pub struct AgentSet;
+
+impl Op for AgentSet {
+    const SPEC: Spec = Spec {
+        name: "agent.set",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Add or change an agent profile in a machine's daemon.json",
+        guidance: "Writes agents.profiles.<name> (and agents.default with default) in that machine's daemon.json, keeping the rest of the file as written. \
+                   level sets the agent's permission flags (claude and codex: ask, auto, full) and keeps its other flags and env. \
+                   The change applies to sessions created after it; a running session keeps the command it started with.",
+    };
+    type In = AgentSetIn;
+    type Out = AgentSetOut;
+}

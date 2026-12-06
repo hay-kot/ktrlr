@@ -3,6 +3,180 @@
   "ops": [
     {
       "effect": "read",
+      "guidance": "Looks for every program in one login shell on that machine, as a session's terminal there would find it. found is None for a program that is not installed. Use it to offer only the agents a machine can run.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "commands": {
+            "description": "The programs to look for, as a command line starts them (`claude codex pi`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine to look on. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "commands"
+        ],
+        "title": "AgentDetectIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.detect",
+      "output_schema": {
+        "$defs": {
+          "DetectedAgent": {
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "found": {
+                "default": null,
+                "description": "What `command -v` printed in the person's login shell there. None: not installed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agents": {
+            "description": "One per command asked for, in the order asked.",
+            "items": {
+              "$ref": "#/$defs/DetectedAgent"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "agents"
+        ],
+        "title": "AgentDetectOut",
+        "type": "object"
+      },
+      "summary": "Find which agent programs are installed on a machine",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "write",
+      "guidance": "Writes agents.profiles.<name> (and agents.default with default) in that machine's daemon.json, keeping the rest of the file as written. level sets the agent's permission flags (claude and codex: ask, auto, full) and keeps its other flags and env. The change applies to sessions created after it; a running session keeps the command it started with.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "command": {
+            "description": "The program it runs. Default: the name for a new profile, the profile's own for an existing one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default": {
+            "default": false,
+            "description": "Make it agents.default, the agent of a session that names none.",
+            "type": "boolean"
+          },
+          "level": {
+            "description": "How much the agent may do without asking: ask, auto or full. Replaces the profile's permission flags and keeps its other flags.\nOnly agents with permission levels take it (claude, codex).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose daemon.json to change. Default: local, the daemon's own machine.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The profile's name, the agent's id (`claude`, `codex`). Sessions, rules and agents.default name it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "AgentSetIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "agent.set",
+      "output_schema": {
+        "$defs": {
+          "AgentProfile": {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "env": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Variables set for the agent only.",
+                "type": "object"
+              },
+              "flags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "default": {
+            "default": null,
+            "description": "agents.default after the change.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "profile": {
+            "$ref": "#/$defs/AgentProfile"
+          }
+        },
+        "required": [
+          "machine",
+          "name",
+          "profile"
+        ],
+        "title": "AgentSetOut",
+        "type": "object"
+      },
+      "summary": "Add or change an agent profile in a machine's daemon.json",
+      "toolset": "sessions"
+    },
+    {
+      "effect": "read",
       "guidance": "Answer with the file's bytes as base64 and a MIME type from its extension. A file over 8 MiB is too large. The path is relative to the project; a path that leaves it, goes through a symlink or names a hidden folder or file is invalid. drive.read is the call for a document's text; this one is for images, styles and other files a document uses. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -2157,6 +2157,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   what applies and which rules matched. `ktrl rules import-hive [--file PATH]`
   prints the rules and agents of a Hive `config.yaml` as JSON to paste into
   `daemon.json`; it writes nothing.
+- `ktrl agent detect claude codex pi [--machine box]` says which agent
+  programs that machine's login shell finds. `ktrl agent set claude --level full
+  [--default] [--command PATH] [--machine box]` writes the profile into that
+  machine's `daemon.json` (levels `ask`, `auto`, `full` for claude and codex
+  replace the permission flags and keep the others); the rest of the file stays
+  as written, and the change applies to sessions created after it.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`
