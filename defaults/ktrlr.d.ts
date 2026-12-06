@@ -632,8 +632,8 @@ export function placement(): {
  *  The shared components' roles, each from a base color unless the theme sets it: badge and
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
- *  buttons), code and code_foreground (Markdown code blocks), label (a section heading) and focus
- *  (the bar on the row the keys act on). Use the role, not a base color, so mods and views match.
+ *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
+ *  (the bar on the row the keys act on, and what is selected) and info (a plain notice, from ansi4). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
 

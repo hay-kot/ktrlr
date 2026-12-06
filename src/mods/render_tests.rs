@@ -2215,3 +2215,23 @@ fn sidebar_empty_hints_take_a_rows_place(cx: &mut TestAppContext) {
         assert!(!hint.contains(" .flex"), "{id} wraps, so it is not a flex row: {hint}");
     }
 }
+
+/// t-q6qdtv72: Settings sits on the theme's own page colour, its section list on the bars' colour and its
+/// cards on the floating surface; what is selected takes `focus`, the same colour in light and dark.
+#[gpui::test]
+fn settings_uses_the_themes_surfaces_and_focus_for_what_is_selected(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("look");
+    let values = fixture(true, p, updates("current", "current"));
+    let t = values["theme"].clone();
+    let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
+    let line = |id: &str| tree.lines().find(|l| l.contains(&format!(":id[Str(\"{id}\")]"))).unwrap_or_else(|| panic!("{id} missing: {tree}")).to_owned();
+    let has = |line: &str, attr: &str, token: &str| line.contains(&format!(".{attr}[Str({})]", t[token]));
+    assert!(has(&line("settings"), "bg", "surface"), "Settings on the theme's page colour: {}", line("settings"));
+    assert!(has(&line("st-nav"), "bg", "chrome"), "the section list on the bars' colour: {}", line("st-nav"));
+    assert!(tree.lines().any(|l| l.contains(".rounded[Number(11.0)]") && has(l, "bg", "popover")), "cards on the floating surface: {tree}");
+    let look = tree.lines().skip_while(|l| !l.contains(":id[Str(\"st-s-look\")]")).nth(1).unwrap_or_default();
+    assert!(has(look, "text_color", "focus"), "the selected section's icon is focus: {look}");
+}

@@ -176,7 +176,7 @@ export default class Settings extends View {
   }
 
   card(t, rows) {
-    return this.rows(t, rows).rounded(11).border_1().border_color(t.border).bg(t.surface);
+    return this.rows(t, rows).rounded(11).border_1().border_color(t.border).bg(t.popover);
   }
 
   group(t, title, rows, caption) {
@@ -272,7 +272,7 @@ export default class Settings extends View {
 
   pickerTile(t, selected) {
     return v_flex().gap(4).p(3).rounded(8).border_2()
-      .border_color(selected ? t.accent : "#00000000")
+      .border_color(selected ? t.focus : "#00000000")
       .cursor_pointer()
       .hover((s) => s.bg(t.hover));
   }
@@ -1110,7 +1110,7 @@ export default class Settings extends View {
             .items_center()
             .rounded(7)
             .cursor_pointer()
-            .bg(on ? t.raised : "#00000000")
+            .when(on, (el) => el.bg(t.raised))
             .hover((st) => st.bg(t.hover))
             .on_click((_e, cx) => {
               this.section = s.id;
@@ -1120,13 +1120,16 @@ export default class Settings extends View {
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadHostFacts(); cx.notify(); });
               cx.notify();
             })
-            .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
+            .child(svg(I(s.icon)).size(15).text_color(on ? t.focus : t.dim))
             .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
             .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
         }),
       );
     return h_flex()
       .id("settings")
+      // The theme's own page colour under Settings, its bars' colour under the list of sections, and the
+      // floating surface for the cards, not the dialog frame's popover under everything.
+      .bg(t.surface)
       .track_focus(this.handle)
       .when(Boolean(this.picking), (el) => el.on_action("overlay.close", (_e, cx) => {
         this.picking = null;
@@ -1164,6 +1167,7 @@ export default class Settings extends View {
         .min_h(0)
         .border_r(1)
         .border_color(t.border)
+        .bg(t.chrome)
         .overflow_y_scrollbar()
         .child(nav))
       .child(

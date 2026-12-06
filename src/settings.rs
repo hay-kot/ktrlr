@@ -520,6 +520,9 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("label", "dim"),
     // The bar on the row the keys act on, and on a selected row.
     ("focus", "accent"),
+    // A notice that is neither good nor bad news (an info toast's dot): the palette's blue, which every theme
+    // has. Not `accent`: in hive-light that is amber, the colour of `blocked`, and the two would read alike.
+    ("info", "ansi4"),
 ];
 
 /// The theme token every drag affordance uses: a resizable edge under the
@@ -1351,6 +1354,7 @@ mod tests {
                 assert_eq!(t[*token], t[*from], "{name}: {token}");
             }
             assert!(t.contains_key("badge_foreground"), "{name}");
+            assert_ne!(t["info"], t["blocked"], "{name}: an info notice must not read as something blocked");
         }
         let hive = resolve(&HIVE, &BTreeMap::new());
         assert_eq!(hive["badge_foreground"], "#121212", "dark ink on Hive's amber, as in Hive's pill");
