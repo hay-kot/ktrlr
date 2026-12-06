@@ -20,6 +20,7 @@ ktrlr-proto = { path = "../ktrlr-proto" }
 serde_json = "1"
 
 [dev-dependencies]
+base64 = "0.22"
 ktrlr-core-client = { path = "../core-client" }
 ktrlr-runs = { path = "../runs" }
 ktrlr-sessions = { path = "../sessions" }

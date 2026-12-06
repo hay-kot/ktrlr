@@ -170,3 +170,47 @@ impl Op for DriveRead {
     type In = DriveReadIn;
     type Out = DriveReadOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DriveFileIn {
+    /// The project's id from drive.projects: `<machine>/drive/<project>`.
+    #[arg(index = 1)]
+    pub project: String,
+    /// The file's path relative to the project. No `..`, no leading `/`, no symlinks, no hidden folder or file (a dot name, node_modules).
+    #[arg(index = 2)]
+    pub path: String,
+}
+
+impl Validate for DriveFileIn {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DriveFileOut {
+    pub project: String,
+    pub path: String,
+    /// From the file extension, for example `text/html; charset=utf-8` or `image/png`; `application/octet-stream` when unknown.
+    pub mime: String,
+    /// Bytes.
+    pub size: u64,
+    /// RFC 3339, UTC.
+    pub modified: String,
+    /// The file's bytes, base64 (standard alphabet, padded).
+    pub data: String,
+}
+
+pub struct DriveFile;
+
+impl Op for DriveFile {
+    const SPEC: Spec = Spec {
+        name: "drive.file",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Read one file of a Drive project as bytes",
+        guidance: "Answer with the file's bytes as base64 and a MIME type from its extension. \
+                   A file over 8 MiB is too large. The path is relative to the project; a path that leaves it, goes through a symlink or names a hidden folder or file is invalid. \
+                   drive.read is the call for a document's text; this one is for images, styles and other files a document uses. \
+                   project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+    };
+    type In = DriveFileIn;
+    type Out = DriveFileOut;
+}

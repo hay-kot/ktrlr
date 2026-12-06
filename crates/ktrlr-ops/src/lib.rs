@@ -138,6 +138,7 @@ impl Catalog {
                 info::<core::drive::DriveProjects>(),
                 info::<core::drive::DriveList>(),
                 info::<core::drive::DriveRead>(),
+                info::<core::drive::DriveFile>(),
                 info::<core::machines::MachineList>(),
                 info::<core::machines::MachineAdd>(),
                 info::<core::machines::MachineUpdate>(),

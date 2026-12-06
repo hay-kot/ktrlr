@@ -3,6 +3,72 @@
   "ops": [
     {
       "effect": "read",
+      "guidance": "Answer with the file's bytes as base64 and a MIME type from its extension. A file over 8 MiB is too large. The path is relative to the project; a path that leaves it, goes through a symlink or names a hidden folder or file is invalid. drive.read is the call for a document's text; this one is for images, styles and other files a document uses. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "The file's path relative to the project. No `..`, no leading `/`, no symlinks, no hidden folder or file (a dot name, node_modules).",
+            "type": "string"
+          },
+          "project": {
+            "description": "The project's id from drive.projects: `<machine>/drive/<project>`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "path"
+        ],
+        "title": "DriveFileIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "drive.file",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "data": {
+            "description": "The file's bytes, base64 (standard alphabet, padded).",
+            "type": "string"
+          },
+          "mime": {
+            "description": "From the file extension, for example `text/html; charset=utf-8` or `image/png`; `application/octet-stream` when unknown.",
+            "type": "string"
+          },
+          "modified": {
+            "description": "RFC 3339, UTC.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "size": {
+            "description": "Bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project",
+          "path",
+          "mime",
+          "size",
+          "modified",
+          "data"
+        ],
+        "title": "DriveFileOut",
+        "type": "object"
+      },
+      "summary": "Read one file of a Drive project as bytes",
+      "toolset": "drive"
+    },
+    {
+      "effect": "read",
       "guidance": "Answer with every folder and file under the project, at any depth, with paths relative to the project. Folders that start with a dot, node_modules and symlinks are left out. kind is dir, markdown, html or other; title is set for Markdown and HTML. project is the id drive.projects gave, which names the machine; the call runs on that machine.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

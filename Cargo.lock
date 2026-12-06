@@ -4284,6 +4284,7 @@ name = "ktrl"
 version = "0.1.50"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "ktrlr-client",
  "ktrlr-core-client",

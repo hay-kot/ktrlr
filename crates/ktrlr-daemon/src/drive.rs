@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use ktrlr_drive::{DriveError, Located, Root};
 use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
-use ktrlr_ops::core::drive::{DriveEntry, DriveList, DriveListOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveEntry, DriveFile, DriveFileOut, DriveList, DriveListOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -302,6 +304,11 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveRead>(|inner, _, input| {
         let doc = root(inner).read(local_project(&input.project)?, &input.path).map_err(error)?;
         Ok(DriveReadOut { project: input.project, path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified })
+    });
+
+    router.bind_free::<DriveFile>(|inner, _, input| {
+        let file = root(inner).file(local_project(&input.project)?, &input.path).map_err(error)?;
+        Ok(DriveFileOut { project: input.project, path: input.path, mime: file.mime.to_owned(), size: file.bytes.len() as u64, modified: file.modified, data: BASE64.encode(&file.bytes) })
     });
 
     router.bind_free::<DriveShow>(|inner, caller, input| {

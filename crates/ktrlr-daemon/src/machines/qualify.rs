@@ -275,7 +275,7 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
 
 fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "drive.list" | "drive.read" => drive_project_id(machine, reply, "project"),
+        "drive.list" | "drive.read" | "drive.file" => drive_project_id(machine, reply, "project"),
         "drive.show" => {
             qualify_field(machine, reply, "session");
             drive_project_id(machine, reply, "project");
@@ -411,6 +411,14 @@ mod tests {
         let mut root = json!({"machine": "local", "project": null, "paths": ["*"]});
         event_data("box", "drive.changed", &mut root);
         assert_eq!(root, json!({"machine": "box", "project": null, "paths": ["*"]}));
+    }
+
+    #[test]
+    fn a_drive_file_reply_names_its_machine_in_the_project() {
+        let mut answer = json!({"project": "local/drive/shared", "path": "img/a.png", "mime": "image/png", "size": 3, "modified": "2026-12-05T00:00:00Z", "data": "AAEC"});
+        reply("box", "drive.file", &mut answer);
+        assert_eq!(answer["project"], "box/drive/shared");
+        assert_eq!(answer["data"], "AAEC");
     }
 
     #[test]

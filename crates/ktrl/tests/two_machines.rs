@@ -1373,6 +1373,34 @@ fn two_machines_drive_read() {
 }
 
 #[test]
+fn two_machines_drive_file() {
+    use base64::Engine as _;
+    let machines = drive_machines();
+    let local = &machines.local;
+    let there_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0, 1, 2, 0xff];
+    let here_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 9, 9];
+    for (scratch, bytes) in [(&machines.remote, there_bytes), (local, here_bytes)] {
+        let path = scratch.path("data/drive/shared/img/dot.png");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let decode = |reply: &Value| base64::engine::general_purpose::STANDARD.decode(reply["data"].as_str().unwrap()).unwrap();
+
+    let there = local.json(&["drive", "file", "box/drive/shared", "img/dot.png"]);
+    assert_eq!((there["project"].as_str(), there["mime"].as_str(), there["size"].as_u64()), (Some("box/drive/shared"), Some("image/png"), Some(there_bytes.len() as u64)), "{there}");
+    assert_eq!(decode(&there), there_bytes);
+    let here = local.json(&["drive", "file", "local/drive/shared", "img/dot.png"]);
+    assert_eq!(here["project"], "local/drive/shared", "{here}");
+    assert_eq!(decode(&here), here_bytes);
+
+    let gone = local.run(&["drive", "file", "box/drive/shared", "img/missing.png"]);
+    assert_eq!(gone.status.code(), Some(3), "{}", stderr(&gone));
+    assert!(!stderr(&gone).contains("local/drive"), "an error never names the remote's own local: {}", stderr(&gone));
+    let bare = local.run(&["drive", "file", "shared", "img/dot.png"]);
+    assert_eq!(bare.status.code(), Some(2), "a bare project names no machine: {}", stderr(&bare));
+}
+
+#[test]
 fn two_machines_drive_show() {
     let machines = drive_machines();
     let folder = tempfile::Builder::new().prefix("ktrl-folder-").tempdir_in("/tmp").unwrap();

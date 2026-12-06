@@ -173,3 +173,85 @@ fn a_changed_path_lands_in_its_project_or_the_project_list() {
         assert_eq!(locate(Path::new(hidden)), Located::Ignored, "{hidden}");
     }
 }
+
+#[test]
+fn file_returns_bytes_and_mime_of_binary_and_non_utf8_files() {
+    let (_dir, root) = vault();
+    let png = [0x89, b'P', b'N', b'G', 0, 0xff, 0xfe];
+    fs::create_dir_all(root.path().join("shared/img")).unwrap();
+    fs::write(root.path().join("shared/img/dot.png"), png).unwrap();
+    let file = root.file("shared", "img/dot.png").unwrap();
+    assert_eq!((file.bytes.as_slice(), file.mime), (png.as_slice(), "image/png"));
+    assert!(file.modified.ends_with('Z'), "{}", file.modified);
+
+    let latin1 = [b'<', b'p', b'>', 0xe9, 0xff];
+    fs::write(root.path().join("shared/page.html"), latin1).unwrap();
+    let page = root.file("shared", "page.html").unwrap();
+    assert_eq!((page.bytes.as_slice(), page.mime), (latin1.as_slice(), "text/html; charset=utf-8"));
+}
+
+#[test]
+fn file_refuses_what_read_refuses_and_hidden_names() {
+    let (_dir, root) = vault();
+    write(root.path(), "shared/ok.txt", "ok");
+    write(root.path(), "hay-kot/ktrlr/.git/config", "x");
+    write(root.path(), "hay-kot/ktrlr/node_modules/x.js", "x");
+    fs::create_dir_all(root.path().join("shared/sub")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("shared/ok.txt"), root.path().join("shared/link.txt")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("shared/sub"), root.path().join("shared/linked")).unwrap();
+    for (project, path) in [("shared", "../x"), ("shared", "/etc/passwd"), ("shared", ""), ("shared", "sub"), ("shared", "link.txt"), ("shared", "linked/a"), ("hay-kot/ktrlr", ".git/config"), ("hay-kot/ktrlr", "node_modules/x.js"), ("bare", "a")] {
+        assert!(matches!(root.file(project, path), Err(DriveError::Invalid(_))), "{project} {path}");
+    }
+    assert!(matches!(root.file("shared", "none.png"), Err(DriveError::NotFound(_))));
+}
+
+#[test]
+fn file_stops_one_byte_over_the_cap() {
+    let (_dir, root) = vault();
+    let path = root.path().join("shared/big.bin");
+    let handle = fs::File::create(&path).unwrap();
+    handle.set_len(MAX_FILE_BYTES).unwrap();
+    assert_eq!(root.file("shared", "big.bin").unwrap().bytes.len() as u64, MAX_FILE_BYTES);
+    handle.set_len(MAX_FILE_BYTES + 1).unwrap();
+    assert!(matches!(root.file("shared", "big.bin"), Err(DriveError::TooLarge { .. })));
+}
+
+#[test]
+fn mime_of_covers_the_table_and_falls_back_to_octet_stream() {
+    use std::path::Path;
+    let table = [
+        ("a.html", "text/html; charset=utf-8"),
+        ("a.htm", "text/html; charset=utf-8"),
+        ("a.css", "text/css; charset=utf-8"),
+        ("a.js", "text/javascript; charset=utf-8"),
+        ("a.mjs", "text/javascript; charset=utf-8"),
+        ("a.json", "application/json"),
+        ("a.svg", "image/svg+xml"),
+        ("a.png", "image/png"),
+        ("a.jpg", "image/jpeg"),
+        ("a.jpeg", "image/jpeg"),
+        ("a.gif", "image/gif"),
+        ("a.webp", "image/webp"),
+        ("a.avif", "image/avif"),
+        ("a.ico", "image/x-icon"),
+        ("a.woff", "font/woff"),
+        ("a.woff2", "font/woff2"),
+        ("a.ttf", "font/ttf"),
+        ("a.otf", "font/otf"),
+        ("a.mp4", "video/mp4"),
+        ("a.webm", "video/webm"),
+        ("a.mp3", "audio/mpeg"),
+        ("a.wav", "audio/wav"),
+        ("a.txt", "text/plain; charset=utf-8"),
+        ("a.md", "text/markdown; charset=utf-8"),
+        ("a.csv", "text/csv; charset=utf-8"),
+        ("a.wasm", "application/wasm"),
+        ("A.PNG", "image/png"),
+    ];
+    for (name, mime) in table {
+        assert_eq!(mime_of(Path::new(name)), mime, "{name}");
+    }
+    for unknown in ["a.xyz", "noextension", "a."] {
+        assert_eq!(mime_of(Path::new(unknown)), "application/octet-stream", "{unknown}");
+    }
+}

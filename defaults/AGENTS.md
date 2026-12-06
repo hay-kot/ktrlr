@@ -2379,7 +2379,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Markdown and HTML files in it). `ktrl drive list <id>` prints every folder and
   file of a project with its `path`, `kind`, `title`, `modified` and `size`.
   `ktrl drive read <id> <path>` prints one document: `title`, `front_matter`
-  (the YAML block at the top, as JSON), `body` and `modified`. A bare project
+  (the YAML block at the top, as JSON), `body` and `modified`.
+  `ktrl drive file <id> <path>` prints a file's bytes as base64 in `data`, with
+  its `mime`, `size` and `modified`: for images and other files a document uses,
+  up to 8 MiB, under the same path rules as `read`. A bare project
   name without its machine is invalid, a path cannot leave the project or go
   through a symlink, and dot folders and `node_modules` are skipped. A file over
   2 MiB or one that is not UTF-8 is refused. Projects list every machine; list

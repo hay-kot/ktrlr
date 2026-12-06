@@ -17,6 +17,9 @@ use time::format_description::well_known::Rfc3339;
 /// Largest document `read` returns, in bytes.
 pub const MAX_READ_BYTES: u64 = 2 * 1024 * 1024;
 
+/// Largest file `file` returns. Base64 of it plus the reply envelope stays under `ktrlr_proto::MAX_LINE`.
+pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 /// How much of a file a listing reads to find its title.
 const TITLE_PEEK_BYTES: u64 = 64 * 1024;
 
@@ -89,6 +92,14 @@ pub struct Document {
     pub front_matter: Option<serde_json::Value>,
     /// The text after the front matter, or all of it when there is none.
     pub body: String,
+    pub modified: String,
+}
+
+/// One file as bytes, for a web view's images, styles and scripts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct File {
+    pub bytes: Vec<u8>,
+    pub mime: &'static str,
     pub modified: String,
 }
 
@@ -177,6 +188,23 @@ impl Root {
         Ok(Document { kind, title, front_matter, body: body.to_owned(), modified: modified_of(&meta) })
     }
 
+    /// The bytes of the file at `project/path`, under the same path rules as `read`.
+    pub fn file(&self, project: &str, path: &str) -> Result<File, DriveError> {
+        if path.is_empty() {
+            return Err(DriveError::Invalid("path is empty".into()));
+        }
+        let full = self.resolve(project, path)?;
+        let meta = fs::symlink_metadata(&full).map_err(|e| io_error(&full, e))?;
+        if meta.is_dir() {
+            return Err(DriveError::Invalid(format!("{path} is a folder")));
+        }
+        if meta.len() > MAX_FILE_BYTES {
+            return Err(DriveError::TooLarge { path: path.into(), size: meta.len(), limit: MAX_FILE_BYTES });
+        }
+        let bytes = fs::read(&full).map_err(|e| io_error(&full, e))?;
+        Ok(File { bytes, mime: mime_of(&full), modified: modified_of(&meta) })
+    }
+
     /// The folder or file at `project/path` under the root, once every segment is checked.
     fn resolve(&self, project: &str, path: &str) -> Result<PathBuf, DriveError> {
         let project_segments = segments(project)?;
@@ -226,6 +254,38 @@ pub fn locate(relative: &Path) -> Located {
     }
     let (project, rest) = parts.split_at(depth);
     Located::Project { project: project.join("/"), path: (!rest.is_empty()).then(|| rest.join("/")) }
+}
+
+/// The MIME type a browser needs for a file, from its extension. Text types name UTF-8 so a page
+/// without a charset still decodes the way its author wrote it.
+pub fn mime_of(path: &Path) -> &'static str {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    match extension.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "txt" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
 }
 
 /// A folder or file name Drive skips: dot names and `node_modules`.

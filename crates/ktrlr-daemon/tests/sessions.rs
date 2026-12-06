@@ -3347,6 +3347,32 @@ fn drive_ops_list_and_read_documents_and_refuse_bad_ids_and_paths() {
     assert_eq!(kind(&conn.call("drive.projects", json!({"machine": "box"})).unwrap_err()), "not_found");
 }
 
+#[test]
+fn drive_file_round_trips_bytes_and_refuses_bad_projects_and_paths() {
+    use base64::Engine as _;
+    let (h, _) = drive_show_harness();
+    let mut conn = h.conn();
+    let root = h.dir.path().join("vault");
+    let bytes: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0, 0xff, 0xfe, 0x80];
+    std::fs::create_dir_all(root.join("shared/img")).unwrap();
+    std::fs::write(root.join("shared/img/dot.png"), &bytes).unwrap();
+
+    let got = conn.call("drive.file", json!({"project": "local/drive/shared", "path": "img/dot.png"})).unwrap();
+    assert_eq!((got["project"].as_str(), got["path"].as_str(), got["mime"].as_str(), got["size"].as_u64()), (Some("local/drive/shared"), Some("img/dot.png"), Some("image/png"), Some(bytes.len() as u64)), "{got}");
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(got["data"].as_str().unwrap()).unwrap(), bytes);
+
+    let mut fails = |params: Value, want: &str| {
+        let error = conn.call("drive.file", params.clone()).unwrap_err();
+        assert_eq!(kind(&error), want, "{params}: {error}");
+    };
+    fails(json!({"project": "shared", "path": "img/dot.png"}), "invalid");
+    fails(json!({"project": "box/drive/shared", "path": "img/dot.png"}), "not_found");
+    fails(json!({"project": "local/drive/shared", "path": "img/none.png"}), "not_found");
+    fails(json!({"project": "local/drive/shared", "path": "../x"}), "invalid");
+    fails(json!({"project": "local/drive/shared", "path": "img"}), "invalid");
+    fails(json!({"project": "local/drive/shared", "path": ""}), "invalid");
+}
+
 fn drive_show_harness() -> (Harness, String) {
     let h = Harness::start();
     let mut conn = h.conn();
