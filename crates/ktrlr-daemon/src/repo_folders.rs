@@ -75,8 +75,7 @@ fn set(inner: &Inner, input: RepoSetFoldersIn) -> Result<RepoSetFoldersOut, RpcE
             paths.push(path.to_owned());
         }
     }
-    let written = config::write_key(&inner.options.paths.config_home, "workspaces", &serde_json::json!(paths)).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
-    *lock(&inner.config) = written;
+    config::write_key(&inner.options.paths.config_home, "workspaces", &serde_json::json!(paths), |c| *lock(&inner.config) = c.clone()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
     Ok(RepoSetFoldersOut { machine: LOCAL.to_owned(), folders: paths.iter().map(|p| folder(p, true)).collect() })
 }
 

@@ -350,14 +350,16 @@ fn read(home: &Path) -> Result<Config, String> {
     parse(&text, &path)
 }
 
-/// Serializes the daemon's own writes to `daemon.json`, so two ops never interleave a read and a write.
+/// Serializes the daemon's own writes to `daemon.json` with each other and with the watcher's reload, so neither
+/// applies a config the other has already replaced.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Sets the top-level `key` of `daemon.json` in `home` to `value` and returns the config the file now holds.
 /// The rest of the file stays byte for byte. A result the daemon would refuse is not written, so an op can never leave
 /// the file invalid. Written in place, not through a temporary file: a file the person made read-only stays unchanged.
-/// The watcher applies the change and sends `config.changed` as for a hand edit.
-pub fn write_key(home: &Path, key: &str, value: &serde_json::Value) -> Result<Config, String> {
+/// `apply` gets the new config before the watcher can reload, so the op's caller sees its own change at once. The
+/// watcher then applies the change again and sends `config.changed` as for a hand edit.
+pub fn write_key(home: &Path, key: &str, value: &serde_json::Value, apply: impl FnOnce(&Config)) -> Result<Config, String> {
     let _writing = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = home.join(FILE);
     let text = match fs::read_to_string(&path) {
@@ -369,6 +371,7 @@ pub fn write_key(home: &Path, key: &str, value: &serde_json::Value) -> Result<Co
     let config = parse(&next, &path)?;
     fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     fs::write(&path, next).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    apply(&config);
     Ok(config)
 }
 
@@ -522,6 +525,9 @@ pub fn watch(home: &Path, initial: Config, initial_error: Option<String>, on_cha
                     Signal::WatchLive => {}
                 }
             }
+            // Read and apply under the lock an op holds while it writes and applies: a read from before an op's
+            // write, applied after the op applied its own, would put the old config back until the next reload.
+            let _no_op_write = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (next, error) = load_with_error(&home, &current);
             if settled && next == current && error == current_error {
                 continue;
@@ -587,11 +593,11 @@ mod tests {
     fn write_key_refuses_a_result_the_daemon_would_not_load() {
         let home = tempfile::tempdir().unwrap();
         write(home.path(), "{\"log\": \"info\"}");
-        let config = write_key(home.path(), "workspaces", &serde_json::json!(["~/code"])).unwrap();
+        let config = write_key(home.path(), "workspaces", &serde_json::json!(["~/code"]), |_| {}).unwrap();
         assert_eq!(config.workspaces, ["~/code"]);
-        let err = write_key(home.path(), "drive", &serde_json::json!({"root": "relative"})).unwrap_err();
+        let err = write_key(home.path(), "drive", &serde_json::json!({"root": "relative"}), |_| {}).unwrap_err();
         assert!(err.contains("drive.root"), "{err}");
-        let err = write_key(home.path(), "no_such_key", &serde_json::json!(1)).unwrap_err();
+        let err = write_key(home.path(), "no_such_key", &serde_json::json!(1), |_| {}).unwrap_err();
         assert!(err.contains("no_such_key"), "{err}");
         assert_eq!(fs::read_to_string(home.path().join(FILE)).unwrap(), "{\"log\": \"info\",\n  \"workspaces\": [\n    \"~/code\"\n  ]}");
     }
@@ -610,9 +616,33 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_that_read_before_an_op_wrote_never_applies_after_it() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "{}");
+        let applied = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+        let (started, reloading) = mpsc::channel();
+        let record = applied.clone();
+        let _watch = watch(home.path(), Config::default(), None, move |config, _| {
+            let _ = started.send(());
+            // A slow reload, so the op's write lands while it runs.
+            std::thread::sleep(Duration::from_millis(300));
+            record.lock().unwrap().push(config.workspaces);
+        })
+        .unwrap();
+        write(home.path(), r#"{"workspaces": ["~/hand"]}"#);
+        reloading.recv_timeout(Duration::from_secs(10)).expect("the watcher reloads the hand edit");
+        let record = applied.clone();
+        write_key(home.path(), "workspaces", &serde_json::json!(["~/op"]), |c| record.lock().unwrap().push(c.workspaces.clone())).unwrap();
+        wait_for("the watcher to apply the op's write", || applied.lock().unwrap().iter().filter(|w| *w == &["~/op"]).count() >= 2);
+        let applied = applied.lock().unwrap().clone();
+        let op = applied.iter().position(|w| w == &["~/op"]).unwrap();
+        assert!(applied[op..].iter().all(|w| w == &["~/op"]), "the hand edit came back after the op: {applied:?}");
+    }
+
+    #[test]
     fn write_key_creates_a_missing_file() {
         let home = tempfile::tempdir().unwrap();
-        let config = write_key(&home.path().join("fresh"), "workspaces", &serde_json::json!(["~/code"])).unwrap();
+        let config = write_key(&home.path().join("fresh"), "workspaces", &serde_json::json!(["~/code"]), |_| {}).unwrap();
         assert_eq!(config.workspaces, ["~/code"]);
     }
 

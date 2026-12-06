@@ -55,9 +55,8 @@ fn set(inner: &Inner, input: AgentSetIn) -> Result<AgentSetOut, RpcError> {
     if value["default"].is_null() {
         value.as_object_mut().expect("agents is an object").remove("default");
     }
-    let written = config::write_key(&inner.options.paths.config_home, "agents", &value).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
-    let default = written.agents.default.clone();
-    *lock(&inner.config) = written;
+    let written = config::write_key(&inner.options.paths.config_home, "agents", &value, |c| *lock(&inner.config) = c.clone()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
+    let default = written.agents.default;
     Ok(AgentSetOut { machine: LOCAL.to_owned(), name, profile, default })
 }
 
@@ -71,8 +70,7 @@ fn wire(inner: &Inner, input: AgentWireIn) -> Result<AgentWireOut, RpcError> {
     config::check_wiring(&agent, wiring).map_err(|e| RpcError::new(ErrorKind::Invalid, e))?;
     all.insert(agent.clone(), wiring);
     let value = serde_json::to_value(&all).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
-    let written = config::write_key(&inner.options.paths.config_home, "agent_wiring", &value).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
-    *lock(&inner.config) = written;
+    config::write_key(&inner.options.paths.config_home, "agent_wiring", &value, |c| *lock(&inner.config) = c.clone()).map_err(|e| RpcError::new(ErrorKind::Invalid, format!("{e}; nothing changed")))?;
     Ok(AgentWireOut { machine: LOCAL.to_owned(), agent, mcp: wiring.mcp, skills: wiring.skills })
 }
 
