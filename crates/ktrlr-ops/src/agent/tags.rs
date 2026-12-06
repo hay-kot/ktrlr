@@ -23,6 +23,8 @@ fn invalid(message: impl Into<String>) -> RpcError {
 pub enum TagKind {
     /// A coding session or a chat (a chat is a session), by its id: `s-1a2b`.
     Session,
+    /// A plain terminal, by its address: `t7`. Its tags end with it.
+    Terminal,
 }
 
 // No doc comment: clap would show it as the about text of every tag subcommand.
@@ -31,7 +33,7 @@ pub struct TagItem {
     /// What kind of item it is.
     #[arg(index = 1, value_enum)]
     pub kind: TagKind,
-    /// Its id, bare for this machine (`s-1a2b`) or with its machine (`box/s-1a2b`, `local/s-1a2b`).
+    /// Its id or address, bare for this machine (`s-1a2b`, `t7`) or with its machine (`box/s-1a2b`, `local/t7`).
     #[arg(index = 2)]
     pub id: String,
 }
@@ -39,7 +41,7 @@ pub struct TagItem {
 impl TagItem {
     fn validate(&self) -> Result<(), RpcError> {
         if self.id.trim().is_empty() {
-            return Err(invalid("give the item's id, such as s-1a2b or box/s-1a2b"));
+            return Err(invalid("give the item's id or address, such as s-1a2b, t7 or box/t7"));
         }
         Ok(())
     }
@@ -92,9 +94,10 @@ impl Op for TagEdit {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Add or remove tags on a session or chat",
+        summary: "Add or remove tags on a session, chat or terminal",
         guidance: "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
                    Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. \
+                   A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. \
                    A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
     };
     type In = TagEditIn;
@@ -127,7 +130,7 @@ impl Op for TagSet {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Replace the tags of a session or chat",
+        summary: "Replace the tags of a session, chat or terminal",
         guidance: "Replace the item's tags with tags: repeats that differ only in case keep the first. This is for an editor that shows the whole list; \
                    an agent that adds or removes a tag uses tag.edit, so it never drops a tag someone else just added. Answer with the item's tags.",
     };
@@ -154,6 +157,8 @@ pub struct TagRow {
     pub tag: String,
     /// Sessions and chats that carry it.
     pub sessions: u32,
+    /// Plain terminals that carry it.
+    pub terminals: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

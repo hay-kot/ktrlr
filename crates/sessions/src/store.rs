@@ -285,6 +285,38 @@ impl SessionStore {
         Ok(tags)
     }
 
+    /// Drops the tags of the terminals on `machine` that are not in `live`, and answers their addresses.
+    /// Core hands an ended terminal's address to the next one, so tags that outlived it would land on a stranger.
+    pub fn retain_terminal_tags(&mut self, machine: &str, live: &std::collections::BTreeSet<String>) -> Result<Vec<String>, SessionError> {
+        let tx = self.conn.transaction()?;
+        let tagged: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT DISTINCT target FROM item_tags WHERE machine = ? AND kind = 'terminal'")?;
+            let rows = stmt.query_map(params![machine], |row| row.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let gone: Vec<String> = tagged.into_iter().filter(|address| !live.contains(address)).collect();
+        for address in &gone {
+            tx.execute("DELETE FROM item_tags WHERE machine = ? AND kind = 'terminal' AND target = ?", params![machine, address])?;
+        }
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// Every tagged item of `kind`, each with its tags in order.
+    pub fn tagged(&self, kind: ItemKind) -> Result<Vec<(String, String, Vec<String>)>, SessionError> {
+        let mut stmt = self.conn.prepare("SELECT machine, target, tag FROM item_tags WHERE kind = ? ORDER BY machine, target, position")?;
+        let rows = stmt.query_map(params![kind.as_str()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+        let mut items: Vec<(String, String, Vec<String>)> = Vec::new();
+        for row in rows {
+            let (machine, target, tag) = row?;
+            match items.last_mut() {
+                Some((m, t, tags)) if *m == machine && *t == target => tags.push(tag),
+                _ => items.push((machine, target, vec![tag])),
+            }
+        }
+        Ok(items)
+    }
+
     /// Every tag in use, with how many items of each kind carry it, by its first spelling and then by name.
     pub fn tag_counts(&self) -> Result<Vec<TagCount>, SessionError> {
         let mut stmt = self.conn.prepare("SELECT tag, kind FROM item_tags ORDER BY machine, kind, target, position")?;
@@ -1020,6 +1052,10 @@ mod tests {
         assert_eq!((hack.sessions, hack.terminals), (1, 1));
         store.delete("s-a").unwrap();
         assert!(store.item_tags(("local", ItemKind::Session, "s-a")).unwrap().is_empty(), "a deleted session takes its tags");
+        assert_eq!(store.tagged(ItemKind::Terminal).unwrap(), [("local".to_string(), "t7".to_string(), vec!["hackathon".to_string(), "docker".to_string()])]);
+        let live: std::collections::BTreeSet<String> = ["t1".to_string()].into();
+        assert_eq!(store.retain_terminal_tags("local", &live).unwrap(), ["t7"]);
+        assert!(store.tagged(ItemKind::Terminal).unwrap().is_empty(), "an ended terminal's tags go");
     }
 
     #[test]

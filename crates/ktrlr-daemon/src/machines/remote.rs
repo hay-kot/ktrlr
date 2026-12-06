@@ -23,9 +23,19 @@ const TASKS: &str = "tasks";
 const WORKSPACES: &str = "workspaces";
 const RUNS: &str = "runs";
 const REPOS: &str = "repos";
+const TAGS: &str = "tags";
 
 /// The topics the hub asks every machine for.
-pub(super) const TOPICS: [&str; 5] = ["sessions", "runs", "tasks", "workspaces", "drive"];
+const TOPICS: [&str; 5] = ["sessions", "runs", "tasks", "workspaces", "drive"];
+
+/// The topics to ask a machine for: `tags` only from a ktrl that says it has it, since an older one refuses a topic it does not know.
+pub(super) fn topics(features: &[String]) -> Vec<&'static str> {
+    let mut topics = TOPICS.to_vec();
+    if features.iter().any(|f| f == TAGS) {
+        topics.push(TAGS);
+    }
+    topics
+}
 
 fn cached_rows(state: &State, machine: &str, topic: &str) -> Option<(Timestamp, Vec<Value>)> {
     match state.sessions.snapshot(machine, topic) {
@@ -126,6 +136,17 @@ fn apply_task_to_cache(state: &mut State, machine: &str, kind: &str, data: &Valu
     save_rows(state, machine, TASKS, &rows);
 }
 
+/// A `tag.changed` of the machine, in the cache of its tagged terminals: the row is replaced, or dropped when it has no tags left.
+fn apply_tags_to_cache(state: &mut State, machine: &str, data: &Value) {
+    let Some(id) = data["id"].as_str() else { return };
+    let mut rows = cached_rows(state, machine, TAGS).map(|(_, rows)| rows).unwrap_or_default();
+    rows.retain(|row| row["id"].as_str() != Some(id) || row["kind"] != data["kind"]);
+    if data["tags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+        rows.push(data.clone());
+    }
+    save_rows(state, machine, TAGS, &rows);
+}
+
 /// The snapshot as this hub's subscribers see it: the machine's name, qualified ids, and only the topics the hub asked for.
 fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.sessions.iter_mut().flatten() {
@@ -140,7 +161,10 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.workspaces.iter_mut().flatten() {
         qualify::workspace_row(machine, row);
     }
-    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces }
+    for row in snapshot.tags.iter_mut().flatten() {
+        qualify::tag_item(machine, row);
+    }
+    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces, tags: snapshot.tags }
 }
 
 /// `method` is `snapshot` for the one a link sends when it comes up, `missed` for one the remote sent after it fell behind.
@@ -159,11 +183,14 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     if let Some(rows) = &snapshot.workspaces {
         save_rows(&mut state, machine, WORKSPACES, rows);
     }
+    if let Some(rows) = &snapshot.tags {
+        save_rows(&mut state, machine, TAGS, rows);
+    }
     if let Some(details) = &snapshot.runs {
         upsert_runs(&mut state, machine, details.iter().map(|detail| detail["run"].clone()).collect(), true);
     }
     let line = notification(method, serde_json::to_value(Missed { seq, snapshot: qualified(machine, snapshot) }).expect("a snapshot is JSON"));
-    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces], line);
+    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces, Topic::Tags], line);
 }
 
 /// One line of a machine's events stream.
@@ -198,6 +225,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Workspaces
     } else if event.kind.starts_with("drive.") {
         Topic::Drive
+    } else if event.kind.starts_with("tag.") {
+        Topic::Tags
     } else {
         return;
     };
@@ -213,6 +242,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
             }
         }
         Topic::Runs if event.kind != "run.log" => upsert_runs(&mut state, machine, vec![event.data["run"].clone()], false),
+        Topic::Tags => apply_tags_to_cache(&mut state, machine, &event.data),
         _ => {}
     }
     qualify::event_data(machine, &event.kind, &mut event.data);
@@ -224,7 +254,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
 /// An offline machine has none: its rows are only in `session.list` and `task.list`, marked stale.
 pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Snapshot)> {
     let wants = |topic: Topic| topics.is_empty() || topics.contains(&topic);
-    if !(wants(Topic::Sessions) || wants(Topic::Tasks) || wants(Topic::Workspaces)) {
+    if !(wants(Topic::Sessions) || wants(Topic::Tasks) || wants(Topic::Workspaces) || wants(Topic::Tags)) {
         return Vec::new();
     }
     state
@@ -236,11 +266,12 @@ pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Sna
             let sessions = wants(Topic::Sessions).then(|| cached_sessions(state, name)).flatten().map(|(_, rows)| rows);
             let tasks = wants(Topic::Tasks).then(|| cached_tasks(state, name)).flatten().map(|(_, rows)| rows);
             let workspaces = wants(Topic::Workspaces).then(|| cached_workspaces(state, name)).flatten().map(|(_, rows)| rows);
-            if sessions.is_none() && tasks.is_none() && workspaces.is_none() {
+            let tags = wants(Topic::Tags).then(|| cached_rows(state, name, TAGS)).flatten().map(|(_, rows)| rows);
+            if sessions.is_none() && tasks.is_none() && workspaces.is_none() && tags.is_none() {
                 return None;
             }
             let seq = state.links.seqs.get(name).copied().unwrap_or(0);
-            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, workspaces, ..Snapshot::default() })))
+            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, workspaces, tags, ..Snapshot::default() })))
         })
         .collect()
 }

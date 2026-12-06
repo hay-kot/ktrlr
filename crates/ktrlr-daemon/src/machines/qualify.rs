@@ -63,6 +63,13 @@ fn qualify_address(machine: &str, address: &mut String) {
 }
 
 /// A session as `session.show` has it.
+/// A tagged item of `machine`, as a `tag.changed` event and the `tags` snapshot carry it: its id or address gets the machine.
+pub(crate) fn tag_item(machine: &str, row: &mut Value) {
+    if machine != LOCAL {
+        qualify_field(machine, row, "id");
+    }
+}
+
 /// A `tag.list` row of `machine`.
 pub(crate) fn tag_row(machine: &str, row: &mut Value) {
     set_machine(&mut row["machine"], machine);
@@ -271,6 +278,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 set_machine(slot, machine);
             }
         }
+        "tag.changed" => tag_item(machine, data),
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -314,7 +322,7 @@ fn strip_own(field: &mut Value) {
 
 /// A linked machine's snapshot in the form the hub keeps, as `from_remote`.
 pub(crate) fn snapshot_from_remote(snapshot: &mut ktrlr_proto::Snapshot) {
-    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces].into_iter().flatten() {
+    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags].into_iter().flatten() {
         rows.iter_mut().for_each(from_remote);
     }
 }

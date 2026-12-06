@@ -9648,7 +9648,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
+      "guidance": "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
       "input_schema": {
         "$defs": {
           "TagKind": {
@@ -9657,6 +9657,11 @@
               {
                 "const": "session",
                 "description": "A coding session or a chat (a chat is a session), by its id: `s-1a2b`.",
+                "type": "string"
+              },
+              {
+                "const": "terminal",
+                "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
                 "type": "string"
               }
             ]
@@ -9672,7 +9677,7 @@
             "type": "array"
           },
           "id": {
-            "description": "Its id, bare for this machine (`s-1a2b`) or with its machine (`box/s-1a2b`, `local/s-1a2b`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`) or with its machine (`box/s-1a2b`, `local/t7`).",
             "type": "string"
           },
           "kind": {
@@ -9705,6 +9710,11 @@
                 "const": "session",
                 "description": "A coding session or a chat (a chat is a session), by its id: `s-1a2b`.",
                 "type": "string"
+              },
+              {
+                "const": "terminal",
+                "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
+                "type": "string"
               }
             ]
           }
@@ -9735,7 +9745,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Add or remove tags on a session or chat",
+      "summary": "Add or remove tags on a session, chat or terminal",
       "toolset": "sessions"
     },
     {
@@ -9859,12 +9869,19 @@
               "tag": {
                 "description": "The tag as it was first spelled there.",
                 "type": "string"
+              },
+              "terminals": {
+                "description": "Plain terminals that carry it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
               "machine",
               "tag",
-              "sessions"
+              "sessions",
+              "terminals"
             ],
             "type": "object"
           },
@@ -9911,6 +9928,11 @@
                 "const": "session",
                 "description": "A coding session or a chat (a chat is a session), by its id: `s-1a2b`.",
                 "type": "string"
+              },
+              {
+                "const": "terminal",
+                "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
+                "type": "string"
               }
             ]
           }
@@ -9918,7 +9940,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
-            "description": "Its id, bare for this machine (`s-1a2b`) or with its machine (`box/s-1a2b`, `local/s-1a2b`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`) or with its machine (`box/s-1a2b`, `local/t7`).",
             "type": "string"
           },
           "kind": {
@@ -9952,6 +9974,11 @@
                 "const": "session",
                 "description": "A coding session or a chat (a chat is a session), by its id: `s-1a2b`.",
                 "type": "string"
+              },
+              {
+                "const": "terminal",
+                "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
+                "type": "string"
               }
             ]
           }
@@ -9982,7 +10009,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Replace the tags of a session or chat",
+      "summary": "Replace the tags of a session, chat or terminal",
       "toolset": "sessions"
     },
     {

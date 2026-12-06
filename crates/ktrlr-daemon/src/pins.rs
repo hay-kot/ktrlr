@@ -196,9 +196,18 @@ impl SeenTerminals {
     }
 
     /// Drops the pins of the terminals that ended in `changes`.
+    /// Also drops their tags, and on a snapshot the tags of every local address core no longer lists.
     pub(crate) fn follow(&mut self, state: &mut State, changes: &[Change]) {
         let ended = self.apply(changes);
         forget_terminals(state, &ended);
+        crate::item_tags::forget_terminals(state, &ended);
+        if let Some(terminals) = changes.iter().rev().find_map(|c| match c {
+            Change::Snapshot(terminals) => Some(terminals),
+            _ => None,
+        }) {
+            let listed: BTreeSet<String> = terminals.iter().filter(|t| is_local(&t.address)).map(|t| t.address.clone()).collect();
+            crate::item_tags::keep_terminals(state, &listed);
+        }
     }
 }
 

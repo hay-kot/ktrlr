@@ -690,7 +690,7 @@ fn tag_ops_edit_and_replace_a_sessions_tags_and_list_them() {
     let set = conn.call("tag.set", json!({"kind": "session", "id": bare, "tags": ["ui"]})).unwrap();
     assert_eq!(set["tags"], json!(["ui"]));
     let listed = conn.call("tag.list", json!({})).unwrap();
-    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "ui", "sessions": 1}]));
+    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "ui", "sessions": 1, "terminals": 0}]));
 
     assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "session", "id": "s-nope", "add": ["x"]})).unwrap_err()), "not_found");
     assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "session", "id": id, "add": ["a,b"]})).unwrap_err()), "invalid");
@@ -1770,6 +1770,31 @@ fn a_terminal_pin_ends_with_its_terminal() {
     h.changes.send(vec![Change::Snapshot(Vec::new())]).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(pins_of(&mut conn, json!({})).len(), 3, "a snapshot that changes nothing drops nothing");
+}
+
+/// A terminal's tags live on the daemon and go out on the tags topic; they end with the terminal, since core reuses its address.
+#[test]
+fn a_terminal_carries_tags_until_core_no_longer_lists_it() {
+    let h = Harness::start_with(|_, _| {}, vec![live("t1"), live("t2")]);
+    let mut conn = h.conn();
+    conn.call("session.list", json!({})).unwrap();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
+
+    let edited = conn.call("tag.edit", json!({"kind": "terminal", "id": "t1", "add": ["hack", "HACK", "docker"]})).unwrap();
+    assert_eq!(edited["tags"], json!(["hack", "docker"]));
+    sub.event_until(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!(["hack", "docker"]));
+    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "terminal", "id": "t9", "add": ["x"]})).unwrap_err()), "not_found");
+
+    let mut late = h.conn();
+    let subscribed = late.call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
+    assert_eq!(subscribed["snapshot"]["tags"], json!([{"kind": "terminal", "id": "t1", "tags": ["hack", "docker"]}]));
+    let listed = conn.call("tag.list", json!({})).unwrap();
+    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "docker", "sessions": 0, "terminals": 1}, {"machine": "local", "tag": "hack", "sessions": 0, "terminals": 1}]));
+
+    h.changes.send(vec![Change::Snapshot(vec![live("t2")])]).unwrap();
+    sub.event_until(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!([]));
+    assert!(conn.call("tag.list", json!({})).unwrap()["tags"].as_array().unwrap().is_empty());
 }
 
 #[test]

@@ -239,10 +239,13 @@ pub enum Topic {
     /// Drive: `drive.changed {machine, project, paths}` after documents change on disk. `project` is null when the project
     /// list itself can have changed, and `paths` is `["*"]` when the whole project (or root) should be read again.
     Drive,
+    /// Tags of items that carry no record of their own (plain terminals): `tag.changed {kind, id, tags}`
+    /// whenever one changes or ends. Sessions and chats carry their tags in `session.updated`.
+    Tags,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -286,6 +289,9 @@ pub struct Snapshot {
     /// The agent workspaces, each as `workspace.list` has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspaces: Option<Vec<Value>>,
+    /// The tagged terminals, each as a `tag.changed` event carries it: `{kind, id, tags}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -115,6 +115,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Workspaces) {
         snapshot.workspaces = Some(crate::agent_workspaces::snapshot(state));
     }
+    if topics.is_empty() || topics.contains(&Topic::Tags) {
+        snapshot.tags = Some(crate::item_tags::snapshot(state)?);
+    }
     crate::machines::qualify::own_snapshot(&mut snapshot);
     Ok(snapshot)
 }

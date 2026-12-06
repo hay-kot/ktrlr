@@ -193,7 +193,7 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
     if second.result.machine_id != machine_id {
         return Err(offline("the call and events streams reached different daemons"));
     }
-    events.send(&request(json!(2), "events.subscribe", json!({ "topics": remote::TOPICS })), link.write()).map_err(offline)?;
+    events.send(&request(json!(2), "events.subscribe", json!({ "topics": remote::topics(&second.result.features) })), link.write()).map_err(offline)?;
     let initial = match reply_to(&inbox, Stream::Events, 2, link.read(), &stop) {
         Ok((Ok(reply), _)) => {
             let mut initial = serde_json::from_value::<SubscribeResult>(reply).map_err(|e| offline(format!("events.subscribe answered with something else: {e}")))?;

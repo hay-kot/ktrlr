@@ -377,6 +377,73 @@ impl Pins {
     }
 }
 
+/// The tags of plain terminals on every machine, by app address (`t7`, `box/t7`), from the `tags` topic.
+/// Sessions and chats carry their tags in their own records.
+#[derive(Clone, Debug, Default)]
+pub struct TerminalTags {
+    by_address: HashMap<String, Vec<String>>,
+    seqs: HashMap<String, u64>,
+}
+
+impl TerminalTags {
+    /// The address an item of `machine` has in the app: bare on this computer, `box/t7` on box.
+    fn app_address(machine: &str, id: &str) -> String {
+        if machine == LOCAL_MACHINE || id.contains('/') { id.to_owned() } else { format!("{machine}/{id}") }
+    }
+
+    fn is_of(machine: &str, address: &str) -> bool {
+        match address.split_once('/') {
+            Some((m, _)) => m == machine,
+            None => machine == LOCAL_MACHINE,
+        }
+    }
+
+    fn replace(&mut self, machine: &str, seq: u64, rows: &[Value]) {
+        self.forget(machine);
+        self.seqs.insert(machine.to_owned(), seq);
+        for row in rows {
+            self.set(machine, row);
+        }
+    }
+
+    fn apply(&mut self, machine: &str, seq: u64, data: &Value) {
+        if self.seqs.get(machine).is_some_and(|&last| seq <= last) {
+            return;
+        }
+        self.seqs.insert(machine.to_owned(), seq);
+        self.set(machine, data);
+    }
+
+    fn set(&mut self, machine: &str, row: &Value) {
+        if row["kind"] != "terminal" {
+            return;
+        }
+        let Some(id) = row["id"].as_str() else { return };
+        let tags: Vec<String> = row["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
+        let address = Self::app_address(machine, id);
+        if tags.is_empty() {
+            self.by_address.remove(&address);
+        } else {
+            self.by_address.insert(address, tags);
+        }
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.by_address.retain(|address, _| !Self::is_of(machine, address));
+        self.seqs.remove(machine);
+    }
+
+    /// The terminal's tags; none when it has none or its machine has not said.
+    pub fn of(&self, address: &str) -> &[String] {
+        self.by_address.get(address).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// Every tag a terminal carries, for completion.
+    pub fn all(&self) -> impl Iterator<Item = &String> {
+        self.by_address.values().flatten()
+    }
+}
+
 /// The machine and the address or id on it that a pin names for an app id: `box/t7` is `("box", "t7")`, `t7` is `("local", "t7")`.
 pub fn pin_key(address: &str) -> (&str, &str) {
     address.split_once('/').unwrap_or((LOCAL_MACHINE, address))
@@ -529,6 +596,7 @@ struct Shared {
     workspaces: Workspaces,
     machines: Machines,
     pins: Pins,
+    terminal_tags: TerminalTags,
     /// How many `schedule.changed` events each workspace (by its id on the machine that owns it) has had: a view refetches its schedules when its count moves.
     schedule_changes: HashMap<String, u64>,
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
@@ -541,7 +609,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), drive_shows: Vec::new(), watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -556,6 +624,9 @@ impl Shared {
         // A daemon that predates the topic sends no list: that is not an empty one.
         if let Some(rows) = snapshot.workspaces {
             self.workspaces.replace(&machine, seq, rows);
+        }
+        if let Some(rows) = snapshot.tags {
+            self.terminal_tags.replace(&machine, seq, &rows);
         }
         // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
@@ -578,6 +649,8 @@ impl Shared {
             self.workspaces.apply(&machine, seq, &data);
         } else if kind == "schedule.changed" {
             self.apply_schedule_changed(&machine, &data);
+        } else if kind == "tag.changed" {
+            self.terminal_tags.apply(&machine, seq, &data);
         } else if kind == "drive.changed" {
             *self.drive_changes.entry(data["project"].as_str().map(str::to_owned)).or_default() += 1;
         } else if kind == "drive.show" {
@@ -597,6 +670,7 @@ impl Shared {
                 self.runs.forget(&name);
                 self.tasks.forget(&name);
                 self.workspaces.forget(&name);
+                self.terminal_tags.forget(&name);
             }
             return left;
         }
@@ -764,6 +838,21 @@ pub fn schedule_changes(workspace: &str) -> u64 {
 /// Reads the machine state under the lock.
 pub fn with_machines<T>(f: impl FnOnce(&Machines) -> T) -> T {
     f(&shared().machines)
+}
+
+/// Reads the terminal tags under the lock.
+pub fn with_terminal_tags<T>(f: impl FnOnce(&TerminalTags) -> T) -> T {
+    f(&shared().terminal_tags)
+}
+
+/// Terminal tags as a running daemon would send them, for window tests: `(address, tags)`.
+#[cfg(test)]
+pub fn set_terminal_tags_for_test(tags: &[(&str, &[&str])]) {
+    change(|s| {
+        for (address, list) in tags {
+            s.terminal_tags.by_address.insert((*address).to_owned(), list.iter().map(|t| (*t).to_owned()).collect());
+        }
+    });
 }
 
 /// Reads the pin state under the lock.
@@ -954,7 +1043,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags])?;
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.
@@ -1153,6 +1242,20 @@ mod tests {
         shared.apply_event(event(2, "box"));
         shared.apply_event(event(3, "box"));
         assert_eq!((shared.schedule_changes["local/workspace/ops"], shared.schedule_changes["box/workspace/ops"]), (1, 2));
+    }
+
+    #[test]
+    fn terminal_tags_follow_each_machine_by_app_address() {
+        let mut tags = TerminalTags::default();
+        tags.replace("local", 2, &[json!({"kind": "terminal", "id": "t1", "tags": ["hack"]})]);
+        tags.replace("box", 7, &[json!({"kind": "terminal", "id": "box/t1", "tags": ["gpu"]}), json!({"kind": "session", "id": "box/s-1", "tags": ["x"]})]);
+        assert_eq!((tags.of("t1"), tags.of("box/t1"), tags.of("box/s-1")), (&["hack".to_string()][..], &["gpu".to_string()][..], &[][..]));
+        tags.apply("local", 2, &json!({"kind": "terminal", "id": "t1", "tags": []}));
+        assert_eq!(tags.of("t1"), ["hack"], "seq 2 is in the snapshot");
+        tags.apply("local", 3, &json!({"kind": "terminal", "id": "t1", "tags": []}));
+        assert!(tags.of("t1").is_empty(), "an ended or untagged terminal has no tags");
+        tags.forget("box");
+        assert!(tags.of("box/t1").is_empty());
     }
 
     #[test]

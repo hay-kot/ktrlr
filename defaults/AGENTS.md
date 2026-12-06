@@ -2203,10 +2203,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   --add x --remove y` adds then removes (two writers that each add keep both, so
   agents use it), `ktrl tag set <kind> <id> --tag a --tag b` replaces the list
   (for an editor), and `ktrl tag list [--machine box]` lists the tags in use on
-  every machine with how many sessions carry each (`{tags: [{machine, tag,
-  sessions}]}`). Kind is `session` (a chat is a session); the id may name its
-  machine (`box/s-1a2b`), and the op runs on that machine, where the item's tags
-  live. A Code page filtered on `tag:x` shows what carries `x` from every
+  every machine with how many sessions and terminals carry each (`{tags:
+  [{machine, tag, sessions, terminals}]}`). Kind is `session` (a chat is a
+  session) or `terminal` (a plain terminal by address, `t7`); the id may name
+  its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
+  the item's tags live. A terminal's tags end when core removes it, because core
+  gives its address to the next terminal; they go out on the `tags` event topic
+  as `tag.changed {kind, id, tags}`. A Code page filtered on `tag:x` shows what carries `x` from every
   machine, so tag what you create for a project (`project/hackathon`) to put
   it on that page. Nothing inherits tags: tag each item you make.
 - `session create` answers at once with the session in state `creating`
@@ -2440,7 +2443,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   shows it. The `drive` topic sends it as `drive.show` with `machine`,
   `session`, `project`, `path` and `title`.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
-  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`;
+  (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;
   `schedule.changed` carries `machine`, `workspace` and `schedule`).
 - `ktrl mcp --tools tasks,sessions` serves ops as MCP tools on stdio.

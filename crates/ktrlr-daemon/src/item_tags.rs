@@ -1,42 +1,103 @@
 //! The tag ops (`tag.edit`, `tag.set`, `tag.list`) on this daemon's items. The hub has already
 //! sent an op on another machine's item there (`machines::route`), so every id here is local.
+//!
+//! A session's tags change with a `session.updated` event, as any change to its record does. A
+//! terminal has no record of its own, so its tags go out on the `tags` topic as `tag.changed`.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use ktrlr_ops::agent::tags::{TagEdit, TagKind, TagList, TagListOut, TagRow, TagSet, TagsOut};
-use ktrlr_proto::RpcError;
+use ktrlr_proto::{RpcError, Topic};
+use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE, TagChanges};
 
 use crate::agent_sessions::{publish, session_error};
-use crate::{Ctx, Router, State};
+use crate::{Ctx, Inner, Router, State};
 
 enum Change<'a> {
     Edit(TagChanges),
     Set(&'a [String]),
 }
 
-fn change(state: &mut State, kind: TagKind, id: &str, change: Change<'_>) -> Result<TagsOut, RpcError> {
+fn write(state: &mut State, key: sessions::ItemKey<'_>, change: Change<'_>) -> Result<Vec<String>, RpcError> {
+    match change {
+        Change::Edit(changes) => state.sessions.edit_item_tags(key, &changes),
+        Change::Set(tags) => state.sessions.set_item_tags(key, tags),
+    }
+    .map_err(session_error)
+}
+
+fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Result<TagsOut, RpcError> {
     match kind {
         TagKind::Session => {
+            let mut state = inner.state();
             let session = state.sessions.resolve(id).map_err(session_error)?;
-            let key = (session.machine.as_str(), ItemKind::Session, session.id.as_str());
-            let tags = match change {
-                Change::Edit(changes) => state.sessions.edit_item_tags(key, &changes),
-                Change::Set(tags) => state.sessions.set_item_tags(key, tags),
-            }
-            .map_err(session_error)?;
+            let tags = write(&mut state, (session.machine.as_str(), ItemKind::Session, session.id.as_str()), change)?;
             let session = state.sessions.get(&session.id).map_err(session_error)?;
-            publish(state, &session, "session.updated");
+            publish(&mut state, &session, "session.updated");
             Ok(TagsOut { kind, id: session.id, tags })
+        }
+        TagKind::Terminal => {
+            // Asked before the state lock: a core call must not hold up every other connection. A kept terminal that exited
+            // still holds its address and can restart, so it can carry tags, as it keeps its pin.
+            inner.terminals.get(id)?;
+            let mut state = inner.state();
+            let tags = write(&mut state, (LOCAL_MACHINE, ItemKind::Terminal, id), change)?;
+            publish_terminal(&mut state, id, &tags);
+            Ok(TagsOut { kind, id: id.to_owned(), tags })
+        }
+    }
+}
+
+fn terminal_row(address: &str, tags: &[String]) -> Value {
+    json!({ "kind": "terminal", "id": address, "tags": tags })
+}
+
+fn publish_terminal(state: &mut State, address: &str, tags: &[String]) {
+    state.hub.publish(Topic::Tags, "tag.changed", terminal_row(address, tags));
+}
+
+/// The tagged terminals of this machine, as the `tags` topic's snapshot.
+pub(crate) fn snapshot(state: &State) -> Result<Vec<Value>, RpcError> {
+    let tagged = state.sessions.tagged(ItemKind::Terminal).map_err(session_error)?;
+    Ok(tagged.into_iter().filter(|(machine, _, _)| machine == LOCAL_MACHINE).map(|(_, address, tags)| terminal_row(&address, &tags)).collect())
+}
+
+/// Drops the tags of local terminals that are not live, telling subscribers each one is now untagged.
+/// `live` must be every local terminal core lists, so a tag on an address core reuses never carries over.
+pub(crate) fn keep_terminals(state: &mut State, live: &BTreeSet<String>) {
+    match state.sessions.retain_terminal_tags(LOCAL_MACHINE, live) {
+        Ok(gone) => gone.iter().for_each(|address| publish_terminal(state, address, &[])),
+        Err(e) => tracing::warn!(error = %e, "cannot drop the tags of terminals that ended"),
+    }
+}
+
+/// Drops the tags of the local terminals in `ended`.
+pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
+    for address in ended {
+        let key = (LOCAL_MACHINE, ItemKind::Terminal, address.as_str());
+        match state.sessions.item_tags(key) {
+            Ok(tags) if tags.is_empty() => {}
+            Ok(_) => {
+                if let Err(e) = state.sessions.set_item_tags(key, &[]) {
+                    tracing::warn!(error = %e, "cannot drop the tags of a terminal that ended");
+                } else {
+                    publish_terminal(state, address, &[]);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "cannot read the tags of a terminal that ended"),
         }
     }
 }
 
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let tags = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions }).collect();
+    let tags = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals }).collect();
     Ok(TagListOut { tags, machines: Vec::new() })
 }
 
 pub fn tag_handlers(router: &mut Router) {
-    router.bind::<TagEdit>(|ctx: &mut Ctx, input| change(ctx.state, input.item.kind, &input.item.id, Change::Edit(TagChanges { add: input.add, remove: input.remove })));
-    router.bind::<TagSet>(|ctx: &mut Ctx, input| change(ctx.state, input.item.kind, &input.item.id, Change::Set(&input.tags)));
+    router.bind_free::<TagEdit>(|inner, _, input| change(inner, input.item.kind, &input.item.id, Change::Edit(TagChanges { add: input.add, remove: input.remove })));
+    router.bind_free::<TagSet>(|inner, _, input| change(inner, input.item.kind, &input.item.id, Change::Set(&input.tags)));
     router.bind::<TagList>(|ctx: &mut Ctx, _| list(ctx.state));
 }
