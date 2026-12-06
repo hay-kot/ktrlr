@@ -1,6 +1,6 @@
 //! The diagram card the reader draws for a Mermaid fence, and the error block for one Mermaid
 //! refuses. The card shows the diagram at 100% (fitted to the card, never enlarged), which the
-//! controls zoom and a drag pans; full screen is drawn but disabled until it exists.
+//! controls zoom and a drag pans.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -315,8 +315,8 @@ fn element_id(name: &'static str, key: usize) -> ElementId {
     ElementId::NamedInteger(name.into(), key as u64)
 }
 
-/// Zoom out, the percent, zoom in and full screen. Zoom is live when there is a diagram to zoom
-/// and fades at the ends of `STEPS`; full screen is faded and disabled until it exists.
+/// Zoom out, the percent and zoom in: live when there is a diagram to zoom, faded at the ends of
+/// `STEPS`.
 fn controls(state: &Entity<CardState>, key: usize, zoom: Zoom, geometry: Option<Geometry>) -> Div {
     let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
     let off = |button: Stateful<Div>| button.cursor_default().opacity(DISABLED_OPACITY);
@@ -383,10 +383,6 @@ fn controls(state: &Entity<CardState>, key: usize, zoom: Zoom, geometry: Option<
         .child(step("mermaid-zoom-out", Icon::Minus, "Zoom out", zoom.out()))
         .child(percent)
         .child(step("mermaid-zoom-in", Icon::Plus, "Zoom in", zoom.into()))
-        .child(off(
-            ui::icon_button(element_id("mermaid-full-screen", key), Icon::Expand, false)
-                .tooltip(tip("Full screen is not available yet")),
-        ))
 }
 
 /// What a fence Mermaid refused shows: no card, the reason, then the source.

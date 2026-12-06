@@ -939,7 +939,7 @@ The main ones:
   at its top right zoom out and in (25% to 400%); the percent resets to 100%.
   A zoomed diagram larger than the card pans by dragging inside it. The card
   keeps its height at every zoom, and the wheel still scrolls the document.
-  The full screen control shows faded and does not act yet. A diagram that
+  A diagram that
   has not rendered yet shows an empty card at its least height, and the old one
   faded while a theme change renders again. A fence Mermaid refuses shows no
   card: `mermaid: <message>` in red, then the fence's text with line numbers and
