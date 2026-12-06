@@ -39,10 +39,12 @@ pub fn state(markdown: &str, cx: &mut App) -> Entity<TextViewState> {
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
 /// `images` reads the document's relative images; without it they keep the text view's own handling.
-pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>) -> TextView {
+pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>, cx: &App) -> TextView {
+    let style = super::typography::style(crate::mods::text_view_style(&gpui_base::Theme::global(cx)), settings().text_size);
+    let view = TextView::new(state).style(style);
     let view = match images {
-        Some(images) => TextView::new(state).image_source(move |uri| images(uri)),
-        None => TextView::new(state),
+        Some(images) => view.image_source(move |uri| images(uri)),
+        None => view,
     };
     let view = match on_select {
         Some(on_select) => view.on_selection_change(move |selection, window, cx| on_select(selection, window, cx)),
@@ -170,7 +172,10 @@ pub fn render_header(header: &Header, window: &mut Window, cx: &mut App) -> AnyE
         .pb(z(8.0))
         .child(properties)
         .when(is_open, |d| d.children(front_matter(&header.rows).map(|t| t.mt(z(4.0)).mb(z(8.0)))))
-        .when_some(header.title.clone(), |d, title| d.child(div().pt(z(8.0)).text_size(z(24.0)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.25)).child(title)))
+        .when_some(header.title.clone(), |d, title| {
+            let h1 = super::typography::heading_size(1, settings().text_size);
+            d.child(div().debug_selector(|| "drive-doc-title".into()).pt(z(8.0)).text_size(h1).font_weight(FontWeight::SEMIBOLD).line_height(relative(super::typography::HEADING_LINE_HEIGHT)).text_color(c("foreground")).child(title))
+        })
         .into_any_element()
 }
 
@@ -186,28 +191,50 @@ pub fn side_padding(pane: Pixels, column: Pixels, margin: Pixels) -> Pixels {
 /// Called when a selection in the reader settles, and with `None` when it is cleared.
 pub type OnSelect = Rc<dyn Fn(Option<&gpui_base::TextViewSelection>, &mut Window, &mut App)>;
 
-pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>) -> Div {
+pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>, cx: &App) -> Div {
     let reader = settings();
     let padding = side_padding(pane.get(), z(reader.width), z(28.0));
     column.set((pane.get() - padding * 2.0).max(px(0.0)));
+    // This frame's bounds, for the wheel listener below: events come after the frame that set them.
+    let drawn: Rc<Cell<Bounds<Pixels>>> = Rc::default();
     let measure = canvas(
-        move |bounds, window, _| {
-            if pane.replace(bounds.size.width) != bounds.size.width {
-                // A refresh asked for while the frame draws is dropped (`Window::refresh`).
-                window.on_next_frame(|window, _| window.refresh());
+        {
+            let drawn = drawn.clone();
+            move |bounds, window, _| {
+                drawn.set(bounds);
+                if pane.replace(bounds.size.width) != bounds.size.width {
+                    // A refresh asked for while the frame draws is dropped (`Window::refresh`).
+                    window.on_next_frame(|window, _| window.refresh());
+                }
             }
         },
         |_, _, _, _| {},
     )
     .absolute()
     .size_full();
+    // The margins are padding on the text view, outside its scrolling list, so a wheel there would
+    // reach nothing. The whole pane scrolls the document, as a browser page does. Over the text the
+    // list scrolls itself and this listener stays out of it.
+    let list = state.read(cx).list_state().clone();
+    let on_margin_scroll = move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
+        if in_margin(drawn.get(), padding, event.position) {
+            list.scroll_by(-event.delta.pixel_delta(window.line_height()).y);
+            window.refresh();
+        }
+    };
     div()
         .relative()
         .size_full()
         .text_size(z(reader.text_size))
         .line_height(relative(reader.line_spacing))
+        .on_scroll(on_margin_scroll)
         .child(measure)
-        .child(view(state, column, full_screen, images, on_select).size_full().px(padding).pb(z(24.0)))
+        .child(view(state, column, full_screen, images, on_select, cx).size_full().px(padding))
+}
+
+/// Whether `at` is beside the text column of a reader drawn in `bounds` with `padding` either side.
+fn in_margin(bounds: Bounds<Pixels>, padding: Pixels, at: Point<Pixels>) -> bool {
+    bounds.contains(&at) && (at.x < bounds.left() + padding || at.x >= bounds.right() - padding)
 }
 
 /// The front matter's keys and values as text, `title` left out (the header shows it). A nested
@@ -260,7 +287,18 @@ pub fn front_matter(rows: &[(String, String)]) -> Option<Div> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Bounds, point, px, size};
     use serde_json::json;
+
+    #[test]
+    fn only_the_space_beside_the_text_column_is_margin() {
+        let bounds = Bounds::new(point(px(100.0), px(50.0)), size(px(1000.0), px(600.0)));
+        let margin = |x: f32, y: f32| super::in_margin(bounds, px(120.0), point(px(x), px(y)));
+        assert!(margin(110.0, 300.0) && margin(1090.0, 300.0), "both sides");
+        assert!(margin(219.0, 60.0) && margin(980.0, 640.0), "up to the column's edges, top to bottom");
+        assert!(!margin(220.0, 300.0) && !margin(600.0, 300.0) && !margin(979.0, 300.0), "the text column is the list's");
+        assert!(!margin(90.0, 300.0) && !margin(1110.0, 300.0) && !margin(150.0, 700.0), "outside the reader");
+    }
 
     #[test]
     fn front_matter_reads_as_text_rows_without_the_title() {

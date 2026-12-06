@@ -2064,15 +2064,20 @@ pub fn apply_theme(cx: &mut App) {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
-            // Markdown code blocks otherwise sit on gpui-base's `accent`, which
-            // is ktrlr's faint `hover`: code read washed out on every surface.
-            use gpui::Styled as _;
-            let code = gpui::StyleRefinement::default().text_color(crate::settings::color("code_foreground")).rounded(gpui::px(6.0));
-            let style = gpui_base::TextViewStyle::from_theme(theme).with_code_background(crate::settings::color("code")).with_code_block(code);
+            let style = text_view_style(theme);
             cx.set_global(gpui_base::TextViewDefaults::new().with_style(style));
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }
+}
+
+/// The style every TextView starts from. The Drive reader builds on it (`drive_view::typography`).
+pub fn text_view_style(theme: &gpui_base::Theme) -> gpui_base::TextViewStyle {
+    // Markdown code blocks otherwise sit on gpui-base's `accent`, which
+    // is ktrlr's faint `hover`: code read washed out on every surface.
+    use gpui::Styled as _;
+    let code = gpui::StyleRefinement::default().text_color(crate::settings::color("code_foreground")).rounded(gpui::px(6.0));
+    gpui_base::TextViewStyle::from_theme(theme).with_code_background(crate::settings::color("code")).with_code_block(code)
 }
 
 fn capabilities() -> Capabilities {

@@ -138,6 +138,16 @@ A machine or remote that can't be reached shows in one shared strip at the botto
 
 - Component: `ui::connection_strip` (`src/ui/connection_strip.rs`): `line(machine, error)` builds a line and `strip(id, lines)` draws the strip, or nothing while there are no lines. Drive's tree (`banners` in `src/drive_view/mod.rs`) and the Inbox panel (`Listing::strip_lines` in `src/inbox_view/panel.rs`) use it.
 
+## Documents read like Hive's
+
+Rendered documents (Drive's reader, and any view that reads Markdown at length) take their type from one place: `src/drive_view/typography.rs`, which follows Hive's Drive reader (t-28fjophh). Change a value there, never on a view.
+
+- Ink in three steps: body text `muted`, headings and inline code `foreground`, quotes and list markers `dim`. Full-contrast body text tires the eye on a long read.
+- Line height 1.65 (`drive.reader.line_spacing`), a 10 px paragraph gap, headings 1.41/1.22/1.11/1.04 of the body at line height 1.3, semibold. The header's title is the h1 size.
+- Code at 0.86 of the body, line height 1.5, 12/14 px padding, radius 7. Tables are rules between rows: no frame but the last rule, no column lines, a quiet `dim` header with no fill.
+- Keep the width (`drive.reader.width`). Hive reads in Inter; ktrlr in Geist, and GPUI has no letter spacing, so the font is the one open difference.
+- The whole pane scrolls the document, margins included, and the text runs to the pane's bottom edge: no padding on the scroll viewport, which would clip the text short of the edge (`reader::column`).
+
 ## Text areas where people write
 
 Comments, prompts and other free text get a multi-line text area: Enter types a newline, Cmd+Enter (Ctrl+Enter off macOS) sends, and the hint says so. See `ui::text_area` in `src/tasks_view/detail.rs`.

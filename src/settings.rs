@@ -703,7 +703,7 @@ pub struct Reader {
 
 impl Default for Reader {
     fn default() -> Self {
-        Reader { text_size: 14.0, line_spacing: 1.6, width: 760.0 }
+        Reader { text_size: 14.0, line_spacing: 1.65, width: 760.0 }
     }
 }
 

@@ -15,6 +15,7 @@ pub mod images;
 pub mod fences;
 pub mod mermaid;
 pub mod reader;
+mod typography;
 mod search;
 pub mod web;
 mod words;
@@ -1539,7 +1540,7 @@ impl DriveView {
                 let on_select: reader::OnSelect = Rc::new(move |selection, _, cx| {
                     this.update(cx, |this, cx| this.reader_selected(selection, cx)).ok();
                 });
-                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images), Some(on_select)).into_any_element()
+                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images), Some(on_select), cx).into_any_element()
             }
             _ => div().into_any_element(),
         };
@@ -3591,10 +3592,25 @@ mod tests {
         state.update(cx, |s, cx| s.select_all(cx));
     }
 
+    /// The left edge of the reader's text column (`reader::side_padding`).
+    fn text_left(reader: gpui::Bounds<gpui::Pixels>) -> gpui::Pixels {
+        reader.origin.x + super::reader::side_padding(reader.size.width, crate::settings::z(super::reader::settings().width), crate::settings::z(28.0))
+    }
+
+    /// The middle of the body's first line, under the header's title. Found by the layout, not a fixed offset,
+    /// so a change to the reader's type keeps the drags on that line.
+    fn first_line_y(cx: &mut gpui::VisualTestContext) -> gpui::Pixels {
+        let title = cx.debug_bounds("drive-doc-title").expect("the header shows the title");
+        let reader = super::reader::settings();
+        // The header block's bottom padding (`reader::render_header`), then the gap under a block.
+        title.bottom() + crate::settings::z(8.0) + gpui::rems(super::typography::PARAGRAPH_GAP).to_pixels(cx.update(|window, _| window.rem_size())) + crate::settings::z(reader.text_size * reader.line_spacing) * 0.5
+    }
+
     /// A real drag over part of the reader's first line, as a person selects.
     fn drag_over_text(cx: &mut gpui::VisualTestContext) {
         let reader = cx.debug_bounds("drive-reader").expect("the reader is drawn");
-        let (from, to) = (reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(300.0), gpui::px(100.0)), reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(100.0), gpui::px(120.0)));
+        let line = first_line_y(cx);
+        let (from, to) = (gpui::point(text_left(reader), line), gpui::point(reader.center().x - gpui::px(100.0), line));
         let none = gpui::Modifiers::none();
         cx.simulate_mouse_move(from, None, none);
         cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
@@ -4004,8 +4020,9 @@ mod tests {
         let (_, view, cx) = commented(cx, body, vec![remark("a", "Second paragraph", false)], vec![]);
         let reader = cx.debug_bounds("drive-reader").unwrap();
         let column = cx.debug_bounds("drive-comments").expect("the column is open");
-        let from = reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(300.0), gpui::px(120.0));
-        let to = column.origin + gpui::point(gpui::px(40.0), gpui::px(120.0));
+        let line = first_line_y(cx);
+        let from = gpui::point(reader.center().x - gpui::px(300.0), line);
+        let to = gpui::point(column.origin.x + gpui::px(40.0), line);
         let none = gpui::Modifiers::none();
         cx.simulate_mouse_move(from, None, none);
         cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
@@ -4074,6 +4091,29 @@ mod tests {
         }
         view.read_with(cx, |v, _| assert_eq!(v.comments.active.as_deref(), Some("far")));
         assert!(offset(cx) != before, "the reader scrolled from {before:?}");
+    }
+
+    /// t-snnd9xut: the wheel scrolled the document only over its text column. The margins beside it
+    /// scroll it too, and over the text it scrolls once, not twice.
+    #[gpui::test]
+    fn the_wheel_scrolls_the_document_from_its_margins_as_from_its_text(cx: &mut gpui::TestAppContext) {
+        let filler: String = (0..120).map(|i| format!("Filler paragraph number {i} with a few words.\n\n")).collect();
+        let (_, view, cx) = commented(cx, &format!("# Plan\n\n{filler}"), vec![], vec![]);
+        let offset = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, cx| v.markdown.as_ref().unwrap().read(cx).list_state().scroll_px_offset_for_scrollbar().y);
+        let reader = cx.debug_bounds("drive-reader").expect("the reader is drawn");
+        let wheel = |cx: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>| {
+            cx.simulate_event(gpui::ScrollEvent { position, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), gpui::px(-120.0))), ..Default::default() });
+            draw(cx);
+        };
+        let start = offset(cx);
+        wheel(cx, reader.origin + gpui::point(gpui::px(6.0), reader.size.height * 0.5));
+        let from_margin = offset(cx);
+        assert!(from_margin != start, "the left margin scrolls the document");
+        wheel(cx, reader.center());
+        let from_text = offset(cx);
+        assert_eq!((from_text - from_margin).abs(), (from_margin - start).abs(), "the text scrolls by the same step, not twice");
+        wheel(cx, reader.origin + gpui::point(reader.size.width - gpui::px(6.0), reader.size.height * 0.5));
+        assert!(offset(cx) != from_text, "the right margin scrolls it too");
     }
 
     #[gpui::test]

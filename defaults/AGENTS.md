@@ -1410,7 +1410,7 @@ What's about the user, never a look:
   program. When a popup goes, the keyboard goes back to the terminal that opened
   it, else the active pane. It belongs to no space or tab. `launcher.open {id}`
   does the same and answers `shown`. Applied live.
-- `drive`: the Drive reader, `{ "reader": { "text_size": 14, "line_spacing": 1.6, "width": 760 } }`.
+- `drive`: the Drive reader, `{ "reader": { "text_size": 14, "line_spacing": 1.65, "width": 760 } }`.
   `text_size` is the body text in points (10 to 24), `line_spacing` the line
   height as a multiple of it (1 to 2.4), and `width` the widest a line gets
   (400 to 1600). Each key is optional, and an edit shows at once in every
