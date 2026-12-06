@@ -1966,6 +1966,11 @@ All of it is in `ktrlr.d.ts`. In short:
   without `at` that a click on a button opens hangs from that button (below,
   left edges aligned, above when there is no room); a right-click menu opens
   at the pointer.
+  An overlay can hold a `layout` of blocks instead of one mod: terminals, mods
+  and view blocks (`{ view: "tasks" }`, `{ view: "drive" }`, any view kind), each
+  with its own view like a pane in a tab. A dialog or popup layout with no
+  terminal closes on Esc like a mod dialog. One with a terminal keeps Esc for
+  the terminal (agents use it), so give it a way to close.
   `notify({ title, body, detail, level, icon, timeout })` posts a notification,
   drawn by the layout-chosen mod (default: `toast`); `detail` is a quiet line
   under the body. An agent that finished or needs you posts one named after

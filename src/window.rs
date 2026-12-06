@@ -497,6 +497,12 @@ struct Overlay {
     anchor: Option<Bounds<Pixels>>,
 }
 
+impl Overlay {
+    fn holds_terminal(&self) -> bool {
+        self.layout.as_ref().is_some_and(|l| !l.terminals().is_empty())
+    }
+}
+
 enum DividerResize {
     Before,
     After,
@@ -1642,18 +1648,25 @@ impl AppWindow {
         let _ = std::fs::write(file("layout.error"), format!("layouts/{name}.json was not applied: {message}\n"));
     }
 
+    /// The view blocks of `kind` (id and props): the panes of every tab and the
+    /// blocks of every overlay layout. Each view kind's entities come from here,
+    /// so a view block works wherever a layout can put one.
+    fn view_blocks(&self, kind: &str) -> Vec<(String, Value)> {
+        let in_tabs = self.model.tabs().flat_map(|t| t.root.panes());
+        let in_overlays = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(Node::panes);
+        in_tabs
+            .chain(in_overlays)
+            .filter_map(|n| match n.content() {
+                Some(Content::View { view, props }) if view == kind => Some((n.id.clone(), props.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Gives each tasks pane in a tab its own tasks view, scoped as its props
     /// say, and drops the views of panes that are gone.
     fn sync_pane_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panes: Vec<(String, Value)> = self
-            .model
-            .tabs()
-            .flat_map(|t| t.root.panes())
-            .filter_map(|n| match n.content() {
-                Some(Content::View { view, props }) if view == crate::tasks_view::VIEW => Some((n.id.clone(), props.clone())),
-                _ => None,
-            })
-            .collect();
+        let panes = self.view_blocks(crate::tasks_view::VIEW);
         self.pane_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
         for (pane, props) in panes {
             if self.pane_views.contains_key(&pane) {
@@ -1666,15 +1679,7 @@ impl AppWindow {
             }
             self.pane_views.insert(pane, view);
         }
-        let runs: Vec<(String, String)> = self
-            .model
-            .tabs()
-            .flat_map(|t| t.root.panes())
-            .filter_map(|n| match n.content() {
-                Some(Content::View { view, props }) if view == crate::run_view::VIEW => Some((n.id.clone(), props["run"].as_str()?.to_owned())),
-                _ => None,
-            })
-            .collect();
+        let runs: Vec<(String, String)> = self.view_blocks(crate::run_view::VIEW).into_iter().filter_map(|(id, props)| Some((id, props["run"].as_str()?.to_owned()))).collect();
         self.run_views.retain(|id, _| runs.iter().any(|(p, _)| p == id));
         for (pane, run) in runs {
             if self.run_views.contains_key(&pane) {
@@ -1691,15 +1696,7 @@ impl AppWindow {
             });
             self.run_views.insert(pane, (view, subscription));
         }
-        let workspaces: Vec<(String, Value)> = self
-            .model
-            .tabs()
-            .flat_map(|t| t.root.panes())
-            .filter_map(|n| match n.content() {
-                Some(Content::View { view, props }) if view == crate::workspace_view::VIEW => Some((n.id.clone(), props.clone())),
-                _ => None,
-            })
-            .collect();
+        let workspaces = self.view_blocks(crate::workspace_view::VIEW);
         self.workspace_views.retain(|id, _| workspaces.iter().any(|(p, _)| p == id));
         for (pane, props) in workspaces {
             if self.workspace_views.contains_key(&pane) {
@@ -1730,15 +1727,7 @@ impl AppWindow {
 
     fn sync_drive_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_drive = |n: &Node| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW);
-        let panes: Vec<(String, Value)> = self
-            .model
-            .tabs()
-            .flat_map(|t| t.root.panes())
-            .filter_map(|n| match n.content() {
-                Some(Content::View { view, props }) if view == crate::drive_view::VIEW => Some((n.id.clone(), props.clone())),
-                _ => None,
-            })
-            .collect();
+        let panes = self.view_blocks(crate::drive_view::VIEW);
         self.drive_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
         for (pane, props) in panes {
             if self.drive_views.contains_key(&pane) {
@@ -1771,7 +1760,9 @@ impl AppWindow {
 
     /// The Drive views that are on screen: the open tab's Drive panes, then the Drive page when its block is shown.
     fn drive_views_on_screen(&self) -> Vec<Entity<crate::drive_view::DriveView>> {
-        let panes = self.model.active_tab().into_iter().flat_map(|t| t.root.panes()).filter_map(|n| self.drive_views.get(&n.id).map(|(view, _)| view.clone()));
+        let in_tab = self.model.active_tab().into_iter().flat_map(|t| t.root.panes());
+        let in_overlays = self.overlays.iter().filter_map(|o| o.layout.as_ref()).flat_map(Node::visible_blocks);
+        let panes = in_tab.chain(in_overlays).filter_map(|n| self.drive_views.get(&n.id).map(|(view, _)| view.clone()));
         let page = self.drive_page.iter().filter(|_| self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW))).map(|(view, _)| view.clone());
         panes.chain(page).collect()
     }
@@ -6658,6 +6649,7 @@ impl AppWindow {
         }
         if has_layout {
             self.sync(window, cx);
+            self.sync_pane_views(window, cx);
             if kind.modal_keys()
                 && let Some(t) = first_term.and_then(|b| self.terms.get(&b))
             {
@@ -6918,6 +6910,7 @@ impl AppWindow {
             self.remove_copy(&o.slot, window, cx);
             if o.layout.is_some() {
                 self.sync(window, cx);
+                self.sync_pane_views(window, cx);
             } else {
                 self.publish_shown_copies();
             }
@@ -8186,7 +8179,7 @@ impl AppWindow {
                 .id(SharedString::from(format!("ov-{}", o.id)))
                 .track_focus(&o.focus)
                 // Esc stays with terminals (agents use it to interrupt) and windows.
-                .when(o.layout.is_none() && o.kind.modal_keys(), |d| d.key_context("Overlay"))
+                .when(o.kind.modal_keys() && !o.holds_terminal(), |d| d.key_context("Overlay"))
                 .when(sized(o.size.width), |d| d.w(w))
                 .when(sized(o.size.height), |d| if o.fit { d.max_h(h) } else { d.h(h) })
                 .when(!o.bare, |d| d.bg(c("popover")).border_1().border_color(c("border")).rounded(settings::z(8.0)).shadow_lg())
@@ -10908,6 +10901,75 @@ mod tests {
         view.update(cx, |this, _| {
             assert!(!this.pane_views.contains_key(&split), "closing the pane drops its view");
             assert!(this.pane_views.contains_key(&pane));
+        });
+    }
+
+    #[test]
+    fn a_dialog_layout_hosts_view_blocks_and_escape_closes_it() {
+        in_own_process("overlay_view_blocks");
+    }
+
+    /// A view block in an overlay layout gets its own view, like a pane in a tab (shared by every view kind),
+    /// and a layout dialog with no terminal closes on Esc.
+    #[gpui::test]
+    fn overlay_view_blocks(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("overlay_view_blocks") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "tasks": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        let spec = json!({ "kind": "dialog", "width": 0.8, "height": 0.8, "layout": { "type": "row", "children": [
+            { "id": "list", "type": "block", "content": { "view": "tasks" } },
+            { "id": "docs", "type": "block", "content": { "view": "drive" } },
+        ] } });
+        let blocks = view.update_in(cx, |this, window, cx| {
+            this.open_overlay("picker".into(), spec, window, cx);
+            let blocks: Vec<String> = this.overlays[0].layout.as_ref().unwrap().panes().iter().map(|n| n.id.clone()).collect();
+            assert_eq!(blocks.len(), 2, "{blocks:?}");
+            assert!(this.pane_views.contains_key(&blocks[0]), "a Tasks block in a dialog has its own tasks view");
+            assert!(this.drive_views.contains_key(&blocks[1]), "every view kind syncs from overlay layouts, not only Tasks");
+            assert!(!this.overlays[0].holds_terminal());
+            blocks
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("tasks-view").is_some(), "the Tasks view is drawn in the dialog");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        view.update(cx, |this, _| {
+            assert!(this.overlays.is_empty(), "Esc closes a layout dialog that holds no terminal");
+            assert!(!this.pane_views.contains_key(&blocks[0]) && !this.drive_views.contains_key(&blocks[1]), "closing the dialog drops its views");
+        });
+    }
+
+    #[test]
+    fn a_popup_with_a_terminal_keeps_escape_for_the_terminal() {
+        in_own_process("overlay_terminal_escape");
+    }
+
+    #[gpui::test]
+    fn overlay_terminal_escape(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("overlay_terminal_escape") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let spec = json!({ "kind": "popup", "at": { "x": 40, "y": 40 }, "width": 0.6, "height": 0.6, "layout": { "type": "block", "id": "term", "content": { "terminal": "t9" } } });
+        view.update_in(cx, |this, window, cx| {
+            this.open_overlay("launcher-like".into(), spec, window, cx);
+            assert!(this.overlays[0].holds_terminal());
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.overlays.len(), 1, "Esc goes to the terminal, not to overlay.close");
+            let term = this.overlays[0].layout.as_ref().unwrap().panes()[0].id.clone();
+            assert!(this.terms.get(&term).is_some_and(|t| t.focus.is_focused(window)), "the terminal holds the keyboard");
         });
     }
 

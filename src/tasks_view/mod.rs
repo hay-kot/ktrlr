@@ -759,6 +759,7 @@ impl Render for TasksView {
         self.new_comment.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         let base = div()
             .id("tasks-view")
+            .debug_selector(|| "tasks-view".into())
             .track_focus(&self.focus)
             // A click anywhere in the view puts focus here so Esc reaches it;
             // a field the click focused keeps it.

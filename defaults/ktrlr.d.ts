@@ -713,9 +713,10 @@ export interface OverlaySpec {
   /** One mod, or `layout`. */
   mod?: string;
   props?: Record<string, unknown>;
-  /** Blocks as in layouts/*.json (`{ terminal: "t7" }` blocks too), instead of `mod`. Its mods get
-   *  `props().overlay`. Esc goes to its terminals (agents use it), so give it a way to close.
-   *  Closes itself when its terminal ends. */
+  /** Blocks as in layouts/*.json (`{ terminal: "t7" }` and `{ view: "tasks" }` blocks too), instead
+   *  of `mod`. Its mods get `props().overlay`; each view block has its own view, as a pane in a tab
+   *  does. A dialog or popup with no terminal closes on Esc. With a terminal, Esc goes to the
+   *  terminal (agents use it), so give it a way to close. Closes itself when its terminal ends. */
   layout?: unknown;
   /** dialog: centered, dims the window. popup: at `at`; without it, a popup a click on a button
    *  opens hangs from that button (below it, left edges aligned, above it when there is no room
