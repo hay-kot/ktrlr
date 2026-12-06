@@ -244,7 +244,7 @@ impl AppWindow {
             self.model
                 .spaces
                 .iter()
-                .filter(|p| !p.is_page_space() && !crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()))
+                .filter(|p| !p.is_window_space() && !crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref()))
                 .flat_map(|p| p.tabs.iter().flat_map(|t| t.root.terminals()))
                 .map(|pane| pane.terminal().map(|addr| tags.of(addr).to_vec()).unwrap_or_default())
                 .collect()

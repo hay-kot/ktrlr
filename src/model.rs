@@ -79,7 +79,30 @@ pub fn is_page_space(id: &str) -> bool {
     id.starts_with(PAGE_SPACE_PREFIX)
 }
 
+const INBOX_SPACE_PREFIX: &str = "inbox:";
+
+/// The space an inbox's tab (or a sheet's flow tab) lives in, so it sits beside the sessions
+/// instead of inside whichever one is active. `inbox` is the inbox or sheet id, which already
+/// names its machine. Window view state like a page space: never a session, never in a
+/// machine's document.
+pub fn inbox_space(inbox: &str) -> String {
+    format!("{INBOX_SPACE_PREFIX}{inbox}")
+}
+
+pub fn is_inbox_space(id: &str) -> bool {
+    id.starts_with(INBOX_SPACE_PREFIX)
+}
+
+/// A space that exists only in this window and is no session.
+pub fn is_window_space(id: &str) -> bool {
+    is_page_space(id) || is_inbox_space(id)
+}
+
 impl Space {
+    pub fn is_window_space(&self) -> bool {
+        is_window_space(&self.id)
+    }
+
     /// Whether this is a machine's space for plain terminals, which is not a session.
     pub fn holds_plain_terminals(&self) -> bool {
         crate::mirror::local(&self.id, self.machine.as_deref()) == TERMINALS_SPACE
@@ -354,6 +377,8 @@ impl Model {
                 "Terminals"
             } else if is_page_space(space) {
                 "Page"
+            } else if is_inbox_space(space) {
+                "Inbox"
             } else {
                 return false;
             };
@@ -588,7 +613,7 @@ impl Model {
         let Some(pi) = self.spaces.iter().position(|p| p.id == id) else { return vec![] };
         let was_active = self.active_index() == Some(pi);
         let p = self.spaces.remove(pi);
-        if !p.is_page_space() {
+        if !p.is_window_space() {
             self.recent.retain(|r| r.name != p.name);
             self.recent.insert(0, Recent { name: p.name.clone(), folder: p.folder.clone() });
             self.recent.truncate(20);
@@ -835,7 +860,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
         "named": !p.name.is_empty(),
         "folder": p.folder,
         "machine": p.machine,
-        "plain": p.holds_plain_terminals() || p.is_page_space(),
+        "plain": p.holds_plain_terminals() || p.is_window_space(),
         "branch": branch,
         "active": m.active.as_deref() == Some(&p.id),
         "status": m.rollup(&all),

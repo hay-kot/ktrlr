@@ -298,6 +298,10 @@ impl InboxPanel {
         }
     }
 
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
     pub fn select(&mut self, inbox: Option<String>, cx: &mut Context<Self>) {
         self.selected = inbox;
         cx.notify();

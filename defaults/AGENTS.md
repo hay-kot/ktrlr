@@ -3199,7 +3199,8 @@ inbox, and the section shows them all: each machine is a group, then its
 sheets as headings, the folders their inboxes name, then the inboxes with
 their unread counts. A button in the sidebar's top bar swaps the sidebar between the
 sessions' sections and the Inbox section alone, and puts the sections back
-(each Code tab keeps its own). Clicking an inbox opens it as a tab: items
+(each Code tab keeps its own). Clicking an inbox opens it as a tab in its own
+space, beside the sessions and never inside the active one: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
 each new item, an Archived group below the list (closed by default, read when
 it opens; its rows say Merged, Closed or Archived, and an archived item is never
@@ -3214,6 +3215,7 @@ sheet the daemon refused shows its error under its heading, not as a toast
 (only `daemon.json` errors toast).
 
 - `inbox.open {inbox?}` opens an inbox (`<machine>/<sheet>/<node>`) as a tab
+  in its own space (`inbox:<inbox>`), and the active session keeps its tabs
   (default: the selected one in the section, else the first). A tab that shows it already
   is shown instead.
 - `inbox.refresh {inbox?, sheet?}` polls sources now and answers at once;
@@ -3248,7 +3250,7 @@ sheet the daemon refused shows its error under its heading, not as a toast
   back after a restart.
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
-- `flow.open {sheet}` opens a sheet as a tab: the flow view, a graph of its
+- `flow.open {sheet}` opens a sheet as a tab in its own space (`inbox:<machine>/<sheet>`): the flow view, a graph of its
   nodes and wires. `sheet` is `<machine>/<sheet>` as the section lists
   it, or a bare `<sheet>` for this machine; a click on a sheet's heading in the
   section does the same, and a tab that shows the sheet already is shown

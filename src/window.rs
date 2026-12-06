@@ -1968,6 +1968,17 @@ impl AppWindow {
             });
             self.inbox_views.insert(pane, (view, subscription));
         }
+        let open_inbox = self.model.active_space().filter(|s| model::is_inbox_space(&s.id)).and_then(|s| s.active_tab()).and_then(|t| {
+            t.root.panes().into_iter().find_map(|n| match n.content() {
+                Some(Content::View { view, props }) if view == crate::inbox_view::VIEW => props["inbox"].as_str().map(str::to_owned),
+                _ => None,
+            })
+        });
+        if let Some((panel, _)) = &self.inbox_panel
+            && panel.read(cx).selected() != open_inbox.as_deref()
+        {
+            panel.update(cx, |p, cx| p.select(open_inbox, cx));
+        }
     }
 
     /// The inbox view an `inbox.*` reading command acts on: `pane` when given, else the one with the keyboard, else the focused pane's, else the only one.
@@ -1992,58 +2003,41 @@ impl AppWindow {
         view.0.read(cx).selected_item().map(|i| (i.id.clone(), i.archived()))
     }
 
-    /// The inbox's tab: the one that shows it already, else a new tab in the shown space. It goes around `view_content`, as the
-    /// workspace editor does, because the kind is for its own commands and fits no space.
+    /// The inbox's tab: the one that shows it already, else a new tab in the inbox's own space, which it makes the active one so
+    /// the session that was active stays as it was. It goes around `view_content`, as the workspace editor does, because the
+    /// kind is for its own commands and fits no session.
     fn open_inbox(&mut self, inbox: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let kind = crate::inbox_view::VIEW;
         crate::inbox_view::check_inbox(inbox)?;
-        let shown = self.model.tabs().find_map(|t| {
-            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props["inbox"] == inbox))?;
-            Some((t.id.clone(), pane.id.clone()))
-        });
         if let Some((panel, _)) = &self.inbox_panel {
             panel.update(cx, |p, cx| p.select(Some(inbox.to_owned()), cx));
         }
-        if let Some((tab, pane)) = shown {
-            self.model.select_tab(&tab);
-            return Ok(json!({ "tab": tab, "pane": pane }));
-        }
         let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(inbox)).unwrap_or_else(|| inbox.rsplit('/').next().unwrap_or(inbox).to_owned());
-        let space = self.tab_target(None)?;
-        let space_machine = self.machine_of(&space);
-        self.require_document(space_machine.as_deref())?;
-        let (tab, pane) = (self.model.fresh_id_on("tb", space_machine.as_deref()), self.model.fresh_id_on("p", space_machine.as_deref()));
-        let content = Content::View { view: kind.to_owned(), props: json!({ "inbox": inbox }) };
-        let folder = self.folder_for(&space);
-        if !self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true) {
-            return Err(format!("cannot open the inbox in {space:?}"));
-        }
-        self.sync_pane_views(window, cx);
-        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+        self.open_in_own_space(crate::inbox_view::VIEW, "inbox", inbox, &name, window, cx)
     }
 
-    /// The sheet's flow tab: the one that shows it already, else a new tab in the shown space. Like `open_inbox`, it goes around
-    /// `view_content`, because the kind is for its own command and fits no space.
+    /// The sheet's flow tab, in the sheet's own space like `open_inbox`'s.
     fn open_flow(&mut self, sheet: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let kind = crate::flow_view::VIEW;
         let sheet = crate::flow_view::normalize_sheet(sheet)?;
+        let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).sheet_name_of(&sheet)).unwrap_or_else(|| sheet.rsplit('/').next().unwrap_or(&sheet).to_owned());
+        self.open_in_own_space(crate::flow_view::VIEW, "sheet", &sheet, &name, window, cx)
+    }
+
+    /// Shows the view tab whose `prop` is `id`, finding it anywhere, else puts a new one in `model::inbox_space(id)`.
+    fn open_in_own_space(&mut self, kind: &str, prop: &str, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let shown = self.model.tabs().find_map(|t| {
-            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props["sheet"] == sheet.as_str()))?;
+            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props[prop] == id))?;
             Some((t.id.clone(), pane.id.clone()))
         });
         if let Some((tab, pane)) = shown {
             self.model.select_tab(&tab);
             return Ok(json!({ "tab": tab, "pane": pane }));
         }
-        let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).sheet_name_of(&sheet)).unwrap_or_else(|| sheet.rsplit('/').next().unwrap_or(&sheet).to_owned());
-        let space = self.tab_target(None)?;
-        let space_machine = self.machine_of(&space);
-        self.require_document(space_machine.as_deref())?;
-        let (tab, pane) = (self.model.fresh_id_on("tb", space_machine.as_deref()), self.model.fresh_id_on("p", space_machine.as_deref()));
-        let content = Content::View { view: kind.to_owned(), props: json!({ "sheet": sheet }) };
+        let space = model::inbox_space(id);
+        let (tab, pane) = (self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
+        let content = Content::View { view: kind.to_owned(), props: json!({ prop: id }) };
         let folder = self.folder_for(&space);
-        if !self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true) {
-            return Err(format!("cannot open the sheet in {space:?}"));
+        if !self.model.place_tab(&space, Tab::with_pane(&tab, name, Node::block(pane.clone(), content)), &folder, true) {
+            return Err(format!("cannot open {id:?} in {space:?}"));
         }
         self.sync_pane_views(window, cx);
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
@@ -2777,7 +2771,7 @@ impl AppWindow {
         let Some(kind) = crate::features::views().into_iter().find(|v| v.kind == view) else {
             return Err(format!("no view kind {view:?} (see viewKinds())"));
         };
-        let plain = model::is_page_space(space) || self.model.space(space).map_or(space == model::terminals_space(self.machine_of(space).as_deref()), |s| s.holds_plain_terminals());
+        let plain = model::is_window_space(space) || self.model.space(space).map_or(space == model::terminals_space(self.machine_of(space).as_deref()), |s| s.holds_plain_terminals());
         let daemon: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
         if !kind.fits(crate::sessions::is_session(space, plain, daemon.as_ref())) {
             return Err(match kind.places.iter().any(|w| w == "commands") {
@@ -4052,10 +4046,10 @@ impl AppWindow {
                 // What people call it: a space's id or folder name is never a session's name.
                 json["title"] = session.map(|s| s.name.as_str()).filter(|n| !n.is_empty()).map_or_else(|| json["name"].clone(), |n| json!(n));
                 json["repo"] = session.and_then(|s| s.repo.as_ref()).map_or(Value::Null, |r| json!(r.name));
-                let is_session = !p.is_page_space() && crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref());
+                let is_session = !p.is_window_space() && crate::sessions::is_session(&p.id, p.holds_plain_terminals(), daemon_sessions.as_ref());
                 json["session"] = json!(is_session);
                 // Whether the shown page tab's filter can list its terminals under Terminals; each pane's `listed` says which it does.
-                json["listed"] = json!(is_session || !p.is_page_space() && filter.shows(crate::sessions::filter::Kind::Terminal) && filter.shows_machine(p.machine.as_deref()));
+                json["listed"] = json!(is_session || !p.is_window_space() && filter.shows(crate::sessions::filter::Kind::Terminal) && filter.shows_machine(p.machine.as_deref()));
                 json["notify"] = json!(self.session_notify_mode(&p.id).name());
                 json["pinned"] = json!(pins.is_pinned(crate::daemon::PinKind::Session, &p.id));
                 json["sessionState"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["state"].clone())).unwrap_or(Value::Null);
@@ -4103,7 +4097,7 @@ impl AppWindow {
                     let program = self.program(addr);
                     let display = self.terminal_display(&p, ctx, addr, &program, &home);
                     let tags = terminal_tags.of(addr);
-                    let plain = !pr.is_page_space() && !crate::sessions::is_session(&pr.id, pr.holds_plain_terminals(), daemon_sessions.as_ref());
+                    let plain = !pr.is_window_space() && !crate::sessions::is_session(&pr.id, pr.holds_plain_terminals(), daemon_sessions.as_ref());
                     let listed = !plain || filter.matches_terminal(pr.machine.as_deref(), tags, &display);
                     panes.push(json!({
                         "pane": p.id, "terminal": addr, "tab": ctx.id, "title": title.clone().unwrap_or_default(), "name": p.title, "display": display,
@@ -5118,7 +5112,7 @@ impl AppWindow {
     /// so a form opened there does not turn up in another page.
     fn tab_target(&self, space: Option<String>) -> Result<String, String> {
         let space = space.or_else(|| self.shown_space()).unwrap_or_else(|| model::terminals_space(self.scoped_machine().filter(|m| m != "local").as_deref()));
-        if self.model.space(&space).is_none() && model::plain_terminals_machine(&space).is_none() && !model::is_page_space(&space) && self.session_item(&space).is_none() {
+        if self.model.space(&space).is_none() && model::plain_terminals_machine(&space).is_none() && !model::is_window_space(&space) && self.session_item(&space).is_none() {
             return Err(format!("no session {space:?}"));
         }
         Ok(space)
@@ -6515,7 +6509,7 @@ impl AppWindow {
                 }
             }
             "space.next" | "space.prev" => {
-                let ids: Vec<&String> = self.model.spaces.iter().map(|s| &s.id).filter(|id| !model::is_page_space(id)).collect();
+                let ids: Vec<&String> = self.model.spaces.iter().map(|s| &s.id).filter(|id| !model::is_window_space(id)).collect();
                 let n = ids.len();
                 if let Some(i) = self.model.active.as_ref().and_then(|a| ids.iter().position(|id| *id == a)).filter(|_| n > 0) {
                     let j = if name == "space.next" { (i + 1) % n } else { (i + n - 1) % n };
@@ -14615,10 +14609,20 @@ mod tests {
             this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
             this.documents.entry(String::new()).or_default().available = true;
             this.sync(window, cx);
+            let session_tabs = |this: &super::AppWindow| this.model.space("s-1").map(|s| s.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
+            let before = session_tabs(this);
+            assert_eq!(this.model.active.as_deref(), Some("s-1"));
             let opened = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
             let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("a tab: {opened}")).to_owned();
+            assert_eq!(opened["space"], json!("inbox:box/work/mine"), "an inbox has its own space");
+            assert_eq!(this.model.active.as_deref(), Some("inbox:box/work/mine"), "and shows it");
+            assert_eq!(session_tabs(this), before, "the session that was active keeps its tabs");
             let again = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
             assert_eq!(again["tab"], json!(tab), "the same inbox is one tab");
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            assert_eq!(this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx)["tab"], json!(tab));
+            assert_eq!(this.model.active.as_deref(), Some("inbox:box/work/mine"), "opening it again shows its space");
+            assert_eq!(session_tabs(this), before);
             let other = this.run_as("inbox.open", json!({ "inbox": "box/work/team" }), false, window, cx);
             assert_ne!(other["tab"], json!(tab));
             assert!(this.run_as("inbox.open", json!({ "inbox": "work/mine" }), false, window, cx)["error"].is_string());
@@ -14627,6 +14631,8 @@ mod tests {
 
             let flow = this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx);
             let flow_tab = flow["tab"].as_str().unwrap_or_else(|| panic!("a tab: {flow}")).to_owned();
+            assert_eq!(flow["space"], json!("inbox:box/work"), "a sheet's flow has its own space");
+            assert_eq!(session_tabs(this), before, "the session keeps its tabs");
             assert_eq!(this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx)["tab"], json!(flow_tab), "the same sheet is one tab");
             let bare = this.run_as("flow.open", json!({ "sheet": "work" }), false, window, cx);
             assert_ne!(bare["tab"], json!(flow_tab), "a bare sheet is the local one");
@@ -14643,6 +14649,44 @@ mod tests {
             let named = |this: &super::AppWindow, sheet: &str| this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "flow" && props["sheet"] == sheet))).map(|t| t.name.clone());
             assert_eq!(named(this, "box/work").as_deref(), Some("Triage"), "the flow tab shows the sheet's name, not its id");
             assert_eq!(named(this, "local/work").as_deref(), Some("work"), "a sheet that was not read keeps its id");
+        });
+    }
+
+    #[test]
+    fn each_code_view_keeps_the_inbox_or_session_it_focused() {
+        in_own_process("view_focus");
+    }
+
+    /// Hayden: switching Code views brings back what each one had focused, a session or an inbox.
+    #[gpui::test]
+    fn view_focus(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("view_focus") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []}),
+        ]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let a = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            this.run_as("page.select", json!({ "id": a }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            let b = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a second Code tab").to_owned();
+            let inbox = this.run_as("inbox.open", json!({ "inbox": "box/work/mine" }), false, window, cx);
+            assert_eq!(inbox["space"], json!("inbox:box/work/mine"), "{inbox}");
+            for _ in 0..2 {
+                this.run_as("page.select", json!({ "id": a }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some("s-1"), "view A shows its session again");
+                this.run_as("page.select", json!({ "id": b }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some("inbox:box/work/mine"), "view B shows its inbox again");
+            }
         });
     }
 
