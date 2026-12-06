@@ -35,11 +35,12 @@ pub struct Dialog {
     actions: Option<(Button, Button)>,
     on_dismiss: Option<DismissHandler>,
     narrow: bool,
+    danger: bool,
 }
 
 impl Dialog {
     pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, icon: Icon) -> Self {
-        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, actions: None, on_dismiss: None, narrow: false }
+        Dialog { id: id.into(), title: title.into(), icon, trailing: Vec::new(), body: Vec::new(), error: None, actions: None, on_dismiss: None, narrow: false, danger: false }
     }
 
     /// A control in the header, left of the close button.
@@ -72,6 +73,13 @@ impl Dialog {
         self
     }
 
+    /// Whether the dialog deletes or removes something: then its header tile takes `danger`. Pair it
+    /// with a `ButtonKind::Danger` primary.
+    pub fn danger(mut self, danger: bool) -> Self {
+        self.danger = danger;
+        self
+    }
+
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
         self
@@ -81,6 +89,7 @@ impl Dialog {
 impl RenderOnce for Dialog {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let narrow = self.narrow;
+        let (tile, glyph) = if self.danger { (super::danger(), super::danger()) } else { (warm(), c("focus")) };
         let actions = self.actions.map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel, primary) });
         let dismiss = self.on_dismiss;
         let close = dismiss.clone();
@@ -94,7 +103,7 @@ impl RenderOnce for Dialog {
             .border_b_1()
             .border_color(c("border"))
             // The glyph in `focus`, the accent's ink: the warm fill itself is too pale for a glyph on a light theme.
-            .child(div().flex().flex_none().items_center().justify_center().size(z(28.0)).rounded(z(8.0)).bg(Hsla { a: 0.2, ..warm() }).border_1().border_color(Hsla { a: 0.34, ..warm() }).child(icon(self.icon, 15.0, c("focus"))))
+            .child(div().flex().flex_none().items_center().justify_center().size(z(28.0)).rounded(z(8.0)).bg(Hsla { a: 0.2, ..tile }).border_1().border_color(Hsla { a: 0.34, ..tile }).child(icon(self.icon, 15.0, glyph)))
             .child(div().flex_1().min_w_0().text_size(z(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("foreground")).child(self.title))
             .children(self.trailing)
             .child(icon_button("dialog-close", Icon::Close, false).when_some(close, |d, close| d.on_click(move |_, window, cx| close(window, cx))));

@@ -7246,7 +7246,8 @@ impl AppWindow {
     /// Asks a yes/no question on the shared dialog and runs `command` when the person confirms.
     #[allow(clippy::too_many_arguments)]
     fn ask(&mut self, title: &str, detail: &str, primary: &str, command: &str, args: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title.to_owned(), detail.to_owned(), primary.to_owned(), cx));
+        let danger = DESTRUCTIVE_COMMANDS.contains(&command);
+        let dialog = cx.new(|cx| crate::confirm::Confirm::new(title.to_owned(), detail.to_owned(), primary.to_owned(), danger, cx));
         let command = command.to_owned();
         let subscription = cx.subscribe_in(&dialog, window, move |this, _, event: &crate::confirm::ConfirmEvent, window, cx| {
             this.close_question(window, cx);
@@ -9102,6 +9103,9 @@ impl AppWindow {
 }
 
 const TOAST_STACK_ID: &str = "toast-stack";
+
+/// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
+const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove"];
 
 // Measure cards in the scrollable stack, then draw and hit-test each card in
 // opening order with the other overlays.

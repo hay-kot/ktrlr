@@ -18,6 +18,7 @@ pub struct Confirm {
     title: SharedString,
     detail: SharedString,
     primary: SharedString,
+    danger: bool,
     focus: FocusHandle,
     _keys: Subscription,
 }
@@ -25,7 +26,8 @@ pub struct Confirm {
 impl EventEmitter<ConfirmEvent> for Confirm {}
 
 impl Confirm {
-    pub fn new(title: impl Into<SharedString>, detail: impl Into<SharedString>, primary: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+    /// `danger`: the answer deletes or removes something, so the dialog and its primary wear `danger`.
+    pub fn new(title: impl Into<SharedString>, detail: impl Into<SharedString>, primary: impl Into<SharedString>, danger: bool, cx: &mut Context<Self>) -> Self {
         let weak = cx.entity().downgrade();
         // The window's other key handlers must not see Esc or Enter while this is open.
         let keys = cx.intercept_keystrokes(move |event, _, cx| {
@@ -35,7 +37,7 @@ impl Confirm {
                 cx.stop_propagation();
             }
         });
-        Confirm { title: title.into(), detail: detail.into(), primary: primary.into(), focus: cx.focus_handle(), _keys: keys }
+        Confirm { title: title.into(), detail: detail.into(), primary: primary.into(), danger, focus: cx.focus_handle(), _keys: keys }
     }
 
     #[cfg(test)]
@@ -55,14 +57,16 @@ impl Render for Confirm {
             self.focus.focus(window, cx);
         }
         let weak = cx.entity().downgrade();
+        let primary_kind = if self.danger { ButtonKind::Danger } else { ButtonKind::Primary };
         div().id("confirm").absolute().inset_0().track_focus(&self.focus).child(
             Dialog::new("confirm-panel", self.title.clone(), Icon::Ban)
                 .child(div().text_size(z(13.0)).text_color(c("muted")).child(self.detail.clone()))
                 .actions(
                     Button::new("confirm-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Cancel))),
-                    Button::new("confirm-primary", self.primary.clone(), ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),
+                    Button::new("confirm-primary", self.primary.clone(), primary_kind).kbd("\u{21b5}").on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),
                 )
                 .narrow()
+                .danger(self.danger)
                 .on_dismiss(move |_, cx| {
                     weak.update(cx, |_, cx| cx.emit(ConfirmEvent::Cancel)).ok();
                 }),

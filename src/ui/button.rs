@@ -10,6 +10,8 @@ pub enum ButtonKind {
     Primary,
     /// Everything else: an outline.
     Secondary,
+    /// A primary that deletes or removes something: the theme's `danger`.
+    Danger,
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -63,8 +65,8 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let primary = self.kind == ButtonKind::Primary;
-        let fill = warm();
+        let primary = self.kind != ButtonKind::Secondary;
+        let fill = if self.kind == ButtonKind::Danger { super::danger() } else { warm() };
         let ink = ink_on(fill);
         let (fg, chip_fg, chip_bg) = match (primary, self.disabled) {
             (true, false) => (ink, Hsla { a: 0.72, ..ink }, Hsla { a: 0.14, ..ink }),
