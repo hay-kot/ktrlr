@@ -908,7 +908,7 @@ export default class Settings extends View {
     const fix = this.fixFor(m);
     const facts = [m.target, LINK_LABELS[m.link] ?? m.link, m.version ? `ktrl ${m.version}` : null, m.core_version ? `hc ${m.core_version}` : "hc version unknown"].filter(Boolean).join(" · ");
     const canConnect = !busy && !["connected", "connecting"].includes(m.link);
-    const canUpdate = !busy && (["incompatible", "not_installed"].includes(m.link) || this.olderCore(m.core_version, localVersion));
+    const canUpdate = !busy && (m.outdated || this.olderCore(m.core_version, localVersion));
     const progress = busy === "update" ? (this.machineRuns[m.name]?.step ?? "Starting") : busy === "connect" ? "Connecting" : busy === "rename" ? "Renaming" : null;
     // Every control stays, faded when it can't act: the row never changes size.
     const controls = h_flex().max_w_full().flex_wrap().gap(6).items_center()
@@ -1076,6 +1076,17 @@ export default class Settings extends View {
       this.row(t, "This computer", localAbout, localControl).id("st-local-machine"),
       ...(hasWsl && this.wslListError ? [this.row(t, "WSL", this.wslListError, div())] : []),
       ...machines.map((m) => this.machineRow(t, m, version)),
+      this.row(
+        t,
+        "Ask to update machines",
+        "After Ktrlr updates, or when a machine connects with another ktrl, ask to update it.",
+        this.toggle(t, "st-machine-update-prompt", this.person.machine_update_prompt !== false, (_e, cx) =>
+          this.change((p) => {
+            if (p.machine_update_prompt === false) delete p.machine_update_prompt;
+            else p.machine_update_prompt = false;
+          }, cx),
+        ),
+      ),
     ];
     const daemonState = updates().daemon?.state;
     const footer = v_flex().w_full().min_h(52).px(16).py(12).gap(8).justify_center()

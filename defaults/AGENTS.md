@@ -1387,6 +1387,12 @@ What's about the user, never a look:
   `p` writes Linux primary selection. `s` is ignored; cut buffers `0`–`7`
   are treated as the system clipboard.
   Clipboard reads (`?`) are never allowed.
+- `machine_update_prompt`: `false` stops the "Update your machines" dialog (default
+  `true`). It opens when `ktrl machine list` marks a machine `outdated` (its ktrl is
+  missing, incompatible or another version than this app's daemon), on the first start
+  after an update and when such a machine connects. Update runs `machine.update`; Later
+  closes it until another machine needs one or the app starts again; Don't ask again
+  writes this key. Settings > Machines keeps every machine's Update button either way.
 - `copy_on_select`: copy a mouse selection to the clipboard on release (default
   `true`). Set `false` to leave the clipboard untouched while keeping the selection
   visible; `terminal.copy` (Cmd+C/Ctrl+Shift+C) still copies it. Where Linux

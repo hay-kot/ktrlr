@@ -37,6 +37,7 @@ mod persist;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_check;
+mod machine_prompt;
 mod mods;
 mod mod_files;
 mod process_cwd;

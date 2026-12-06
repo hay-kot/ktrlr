@@ -635,6 +635,9 @@ pub struct AppWindow {
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
+    machine_prompt: crate::machine_prompt::MachinePrompt,
+    /// The machine-update dialog while it may be open.
+    machine_prompt_overlay: Option<String>,
     toast_scroll: ScrollHandle,
     /// The sessions and chats trees' scroll positions: they build only the rows in view (`row_window`).
     sessions_scroll: ScrollHandle,
@@ -891,6 +894,8 @@ impl AppWindow {
             terms: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
+            machine_prompt: Default::default(),
+            machine_prompt_overlay: None,
             toast_scroll: ScrollHandle::new(),
             sessions_scroll: ScrollHandle::new(),
             chats_scroll: ScrollHandle::new(),
@@ -1079,6 +1084,7 @@ impl AppWindow {
                     this.toast_config_error(window, cx);
                     this.open_drive_shows(window, cx);
                     this.deliver_notifications(window, cx);
+                    this.prompt_machine_updates(window, cx);
                     cx.notify();
                 }).is_err() {
                     break;
@@ -4124,6 +4130,19 @@ impl AppWindow {
         } else if listed {
             self.publish(cx);
         }
+    }
+
+    /// Opens "Update your machines" when the daemon marks a machine outdated that
+    /// the person was not asked about since the app started (`machine_prompt`).
+    fn prompt_machine_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.machine_prompt_overlay.as_ref().is_some_and(|id| self.overlays.iter().any(|o| &o.id == id));
+        let machines = crate::daemon::with_machines(|m| m.list());
+        if !self.machine_prompt.due(&machines, settings::get().machine_update_prompt, open) {
+            return;
+        }
+        let id = mods::new_overlay_id();
+        self.machine_prompt_overlay = Some(id.clone());
+        self.open_overlay(id, json!({ "mod": "machine-update", "kind": "dialog", "width": 520 }), window, cx);
     }
 
     /// Delivers the rows the daemon appended to its notification history. This is the one path to the

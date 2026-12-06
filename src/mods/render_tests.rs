@@ -2717,3 +2717,22 @@ fn settings_uses_the_themes_surfaces_and_focus_for_what_is_selected(cx: &mut Tes
     let look = tree.lines().skip_while(|l| !l.contains(":id[Str(\"st-s-look\")]")).nth(1).unwrap_or_default();
     assert!(has(look, "text_color", "focus"), "the selected section's icon is focus: {look}");
 }
+
+#[gpui::test]
+fn machine_update_lists_each_outdated_machine_with_its_version_and_the_hubs(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    let mut values = fixture(false, props(), updates("current", "current"));
+    values.insert("daemonMachines".into(), json!([
+        {"name": "box", "link": "connected", "version": "0.0.9", "outdated": true},
+        {"name": "cloud", "link": "not_installed", "outdated": true},
+        {"name": "lab", "link": "connected", "version": "0.1.0", "outdated": false},
+    ]));
+    let tree = describe_with_values(cx, &staged, "mods/machine-update", values, None).unwrap();
+    assert!(tree.contains("mu-row-box") && tree.contains("ktrl 0.0.9 → 0.1.0 · connected"), "{tree}");
+    assert!(tree.contains("mu-row-cloud") && tree.contains("not installed → 0.1.0 · ktrl not installed"), "{tree}");
+    assert!(!tree.contains("mu-row-lab"), "a current machine is not listed: {tree}");
+    let order: Vec<usize> = ["mu-dont-ask", "mu-later", "mu-update-all"].iter().map(|id| tree.find(id).unwrap()).collect();
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "Later before the primary Update all: {tree}");
+    assert!(tree.contains("\"Update all\"") && tree.contains("\"Later\""), "buttons carry their labels: {tree}");
+}
