@@ -239,7 +239,7 @@
               "id": "session-status",
               "type": "block",
               "size": {
-                "px": 28
+                "px": 32
               },
               "hide_when_empty": true,
               "content": {

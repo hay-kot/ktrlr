@@ -13,6 +13,9 @@ use crate::settings::{color as c, z};
 
 /// The page bar, and every bar under it that starts a column.
 pub const BAR: f32 = 40.0;
+/// Every bar along the window's bottom edge (the sidebar footer, a session's status bar), so their top lines meet
+/// across the sidebar divider as the bars under the page bar do.
+pub const FOOTER: f32 = 32.0;
 pub const TAB: f32 = 28.0;
 pub const TAB_RADIUS: f32 = 8.0;
 
@@ -109,17 +112,18 @@ fn badge_text(count: usize) -> String {
 mod tests {
     use serde_json::Value;
 
-    use super::{BAR, badge_text};
+    use super::{BAR, FOOTER, badge_text};
 
     #[test]
     fn a_badge_shows_up_to_two_digits_then_99_plus() {
         assert_eq!([0, 7, 42, 99, 100, 250].map(badge_text), ["0", "7", "42", "99", "99+", "99+"]);
     }
 
-    /// Every block of a shipped page layout that is a bar of the shell: the top bar, a sidebar's scope row and a column's tab bar.
+    /// Every block of a shipped page layout that is a bar of the shell: the top bar, a sidebar's scope row, a column's
+    /// tab bar, and the footers along the bottom edge.
     fn bars(node: &Value, out: &mut Vec<(String, f64)>) {
         let id = node.get("id").and_then(Value::as_str).unwrap_or_default();
-        if matches!(id, "topbar" | "scope" | "tabs")
+        if matches!(id, "topbar" | "scope" | "tabs" | "sidebar-footer" | "session-status")
             && let Some(px) = node.pointer("/size/px").and_then(Value::as_f64)
         {
             out.push((id.to_owned(), px));
@@ -143,7 +147,8 @@ mod tests {
             bars(&serde_json::from_str(text).unwrap(), &mut found);
             assert!(found.iter().any(|(id, _)| id == "topbar"), "{name} has no topbar");
             for (id, px) in found {
-                assert_eq!(px as f32, BAR, "{name}.json {id} is {px}px, not ui::shell::BAR");
+                let (want, what) = if matches!(id.as_str(), "sidebar-footer" | "session-status") { (FOOTER, "FOOTER") } else { (BAR, "BAR") };
+                assert_eq!(px as f32, want, "{name}.json {id} is {px}px, not ui::shell::{what}");
             }
         }
     }
