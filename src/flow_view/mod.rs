@@ -286,6 +286,32 @@ impl FlowView {
         self.apply(Ok(Sheet::from_reply(reply)), cx);
     }
 
+    #[cfg(test)]
+    pub fn select_node(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_node = Some(index);
+        self.sync_drawer(window, cx);
+        cx.notify();
+    }
+
+    /// The focus of the drawer's first field, once the drawer is built.
+    #[cfg(test)]
+    pub fn first_field_focus(&self, cx: &App) -> Option<FocusHandle> {
+        self.drawer.as_ref()?.fields.first().map(|field| match &field.input {
+            FieldInput::Line(state) => state.read(cx).focus_handle(cx),
+            FieldInput::Area(state) => state.read(cx).focus_handle(cx),
+        })
+    }
+
+    #[cfg(test)]
+    pub fn drawer_open(&self) -> bool {
+        self.drawer.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn canvas_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     fn dirty(&self) -> bool {
         self.draft != self.saved
     }
@@ -377,9 +403,10 @@ impl FlowView {
         self.preview.as_ref().filter(|_| !self.dirty())
     }
 
-    fn graph(&self) -> Option<&Graph> {
+    /// The sheet as the canvas draws it: the daemon's graph with the draft's script ports.
+    fn graph(&self) -> Option<Graph> {
         match &self.load {
-            Load::Ready(sheet) => sheet.graph.as_ref().filter(|g| !g.nodes.is_empty()),
+            Load::Ready(sheet) => sheet.graph.as_ref().filter(|g| !g.nodes.is_empty()).map(|g| self.draft.shaped(g)),
             _ => None,
         }
     }
@@ -445,7 +472,9 @@ impl FlowView {
             .iter()
             .map(|wire| {
                 let (from, to) = (&graph.nodes[wire.from], &graph.nodes[wire.to]);
-                let start = geometry::output_port(self.draft.places[wire.from], &from.shape, wire.out);
+                // A dangling wire leaves the last port there is: its own is gone until the count comes back.
+                let out = wire.out.min(from.shape.outputs.saturating_sub(1));
+                let start = geometry::output_port(self.draft.places[wire.from], &from.shape, out);
                 let end = geometry::input_port(self.draft.places[wire.to], &to.shape, 0);
                 geometry::wire_curve(start, end).map(|p| self.viewport.to_screen(p))
             })
@@ -483,7 +512,7 @@ impl FlowView {
     fn press(&mut self, position: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let at = self.canvas_point(position);
-        let Some(graph) = self.graph().cloned() else {
+        let Some(graph) = self.graph() else {
             self.pointer = Pointer::Pan(position);
             return;
         };
@@ -524,7 +553,7 @@ impl FlowView {
         self.drawer_stale = false;
         self.drawer = None;
         let Some(node) = self.selected_node else { return };
-        let Some(graph) = self.graph().cloned() else { return };
+        let Some(graph) = self.graph() else { return };
         let (mut fields, mut subscriptions) = (Vec::new(), Vec::new());
         for spec in graph.field_specs(node) {
             let text = self.draft.field_text(node, &spec.name);
@@ -586,7 +615,7 @@ impl FlowView {
             }
             Pointer::Wire { from, out, .. } => {
                 let (from, out) = (*from, *out);
-                let target = self.graph().and_then(|graph| self.wire_target(graph, from, out, at));
+                let target = self.graph().and_then(|graph| self.wire_target(&graph, from, out, at));
                 self.pointer = Pointer::Wire { from, out, at, target };
             }
         }
@@ -597,7 +626,7 @@ impl FlowView {
         match std::mem::replace(&mut self.pointer, Pointer::Idle) {
             Pointer::Idle => return,
             Pointer::Wire { from, out, target: Some(to), .. } => {
-                if let Some(graph) = self.graph().cloned() {
+                if let Some(graph) = self.graph() {
                     if self.draft.add_wire(&graph, from, out, to).is_ok() {
                         self.selected_wire = None;
                         self.save_error = None;
@@ -758,6 +787,7 @@ impl FlowView {
     /// The wires, and the canvas's size for the fit.
     fn wires(&self, graph: &Graph, cx: &mut Context<Self>) -> impl IntoElement {
         let curves = self.wire_curves(graph);
+        let dangling = self.draft.dangling(graph);
         let selected = self.selected_wire;
         let live = match &self.pointer {
             Pointer::Wire { from, out, at, .. } => {
@@ -766,7 +796,7 @@ impl FlowView {
             }
             _ => None,
         };
-        let (quiet, focus, drag) = (c("dim"), c("focus"), c(settings::DRAG));
+        let (quiet, focus, drag, danger) = (c("dim"), c("focus"), c(settings::DRAG), c("danger"));
         let view = cx.entity().downgrade();
         let origin = self.canvas_origin.clone();
         canvas(
@@ -787,7 +817,7 @@ impl FlowView {
                 };
                 for (i, curve) in curves.iter().enumerate() {
                     if selected != Some(i) {
-                        stroke(curve, WIRE_WIDTH, quiet);
+                        stroke(curve, WIRE_WIDTH, if dangling.contains(&i) { danger } else { quiet });
                     }
                 }
                 if let Some(curve) = selected.and_then(|i| curves.get(i)) {
@@ -996,11 +1026,15 @@ impl Render for FlowView {
             _ => None,
         };
         let read_error = self.read_error.clone().map(|e| format!("Inbox is not reachable: {e}"));
-        let graph = self.graph().cloned();
+        let graph = self.graph();
         let notes = [
             self.changed_on_disk.is_some().then(|| "This sheet changed on disk. Your edits are kept, and Save overwrites the file.".to_owned()),
             self.save_error.clone().map(|e| format!("Could not save the sheet: {e}")),
             self.preview_error.clone().filter(|_| !self.dirty()).map(|e| format!("Could not preview the sheet: {e}")),
+            graph.as_ref().map(|g| self.draft.dangling(g).len()).filter(|n| *n > 0).map(|n| match n {
+                1 => "A red wire leaves an output its script no longer has. Raise outputs again or remove the wire before Save.".to_owned(),
+                n => format!("{n} red wires leave outputs their script no longer has. Raise outputs again or remove them before Save."),
+            }),
         ];
         let cursor = match self.pointer {
             Pointer::Pan(_) => CursorStyle::ClosedHand,
@@ -1047,6 +1081,10 @@ impl Render for FlowView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let canvas_focused = this.focus.is_focused(window);
                 if this.key(event, canvas_focused, cx) {
+                    // Esc from a drawer field closes the drawer with it: the canvas takes the keyboard back.
+                    if !canvas_focused && this.drawer.is_none() {
+                        window.focus(&this.focus, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))

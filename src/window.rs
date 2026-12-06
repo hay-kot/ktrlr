@@ -14657,6 +14657,46 @@ mod tests {
     }
 
     #[test]
+    fn esc_in_a_flow_drawer_field_closes_the_drawer() {
+        in_own_process("flow_drawer_escape");
+    }
+
+    /// A field passes Esc on when it has nothing of its own to close, and the canvas takes the keyboard back.
+    #[gpui::test]
+    fn flow_drawer_escape(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("flow_drawer_escape") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let flow = view.update_in(cx, |this, window, cx| {
+            let opened = this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx);
+            let pane = opened["pane"].as_str().unwrap_or_else(|| panic!("a pane: {opened}")).to_owned();
+            this.flow_views[&pane].clone()
+        });
+        let sheet = json!({
+            "id": "work", "machine": "box", "text": "", "error": null,
+            "graph": { "name": "Work", "nodes": [{ "id": "split", "type": "script", "pos": [0, 0], "fields": { "outputs": 2 } }], "wires": [] },
+            "ports": { "split": { "inputs": 1, "outputs": 2 } },
+            "types": [{ "type": "script", "kind": "script", "inputs": 1, "outputs": 1, "fields": [{ "name": "code", "kind": "code", "required": true, "default": null }, { "name": "outputs", "kind": "number", "required": false, "default": 1 }] }]
+        });
+        cx.update(|window, cx| flow.update(cx, |flow, cx| {
+            flow.seed(&sheet, cx);
+            flow.select_node(0, window, cx);
+        }));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let field = flow.read_with(cx, |flow, cx| flow.first_field_focus(cx)).expect("the drawer has the code field");
+        cx.update(|window, cx| window.focus(&field, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.update(|window, _| field.is_focused(window)), "the field has the keyboard");
+        assert!(cx.debug_bounds("flow-canvas").is_some(), "the flow view is drawn");
+        cx.simulate_keystrokes("escape");
+        assert!(!flow.read_with(cx, |flow, _| flow.drawer_open()), "Esc in the field closes the drawer");
+        assert!(cx.update(|window, cx| flow.read(cx).canvas_focused(window)), "the canvas has the keyboard again");
+    }
+
+    #[test]
     fn each_code_view_keeps_the_inbox_or_session_it_focused() {
         in_own_process("view_focus");
     }

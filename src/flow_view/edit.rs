@@ -5,7 +5,10 @@
 use serde_json::{Map, Number, Value, json};
 
 use super::geometry::Point;
-use super::sheet::{FieldKind, FieldSpec, Graph, Wire};
+use super::sheet::{FieldKind, FieldSpec, Graph, Kind, Wire};
+
+/// The most outputs a script may have. The daemon refuses more (`flows::MAX_OUTPUTS`).
+const MAX_SCRIPT_OUTPUTS: u64 = 16;
 
 /// What the person has made of the sheet on the canvas. It starts as the sheet reads: saved
 /// places, and the automatic layout's for a node that has none.
@@ -90,6 +93,32 @@ impl Draft {
             return true;
         }
         false
+    }
+
+    /// `graph` with each script's output ports as its `outputs` field reads in the draft, so the
+    /// card follows the field before Save. A count the daemon would refuse keeps the ports it last
+    /// answered, and Save says what is wrong.
+    pub fn shaped(&self, graph: &Graph) -> Graph {
+        let mut graph = graph.clone();
+        for (node, fields) in graph.nodes.iter_mut().zip(&self.fields) {
+            if node.kind != Kind::Script {
+                continue;
+            }
+            let outputs = match fields.get("outputs") {
+                None => Some(1),
+                Some(value) => value.as_u64().filter(|n| (1..=MAX_SCRIPT_OUTPUTS).contains(n)).map(|n| n as usize),
+            };
+            if let Some(outputs) = outputs {
+                node.shape.outputs = outputs;
+            }
+        }
+        graph
+    }
+
+    /// The wires that leave an output `graph` no longer has. They stay in the draft, so typing a
+    /// count back brings them back; Save refuses them until then.
+    pub fn dangling(&self, graph: &Graph) -> Vec<usize> {
+        self.wires.iter().enumerate().filter(|(_, w)| graph.nodes.get(w.from).is_none_or(|n| w.out >= n.shape.outputs)).map(|(i, _)| i).collect()
     }
 
     /// The graph `inbox_sheet.put` takes: `raw` (the graph as `inbox_sheet.get` answered) with
@@ -235,6 +264,28 @@ mod tests {
         assert_eq!(draft.fields[1]["env"], json!("{oops"));
         draft.set_field(99, &spec("x", FieldKind::Text), "y");
         assert_eq!(draft.to_graph(&raw, &graph)["nodes"][0]["fields"], json!({}));
+    }
+
+    #[test]
+    fn a_scripts_ports_follow_its_outputs_field_and_wires_past_the_last_one_dangle() {
+        let (graph, _) = sheet();
+        let mut draft = Draft::new(&graph);
+        draft.add_wire(&graph, 1, 1, 3).unwrap();
+        let outputs = spec("outputs", FieldKind::Number);
+        draft.set_field(1, &outputs, "3");
+        assert_eq!(draft.shaped(&graph).nodes[1].shape.outputs, 3);
+        assert!(draft.dangling(&draft.shaped(&graph)).is_empty());
+        draft.set_field(1, &outputs, "");
+        assert_eq!(draft.shaped(&graph).nodes[1].shape.outputs, 1, "no outputs field is one output");
+        assert_eq!(draft.dangling(&draft.shaped(&graph)), [2], "the wire from out 1 dangles and stays");
+        for refused in ["0", "17", "two", "1.5"] {
+            draft.set_field(1, &outputs, refused);
+            assert_eq!(draft.shaped(&graph).nodes[1].shape.outputs, 2, "{refused} keeps the daemon's count");
+        }
+        draft.set_field(1, &outputs, "2");
+        assert!(draft.dangling(&draft.shaped(&graph)).is_empty());
+        draft.fields[0].insert("outputs".into(), json!(5));
+        assert_eq!(draft.shaped(&graph).nodes[0].shape.outputs, 1, "only a script's ports follow the field");
     }
 
     #[test]
