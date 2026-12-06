@@ -1525,7 +1525,11 @@ impl DriveView {
                     this.update(cx, |_, cx| cx.emit(DriveEvent::ShowDiagram { index, source })).ok();
                 });
                 let images = images::resolver(self.backend.clone(), doc.project.clone(), doc.path.clone(), doc.modified.clone());
-                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images)).into_any_element()
+                let this = cx.weak_entity();
+                let on_select: reader::OnSelect = Rc::new(move |selection, _, cx| {
+                    this.update(cx, |this, cx| this.reader_selected(selection, cx)).ok();
+                });
+                reader::column(state, self.pane_width.clone(), self.column_width.clone(), Some(full_screen), Some(images), Some(on_select)).into_any_element()
             }
             _ => div().into_any_element(),
         };
@@ -1537,7 +1541,8 @@ impl DriveView {
         // A linked file is no Drive document either, so it takes no comments.
         let controls = self.file.is_none().then(|| self.render_comment_controls(doc, cx));
         let column = (self.file.is_none() && doc.kind == Kind::Markdown && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
-        let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body)).children(column);
+        let pick = (self.file.is_none() && doc.kind == Kind::Markdown).then(|| self.render_pick(cx)).flatten();
+        let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(pick)).children(column);
         div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), controls, more)).child(div().flex_1().min_h_0().child(reading)).into_any_element()
     }
 }
@@ -3521,6 +3526,26 @@ mod tests {
         (shelf, view, cx)
     }
 
+    fn select_all(view: &gpui::Entity<DriveView>, cx: &mut gpui::VisualTestContext) {
+        let state = view.read_with(cx, |v, _| v.markdown.clone().expect("the reader has a text view"));
+        state.update(cx, |s, cx| s.select_all(cx));
+    }
+
+    /// A real drag over part of the reader's first line, as a person selects.
+    fn drag_over_text(cx: &mut gpui::VisualTestContext) {
+        let reader = cx.debug_bounds("drive-reader").expect("the reader is drawn");
+        let (from, to) = (reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(300.0), gpui::px(100.0)), reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(100.0), gpui::px(120.0)));
+        let none = gpui::Modifiers::none();
+        cx.simulate_mouse_move(from, None, none);
+        cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        draw(cx);
+    }
+
     fn type_comment(view: &gpui::Entity<DriveView>, text: &str, cx: &mut gpui::VisualTestContext) {
         let input = view.read_with(cx, |v, _| v.comments.composer.as_ref().expect("the composer is open").input.clone());
         input.update_in(cx, |s, window, cx| s.set_value(text.to_owned(), window, cx));
@@ -3563,28 +3588,56 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_comment_without_a_selection_is_on_the_whole_document_and_edit_sends_its_id(cx: &mut gpui::TestAppContext) {
+    fn c_without_a_selection_opens_nothing_and_delete_sends_the_id(cx: &mut gpui::TestAppContext) {
         let (shelf, view, cx) = commented(cx, "# Plan\n\nAlpha\n", vec![remark("local/rc-1", "Alpha", false)], vec![]);
         view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
-        type_comment(&view, "Overall", cx);
-        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
-        cx.run_until_parked();
-        let edit = view.read_with(cx, |v, _| v.comments.data.draft[0].clone());
-        view.update_in(cx, |v, window, cx| v.open_composer(edit.quote.clone(), None, Some(&edit), window, cx));
-        type_comment(&view, "Better words", cx);
-        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
-        cx.run_until_parked();
-        assert_eq!(*shelf.comment_calls.lock().unwrap(), [r#"comment quote="" lines=None text="Overall" id=None"#, r#"comment quote="" lines=None text="Better words" id=Some("local/rc-1")"#]);
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none(), "feedback on the whole document goes through Send's note"));
         view.update_in(cx, |v, window, cx| v.delete_comment("local/rc-1".into(), window, cx));
         cx.run_until_parked();
         assert_eq!(shelf.comment_calls.lock().unwrap().last().map(String::as_str), Some("uncomment local/rc-1"));
-        view.read_with(cx, |v, _| assert_eq!(v.comments.data.draft.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["local/rc-2"]));
+    }
+
+    /// t-f6t0ml6k: Edit opened the new-comment composer at the top of the column. It now turns the card's text into
+    /// the editor where the card is; Esc and Cancel keep the text, Save sends the comment's id.
+    #[gpui::test]
+    fn edit_turns_the_cards_text_into_the_editor_in_place(cx: &mut gpui::TestAppContext) {
+        let body = "# Plan\n\nalpha one\n\nbeta two\n";
+        let (shelf, view, cx) = commented(cx, body, vec![remark("local/rc-1", "alpha one", false), remark("local/rc-2", "beta two", false)], vec![]);
+        let card = cx.debug_bounds("drive-comment-1").expect("the second card");
+        let at = center_of(cx, "drive-comment-edit-1");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        let editor = cx.debug_bounds("drive-comment-editor-1").expect("the editor is in the card");
+        assert_eq!(cx.debug_bounds("drive-comment-1").unwrap().origin, card.origin, "the card keeps its place");
+        assert!(card.origin.y < editor.origin.y && editor.origin.y < cx.debug_bounds("drive-comment-1").unwrap().bottom(), "{editor:?} in {card:?}");
+        assert!(cx.debug_bounds("drive-composer").is_none(), "no separate composer");
+        view.read_with(cx, |v, cx| assert_eq!(v.comments.composer.as_ref().unwrap().input.read(cx).value().to_string(), "text of local/rc-2"));
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comment-editor-1").is_none(), "Esc cancels");
+        let at = center_of(cx, "drive-comment-edit-1");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        let at = center_of(cx, "drive-comment-cancel");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comment-editor-1").is_none(), "so does Cancel");
+        let at = center_of(cx, "drive-comment-edit-1");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        draw(cx);
+        type_comment(&view, "Better words", cx);
+        let at = center_of(cx, "drive-comment-save");
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(*shelf.comment_calls.lock().unwrap(), [r#"comment quote="" lines=None text="Better words" id=Some("local/rc-2")"#]);
+        view.read_with(cx, |v, _| assert!(v.comments.composer.is_none()));
     }
 
     #[gpui::test]
     fn a_refused_comment_keeps_the_composer_and_its_text_with_the_ops_words(cx: &mut gpui::TestAppContext) {
         let (shelf, view, cx) = commented(cx, "# Plan\n", vec![], vec![]);
         *shelf.write_error.lock().unwrap() = Some(WriteError { kind: ktrlr_proto::ErrorKind::Invalid, message: "the text changed since you selected it".into() });
+        select_all(&view, cx);
         view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
         type_comment(&view, "Keep me", cx);
         view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
@@ -3613,28 +3666,21 @@ mod tests {
         assert!(tops[3] < label && label < tops[4], "the Outdated label sits between the last placed card and the first outdated one");
     }
 
+    /// t-f6t0ml6k: the bar had a "N comments" pill that hid the column and a Comment button that read as "comment on
+    /// the whole document". Only Send is left, and the column opens when comments arrive.
     #[gpui::test]
-    fn the_count_chip_folds_the_column_and_a_document_without_comments_keeps_both_controls_in_place(cx: &mut gpui::TestAppContext) {
+    fn the_bar_has_send_but_no_count_pill_or_whole_document_comment_and_the_column_opens_with_comments(cx: &mut gpui::TestAppContext) {
         let (shelf, view, cx) = commented(cx, "# Plan\n\nalpha one\n", vec![], vec![]);
-        for selector in ["drive-comments-chip", "drive-comment-button"] {
-            assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn with no comments");
-        }
-        assert!(cx.debug_bounds("drive-comments").is_none(), "no comments: the column is folded");
-        let before = cx.debug_bounds("drive-comment-button").unwrap();
+        assert!(cx.debug_bounds("drive-comments-chip").is_none() && cx.debug_bounds("drive-comment-button").is_none());
+        assert!(cx.debug_bounds("drive-send-comments").is_some(), "Send stays in the bar, faded");
+        assert!(cx.debug_bounds("drive-comments").is_none(), "no comments: no column");
+        let before = cx.debug_bounds("drive-send-comments").unwrap();
         *shelf.comments.lock().unwrap() = super::data::DocComments { draft: vec![remark("a", "alpha one", false), remark("b", "alpha one", false)], sent: vec![] };
         crate::daemon::count_drive_comment_change_for_test(LOCAL, "plans/a.md");
         view.update_in(cx, |v, window, cx| v.changed(window, cx));
         draw(cx);
         assert!(cx.debug_bounds("drive-comments").is_some(), "a drive.comments_changed for the shown document reads them again");
-        assert_eq!(cx.debug_bounds("drive-comment-button").unwrap().origin.y, before.origin.y);
-        let at = center_of(cx, "drive-comments-chip");
-        cx.simulate_click(at, gpui::Modifiers::none());
-        draw(cx);
-        assert!(cx.debug_bounds("drive-comments").is_none(), "the chip folds the column");
-        let at = center_of(cx, "drive-comments-chip");
-        cx.simulate_click(at, gpui::Modifiers::none());
-        draw(cx);
-        assert!(cx.debug_bounds("drive-comments").is_some(), "and opens it again");
+        assert_eq!(cx.debug_bounds("drive-send-comments").unwrap().origin.y, before.origin.y);
     }
 
     #[gpui::test]
@@ -3680,10 +3726,8 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({ "project": "local/drive/hay-kot/ktrlr", "path": "src/main.rs" }), window, cx));
         cx.run_until_parked();
         draw(cx);
-        for selector in ["drive-comments-chip", "drive-comment-button"] {
-            assert!(cx.debug_bounds(selector).is_some(), "{selector} stays in the bar");
-        }
-        let at = center_of(cx, "drive-comment-button");
+        assert!(cx.debug_bounds("drive-send-comments").is_some(), "Send stays in the bar");
+        let at = center_of(cx, "drive-send-comments");
         cx.simulate_click(at, gpui::Modifiers::none());
         view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
         view.read_with(cx, |v, _| assert!(v.comments.composer.is_none() && !v.comments_visible()));
@@ -3694,6 +3738,7 @@ mod tests {
         let (_, view, cx) = commented(cx, "# Plan\n\nalpha one\n", vec![], vec![]);
         let focus = view.read_with(cx, |v, _| v.focus.clone());
         cx.update(|window, cx| focus.focus(window, cx));
+        select_all(&view, cx);
         cx.simulate_keystrokes("c");
         view.read_with(cx, |v, _| assert!(v.comments.composer.is_some(), "c opens the composer"));
         cx.simulate_keystrokes("c");
@@ -3822,35 +3867,44 @@ mod tests {
         assert_eq!(call(cx, Some("box/s-3"), false), Err("drive.send_comments needs comments: the draft has none".to_owned()));
     }
 
+    /// t-f6t0ml6k: selecting text showed nothing; the comment had to start from a toolbar button. A settled selection
+    /// now gets a Comment button at its end, and its click comments on that text and those lines.
     #[gpui::test]
-    fn a_click_on_the_comment_button_keeps_the_readers_selection(cx: &mut gpui::TestAppContext) {
+    fn a_selection_shows_a_comment_button_at_its_end_that_comments_on_it(cx: &mut gpui::TestAppContext) {
         let body = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega\n";
         let (shelf, view, cx) = commented(cx, body, vec![], vec![]);
-        // A real drag over the text: a press anywhere else in the window clears the selection it made, unless the
-        // pressed element keeps it.
-        let reader = cx.debug_bounds("drive-reader").expect("the reader is drawn");
-        let (from, to) = (reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(300.0), gpui::px(100.0)), reader.origin + gpui::point(reader.size.width * 0.5 - gpui::px(100.0), gpui::px(120.0)));
-        let none = gpui::Modifiers::none();
-        cx.simulate_mouse_move(from, None, none);
-        cx.simulate_mouse_down(from, gpui::MouseButton::Left, none);
-        draw(cx);
-        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
-        draw(cx);
-        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
-        draw(cx);
+        assert!(cx.debug_bounds("drive-comment-pick").is_none(), "nothing selected, no button");
+        drag_over_text(cx);
         let selected = view.read_with(cx, |v, cx| v.selection(cx)).expect("the drag selects some of the body");
         assert!(selected.quote.starts_with("Alpha beta") && selected.quote.len() < body.len() - 1, "a drag over part of the text: {selected:?}");
-        let at = center_of(cx, "drive-comment-button");
-        cx.simulate_click(at, none);
+        let button = cx.debug_bounds("drive-comment-pick").expect("the Comment button floats at the selection");
+        let reader = cx.debug_bounds("drive-reader").unwrap();
+        assert!(reader.contains(&button.origin), "{button:?} in the reader {reader:?}");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
         draw(cx);
+        assert!(cx.debug_bounds("drive-comment-pick").is_none(), "the composer takes over");
+        assert!(cx.debug_bounds("drive-composer").is_some());
         view.read_with(cx, |v, _| {
             let composer = v.comments.composer.as_ref().expect("the click opens the composer");
             assert_eq!((composer.quote_for_test(), composer.lines_for_test()), (selected.quote.as_str(), Some(selected.lines)), "on the selection, not the whole document");
         });
         type_comment(&view, "Why", cx);
-        view.update_in(cx, |v, window, cx| v.save_comment(window, cx));
+        let at = center_of(cx, "drive-comment-save");
+        cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(shelf.comment_calls.lock().unwrap()[0].contains(&format!("lines=Some({:?})", selected.lines)));
+    }
+
+    #[gpui::test]
+    fn clearing_the_selection_takes_the_comment_button_away(cx: &mut gpui::TestAppContext) {
+        let (_, _view, cx) = commented(cx, "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma\n", vec![], vec![]);
+        drag_over_text(cx);
+        assert!(cx.debug_bounds("drive-comment-pick").is_some());
+        let reader = cx.debug_bounds("drive-reader").unwrap();
+        cx.simulate_click(reader.origin + gpui::point(gpui::px(20.0), reader.size.height - gpui::px(20.0)), gpui::Modifiers::none());
+        draw(cx);
+        draw(cx);
+        assert!(cx.debug_bounds("drive-comment-pick").is_none());
     }
 
     #[gpui::test]

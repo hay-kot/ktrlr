@@ -39,10 +39,14 @@ pub fn state(markdown: &str, cx: &mut App) -> Entity<TextViewState> {
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
 /// `images` reads the document's relative images; without it they keep the text view's own handling.
-pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>) -> TextView {
+pub fn view(state: &Entity<TextViewState>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>) -> TextView {
     let view = match images {
         Some(images) => TextView::new(state).image_source(move |uri| images(uri)),
         None => TextView::new(state),
+    };
+    let view = match on_select {
+        Some(on_select) => view.on_selection_change(move |selection, window, cx| on_select(selection, window, cx)),
+        None => view,
     };
     view
         .scrollable(true)
@@ -182,7 +186,10 @@ pub fn side_padding(pane: Pixels, column: Pixels, margin: Pixels) -> Pixels {
 /// The document across the whole pane, its text in a centered column `drive.reader.width` wide, so
 /// the scrollbar sits at the pane's edge. `pane` holds the pane's width from the last frame, and
 /// `column` takes the text's width for the diagram cards, and `full_screen` shows one full screen.
-pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>) -> Div {
+/// Called when a selection in the reader settles, and with `None` when it is cleared.
+pub type OnSelect = Rc<dyn Fn(Option<&gpui_base::TextViewSelection>, &mut Window, &mut App)>;
+
+pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: ColumnWidth, full_screen: Option<OpenFullScreen>, images: Option<super::images::Resolver>, on_select: Option<OnSelect>) -> Div {
     let reader = settings();
     let padding = side_padding(pane.get(), z(reader.width), z(28.0));
     column.set((pane.get() - padding * 2.0).max(px(0.0)));
@@ -203,7 +210,7 @@ pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: Col
         .text_size(z(reader.text_size))
         .line_height(relative(reader.line_spacing))
         .child(measure)
-        .child(view(state, column, full_screen, images).size_full().px(padding).pb(z(24.0)))
+        .child(view(state, column, full_screen, images, on_select).size_full().px(padding).pb(z(24.0)))
 }
 
 /// The front matter's keys and values as text, `title` left out (the header shows it). A nested

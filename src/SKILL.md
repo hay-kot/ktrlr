@@ -473,10 +473,10 @@ opens the dialog and a delete asks first; `shot` shows them. Without the variabl
 fails and nothing runs. Read the result with
 `ktrl drive list <project>`.
 
-A Markdown document takes comments: a person selects text in the reader and presses `c` (or the Comment
-button in the top bar; with nothing selected it comments on the whole document), writes in the composer and saves
-with Cmd+Enter (Ctrl+Enter off macOS). The comments column at the reader's right edge lists them in document order;
-the count chip in the top bar folds it. `ktrlr do drive.comment '{"text":"Say why","quote":"the old way"}'` comments on
+A Markdown document takes comments: a person selects text in the reader and clicks the Comment button that
+shows at the selection's end (or presses `c`), writes in the composer and saves with Cmd+Enter (Ctrl+Enter off
+macOS) or Save. The comments column at the reader's right edge lists them in document order, and Edit on a card
+edits its text in place. Feedback on the whole document goes in the Send dialog's note. `ktrlr do drive.comment '{"text":"Say why","quote":"the old way"}'` comments on
 that quote (without `quote`: on the reader's selection, else on the whole document) and answers the draft's comments;
 a person's call with no `text` opens the composer. Read them with `ktrl drive comments <project> <path>`.
 The Send button (Cmd+Enter in the reader, Ctrl+Enter off macOS) opens a dialog of the running agents on every machine and types

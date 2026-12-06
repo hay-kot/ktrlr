@@ -1,5 +1,6 @@
 //! A person's comments on a Markdown document in the Drive reader: a column at the reader's right edge with one
-//! card per comment, a composer for a new one, and marks over the commented text. The comments live in the
+//! card per comment, a composer for a new one, a Comment button at the end of a selection, and marks over the
+//! commented text. The comments live in the
 //! daemon (`drive.comments`, `drive.comment`, `drive.uncomment`), on the document's machine; the view holds the
 //! last reply and reads again when the document changes, after each write and on `drive.comments_changed`.
 
@@ -9,7 +10,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::ElementExt as _;
 use gpui_base::input::{InputEvent, TextareaState};
-use gpui_base::{RangeHighlight, RenderedText};
+use gpui_base::{RangeHighlight, RenderedText, TextViewSelection};
 use serde_json::{Value, json};
 
 use super::data::{DocComment, DocComments, Kind, NewComment, SendCommentsError, SentComments, WriteError};
@@ -92,7 +93,7 @@ pub(super) struct Composer {
     pub(super) input: Entity<TextareaState>,
     quote: String,
     lines: Option<(u32, u32)>,
-    /// The draft comment being changed.
+    /// The draft comment being changed: its card holds the editor in place of its text.
     editing: Option<String>,
     pub(super) error: Option<String>,
     pub(super) saving: bool,
@@ -116,12 +117,11 @@ pub(super) struct Comments {
     /// The document the rest is about, as (project, path). None for anything that takes no comments.
     key: Option<(String, String)>,
     pub(super) data: DocComments,
-    folded: bool,
     pub(super) composer: Option<Composer>,
+    /// The selection the floating Comment button comments on.
+    pick: Option<Pick>,
     /// The `drive.comments_changed` count when the comments were last read.
     seen: u64,
-    /// Whether the reader had a selection when it last changed, so the view redraws its Comment control only then.
-    selecting: bool,
     /// The marks must be set again even for the text they were set for.
     dirty: bool,
     /// The rendered text the marks were last set for.
@@ -138,10 +138,9 @@ impl Comments {
         Comments {
             key: None,
             data: DocComments::default(),
-            folded: false,
             composer: None,
+            pick: None,
             seen: 0,
-            selecting: false,
             dirty: true,
             painted: None,
             scroll: ScrollHandle::new(),
@@ -155,6 +154,7 @@ impl Comments {
         self.key = key;
         self.data = DocComments::default();
         self.composer = None;
+        self.pick = None;
         self.dirty = true;
     }
 
@@ -163,8 +163,16 @@ impl Comments {
     }
 
     fn visible(&self) -> bool {
-        self.key.is_some() && (self.composer.is_some() || (!self.folded && self.data.all().next().is_some()))
+        self.key.is_some() && (self.composer.is_some() || self.data.all().next().is_some())
     }
+}
+
+/// A settled selection in the reader and where it ended, for the Comment button that floats there.
+struct Pick {
+    quoted: Quoted,
+    /// Where the selection ended, in window coordinates, when the reader was scrolled to `scroll`.
+    at: Point<Pixels>,
+    scroll: Point<Pixels>,
 }
 
 enum Call {
@@ -252,23 +260,36 @@ impl DriveView {
 
     /// What the reader has selected in the body, if anything.
     pub(super) fn selection(&self, cx: &App) -> Option<Quoted> {
-        let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return None };
-        let state = state.read(cx);
-        let prefix = reader::with_header(&header(doc), "").len();
-        // The selection belongs to the text of the last parse, which trails a document that was just read again.
-        if state.rendered_text().source().len() != prefix + doc.body.len() {
-            return None;
-        }
-        quoted(&doc.body, state.selected_source_range()?, prefix)
+        let range = self.markdown.as_ref()?.read(cx).selected_source_range()?;
+        self.quoted_source(range, cx)
     }
 
-    /// The reader's selection changed or text was parsed: sets the marks, and redraws when the selection came or went,
-    /// since the Comment control says which of the two it will comment on.
+    /// A range of the reader's source as a quote of the shown document's body.
+    fn quoted_source(&self, range: Range<usize>, cx: &App) -> Option<Quoted> {
+        let (Some(state), Some(Load::Ready(doc))) = (&self.markdown, &self.document) else { return None };
+        let prefix = reader::with_header(&header(doc), "").len();
+        // The selection belongs to the text of the last parse, which trails a document that was just read again.
+        if state.read(cx).rendered_text().source().len() != prefix + doc.body.len() {
+            return None;
+        }
+        quoted(&doc.body, range, prefix)
+    }
+
+    /// The reader's text was parsed or its state changed: sets the marks.
     pub(super) fn reader_changed(&mut self, cx: &mut Context<Self>) {
         self.paint_marks(cx);
-        let selecting = self.markdown.as_ref().is_some_and(|state| state.read(cx).selected_source_range().is_some());
-        if selecting != self.comments.selecting {
-            self.comments.selecting = selecting;
+    }
+
+    /// A selection settled in the reader, or went: the Comment button floats at its end while there is one.
+    pub(super) fn reader_selected(&mut self, selection: Option<&TextViewSelection>, cx: &mut Context<Self>) {
+        let pick = selection.and_then(|selection| {
+            let at = selection.position?;
+            let quoted = self.quoted_source(selection.source_range.clone()?, cx)?;
+            let scroll = self.markdown.as_ref()?.read(cx).list_state().scroll_px_offset_for_scrollbar();
+            Some(Pick { quoted, at, scroll })
+        });
+        if pick.is_some() || self.comments.pick.is_some() {
+            self.comments.pick = pick.filter(|_| self.can_comment());
             cx.notify();
         }
     }
@@ -339,10 +360,18 @@ impl DriveView {
         self.comments.marks.clone()
     }
 
-    /// The Comment control and the `c` key: on the reader's selection, else on the whole document.
+    /// The `c` key: on the reader's selection. Feedback on the whole document goes in Send's note.
     pub(super) fn open_composer_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = self.selection(cx);
-        self.open_composer(selection.as_ref().map(|q| q.quote.clone()).unwrap_or_default(), selection.map(|q| q.lines), None, window, cx);
+        if let Some(selection) = self.selection(cx) {
+            self.open_composer(selection.quote, Some(selection.lines), None, window, cx);
+        }
+    }
+
+    /// The floating Comment button: on the selection it floats at.
+    fn comment_on_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Pick { quoted, .. }) = self.comments.pick.take() {
+            self.open_composer(quoted.quote, Some(quoted.lines), None, window, cx);
+        }
     }
 
     pub(super) fn open_composer(&mut self, quote: String, lines: Option<(u32, u32)>, editing: Option<&DocComment>, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,11 +389,12 @@ impl DriveView {
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
+        self.comments.pick = None;
         self.comments.composer = Some(Composer { input, quote, lines, editing: editing.map(|c| c.id.clone()), error: None, saving: false, _submit: submit });
         cx.notify();
     }
 
-    fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.comments.composer.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
@@ -559,137 +589,163 @@ impl DriveView {
         });
     }
 
-    /// The count chip and the Comment control for the reader's top bar. Both keep their place for any document: they
-    /// fade, with the reason as a tooltip, when there is nothing to do.
+    /// Send for the reader's top bar, drawn as the diff view's: an accent pill with the draft's count. It keeps its
+    /// place for any document and fades, with the reason as a tooltip, when there is nothing to send.
     pub(super) fn render_comment_controls(&self, doc: &super::Document, cx: &mut Context<Self>) -> AnyElement {
         let markdown = doc.kind == Kind::Markdown;
-        let count = self.comments.data.all().count();
-        let has_cards = markdown && (count > 0 || self.comments.composer.is_some());
-        let label = match count {
-            0 => "No comments".to_owned(),
-            1 => "1 comment".to_owned(),
-            n => format!("{n} comments"),
-        };
-        let selected = markdown && self.selection(cx).is_some();
-        let chip_tip = if !markdown { NOT_MARKDOWN } else if has_cards { "Show or hide the comments" } else { "No comments yet" };
-        let button_tip = if !markdown { NOT_MARKDOWN } else if selected { "Comment on the selected text (c)" } else { "Comment on the whole document (select text to comment on it)" };
-        let tip = |text: &'static str| move |_: &mut Window, cx: &mut App| -> AnyView { cx.new(|_| ui::Tip(text.into())).into() };
-        let chip = div()
-            .id("drive-comments-chip")
-            .debug_selector(|| "drive-comments-chip".into())
-            .child(ui::chip(label, None, Tone::Neutral))
-            .when(has_cards, |d| {
-                d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
-                    this.comments.folded = !this.comments.folded;
-                    cx.notify();
-                }))
-            })
-            .when(!has_cards, |d| d.opacity(0.4))
-            .tooltip(tip(chip_tip));
-        let button = div()
-            .id("drive-comment-button")
-            .debug_selector(|| "drive-comment-button".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(z(5.0))
-            .h(z(24.0))
-            .px(z(8.0))
-            .rounded(z(6.0))
-            .border_1()
-            .border_color(c("border"))
-            .text_size(z(12.0))
-            .text_color(c("foreground"))
-            .child(ui::icon(Icon::Chat, 13.0, c("muted")))
-            .child("Comment")
-            // A press anywhere else in the window clears the reader's selection, which this button comments on.
-            .keep_text_selection("drive-comment-keeps-selection")
-            .when(markdown, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, window, cx| this.open_composer_here(window, cx))))
-            .when(!markdown, |d| d.opacity(0.4).cursor(CursorStyle::OperationNotAllowed))
-            .tooltip(tip(button_tip));
         let drafts = self.comments.data.draft.len();
         let can_send = markdown && drafts > 0;
-        let send_tip = if !markdown { NOT_MARKDOWN } else if drafts == 0 { "No comments to send" } else if cfg!(target_os = "macos") { "Send the comments to an agent (Cmd+Enter)" } else { "Send the comments to an agent (Ctrl+Enter)" };
-        let send = div()
+        let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
+        let tip: SharedString = if !markdown {
+            NOT_MARKDOWN.into()
+        } else if drafts == 0 {
+            "Nothing to send: select text to comment on it".into()
+        } else {
+            format!("Send {} to an agent, with an optional note ({keys})", count_label(drafts)).into()
+        };
+        let accent = c("accent");
+        let tint = |a: f32| Hsla { a, ..accent };
+        div()
             .id("drive-send-comments")
             .debug_selector(|| "drive-send-comments".into())
             .flex()
             .flex_none()
             .items_center()
+            .gap(z(6.0))
+            .h(z(28.0))
+            .pl(z(9.0))
+            .pr(z(10.0))
+            .rounded(z(7.0))
+            .border_1()
+            .border_color(tint(0.4))
+            .bg(tint(0.14))
+            .text_size(z(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c("focus"))
+            .child(ui::icon(Icon::Send, 13.0, c("focus")))
+            .child(drafts.to_string())
+            .when(can_send, |d| d.cursor_pointer().hover(move |s| s.bg(tint(0.24))).on_click(cx.listener(|this, _, window, cx| this.open_send_comments(window, cx))))
+            .when(!can_send, |d| d.opacity(0.45).cursor_default())
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
+            .into_any_element()
+    }
+
+    /// The Comment button at the end of the reader's selection, while the selection is in view.
+    pub(super) fn render_pick(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pick = self.comments.pick.as_ref()?;
+        let state = self.markdown.as_ref()?.read(cx);
+        let at = pick.at + (state.list_state().scroll_px_offset_for_scrollbar() - pick.scroll);
+        if !state.bounds().contains(&at) {
+            return None;
+        }
+        let button = div()
+            .id("drive-comment-pick")
+            .debug_selector(|| "drive-comment-pick".into())
+            .flex()
+            .items_center()
             .gap(z(5.0))
-            .h(z(24.0))
-            .px(z(8.0))
+            .h(z(26.0))
+            .px(z(9.0))
             .rounded(z(6.0))
             .border_1()
             .border_color(c("border"))
+            .bg(c("popover"))
+            .shadow(vec![BoxShadow { color: c("shadow"), offset: point(px(0.0), px(2.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])
             .text_size(z(12.0))
             .text_color(c("foreground"))
-            .child(ui::icon(Icon::Send, 13.0, c("muted")))
-            .child("Send")
-            .when(can_send, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))).on_click(cx.listener(|this, _, window, cx| this.open_send_comments(window, cx))))
-            .when(!can_send, |d| d.opacity(0.4).cursor(CursorStyle::OperationNotAllowed))
-            .tooltip(tip(send_tip));
-        div().flex().flex_none().items_center().gap(z(6.0)).child(chip).child(button).child(send).into_any_element()
+            .cursor_pointer()
+            .hover(|s| s.bg(c("hover")))
+            .child(ui::icon(Icon::Chat, 13.0, c("muted")))
+            .child("Comment")
+            // The press would clear the selection this comments on, and with it this button.
+            .keep_text_selection("drive-comment-pick-keeps-selection")
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.comment_on_pick(window, cx)))
+            .tooltip(|_, cx| cx.new(|_| ui::Tip("Comment on the selected text (c)".into())).into());
+        Some(deferred(anchored().position(at + point(z(6.0), z(8.0))).snap_to_window().child(button)).with_priority(1).into_any_element())
     }
 
     pub(super) fn comments_visible(&self) -> bool {
         self.comments.visible()
     }
 
-    /// The column at the reader's right edge: the composer, then a card per comment in document order, then the
-    /// outdated ones under their own label.
+    /// The column at the reader's right edge: a card per comment in document order with a new comment's composer
+    /// at its quote's place, then the outdated ones under their own label.
     pub(super) fn render_comments_column(&self, body: &str, cx: &mut Context<Self>) -> AnyElement {
         if let Some(composer) = &self.comments.composer {
             composer.input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
         }
         let all: Vec<&DocComment> = self.comments.data.all().collect();
         let placed = arrange(&all, body);
+        let composing = self.comments.composer.as_ref().filter(|c| c.editing.is_none()).map(|c| body.find(&c.quote).filter(|_| !c.quote.is_empty()).unwrap_or(0));
+        let mut composer = composing.and_then(|at| Some((at, self.render_composer(cx)?)));
         let mut cards: Vec<AnyElement> = Vec::new();
         let mut outdated_label = false;
         for (ix, p) in placed.iter().enumerate() {
+            let after = match &p.place {
+                Place::Whole => false,
+                Place::At(range) => composer.as_ref().is_some_and(|(at, _)| range.start > *at),
+                Place::Outdated => true,
+            };
+            if after && let Some((_, element)) = composer.take() {
+                cards.push(element);
+            }
             if p.place == Place::Outdated && !outdated_label {
                 outdated_label = true;
                 cards.push(div().debug_selector(|| "drive-comments-outdated".into()).pt(z(6.0)).px(z(2.0)).child(ui::section_label("Outdated")).into_any_element());
             }
             cards.push(self.render_comment(ix, p, cx));
         }
+        cards.extend(composer.map(|(_, element)| element));
         self.comments
             .width
             .panel("drive-comments-edge", |v: &mut Self| &mut v.comments.width, cx)
             .debug_selector(|| "drive-comments".into())
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .id("drive-comments-list")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(z(8.0))
-                    .p(z(10.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.comments.scroll)
-                    .children(self.render_composer())
-                    .children(cards),
-            )
+            .child(div().id("drive-comments-list").flex().flex_col().flex_1().min_h_0().gap(z(8.0)).p(z(10.0)).overflow_y_scroll().track_scroll(&self.comments.scroll).children(cards))
             .into_any_element()
     }
 
-    fn render_composer(&self) -> Option<AnyElement> {
+    /// The card for a new comment: its quote and the editor.
+    fn render_composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let composer = self.comments.composer.as_ref()?;
-        let hint = format!("{} to save, Esc to cancel", if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" });
-        Some(
-            card("drive-composer")
-                .when(!composer.quote.is_empty(), |d| d.child(quote_text(&composer.quote)))
-                .child(ui::text_area(&composer.input, hint))
-                .when_some(composer.error.clone(), |d, error| d.child(div().text_size(z(11.5)).text_color(ui::danger()).child(error)))
-                .into_any_element(),
-        )
+        Some(card("drive-composer").debug_selector(|| "drive-composer".into()).when(!composer.quote.is_empty(), |d| d.child(quote_text(&composer.quote))).child(self.render_editor(composer, cx)).into_any_element())
+    }
+
+    /// The comment's text area with its error and Cancel and Save, in the composer's card or in place of an edited
+    /// comment's text.
+    fn render_editor(&self, composer: &Composer, cx: &mut Context<Self>) -> Div {
+        let keys = if cfg!(target_os = "macos") { "Cmd+Enter" } else { "Ctrl+Enter" };
+        let link = |id: &'static str, label: &'static str| div().id(id).debug_selector(move || id.into()).px(z(6.0)).py(z(2.0)).rounded(z(4.0)).text_size(z(11.5)).cursor_pointer().child(label);
+        let can_save = !composer.saving;
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(z(4.0))
+            .child(div().flex_1())
+            .child(link("drive-comment-cancel", "Cancel").text_color(c("muted")).hover(|s| s.bg(c("hover")).text_color(c("foreground"))).on_click(cx.listener(|this, _, window, cx| this.close_composer(window, cx))))
+            .child(
+                link("drive-comment-save", "Save")
+                    .text_color(c("focus"))
+                    .font_weight(FontWeight::MEDIUM)
+                    .hover(|s| s.bg(c("hover")))
+                    .when(!can_save, |d| d.opacity(0.45))
+                    .on_click(cx.listener(|this, _, window, cx| this.save_comment(window, cx)))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip(format!("Save ({keys})").into())).into()),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(6.0))
+            .child(ui::text_area(&composer.input, format!("{keys} to save, Esc to cancel")))
+            .when_some(composer.error.clone(), |d, error| d.child(div().text_size(z(11.5)).text_color(ui::danger()).child(error)))
+            .child(actions)
     }
 
     fn render_comment(&self, ix: usize, placed: &Placed, cx: &mut Context<Self>) -> AnyElement {
         let comment = placed.comment;
+        let editor = self.comments.composer.as_ref().filter(|c| c.editing.as_deref() == Some(comment.id.as_str()));
         let (edit, delete) = (comment.clone(), comment.id.clone());
         let accent = c("accent");
         let badge = div()
@@ -719,12 +775,15 @@ impl DriveView {
         let link = |id: (&'static str, usize), label: &'static str| {
             div().id(id).px(z(4.0)).mx(z(-4.0)).rounded(z(4.0)).text_size(z(11.5)).text_color(c("muted")).cursor_pointer().child(label)
         };
-        card(("drive-comment", ix))
+        let card = card(("drive-comment", ix))
             .debug_selector(move || format!("drive-comment-{ix}"))
             .when(comment.sent, |d| d.opacity(0.6))
             .child(head)
-            .when(!comment.quote.is_empty(), |d| d.child(quote_text(&comment.quote)))
-            .child(div().text_size(z(12.5)).text_color(c("foreground")).child(comment.text.clone()))
+            .when(!comment.quote.is_empty(), |d| d.child(quote_text(&comment.quote)));
+        if let Some(composer) = editor {
+            return card.child(self.render_editor(composer, cx).debug_selector(move || format!("drive-comment-editor-{ix}"))).into_any_element();
+        }
+        card.child(div().text_size(z(12.5)).text_color(c("foreground")).child(comment.text.clone()))
             .when(!comment.sent, |d| {
                 d.child(
                     div()
@@ -732,6 +791,7 @@ impl DriveView {
                         .items_center()
                         .child(
                             link(("drive-comment-edit", ix), "Edit")
+                                .debug_selector(move || format!("drive-comment-edit-{ix}"))
                                 .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
                                 .on_click(cx.listener(move |this, _, window, cx| this.open_composer(edit.quote.clone(), None, Some(&edit), window, cx))),
                         )
