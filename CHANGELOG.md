@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.81] - 2026-12-06
+
+### Features
+
+- Comment on Drive documents in the reader: select text, press c or click Comment, and save with Cmd-Enter. Comments show in a column beside the text, comments whose text is gone collect under Outdated, and a chip in the top bar counts them and folds the column.
+- An experimental Inbox shows the GitHub searches from your inbox sheets in a Code sidebar section and in an inbox view, grouped by machine. Turn it on in Settings > Features.
+
+### Improvements
+
+- Every machine now runs its own inbox, with its own sheets and its own gh login, and lists merge all machines. The daemon.json key inbox.home is gone: remove it from daemon.json if you set it.
+
 ## [0.1.80] - 2026-12-06
 
 ### Features
