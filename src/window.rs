@@ -11451,9 +11451,11 @@ mod tests {
         let name = |id: &str| tabs().get(id).and_then(|t| t.name.clone());
         draw(cx);
         // Mod elements carry no debug selector: the first tab sits after the
-        // traffic lights (16 + 84 px), the sidebar, back and forward buttons
-        // (3 x 28 px) and the tab strip's 8 px.
-        let first_tab = gpui::point(gpui::px(230.0), gpui::px(20.0));
+        // page bar's padding (16 + 84 px for the traffic lights on macOS, 8 px
+        // elsewhere), the sidebar, back and forward buttons (3 x 28 px) and the
+        // tab strip's 8 px.
+        let lights = if cfg!(target_os = "macos") { 16.0 + 84.0 } else { 8.0 };
+        let first_tab = gpui::point(gpui::px(lights + 130.0), gpui::px(20.0));
         let double_click = |cx: &mut gpui::VisualTestContext| {
             for click_count in [1, 2] {
                 cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: first_tab, modifiers: Default::default(), click_count, first_mouse: false });
