@@ -347,3 +347,40 @@ fn a_planted_size_literal_fails_the_guard() {
     assert!(scale_strays("src/x.rs", "    .opacity(1.0)").is_empty());
     assert!(scale_strays("src/x.rs", "#[cfg(test)]\nmod tests {\n    fn t() { div().text_size(z(12.0)); }\n}").is_empty());
 }
+
+/// Needs-you is not an error (`src/status.rs`): an agent that waits is `blocked` amber, something
+/// that failed is `danger` red. A mod line that colours an error or a failure `t.blocked` reads as
+/// "waiting on you" when nothing is waiting. The legacy mods and the win98 look are left as they are.
+fn amber_errors(file: &str, source: &str) -> Vec<String> {
+    let skipped = LEGACY_MODS.iter().chain(&["win98"]).any(|m| file.starts_with(&format!("defaults/mods/{m}/")));
+    if skipped || !file.ends_with(".js") {
+        return Vec::new();
+    }
+    let error = Regex::new(r"(?i)error|\bfail").unwrap();
+    source
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.contains("t.blocked") && error.is_match(line))
+        .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
+        .collect()
+}
+
+#[test]
+fn mods_draw_errors_in_danger_not_amber() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    files(&root.join("defaults/mods"), "js", &mut paths);
+    files(&root.join("defaults/frame"), "js", &mut paths);
+    let found: Vec<String> = paths
+        .iter()
+        .flat_map(|path| {
+            let file = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+            amber_errors(&file, &std::fs::read_to_string(path).unwrap())
+        })
+        .collect();
+    assert!(found.is_empty(), "an error or a failure is t.danger; t.blocked is only for what needs you. Found:\n{}", found.join("\n"));
+    assert_eq!(amber_errors("defaults/frame/settings/main.js", "el.child(div().text_color(t.blocked).child(state.error))").len(), 1, "the guard catches a planted amber error");
+    assert_eq!(amber_errors("defaults/mods/x/main.js", "const colors = { ok: t.ansi2, fail: t.blocked };").len(), 1);
+    assert!(amber_errors("defaults/mods/x/main.js", "el.child(div().text_color(t.danger).child(state.error))").is_empty());
+    assert!(amber_errors("defaults/mods/x/main.js", "el.text_color(t.blocked).tooltip(\"Agents stop when you disconnect.\")").is_empty());
+}

@@ -812,7 +812,7 @@ export default class Settings extends View {
     const loading = !state || state.loading;
     // The spinner's slot is always there, so the heading never moves.
     heading.child(div().w(12).h(12).flex_none().when(loading, (el) => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).text_color(t.working).spin(900))));
-    const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.blocked, skip: t.dim };
+    const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.danger, skip: t.dim };
     const rows = state?.checks
       ? state.checks.map((c) => {
           const control = c.fix
@@ -824,7 +824,7 @@ export default class Settings extends View {
       : [this.setupRow(t, `st-setup-${machine}-first`, "Checking...", null, t.dim).opacity(0.5)];
     return v_flex().w_full().child(heading)
       .child(this.card(t, rows))
-      .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state.error)));
+      .when(Boolean(state?.error), (el) => el.child(div().px(2).pt(8).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)));
   }
 
   setupSection(t, cx) {
@@ -993,7 +993,7 @@ export default class Settings extends View {
           .text_color(t.blocked).cursor_pointer().tooltip("Agents stop when you disconnect. Click for the fix.")
           .on_click(() => run("mod.open", { name: "machine-add" })).child("⚠")))
         .child(controls.flex_none()));
-    if (m.link !== "connected" && m.error) row.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(m.error));
+    if (m.link !== "connected" && m.error) row.child(div().text_size(TEXT.body).line_height("17px").text_color(t.danger).child(m.error));
     if (m.warning) row.child(div().text_size(TEXT.body).line_height("17px").text_color(t.dim).child(m.warning));
     if (fix) {
       row.child(v_flex().gap(5)
@@ -1018,7 +1018,7 @@ export default class Settings extends View {
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(h_flex().gap(8).items_center()
-      .child(div().text_size(TEXT.body).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message))
+      .child(div().text_size(TEXT.body).text_color(result.ok ? t.ansi2 : t.danger).child(result.message))
       .when(Boolean(result.run), (el) => el.child(this.button(t, `st-m-log-${m.name}`, "Open log", () => run("run.open", { id: result.run })))));
     return row;
   }

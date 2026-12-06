@@ -696,7 +696,7 @@ export default class Welcome extends View {
               .truncate()
               .text_size(TEXT.body)
               .line_height("17px")
-              .text_color(state?.error ? t.blocked : t.muted)
+              .text_color(state?.error ? t.danger : t.muted)
               .when(Boolean(state?.error ?? state?.result), (el) => el.tooltip(state.error ?? state.result))
               .child(state?.error ?? state?.result ?? ""),
           )
@@ -789,7 +789,7 @@ export default class Welcome extends View {
           .min_w(0)
           .gap(3)
           .child(div().h(20).text_size(TEXT.field).font_semibold().text_color(t.foreground).opacity(r.use ? 1 : 0.6).child(r.name))
-          .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(r.error ? t.blocked : t.dim).child(detail)),
+          .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(r.error ? t.danger : t.dim).child(detail)),
       )
       .child(
         div()
@@ -823,7 +823,7 @@ export default class Welcome extends View {
           .child(div().w(120).flex_none().child(box("mcp", "wireMcp", "ktrl tools", r.wiring.mcp, `${r.name} takes MCP servers only from its own config`)))
           .child(div().child(box("skills", "wireSkills", "Skills", r.wiring.skills, `${r.name} takes skills only from files in the checkout`))),
       )
-      .when(Boolean(r.wireError), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(r.wireError)));
+      .when(Boolean(r.wireError), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.danger).child(r.wireError)));
   }
 
   pageConnect(t) {
@@ -913,7 +913,7 @@ export default class Welcome extends View {
           )
           .child(this.button(t, "w-repo-add", "Add", false, (_e, cx) => this.addRepoFolder(cx), undefined, typed && !waiting)),
       )
-      .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state?.addError ?? state?.error ?? ""))
+      .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state?.addError ?? state?.error ?? ""))
       .child(div().min_h(17).text_size(TEXT.body).line_height("17px").text_color(t.dim).opacity(shown.length ? 1 : 0.5).child(shown.length ? `Found: ${shown.join(", ")}${total > shown.length ? `, +${total - shown.length}` : ""}` : "No repos in the ticked folders"));
   }
 
@@ -1029,12 +1029,12 @@ export default class Welcome extends View {
           .when(!waiting && Boolean(rows) && rows.length === 0, (el) => el.child(div().text_size(TEXT.field).text_color(t.muted).child(`No supported agents found on ${machine === "local" ? "this computer" : machine}.`)))
           .children(waiting ? [] : (rows ?? []).map((r) => this.agentRow(t, machine, state, r))),
       )
-      .when(!waiting && Boolean(state?.error), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state.error)))
+      .when(!waiting && Boolean(state?.error), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)))
       .child(div().text_size(TEXT.body).text_color(t.dim).child("The filled circle is the default for new sessions. Only agents found on the machine show."));
   }
 
   checkRow(t, machine, c, loading) {
-    const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.blocked, skip: t.dim };
+    const colors = { ok: t.ansi2, warn: t.ansi3, fail: t.danger, skip: t.dim };
     return h_flex()
       .id(`w-check-${machine}-${c.key}`)
       .w_1_2()
@@ -1084,7 +1084,7 @@ export default class Welcome extends View {
       // Two columns, so a dozen checks and the start hints fit without a scroll.
       .child(h_flex().flex_wrap().children(rows.map((c) => this.checkRow(t, machine, c, loading))))
       .when(!state?.rows, (el) => el.child(h_flex().h(26).text_size(TEXT.body).text_color(t.muted).child("Checking...")))
-      .when(Boolean(state?.error), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.blocked).child(state.error)));
+      .when(Boolean(state?.error), (el) => el.child(div().text_size(TEXT.body).line_height("17px").text_color(t.danger).child(state.error)));
   }
 
   // The one check the app makes itself: does it run with the daemon of its own version?

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Errors in Settings, the welcome window, Add machine and the sidebar's machine rows show in red. They showed in amber, the colour for something that waits on you.
+
 ## [0.1.104] - 2026-12-06
 
 ### Improvements
