@@ -5664,7 +5664,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put. A sheet whose newest text was refused answers that text with its error.",
+      "guidance": "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put, and the same sheet as a graph of nodes, wires and positions with the node types and ports, so a graph editor never reads or writes YAML. A sheet whose newest text was refused answers that text with its error.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -5689,6 +5689,191 @@
       "layer": "core",
       "name": "inbox_sheet.get",
       "output_schema": {
+        "$defs": {
+          "GraphNode": {
+            "additionalProperties": false,
+            "properties": {
+              "fields": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.",
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "pos": {
+                "default": null,
+                "description": "Where the editor drew the node, `[x, y]`. Null when it has no place yet.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "type": {
+                "description": "The node type: `github`, `script` or `inbox`. `types` in the `inbox_sheet.get` answer lists them.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "type"
+            ],
+            "type": "object"
+          },
+          "GraphWire": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "out": {
+                "default": 0,
+                "description": "The output port of `from`. Default 0.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "NodeField": {
+            "properties": {
+              "default": {
+                "description": "The value a missing field takes. Null when there is none."
+              },
+              "kind": {
+                "description": "`string`, `text`, `number`, `duration`, `code` or `enum`.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "options": {
+                "description": "For an `enum`: the values it takes.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "required": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "kind",
+              "required",
+              "default"
+            ],
+            "type": "object"
+          },
+          "NodePorts": {
+            "properties": {
+              "inputs": {
+                "description": "0 for a source, else 1.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "outputs": {
+                "description": "How many output ports the node has: 1 for a source, the `outputs` of a script, 0 for an inbox.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "inputs",
+              "outputs"
+            ],
+            "type": "object"
+          },
+          "NodeTypeRow": {
+            "properties": {
+              "fields": {
+                "description": "In the order the file writes them.",
+                "items": {
+                  "$ref": "#/$defs/NodeField"
+                },
+                "type": "array"
+              },
+              "inputs": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "description": "`source`, `script` or `inbox`.",
+                "type": "string"
+              },
+              "outputs": {
+                "description": "A script's default: the node's own `outputs` field decides.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "kind",
+              "inputs",
+              "outputs",
+              "fields"
+            ],
+            "type": "object"
+          },
+          "SheetGraph": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "default": null,
+                "description": "The sheet's name as the file has it. Null when the file has none, which shows the sheet's id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "nodes": {
+                "description": "In the order of the file.",
+                "items": {
+                  "$ref": "#/$defs/GraphNode"
+                },
+                "type": "array"
+              },
+              "wires": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/GraphWire"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "error": {
@@ -5698,6 +5883,17 @@
               "null"
             ]
           },
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SheetGraph"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The file as nodes and wires, for an editor. Null when the text does not parse (see `error`)."
+          },
           "id": {
             "description": "The sheet's name, the file name without `.yaml`.",
             "type": "string"
@@ -5705,28 +5901,148 @@
           "machine": {
             "type": "string"
           },
+          "ports": {
+            "additionalProperties": {
+              "$ref": "#/$defs/NodePorts"
+            },
+            "description": "The ports of each node of `graph`, by node id. Empty when `graph` is null.",
+            "type": "object"
+          },
           "text": {
             "description": "The file as it is on disk, comments and all.",
             "type": "string"
+          },
+          "types": {
+            "description": "The node types a sheet can hold, with their fields: what an editor's palette offers.",
+            "items": {
+              "$ref": "#/$defs/NodeTypeRow"
+            },
+            "type": "array"
           }
         },
         "required": [
           "id",
           "machine",
-          "text"
+          "text",
+          "ports",
+          "types"
         ],
         "title": "InboxSheetGetOut",
         "type": "object"
       },
-      "summary": "Read the YAML text of an inbox sheet",
+      "summary": "Read an inbox sheet as YAML text and as a graph",
       "toolset": "inbox"
     },
     {
       "effect": "write",
-      "guidance": "Checks the text first: the YAML, the wires and the code of every script node. A text that does not pass is refused as `invalid` with the first problem, and nothing is written. A good text replaces the file in one step and takes effect at once, as if the file was edited.",
+      "guidance": "Takes the sheet as `text` (the YAML) or as a `graph` (nodes, wires and positions; the daemon writes the YAML in the standard layout and drops comments), never both. Checks it first: the YAML, the wires and the code of every script node. One that does not pass is refused as `invalid` with the first problem, and nothing is written. A good one replaces the file in one step and takes effect at once, as if the file was edited.",
       "input_schema": {
+        "$defs": {
+          "GraphNode": {
+            "additionalProperties": false,
+            "properties": {
+              "fields": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.",
+                "type": "object"
+              },
+              "id": {
+                "type": "string"
+              },
+              "pos": {
+                "default": null,
+                "description": "Where the editor drew the node, `[x, y]`. Null when it has no place yet.",
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "type": {
+                "description": "The node type: `github`, `script` or `inbox`. `types` in the `inbox_sheet.get` answer lists them.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "type"
+            ],
+            "type": "object"
+          },
+          "GraphWire": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "out": {
+                "default": 0,
+                "description": "The output port of `from`. Default 0.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "SheetGraph": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "default": null,
+                "description": "The sheet's name as the file has it. Null when the file has none, which shows the sheet's id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "nodes": {
+                "description": "In the order of the file.",
+                "items": {
+                  "$ref": "#/$defs/GraphNode"
+                },
+                "type": "array"
+              },
+              "wires": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/GraphWire"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "nodes"
+            ],
+            "type": "object"
+          }
+        },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SheetGraph"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The sheet as a graph: the daemon writes the YAML. A file with comments loses them (`comments_dropped`). Give this or `text`, not both."
+          },
           "machine": {
             "description": "The machine that holds the sheet. Default: the machine part of the id, else `local`.",
             "type": [
@@ -5739,13 +6055,15 @@
             "type": "string"
           },
           "text": {
-            "description": "The whole file, as YAML.",
-            "type": "string"
+            "description": "The whole file, as YAML. Give this or `graph`, not both.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
-          "sheet",
-          "text"
+          "sheet"
         ],
         "title": "InboxSheetPutIn",
         "type": "object"
@@ -5755,6 +6073,10 @@
       "output_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "comments_dropped": {
+            "description": "True when `graph` replaced a file that had comments: the graph has none, so they are gone.",
+            "type": "boolean"
+          },
           "created": {
             "description": "True when no file of this name existed before.",
             "type": "boolean"
@@ -5769,7 +6091,8 @@
         "required": [
           "id",
           "machine",
-          "created"
+          "created",
+          "comments_dropped"
         ],
         "title": "InboxSheetPutOut",
         "type": "object"

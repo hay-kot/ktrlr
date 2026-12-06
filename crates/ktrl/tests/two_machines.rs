@@ -3223,6 +3223,24 @@ fn two_machines_inbox_sheet_put() {
     assert!(listed["sheets"].as_array().unwrap().iter().any(|sheet| sheet["id"] == "extra"), "applied on the remote at once: {listed}");
     assert_eq!(machines.local.run(&["inbox", "sheet", "get", "extra"]).status.code(), Some(3));
 
+    // A graph is written by the machine that holds the sheet, in its own layout.
+    let got = machines.local.json(&["inbox", "sheet", "get", "box/extra"]);
+    assert_eq!(got["graph"]["nodes"][1], json!({"id": "mine", "type": "inbox", "pos": null, "fields": {"title": "Box only"}}), "{got}");
+    assert_eq!(got["ports"]["prs"], json!({"inputs": 0, "outputs": 1}));
+    let mut graph = got["graph"].clone();
+    graph["nodes"][1]["pos"] = json!([10, 20]);
+    graph["nodes"][1]["fields"]["title"] = json!("Moved");
+    let by_graph = machines.local.json(&["inbox", "sheet", "put", "box/extra", "--graph", &graph.to_string()]);
+    assert_eq!((by_graph["machine"].as_str(), by_graph["created"].clone(), by_graph["comments_dropped"].clone()), (Some(REMOTE), json!(false), json!(false)), "{by_graph}");
+    let written = std::fs::read_to_string(machines.remote.path("config/inbox/extra.yaml")).unwrap();
+    assert!(written.contains("  - id: mine\n    type: inbox\n    title: Moved\n    pos: [10, 20]\n"), "{written}");
+    assert!(!machines.local.path("config/inbox/extra.yaml").exists());
+    let both = machines.local.run(&["inbox", "sheet", "put", "box/extra", "--text", &text, "--graph", &graph.to_string()]);
+    assert_eq!(both.status.code(), Some(2), "{}", stderr(&both));
+    let neither = machines.local.run(&["inbox", "sheet", "put", "box/extra"]);
+    assert_eq!(neither.status.code(), Some(2), "{}", stderr(&neither));
+    let text = written;
+
     let bad = machines.local.run(&["inbox", "sheet", "put", "box/extra", "--text", "nodes: ["]);
     assert_eq!(bad.status.code(), Some(2), "{}", stderr(&bad));
     assert_eq!(machines.local.json(&["inbox", "sheet", "get", "box/extra"])["text"], text.as_str(), "a refused text writes nothing");

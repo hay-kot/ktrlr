@@ -15,11 +15,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ::inbox::graph;
 use ::inbox::route::{self, NodeReport};
 use ::inbox::sheet::{self, Github, Node, NodeKind, Sheet};
 use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
-use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxPreview, InboxPreviewIn, InboxPreviewOut, InboxSheetGet, InboxSheetGetIn, InboxSheetGetOut, InboxSheetPut, InboxSheetPutIn, InboxSheetPutOut, PreviewNode, PreviewPort, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, FolderRow, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
+use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxPreview, InboxPreviewIn, InboxPreviewOut, InboxSheetGet, InboxSheetGetIn, InboxSheetGetOut, NodePorts, NodeTypeRow, SheetGraph, InboxSheetPut, InboxSheetPutIn, InboxSheetPutOut, PreviewNode, PreviewPort, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, FolderRow, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use notify::{RecursiveMode, Watcher};
@@ -487,6 +488,13 @@ fn no_sheet(id: &str) -> RpcError {
     RpcError::new(ErrorKind::NotFound, format!("no inbox sheet {id:?}")).hint("inbox.list shows the sheets")
 }
 
+fn from_json<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, RpcError> {
+    serde_json::from_value(value).map_err(|e| {
+        tracing::error!(error = %e, "inbox graph does not fit its op shape");
+        RpcError::new(ErrorKind::Internal, "internal error")
+    })
+}
+
 fn sheet_get(inner: &Arc<Inner>, input: &InboxSheetGetIn) -> Result<InboxSheetGetOut, RpcError> {
     let id = sheet_name(&input.sheet);
     if !sheet::valid_id(id) {
@@ -499,25 +507,42 @@ fn sheet_get(inner: &Arc<Inner>, input: &InboxSheetGetIn) -> Result<InboxSheetGe
             RpcError::new(ErrorKind::Unavailable, format!("cannot read the sheet file: {e}"))
         }
     })?;
-    let error = inner.state().inbox.errors.get(id).cloned();
-    Ok(InboxSheetGetOut { id: id.to_owned(), machine: LOCAL.to_owned(), text, error })
+    let mut error = inner.state().inbox.errors.get(id).cloned();
+    let (graph, ports) = match graph::from_text(id, &text) {
+        Ok(graph) => {
+            let ports = sheet::parse(id, &text).map(|sheet| graph::ports(&sheet)).unwrap_or_default();
+            (Some(from_json::<SheetGraph>(graph)?), from_json::<BTreeMap<String, NodePorts>>(ports)?)
+        }
+        Err(parse_error) => {
+            error.get_or_insert(parse_error);
+            (None, BTreeMap::new())
+        }
+    };
+    Ok(InboxSheetGetOut { id: id.to_owned(), machine: LOCAL.to_owned(), text, error, graph, ports, types: from_json::<Vec<NodeTypeRow>>(graph::node_types())? })
 }
 
 fn sheet_put(inner: &Arc<Inner>, input: &InboxSheetPutIn) -> Result<InboxSheetPutOut, RpcError> {
     let id = sheet_name(&input.sheet);
-    check_sheet(id, &input.text).map_err(invalid_sheet)?;
+    let text = match (&input.text, &input.graph) {
+        (Some(text), None) => text.clone(),
+        (None, Some(graph)) => graph::to_text(&serde_json::to_value(graph).map_err(|e| invalid_sheet(e.to_string()))?).map_err(invalid_sheet)?,
+        _ => return Err(invalid_sheet("give text or graph, not both")),
+    };
+    check_sheet(id, &text).map_err(invalid_sheet)?;
     let folder = dir(inner);
     std::fs::create_dir_all(&folder).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot make the sheet folder: {e}")))?;
     let path = sheet_file(inner, id);
-    let created = !path.exists();
+    let previous = std::fs::read_to_string(&path).ok();
+    let created = previous.is_none() && !path.exists();
+    let comments_dropped = input.graph.is_some() && previous.as_deref().is_some_and(graph::has_comments);
     // The temporary name starts with a dot and ends in `.tmp`: the reload skips it and the watcher only reacts to `.yaml`.
     let temporary = folder.join(format!(".{id}.{SHEET_EXTENSION}.tmp"));
-    std::fs::write(&temporary, &input.text).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
+    std::fs::write(&temporary, &text).and_then(|()| std::fs::rename(&temporary, &path)).map_err(|e| {
         let _ = std::fs::remove_file(&temporary);
         RpcError::new(ErrorKind::Unavailable, format!("cannot write the sheet file: {e}"))
     })?;
     reload(inner);
-    Ok(InboxSheetPutOut { id: id.to_owned(), machine: LOCAL.to_owned(), created })
+    Ok(InboxSheetPutOut { id: id.to_owned(), machine: LOCAL.to_owned(), created, comments_dropped })
 }
 
 fn preview(inner: &Arc<Inner>, input: &InboxPreviewIn) -> Result<InboxPreviewOut, RpcError> {

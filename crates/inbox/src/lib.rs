@@ -4,6 +4,7 @@
 
 pub mod classify;
 pub mod github;
+pub mod graph;
 pub mod route;
 pub mod sheet;
 mod store;

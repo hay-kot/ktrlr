@@ -5277,3 +5277,77 @@ fn a_preview_runs_a_sheet_on_the_last_poll_and_commits_nothing() {
     assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "work", "text": split_sheet("return (;")})).unwrap_err()), "invalid");
     assert_eq!(kind(&conn.call("inbox.preview", json!({"sheet": "work", "input": {"by-repo": []}})).unwrap_err()), "invalid");
 }
+
+#[test]
+fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    fake_search_gh(&h, &repo_answer(&[("acme/app", 7, "Add inbox")]));
+    let text = split_sheet(SPLIT_BY_REPO);
+    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": text.clone()})).unwrap();
+
+    let got = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap();
+    assert_eq!(got["error"], Value::Null, "{got}");
+    let graph = got["graph"].clone();
+    assert_eq!(graph["name"], "Work");
+    assert_eq!(graph["nodes"][0], json!({"id": "prs", "type": "github", "pos": null, "fields": {"query": "is:open is:pr"}}), "{graph}");
+    assert_eq!(graph["nodes"][1]["fields"], json!({"code": format!("{SPLIT_BY_REPO}\n"), "outputs": 2}));
+    assert_eq!(graph["wires"][2], json!({"from": "by-repo", "out": 1, "to": "other"}));
+    assert_eq!(got["ports"], json!({"prs": {"inputs": 0, "outputs": 1}, "by-repo": {"inputs": 1, "outputs": 2}, "app": {"inputs": 1, "outputs": 0}, "other": {"inputs": 1, "outputs": 0}}));
+    let types = got["types"].as_array().unwrap();
+    assert_eq!(types.iter().map(|t| (t["type"].as_str().unwrap(), t["kind"].as_str().unwrap())).collect::<Vec<_>>(), [("github", "source"), ("script", "script"), ("inbox", "inbox")]);
+    assert_eq!(types[0]["fields"][0], json!({"name": "query", "kind": "string", "required": true, "default": null}));
+
+    // get graph, put graph, get text: the layout is stable, and the text reads back as the same graph.
+    let first = conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": graph})).unwrap();
+    assert_eq!((first["created"].clone(), first["comments_dropped"].clone()), (json!(false), json!(false)), "{first}");
+    let once = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap();
+    assert_eq!(once["graph"], graph);
+    conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": once["graph"]})).unwrap();
+    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"], once["text"], "a second put changes nothing");
+    let standard = "name: Work\nnodes:\n  - id: prs\n    type: github\n    query: \"is:open is:pr\"\n  - id: by-repo\n    type: script\n    code: |\n      return msg.repo === 'acme/app' ? [msg, null] : [null, msg];\n    outputs: 2\n  - id: app\n    type: inbox\n    title: App\n  - id: other\n    type: inbox\n    title: Other\nwires:\n  - { from: prs, to: by-repo }\n  - { from: by-repo, to: app }\n  - { from: by-repo, out: 1, to: other }\n";
+    assert_eq!(once["text"], standard);
+
+    // Moving nodes is a put: positions are written inline, and the sheet keeps running.
+    let mut moved = once["graph"].clone();
+    moved["nodes"][0]["pos"] = json!([80.0, 120.5]);
+    conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": moved})).unwrap();
+    let text = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"].as_str().unwrap().to_owned();
+    assert!(text.contains("    pos: [80, 120.5]\n"), "{text}");
+
+    // A file with comments loses them in a graph put, and the answer says so.
+    let commented = format!("# keep me\n{}", split_sheet(SPLIT_BY_REPO));
+    conn.call("inbox_sheet.put", json!({"sheet": "work", "text": commented})).unwrap();
+    let current = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["graph"].clone();
+    let dropped = conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": current})).unwrap();
+    assert_eq!(dropped["comments_dropped"], true, "{dropped}");
+    assert!(!conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"].as_str().unwrap().contains("keep me"));
+
+    // Both inputs, neither, and a graph the checks refuse: invalid, and the file stays.
+    let kept = conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"].clone();
+    let both = conn.call("inbox_sheet.put", json!({"sheet": "work", "text": "nodes: []", "graph": moved})).unwrap_err();
+    let neither = conn.call("inbox_sheet.put", json!({"sheet": "work"})).unwrap_err();
+    assert_eq!((kind(&both), kind(&neither)), ("invalid", "invalid"), "{both} {neither}");
+    let mut cyclic = moved.clone();
+    cyclic["wires"] = json!([{"from": "by-repo", "to": "by-repo"}]);
+    let mut bad_port = moved.clone();
+    bad_port["wires"][1]["out"] = json!(5);
+    let mut bad_code = moved.clone();
+    bad_code["nodes"][1]["fields"]["code"] = json!("return (;");
+    let mut unknown_field = moved.clone();
+    unknown_field["nodes"][0]["fields"]["colour"] = json!("red");
+    let mut unknown_key = moved.clone();
+    unknown_key["nodes"][0]["colour"] = json!("red");
+    for (what, graph) in [("a cycle", cyclic), ("an output that is not there", bad_port), ("code that does not compile", bad_code), ("a field no node has", unknown_field), ("a key no node has", unknown_key)] {
+        let refused = conn.call("inbox_sheet.put", json!({"sheet": "work", "graph": graph})).unwrap_err();
+        // A key the graph shape does not have is refused while the input is read, as `invalid_params`.
+        assert!(matches!(kind(&refused), "invalid" | "invalid_params"), "{what}: {refused}");
+    }
+    assert_eq!(conn.call("inbox_sheet.get", json!({"sheet": "work"})).unwrap()["text"], kept, "a refused graph writes nothing");
+
+    // A text that does not parse reads back as text with its error and no graph.
+    write_sheet(&h, "broken", "nodes: [");
+    wait_until("the broken file to be refused", || conn.call("inbox_sheet.get", json!({"sheet": "broken"})).is_ok_and(|got| got["error"].is_string()));
+    let broken = conn.call("inbox_sheet.get", json!({"sheet": "broken"})).unwrap();
+    assert_eq!((broken["graph"].clone(), broken["ports"].clone(), broken["types"].as_array().unwrap().len()), (Value::Null, json!({}), 3), "{broken}");
+}

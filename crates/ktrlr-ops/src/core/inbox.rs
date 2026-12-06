@@ -3,6 +3,8 @@
 //! logins and keeps its own items. Nothing moves between machines. A client reads them all like sessions: `inbox.list` merges the
 //! machines, and every other op goes to the machine its id names (`machine` input, else `local`).
 
+use std::collections::BTreeMap;
+
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
 use schemars::JsonSchema;
@@ -431,6 +433,77 @@ impl Validate for InboxSheetGetIn {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphNode {
+    pub id: String,
+    /// The node type: `github`, `script` or `inbox`. `types` in the `inbox_sheet.get` answer lists them.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Where the editor drew the node, `[x, y]`. Null when it has no place yet.
+    #[serde(default)]
+    pub pos: Option<[f64; 2]>,
+    /// Every other key of the node, as the file writes it: `{query, limit, ...}`. A key left out has its default.
+    #[serde(default)]
+    pub fields: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GraphWire {
+    pub from: String,
+    /// The output port of `from`. Default 0.
+    #[serde(default)]
+    pub out: u32,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SheetGraph {
+    /// The sheet's name as the file has it. Null when the file has none, which shows the sheet's id.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// In the order of the file.
+    pub nodes: Vec<GraphNode>,
+    #[serde(default)]
+    pub wires: Vec<GraphWire>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodePorts {
+    /// 0 for a source, else 1.
+    pub inputs: usize,
+    /// How many output ports the node has: 1 for a source, the `outputs` of a script, 0 for an inbox.
+    pub outputs: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeField {
+    pub name: String,
+    /// `string`, `text`, `number`, `duration`, `code` or `enum`.
+    pub kind: String,
+    pub required: bool,
+    /// The value a missing field takes. Null when there is none.
+    pub default: Value,
+    /// For an `enum`: the values it takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeTypeRow {
+    #[serde(rename = "type")]
+    pub node_type: String,
+    /// `source`, `script` or `inbox`.
+    pub kind: String,
+    pub inputs: usize,
+    /// A script's default: the node's own `outputs` field decides.
+    pub outputs: usize,
+    /// In the order the file writes them.
+    pub fields: Vec<NodeField>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct InboxSheetGetOut {
     /// The sheet's name, the file name without `.yaml`.
@@ -440,6 +513,12 @@ pub struct InboxSheetGetOut {
     pub text: String,
     /// Why the newest text of the file was refused; the last good version keeps running. Null when the file is fine.
     pub error: Option<String>,
+    /// The file as nodes and wires, for an editor. Null when the text does not parse (see `error`).
+    pub graph: Option<SheetGraph>,
+    /// The ports of each node of `graph`, by node id. Empty when `graph` is null.
+    pub ports: BTreeMap<String, NodePorts>,
+    /// The node types a sheet can hold, with their fields: what an editor's palette offers.
+    pub types: Vec<NodeTypeRow>,
 }
 
 pub struct InboxSheetGet;
@@ -450,11 +529,15 @@ impl Op for InboxSheetGet {
         effect: Effect::Read,
         layer: Layer::Core,
         toolset: TOOLSET,
-        summary: "Read the YAML text of an inbox sheet",
-        guidance: "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put. A sheet whose newest text was refused answers that text with its error.",
+        summary: "Read an inbox sheet as YAML text and as a graph",
+        guidance: "Answers the file as written, so an editor can change it and send it back with inbox_sheet.put, and the same sheet as a graph of nodes, wires and positions with the node types and ports, so a graph editor never reads or writes YAML. A sheet whose newest text was refused answers that text with its error.",
     };
     type In = InboxSheetGetIn;
     type Out = InboxSheetGetOut;
+}
+
+fn parse_graph(text: &str) -> Result<SheetGraph, String> {
+    serde_json::from_str(text).map_err(|e| format!("graph is not a valid sheet graph: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
@@ -462,9 +545,14 @@ pub struct InboxSheetPutIn {
     /// The sheet, as `<sheet>` or `<machine>/<sheet>`. A sheet that does not exist is made. `local` is not a sheet name.
     #[arg(index = 1)]
     pub sheet: String,
-    /// The whole file, as YAML.
+    /// The whole file, as YAML. Give this or `graph`, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
-    pub text: String,
+    pub text: Option<String>,
+    /// The sheet as a graph: the daemon writes the YAML. A file with comments loses them (`comments_dropped`). Give this or `text`, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long, value_name = "JSON", value_parser = parse_graph)]
+    pub graph: Option<SheetGraph>,
     /// The machine that holds the sheet. Default: the machine part of the id, else `local`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long)]
@@ -474,7 +562,12 @@ pub struct InboxSheetPutIn {
 impl Validate for InboxSheetPutIn {
     fn validate(&self) -> Result<(), RpcError> {
         check_machine(&self.machine)?;
-        check_sheet(&self.sheet)
+        check_sheet(&self.sheet)?;
+        match (&self.text, &self.graph) {
+            (Some(_), Some(_)) => Err(invalid("give text or graph, not both")),
+            (None, None) => Err(invalid("give the sheet as text or as a graph")),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -484,6 +577,8 @@ pub struct InboxSheetPutOut {
     pub machine: String,
     /// True when no file of this name existed before.
     pub created: bool,
+    /// True when `graph` replaced a file that had comments: the graph has none, so they are gone.
+    pub comments_dropped: bool,
 }
 
 pub struct InboxSheetPut;
@@ -495,7 +590,7 @@ impl Op for InboxSheetPut {
         layer: Layer::Core,
         toolset: TOOLSET,
         summary: "Write an inbox sheet and apply it now",
-        guidance: "Checks the text first: the YAML, the wires and the code of every script node. A text that does not pass is refused as `invalid` with the first problem, and nothing is written. A good text replaces the file in one step and takes effect at once, as if the file was edited.",
+        guidance: "Takes the sheet as `text` (the YAML) or as a `graph` (nodes, wires and positions; the daemon writes the YAML in the standard layout and drops comments), never both. Checks it first: the YAML, the wires and the code of every script node. One that does not pass is refused as `invalid` with the first problem, and nothing is written. A good one replaces the file in one step and takes effect at once, as if the file was edited.",
     };
     type In = InboxSheetPutIn;
     type Out = InboxSheetPutOut;

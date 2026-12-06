@@ -3131,11 +3131,17 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
   each inbox's `tags` and `folder_tags` and a `folders` list. A folder name
   has no `/`: a sheet with one is refused.
 - `ktrl inbox sheet get [<machine>/]<sheet>` prints the sheet file as written
-  (`text`) with its `error`. `ktrl inbox sheet put [<machine>/]<sheet> --text
-  <yaml>` checks the text in full (YAML, wires and the code of every script)
-  and, only if it is good, writes the file in one step and applies it at once.
-  A bad text is `invalid` with the first problem and writes nothing. It makes
-  the sheet when none has that name; `local` is not a sheet name.
+  (`text`) with its `error`, and the same sheet as a `graph`
+  (`{name, nodes: [{id, type, pos, fields}], wires: [{from, out, to}]}`), the
+  `ports` of each node and the `types` of node a sheet can hold with their
+  fields. `graph` is null when the text does not parse. `ktrl inbox sheet put
+  [<machine>/]<sheet> --text <yaml>` (or `--graph <json>`, never both) checks
+  the sheet in full (YAML, wires and the code of every script) and, only if it
+  is good, writes the file in one step and applies it at once. A graph is
+  written by the daemon in the standard layout, so a graph editor never writes
+  YAML; it drops the comments of a file that had any (`comments_dropped:
+  true`). A bad sheet is `invalid` with the first problem and writes nothing.
+  It makes the sheet when none has that name; `local` is not a sheet name.
 - `ktrl inbox preview [<machine>/]<sheet> [--text <yaml>] [--input <json>]`
   runs the sheet, or the unsaved `--text`, and commits nothing: no items, no
   memberships and no `kv` writes (those stay in memory for the run, and `state`
