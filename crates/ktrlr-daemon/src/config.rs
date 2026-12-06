@@ -312,7 +312,67 @@ fn read(home: &Path) -> Result<Config, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    let config: Config = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse(&text, &path)
+}
+
+/// Serializes the daemon's own writes to `daemon.json`, so two ops never interleave a read and a write.
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Sets the top-level `key` of `daemon.json` in `home` to `value` and returns the config the file now holds.
+/// The rest of the file stays byte for byte. A result the daemon would refuse is not written, so an op can never leave
+/// the file invalid. Written in place, not through a temporary file: a file the person made read-only stays unchanged.
+/// The watcher applies the change and sends `config.changed` as for a hand edit.
+pub fn write_key(home: &Path, key: &str, value: &serde_json::Value) -> Result<Config, String> {
+    let _writing = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = home.join(FILE);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let next = with_key(&text, key, value).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    let config = parse(&next, &path)?;
+    fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
+    fs::write(&path, next).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(config)
+}
+
+/// `daemon.json` text with the top-level `key` set to `value`, every other byte as it was. A missing key goes last,
+/// indented like the keys around it.
+pub fn with_key(text: &str, key: &str, value: &serde_json::Value) -> Result<String, String> {
+    let text = if text.trim().is_empty() { "{}\n" } else { text };
+    let mut scan = Scan { bytes: text.as_bytes(), at: 0 };
+    let mut found = None;
+    let mut first_key = None;
+    let mut last_end = None;
+    scan.object(&mut |scan, member, span| {
+        first_key.get_or_insert(span.start);
+        let start = scan.at;
+        scan.skip_value()?;
+        if member == key {
+            found = Some(start..scan.at);
+        }
+        last_end = Some(scan.at);
+        Some(())
+    })
+    .ok_or("not a JSON object")?;
+    let indent = first_key.map_or_else(|| "  ".to_owned(), |at| text[..at].rsplit('\n').next().unwrap_or("").to_owned());
+    let indent = if indent.trim().is_empty() && !indent.is_empty() { indent } else { "  ".to_owned() };
+    let rendered = serde_json::to_string_pretty(value).expect("a JSON value renders").replace('\n', &format!("\n{indent}"));
+    let key_json = serde_json::to_string(key).expect("a string is JSON");
+    Ok(match (found, last_end) {
+        (Some(span), _) => format!("{}{rendered}{}", &text[..span.start], &text[span.end..]),
+        (None, Some(end)) => format!("{},\n{indent}{key_json}: {rendered}{}", &text[..end], &text[end..]),
+        (None, None) => {
+            let open = text.find('{').expect("an object starts with {");
+            let close = text.rfind('}').expect("an object ends with }");
+            format!("{}{{\n{indent}{key_json}: {rendered}\n}}{}", &text[..open], &text[close + 1..])
+        }
+    })
+}
+
+fn parse(text: &str, path: &Path) -> Result<Config, String> {
+    let config: Config = serde_json::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
     EnvFilter::try_new(&config.log).map_err(|e| format!("{}: invalid log filter {:?}: {e}", path.display(), config.log))?;
     if let Some(i) = config.repos.iter().position(|r| r.remote.trim().is_empty()) {
         return Err(format!("{}: repos[{i}] has an empty remote", path.display()));
@@ -462,6 +522,42 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn with_key_replaces_one_value_and_keeps_every_other_byte() {
+        let text = "{\n    \"log\": \"debug\",\n    \"workspaces\": [\"~/old\"],   \n    \"drive\": {}\n}\n";
+        let next = with_key(text, "workspaces", &serde_json::json!(["~/code", "~/src"])).unwrap();
+        assert_eq!(next, "{\n    \"log\": \"debug\",\n    \"workspaces\": [\n      \"~/code\",\n      \"~/src\"\n    ],   \n    \"drive\": {}\n}\n");
+    }
+
+    #[test]
+    fn with_key_adds_a_missing_key_last_with_the_files_indent() {
+        let next = with_key("{\n\t\"log\": \"info\"\n}\n", "workspaces", &serde_json::json!(["~/code"])).unwrap();
+        assert_eq!(next, "{\n\t\"log\": \"info\",\n\t\"workspaces\": [\n\t  \"~/code\"\n\t]\n}\n");
+        assert_eq!(with_key("", "workspaces", &serde_json::json!([])).unwrap(), "{\n  \"workspaces\": []\n}\n");
+        assert_eq!(with_key(" {} ", "log", &serde_json::json!("info")).unwrap(), " {\n  \"log\": \"info\"\n} ");
+        assert!(with_key("[1]", "log", &serde_json::json!("info")).is_err());
+    }
+
+    #[test]
+    fn write_key_refuses_a_result_the_daemon_would_not_load() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "{\"log\": \"info\"}");
+        let config = write_key(home.path(), "workspaces", &serde_json::json!(["~/code"])).unwrap();
+        assert_eq!(config.workspaces, ["~/code"]);
+        let err = write_key(home.path(), "drive", &serde_json::json!({"root": "relative"})).unwrap_err();
+        assert!(err.contains("drive.root"), "{err}");
+        let err = write_key(home.path(), "no_such_key", &serde_json::json!(1)).unwrap_err();
+        assert!(err.contains("no_such_key"), "{err}");
+        assert_eq!(fs::read_to_string(home.path().join(FILE)).unwrap(), "{\"log\": \"info\",\n  \"workspaces\": [\n    \"~/code\"\n  ]}");
+    }
+
+    #[test]
+    fn write_key_creates_a_missing_file() {
+        let home = tempfile::tempdir().unwrap();
+        let config = write_key(&home.path().join("fresh"), "workspaces", &serde_json::json!(["~/code"])).unwrap();
+        assert_eq!(config.workspaces, ["~/code"]);
+    }
 
     fn write(home: &Path, text: &str) {
         fs::write(home.join(FILE), text).unwrap();
