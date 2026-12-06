@@ -1,5 +1,21 @@
 # ktrlr changelog
 
+## [0.1.96] - 2026-12-06
+
+### Features
+
+- The bell in the page bar counts only the notifications your settings let through, and Settings > Alerts > Unread count (`notifications.badge` in settings.json) hides the count and keeps the bell.
+
+### Fixes
+
+- The inbox filter field takes clicks and typing again.
+- Sidebar menus open with no row highlighted, so the first row no longer looks chosen, and the Inbox section shows its own icon.
+- A side panel's resize edge draws once instead of looking doubled while hovered or dragged.
+
+### Improvements
+
+- An inbox tab drops its header row: the filter row is the top row, with Refresh as an icon next to Sort.
+
 ## [0.1.95] - 2026-12-06
 
 ### Fixes
