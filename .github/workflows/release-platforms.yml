@@ -190,8 +190,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: windows-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**') }}
-          restore-keys: windows-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+          key: windows-v2-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**') }}
+          restore-keys: windows-v2-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
       - name: Keep unchanged sources fresh
         run: scripts/ci-sources restore
       - name: Build
@@ -201,11 +201,12 @@ jobs:
         run: cargo check --locked --tests --keep-going $PKGS
       - name: Build tests
         run: cargo test --locked $PKGS --config 'profile.dev.package."*".opt-level=0' --no-run
+      # Only after the tests built: the note says target/ matches these sources, and after a failed build it does not,
+      # so a later run would link stale test artifacts.
       - name: Save build cache
-        # Also when the tests fail to build, so the next run starts warm.
-        if: always() && steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-sources record
-      - if: always() && steps.cache.outputs.cache-hit != 'true'
+      - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
