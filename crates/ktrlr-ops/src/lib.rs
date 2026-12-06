@@ -180,6 +180,7 @@ impl Catalog {
                 info::<agent::agents::AgentSet>(),
                 info::<agent::agents::AgentWire>(),
                 info::<agent::setup::SetupCheck>(),
+                info::<agent::hive::HiveInventory>(),
                 info::<agent::pins::PinAdd>(),
                 info::<agent::pins::PinRemove>(),
                 info::<agent::pins::PinMove>(),

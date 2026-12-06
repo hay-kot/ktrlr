@@ -10,6 +10,7 @@ pub mod repos;
 pub mod rules;
 pub mod schedules;
 pub mod sessions;
+pub mod hive;
 pub mod setup;
 pub mod tags;
 pub mod workspaces;

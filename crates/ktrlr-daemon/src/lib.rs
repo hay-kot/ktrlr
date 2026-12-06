@@ -34,6 +34,7 @@ mod scheduler;
 mod session_runs;
 mod session_setup;
 mod session_token;
+mod hive_inventory;
 mod setup_check;
 mod skills;
 #[cfg(unix)]
@@ -85,6 +86,7 @@ pub fn all_handlers(router: &mut Router) {
     agents::agent_handlers(router);
     repo_folders::repo_folder_handlers(router);
     setup_check::setup_handlers(router);
+    hive_inventory::hive_handlers(router);
 }
 
 /// Moves a folder to the Trash of this machine.

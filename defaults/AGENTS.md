@@ -2241,6 +2241,12 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl doctor [--machine box] [--json]` runs it on this machine and every
   machine in `ktrl machine list` and prints one line per check; a machine whose
   link is down counts as a fail. It exits 1 when any check fails.
+- `ktrl hive inventory [--machine box] [--file <config.yaml>]` reads that
+  machine's Hive config (`~/.config/hive/config.yaml`) and lists what an import
+  could bring: repo folders (with how many are new), agent profiles, rules, the
+  Drive root, Hive's agent workspaces and the terminal look, each with a count and
+  a preview, plus the Hive keys that never import and what the translation
+  dropped. No Hive config answers `found: false`. It changes nothing.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`

@@ -728,6 +728,113 @@
       "toolset": "drive"
     },
     {
+      "effect": "read",
+      "guidance": "Reads that machine's Hive config and answers one group per kind of thing: repo folders, agent profiles, rules, the Drive root, agent workspaces and the terminal look, each with a count and a preview. No Hive config answers found false, not an error. Also lists the Hive keys that never import and what the translation dropped. Changes nothing.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "file": {
+            "description": "Read this Hive `config.yaml` instead of `~/.config/hive/config.yaml`. `~` expands on that machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine whose Hive setup to read. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "HiveInventoryIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "hive.inventory",
+      "output_schema": {
+        "$defs": {
+          "HiveGroup": {
+            "description": "One kind of thing an import can bring.",
+            "properties": {
+              "available": {
+                "description": "False when Hive keeps nothing of this kind on this machine; the preview says why.",
+                "type": "boolean"
+              },
+              "count": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "key": {
+                "description": "`repo_folders`, `agents`, `rules`, `drive_root`, `agent_workspaces` or `look`.",
+                "type": "string"
+              },
+              "preview": {
+                "description": "One line that says what is in the group.",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "title",
+              "count",
+              "preview",
+              "available"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dropped": {
+            "description": "What the translation of agents and rules dropped, one line each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "file": {
+            "description": "The path that was read, with `~` expanded.",
+            "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/$defs/HiveGroup"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "not_imported": {
+            "description": "Hive keys that no import brings.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "found",
+          "file",
+          "groups",
+          "not_imported",
+          "dropped"
+        ],
+        "title": "HiveInventoryOut",
+        "type": "object"
+      },
+      "summary": "List what a machine's Hive setup could bring into ktrlr",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Remove the value under ns and key and answer the record, now null, with its new version. With version, it applies only when the record is at that version now, else it is a conflict. Deleting a key with no value changes nothing.",
       "input_schema": {

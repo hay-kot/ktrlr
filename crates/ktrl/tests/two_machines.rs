@@ -804,6 +804,36 @@ fn two_machines_setup_check() {
 }
 
 #[test]
+fn two_machines_hive_inventory() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let hive = tempfile::tempdir().unwrap();
+    let file = hive.path().join("config.yaml");
+    std::fs::write(&file, "workspaces:\n  - /srv/code\nagents:\n  claude:\n    command: claude\n    flags: [--fast]\nrules:\n  - pattern: \".*[:/]acme/web\"\n    commands: [make setup]\n").unwrap();
+    let file = file.to_str().unwrap();
+    let group = |out: &Value, key: &str| out["groups"].as_array().unwrap().iter().find(|g| g["key"] == key).cloned().unwrap_or_else(|| panic!("no {key} group: {out}"));
+
+    let here = machines.local.json(&["hive", "inventory", "--file", file]);
+    assert!(here["machine"] == "local" && here["found"] == true && here["file"] == file, "{here}");
+    assert_eq!(group(&here, "agents")["preview"], "claude (--fast)", "{here}");
+    assert_eq!(group(&here, "rules")["count"], 1, "{here}");
+    let there = machines.local.json(&["hive", "inventory", "--file", file, "--machine", REMOTE]);
+    assert_eq!(there["machine"], REMOTE, "the hub names the machine that answered: {there}");
+    assert_eq!(group(&there, "repo_folders")["count"], 1, "the remote read the file on its own disk: {there}");
+
+    let missing = machines.local.json(&["hive", "inventory", "--file", "/no/such/ktrlr/config.yaml", "--machine", REMOTE]);
+    assert!(missing["found"] == false && missing["machine"] == REMOTE && missing["groups"].as_array().unwrap().is_empty(), "{missing}");
+
+    let nowhere = machines.local.run(&["hive", "inventory", "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["hive", "inventory", "--machine", " "]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn doctor_checks_this_machine_and_every_linked_one() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);
