@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.70] - 2026-12-06
+
+### Features
+
+- The Drive pane has a search field that finds documents in the current project by the words in them. Up and Down pick a hit, Enter opens it, and the document opens scrolled to the first match with each query word highlighted.
+
+### Fixes
+
+- A schedule's Run now, Pause, Resume or Take over whose reply got lost can be retried safely: the machine answers with the first result instead of a conflict.
+
 ## [0.1.69] - 2026-12-06
 
 ### Features
