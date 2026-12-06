@@ -844,7 +844,8 @@ The main ones:
   `session.color {id?, color}` (a theme token such as ansi6, or #rrggbb; "" clears;
   a daemon session keeps it in its props as `ktrlr.color`, so every client sees it),
   `session.edit {id?}` (Edit session or Edit chat: the name and the tags in one dialog,
-  saved as one update; the row menu's Edit... and Shift-F2's rename open it too),
+  and the remote of a failed create, saved as one update; the row menu's Edit... and
+  Shift-F2's rename open it too, and a failed session's menu has Edit beside Retry),
   `session.tags {id?, tags}` (a list or a comma-separated string: the daemon session ends up
   with exactly those tags; with no `tags` it opens Edit),
   `terminal.edit {pane?, terminal?}` (the same Edit dialog for a terminal: its pane name, empty
@@ -2264,7 +2265,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   pass `--wait` to get the active session (or the error) when it is done.
   A create that fails leaves the session `failed`, with its name, its run
   and any partial checkout: `ktrl run retry <run_id>` tries again (without
-  the prompt), `ktrl session delete <session>` gives up. Creating and
+  the prompt), `ktrl session update <id> --remote <url>` first points it at
+  another remote (a typo needs no new session: the failed checkout goes and
+  the retry clones the new one), `ktrl session delete <session>` gives up. Creating and
   failed sessions cannot be stopped, started or recycled. A recycle is a
   run too, but the call waits for it.
 - A write to another machine can fail with `unavailable` and "the change may

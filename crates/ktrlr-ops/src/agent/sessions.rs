@@ -460,12 +460,19 @@ pub struct SessionUpdateIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[arg(long = "remove-tag", value_name = "TAG")]
     pub remove_tags: Vec<String>,
+    /// A new git remote for a session whose create failed, so `run.retry` clones that one instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub remote: Option<String>,
 }
 
 impl Validate for SessionUpdateIn {
     fn validate(&self) -> Result<(), RpcError> {
-        if self.name.is_none() && self.props.is_none() && self.add_tags.is_empty() && self.remove_tags.is_empty() {
-            return Err(invalid("give name, props, add_tags or remove_tags to change"));
+        if self.name.is_none() && self.props.is_none() && self.add_tags.is_empty() && self.remove_tags.is_empty() && self.remote.is_none() {
+            return Err(invalid("give name, props, add_tags, remove_tags or remote to change"));
+        }
+        if self.remote.as_deref().is_some_and(|r| r.trim().is_empty()) {
+            return Err(invalid("remote is empty"));
         }
         sessions::tags::check(&self.add_tags).map_err(|e| invalid(e.to_string()))?;
         if let Some(name) = &self.name {
@@ -486,6 +493,9 @@ impl Op for SessionUpdate {
         summary: "Rename a coding session or chat, or change its props or tags",
         guidance: "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. \
                    Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
+                   remote changes the git remote of a session whose create failed (state failed, a clone the daemon makes), so a typo needs no delete and create again: \
+                   the failed attempt's checkout is removed, the session gets a checkout path for the new repository, and run.retry on its run clones the new remote. \
+                   Any other session answers conflict for remote, and a session on a folder of its own or a chat answers invalid. \
                    Answer with the session as session.show shows it.",
     };
     type In = SessionUpdateIn;

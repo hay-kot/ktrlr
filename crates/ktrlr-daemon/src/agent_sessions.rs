@@ -604,6 +604,41 @@ pub(crate) fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<()
     Ok(())
 }
 
+/// Points a failed create at another remote, so `run.retry` clones that one
+/// (Hive's failed create as a retryable draft, t-mgc4fntk). The failed
+/// attempt's checkout goes, and the path moves to one named for the new repo
+/// (a worktree keeps its id), as a create of that remote would name it.
+fn change_failed_remote(inner: &Arc<Inner>, id: &str, remote: &str) -> Result<(), RpcError> {
+    let session = resolve(&inner.state(), id)?;
+    if session.kind == Kind::Chat || !session.owned || session.remote.is_empty() {
+        return Err(RpcError::new(ErrorKind::Invalid, format!("session {} does not clone a remote, so it has none to change", session.id)));
+    }
+    if session.state != SessionState::Failed {
+        return Err(RpcError::new(ErrorKind::Conflict, format!("session {} is {}: only a failed create can change its remote", session.id, session.state.as_str())).hint("create another session for another remote"));
+    }
+    refuse_at_risk(&session, false)?;
+    let old = PathBuf::from(&session.path);
+    let worktree = added_worktree(inner, &session);
+    let name = old.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let new_name = match name.rsplit_once("-wt-") {
+        Some((_, wt)) if worktree.is_some() => format!("{}-wt-{wt}", remote::repo_name(remote)),
+        _ => format!("{}-{}", remote::repo_name(remote), sessions::random_chars(6)),
+    };
+    let path = inner.repos_dir.join(new_name).to_string_lossy().into_owned();
+    if let Some((base, branch)) = &worktree {
+        remove_worktree(&SYSTEM, &session, base, branch)?;
+    } else if old.exists() && owned_clone_folder(inner, &session) {
+        std::fs::remove_dir_all(&old).map_err(|e| RpcError::new(ErrorKind::Unavailable, format!("cannot remove the failed checkout {}: {e}; nothing changed", old.display())))?;
+    }
+    let remote = remote.to_owned();
+    update_record(inner, &session.id, None, move |s| {
+        s.repo = remote::owner_repo(&remote);
+        s.remote = remote;
+        s.path = path;
+    })?;
+    Ok(())
+}
+
 fn risk_out(session: &Session, risk: Risk) -> SessionRiskOut {
     SessionRiskOut { session: session.id.clone(), owned: session.owned, risk, reason: None }
 }
@@ -924,6 +959,9 @@ pub fn session_handlers(router: &mut Router) {
     });
 
     router.bind_free::<SessionUpdate>(|inner, _, input| {
+        if let Some(remote) = input.remote.as_deref() {
+            change_failed_remote(inner, &input.id, remote.trim())?;
+        }
         let mut state = inner.state();
         let updated = state.sessions.update(&input.id, input.name.as_deref(), &input.props.unwrap_or_default(), &TagChanges { add: input.add_tags, remove: input.remove_tags }, Timestamp::now()).map_err(session_error)?;
         Ok(publish(&mut state, &updated, "session.updated"))

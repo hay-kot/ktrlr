@@ -1355,6 +1355,37 @@ fn a_bad_remote_fails_the_session_with_the_git_output_and_a_retry_after_the_fix_
     assert_eq!(kind(&conn.call("run.retry", json!({"run": run_id})).unwrap_err()), "conflict", "only a failed session starts its create again");
 }
 
+/// t-mgc4fntk: a failed create is a draft: its remote can change, and a retry clones the new one.
+#[test]
+fn a_failed_create_takes_a_new_remote_and_a_retry_clones_it() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let good = origin(&h);
+    let typo = h.dir.path().join("orgin.git").to_string_lossy().into_owned();
+    assert_eq!(kind(&create(&mut conn, json!({"name": "typo", "remote": typo, "no_agent": true})).unwrap_err()), "unavailable");
+    let failed = conn.call("session.show", json!({"session": "typo"})).unwrap();
+    let old_path = PathBuf::from(failed["path"].as_str().unwrap());
+    std::fs::create_dir_all(&old_path).unwrap();
+    std::fs::write(old_path.join("junk.txt"), "left by the failed attempt").unwrap();
+
+    assert_eq!(kind(&conn.call("session.update", json!({"id": failed["id"], "remote": "  "})).unwrap_err()), "invalid");
+    let edited = conn.call("session.update", json!({"id": failed["id"], "remote": good})).unwrap();
+    assert_eq!((edited["state"].as_str(), edited["remote"].as_str()), (Some("failed"), Some(good.as_str())), "{edited}");
+    let new_path = PathBuf::from(edited["path"].as_str().unwrap());
+    assert!(new_path.file_name().unwrap().to_str().unwrap().starts_with("origin-"), "the path is named for the new repo: {edited}");
+    assert!(!old_path.exists(), "the failed attempt's checkout is gone");
+
+    let retried = conn.call("run.retry", json!({"run": failed["run_id"]})).unwrap();
+    let active = wait_for_state(&mut conn, "typo", "active");
+    assert_eq!(active["run_id"], retried["run"]["id"]);
+    assert!(new_path.join(".git").is_dir(), "the retry cloned the new remote");
+    assert_eq!(kind(&conn.call("session.update", json!({"id": failed["id"], "remote": typo})).unwrap_err()), "conflict", "only a failed create changes its remote");
+
+    let folder = h.folder("mine");
+    let adopted = create(&mut conn, json!({"name": "mine", "path": folder, "no_agent": true})).unwrap();
+    assert_eq!(kind(&conn.call("session.update", json!({"id": adopted["id"], "remote": good})).unwrap_err()), "invalid", "a folder of its own clones nothing");
+}
+
 #[test]
 fn a_session_left_creating_by_an_earlier_daemon_is_failed_and_a_failed_one_is_deleted_with_its_partial_checkout() {
     let partial = std::cell::RefCell::new(PathBuf::new());

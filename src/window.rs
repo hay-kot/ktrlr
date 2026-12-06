@@ -4976,14 +4976,18 @@ impl AppWindow {
             self.close_item_edit(window, cx);
             return true;
         }
-        let Some((name, tags, chat)) = crate::daemon::with_sessions(|d| {
-            d.items.get(&id).map(|s| (s["name"].as_str().unwrap_or_default().to_owned(), crate::session_tags::tags_of(&s["tags"]), s["kind"] == "chat"))
+        let Some((name, tags, chat, remote)) = crate::daemon::with_sessions(|d| {
+            d.items.get(&id).map(|s| {
+                // Only a failed create's remote can change (session.update), so a retry clones another.
+                let remote = s["remote"].as_str().filter(|r| !r.is_empty() && s["state"] == "failed" && s["kind"] != "chat" && s["owned"] != false).map(str::to_owned);
+                (s["name"].as_str().unwrap_or_default().to_owned(), crate::session_tags::tags_of(&s["tags"]), s["kind"] == "chat", remote)
+            })
         }) else {
             return false;
         };
         let kind = if chat { crate::item_edit::EditKind::Chat } else { crate::item_edit::EditKind::Session };
-        self.show_item_edit(id, kind, name, None, tags, window, cx, |this, id, name, tags, window, cx| {
-            if let Some(patch) = crate::item_edit::patch(name, tags) {
+        self.show_item_edit(id, kind, name, None, tags, remote, window, cx, |this, id, saved, window, cx| {
+            if let Some(patch) = crate::item_edit::patch(saved) {
                 this.update_session(id, patch, window, cx);
             }
         });
@@ -5002,8 +5006,9 @@ impl AppWindow {
         let name = node.and_then(|n| n.title.clone()).unwrap_or_default();
         let shown = node.map(|n| self.terminal_display(n, tab, &address, &self.program(&address), &home()));
         let tags = crate::daemon::with_terminal_tags(|t| t.of(&address).to_vec());
-        self.show_item_edit(address.clone(), crate::item_edit::EditKind::Terminal, name, shown, tags, window, cx, move |this, address, name, tags, window, cx| {
-            if let Some(name) = name {
+        self.show_item_edit(address.clone(), crate::item_edit::EditKind::Terminal, name, shown, tags, None, window, cx, move |this, address, saved, window, cx| {
+            let tags = &saved.tags;
+            if let Some(name) = &saved.name {
                 this.run_as("pane.rename", json!({ "pane": pane, "name": name }), false, window, cx);
             }
             if !tags.is_empty() {
@@ -5022,9 +5027,10 @@ impl AppWindow {
         let Some((title, tags)) = crate::daemon::with_tasks(|t| t.items.get(&id).map(|i| (i["title"].as_str().unwrap_or_default().to_owned(), crate::session_tags::tags_of(&i["tags"])))) else {
             return Err(format!("no task {id:?}"));
         };
-        self.show_item_edit(id, crate::item_edit::EditKind::Task, title, None, tags, window, cx, |this, id, title, tags, window, cx| {
+        self.show_item_edit(id, crate::item_edit::EditKind::Task, title, None, tags, None, window, cx, |this, id, saved, window, cx| {
+            let tags = &saved.tags;
             let mut update = json!({ "id": id });
-            if let Some(title) = title {
+            if let Some(title) = &saved.name {
                 update["title"] = json!(title);
             }
             if !tags.is_empty() {
@@ -5038,7 +5044,7 @@ impl AppWindow {
         Ok(())
     }
 
-    /// Opens the one Edit dialog; `save` gets the item's id, the name when it changed, and the tag changes.
+    /// Opens the one Edit dialog, with a Remote field when `remote` is given; `save` gets the item's id and what changed.
     #[allow(clippy::too_many_arguments)]
     fn show_item_edit(
         &mut self,
@@ -5047,17 +5053,24 @@ impl AppWindow {
         name: String,
         placeholder: Option<String>,
         tags: Vec<String>,
+        remote: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        save: impl Fn(&mut Self, String, Option<&str>, &crate::session_tags::TagChange, &mut Window, &mut Context<Self>) + 'static,
+        save: impl Fn(&mut Self, String, &crate::item_edit::Saved, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let known = crate::ui::tag_input::known_tags();
-        let dialog = cx.new(|cx| crate::item_edit::ItemEdit::new(id, kind, name, placeholder, tags, known, window, cx));
+        let dialog = cx.new(|cx| {
+            let dialog = crate::item_edit::ItemEdit::new(id, kind, name, placeholder, tags, known, window, cx);
+            match remote {
+                Some(was) => dialog.with_remote(was, window, cx),
+                None => dialog,
+            }
+        });
         let subscription = cx.subscribe_in(&dialog, window, move |this, dialog, event: &crate::item_edit::ItemEditEvent, window, cx| {
             let id = dialog.read(cx).id().to_owned();
             this.close_item_edit(window, cx);
-            if let crate::item_edit::ItemEditEvent::Save { name, tags } = event {
-                save(this, id, name.as_deref(), tags, window, cx);
+            if let crate::item_edit::ItemEditEvent::Save(saved) = event {
+                save(this, id, saved, window, cx);
             }
         });
         self.item_edit = Some((dialog, subscription));

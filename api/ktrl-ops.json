@@ -9151,7 +9151,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. Answer with the session as session.show shows it.",
+      "guidance": "Rename the session when name is given. Merge props into the session's own, key by key: a null value removes the key and other keys stay. Add the tags in add_tags, then remove the tags in remove_tags: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. remote changes the git remote of a session whose create failed (state failed, a clone the daemon makes), so a typo needs no delete and create again: the failed attempt's checkout is removed, the session gets a checkout path for the new repository, and run.retry on its run clones the new remote. Any other session answers conflict for remote, and a session on a folder of its own or a chat answers invalid. Answer with the session as session.show shows it.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -9178,6 +9178,13 @@
             "description": "Client-defined data, stored and returned as-is. Namespace your keys, for example acme.priority. Keys merge into the session's props and a null value removes a key.",
             "type": [
               "object",
+              "null"
+            ]
+          },
+          "remote": {
+            "description": "A new git remote for a session whose create failed, so `run.retry` clones that one instead.",
+            "type": [
+              "string",
               "null"
             ]
           },

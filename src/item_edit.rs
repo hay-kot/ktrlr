@@ -1,4 +1,5 @@
-//! Edit session, chat, terminal or task: its name and its tags in one dialog, as
+//! Edit session, chat, terminal or task: its name and its tags in one dialog,
+//! and the remote of a session whose create failed, so a retry clones another. As
 //! tight as the Rename prompt (`defaults/mods/prompt`), which Hayden likes. Every
 //! taggable kind uses this one dialog, so tags have no second editor. Cancel is
 //! on the left and Save on the right; Enter saves and Esc cancels, unless the
@@ -37,8 +38,15 @@ impl EditKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ItemEditEvent {
     Cancel,
-    /// `name` only when it changed.
-    Save { name: Option<String>, tags: TagChange },
+    Save(Saved),
+}
+
+/// What a save changed: `name` and `remote` only when they changed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub name: Option<String>,
+    pub tags: TagChange,
+    pub remote: Option<String>,
 }
 
 pub struct ItemEdit {
@@ -48,6 +56,8 @@ pub struct ItemEdit {
     tags_were: Vec<String>,
     name: Entity<InputState>,
     tags: Entity<TagInput>,
+    /// The remote it had and its field, for a failed create only.
+    remote: Option<(String, Entity<InputState>)>,
     error: Option<String>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -97,7 +107,26 @@ impl ItemEdit {
             this.update(cx, |_, cx| cx.emit(ItemEditEvent::Cancel));
             cx.stop_propagation();
         }));
-        ItemEdit { id: id.into(), kind, name_was: name, tags_were: tags, name: name_input, tags: tag_field, error: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
+        ItemEdit { id: id.into(), kind, name_was: name, tags_were: tags, name: name_input, tags: tag_field, remote: None, error: None, focus: cx.focus_handle(), _subscriptions: subscriptions }
+    }
+
+    /// Adds the Remote field, holding `was`: only for a session whose create failed (`session.update` refuses any other).
+    pub fn with_remote(mut self, was: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("git remote");
+            state.set_value(was.clone(), window, cx);
+            state
+        });
+        self._subscriptions.push(cx.subscribe_in(&field, window, |this, _, event: &InputEvent, _, cx| match event {
+            InputEvent::PressEnter { .. } => this.save(cx),
+            InputEvent::Change => {
+                this.error = None;
+                cx.notify();
+            }
+            _ => {}
+        }));
+        self.remote = Some((was, field));
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -125,9 +154,35 @@ impl ItemEdit {
             self.error = Some(e);
             return cx.notify();
         }
+        let remote = match &self.remote {
+            Some((was, field)) => {
+                let now = field.read(cx).value().trim().to_owned();
+                if now.is_empty() {
+                    self.error = Some("A session needs a remote to clone".into());
+                    return cx.notify();
+                }
+                (now != *was).then_some(now)
+            }
+            None => None,
+        };
         let name = (name != self.name_was).then_some(name);
-        cx.emit(ItemEditEvent::Save { name, tags: diff(&self.tags_were, &tags.list) });
+        cx.emit(ItemEditEvent::Save(Saved { name, tags: diff(&self.tags_were, &tags.list), remote }));
     }
+}
+
+/// A one-line field in the dialog's look, its border the accent while it has focus.
+fn field(input: &Entity<InputState>, focused: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(z(36.0))
+        .px(z(10.0))
+        .rounded(z(9.0))
+        .border_1()
+        .border_color(if focused { c("accent") } else { c("input") })
+        .bg(c("background"))
+        .text_size(z(12.8))
+        .child(div().flex_1().min_w_0().child(Input::new(input)))
 }
 
 fn label(text: &'static str) -> Div {
@@ -164,6 +219,10 @@ impl Render for ItemEdit {
             });
         }
         let name_focused = self.name.read(cx).focus_handle(cx).is_focused(window);
+        let remote = self.remote.as_ref().map(|(_, input)| {
+            input.update(cx, |s, _| s.set_editor_style(crate::ui::input_style()));
+            field(input, input.read(cx).focus_handle(cx).is_focused(window))
+        });
         let title = format!("Edit {}", self.kind.word());
         let panel = div()
             .id("session-edit-panel")
@@ -188,19 +247,8 @@ impl Render for ItemEdit {
                     .child(div().text_size(z(11.0)).text_color(c("dim")).child("Esc")),
             )
             .child(label(if self.kind == EditKind::Task { "Title" } else { "Name" }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(z(36.0))
-                    .px(z(10.0))
-                    .rounded(z(9.0))
-                    .border_1()
-                    .border_color(if name_focused { c("accent") } else { c("input") })
-                    .bg(c("background"))
-                    .text_size(z(12.8))
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.name))),
-            )
+            .child(field(&self.name, name_focused))
+            .when_some(remote, |d, remote| d.child(label("Remote")).child(remote))
             .child(label("Tags"))
             .child(self.tags.clone())
             .when_some(self.error.clone(), |d, e| d.child(div().pt(z(6.0)).text_size(z(11.5)).text_color(crate::ui::danger()).child(e)))
@@ -228,11 +276,15 @@ impl Render for ItemEdit {
 }
 
 /// The one `session.update` a save makes, or none when nothing changed.
-pub fn patch(name: Option<&str>, tags: &TagChange) -> Option<serde_json::Value> {
+pub fn patch(saved: &Saved) -> Option<serde_json::Value> {
     let mut patch = serde_json::json!({});
-    if let Some(name) = name {
+    if let Some(name) = &saved.name {
         patch["name"] = serde_json::json!(name);
     }
+    if let Some(remote) = &saved.remote {
+        patch["remote"] = serde_json::json!(remote);
+    }
+    let tags = &saved.tags;
     if !tags.is_empty() {
         patch["add_tags"] = serde_json::json!(tags.add);
         patch["remove_tags"] = serde_json::json!(tags.remove);
@@ -244,15 +296,17 @@ pub fn patch(name: Option<&str>, tags: &TagChange) -> Option<serde_json::Value> 
 mod tests {
     use serde_json::json;
 
-    use super::patch;
+    use super::{Saved, patch};
     use crate::session_tags::TagChange;
 
     #[test]
     fn a_save_is_one_update_with_only_what_changed() {
         let tags = TagChange { add: vec!["ui".into()], remove: vec!["bug".into()] };
-        assert_eq!(patch(Some("api"), &tags), Some(json!({"name": "api", "add_tags": ["ui"], "remove_tags": ["bug"]})));
-        assert_eq!(patch(Some("api"), &TagChange::default()), Some(json!({"name": "api"})));
-        assert_eq!(patch(None, &tags), Some(json!({"add_tags": ["ui"], "remove_tags": ["bug"]})));
-        assert_eq!(patch(None, &TagChange::default()), None);
+        let name = Some("api".to_owned());
+        assert_eq!(patch(&Saved { name: name.clone(), tags: tags.clone(), remote: None }), Some(json!({"name": "api", "add_tags": ["ui"], "remove_tags": ["bug"]})));
+        assert_eq!(patch(&Saved { name, ..Saved::default() }), Some(json!({"name": "api"})));
+        assert_eq!(patch(&Saved { tags, ..Saved::default() }), Some(json!({"add_tags": ["ui"], "remove_tags": ["bug"]})));
+        assert_eq!(patch(&Saved { remote: Some("git@host:o/r.git".into()), ..Saved::default() }), Some(json!({"remote": "git@host:o/r.git"})));
+        assert_eq!(patch(&Saved::default()), None);
     }
 }

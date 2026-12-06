@@ -120,7 +120,7 @@ export class SidebarMenu {
     const open = act("Open log", "file-text", "run.open", { id: runId });
     if (!runId) return [act("Delete", "x", "session.delete", { id })];
     return this.sessionState() === "failed"
-      ? [act("Retry", "rotate-ccw", "run.retry", { id: runId }), open, act("Delete", "x", "session.delete", { id }, true)]
+      ? [act("Retry", "rotate-ccw", "run.retry", { id: runId }), act("Edit", "square-pen", "session.edit", { id }), open, act("Delete", "x", "session.delete", { id }, true)]
       : [open, act("Cancel", "square", "run.cancel", { id: runId }, true)];
   }
 
