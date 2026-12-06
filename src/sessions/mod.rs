@@ -7,7 +7,6 @@ pub mod filter;
 pub mod notify;
 pub mod pending;
 pub mod tree;
-pub mod updown;
 
 use crate::model::{Model, priority};
 use std::collections::HashMap;

@@ -11,7 +11,6 @@ use super::section_size::SECTION_HEADER;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
 use crate::sessions::tree::{Action, Key, LooseTerminal, NodeId, Row};
-use crate::sessions::updown::Direction;
 use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
@@ -501,35 +500,9 @@ impl AppWindow {
             .border_color(c("border"))
             .text_size(z(12.5))
             .when(!narrow, |d| {
-                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone()))
-                    .when_some(page, |d, page| d.child(self.views_button(page.clone(), cx)).child(self.updown_button(Direction::Up, &page, cx)).child(self.updown_button(Direction::Down, &page, cx)))
+                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone())).when_some(page, |d, page| d.child(self.views_button(page, cx)))
             })
             .into_any_element()
-    }
-
-    /// Up or Down for the tab: faded and inert when its filter lists nothing to move, so the bar never changes shape.
-    fn updown_button(&self, direction: Direction, page: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let n = crate::sessions::updown::plan(direction, &self.code_filter(), &self.sessions(cx)).act.len();
-        let (id, glyph, command, what) = match direction {
-            Direction::Up => ("scope-up", Icon::Play, "page.up", "Start"),
-            Direction::Down => ("scope-down", Icon::Stop, "page.down", "Stop"),
-        };
-        let tip = if n == 0 { format!("{what}: nothing to {}", what.to_lowercase()) } else { format!("{what} {n} listed {}", if n == 1 { "session" } else { "sessions" }) };
-        let page = page.to_owned();
-        div()
-            .id(id)
-            .size(z(22.0))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .rounded(z(6.0))
-            .when(n == 0, |d| d.opacity(0.4))
-            .when(n > 0, |d| d.hover(|s| s.bg(c("hover"))).cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                this.run_as(command, json!({ "id": page }), true, window, cx);
-            })))
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
-            .child(icon(glyph, 13.0, c("dim")))
     }
 
     /// The shape of every section header: the title, its count, then its buttons (sheet-side's `heading`).
