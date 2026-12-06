@@ -137,6 +137,7 @@ impl Catalog {
                 info::<core::terminals::TerminalRead>(),
                 info::<core::terminals::TerminalSend>(),
                 info::<core::terminals::TerminalKeys>(),
+                info::<core::terminals::TerminalHc>(),
                 info::<core::drive::DriveProjects>(),
                 info::<core::drive::DriveList>(),
                 info::<core::drive::DriveRead>(),

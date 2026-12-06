@@ -23,7 +23,8 @@ pub struct Scratch {
 /// `machines.json` is what `machine ls` prints, `after-<verb>.json` replaces it once that verb has run,
 /// `fail-<verb>.json` is printed on stderr with exit 1 instead, and `hc-calls.log` records every call.
 /// Without it a test daemon would read the real core's machines and link to them.
-/// `hc connect` runs `fake-core.py`, a core with no terminals.
+/// A terminal command (`read`, `send`, ...) prints `hc-stdout.txt` and `hc-stderr.txt` when they exist and exits with the number in `hc-code.txt` (0 without it).
+/// `hc connect` runs `fake-core.py`, a core with the terminals of `terminals.json`, none without it.
 const FAKE_HC: &str = r#"#!/bin/sh
 d=$(dirname "$0")
 if [ "$1" = connect ]; then exec python3 "$d/fake-core.py"; fi
@@ -34,11 +35,16 @@ case "$1 $2" in
     if [ -f "$d/fail-$2.json" ]; then cat "$d/fail-$2.json" >&2; exit 1; fi
     if [ -f "$d/after-$2.json" ]; then cp "$d/after-$2.json" "$d/machines.json"; fi
     echo '{}' ;;
+  "read "*|"send "*|"keys "*|"get "*|"wait "*|"interrupt "*|"kill "*|"rm "*|"label "*|"keep "*|"put "*)
+    if [ -f "$d/hc-stdout.txt" ]; then cat "$d/hc-stdout.txt"; fi
+    if [ -f "$d/hc-stderr.txt" ]; then cat "$d/hc-stderr.txt" >&2; fi
+    if [ -f "$d/hc-code.txt" ]; then exit "$(cat "$d/hc-code.txt")"; fi ;;
   *) echo "fake hc: $*" >&2; exit 2 ;;
 esac
 "#;
 
-/// A herdr-core that holds no terminals: it answers hello, then `terminal.list` with an empty list and every other call with an error.
+/// A herdr-core that holds no terminals unless the scratch folder has `terminals.json` (a list of terminals, which `terminal.list` answers
+/// narrowed by the `labels` it is given): it answers hello, then `terminal.list` with the list and every other call with an error.
 /// A session op that has to end or look for terminals then works without a core, and one that starts a terminal fails,
 /// unless the scratch folder holds a file named `allow-run`: then `terminal.run` answers the address t1, starts nothing,
 /// and appends its params as one JSON line to `runs.log`.
@@ -59,7 +65,13 @@ while True:
         continue
     request = json.loads(payload)
     if request.get("method") == "terminal.list":
-        reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": []}}
+        held = []
+        if os.path.exists(os.path.join(here, "terminals.json")):
+            with open(os.path.join(here, "terminals.json")) as listed:
+                held = json.load(listed)
+        wanted = (request.get("params") or {}).get("labels") or {}
+        held = [t for t in held if all(t.get("labels", {}).get(k) == v for k, v in wanted.items())]
+        reply = {"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": held}}
     elif request.get("method") == "terminal.run" and os.path.exists(marker):
         with open(os.path.join(here, "runs.log"), "a") as log:
             log.write(json.dumps(request.get("params")) + "\n")

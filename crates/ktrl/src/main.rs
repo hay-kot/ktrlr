@@ -4,7 +4,8 @@
 use std::process::ExitCode;
 
 use clap::{Arg, Command, error::ErrorKind as ClapKind};
-use ktrlr_ops::{Catalog, Effect, cli};
+use ktrlr_ops::core::terminals::TerminalHcIn;
+use ktrlr_ops::{Catalog, Effect, Validate, cli};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
@@ -52,6 +53,13 @@ fn root() -> Command {
                 .arg(Arg::new("body").long("body").help("More detail"))
                 .arg(Arg::new("session").long("session").help("The session it is about: `s-1a2b` or `box/s-1a2b`"))
                 .arg(Arg::new("level").long("level").value_parser(["info", "needs"]).help("`needs` asks the person to act (default: info)")),
+        )
+        .subcommand(
+            <TerminalHcIn as clap::Args>::augment_args(
+                Command::new("hc")
+                    .about("Run an hc command against a session's terminal or on a machine, and print what hc printed")
+                    .long_about("A pass-through to herdr-core's hc, on the machine the session lives on (`terminal.hc`). The terminal goes right after the command name, so `ktrl hc --session s-1a2b read` is `hc read <its terminal>` there. hc's stdout and stderr print as they are, and ktrl exits with hc's exit code. Other ktrl failures print as JSON on stderr, as every ktrl command does."),
+            ),
         )
         .subcommand(
             Command::new("doctor")
@@ -126,6 +134,9 @@ fn main() -> ExitCode {
     };
     if let Some(("doctor", doctor_matches)) = matches.subcommand() {
         return doctor(doctor_matches).unwrap_or_else(|e| report_error(&e));
+    }
+    if let Some(("hc", hc_matches)) = matches.subcommand() {
+        return hc(hc_matches).unwrap_or_else(|e| report_error(&e));
     }
     match run(&matches) {
         Ok(Some(value)) => {
@@ -317,6 +328,22 @@ fn internal(e: anyhow::Error) -> RpcError {
         Ok(e) => e,
         Err(e) => RpcError::new(ErrorKind::Internal, format!("{e:#}")),
     }
+}
+
+/// `ktrl hc`: `terminal.hc`, with hc's own output and exit code as ours.
+fn hc(matches: &clap::ArgMatches) -> Result<ExitCode, RpcError> {
+    use std::io::Write;
+    let input = <TerminalHcIn as clap::FromArgMatches>::from_arg_matches(matches).map_err(|e| RpcError::new(ErrorKind::Invalid, e.to_string()))?;
+    input.validate()?;
+    let paths = Paths::from_env();
+    let caller = std::env::var("KTRLR_SESSION").ok().filter(|s| !s.is_empty());
+    let input = serde_json::to_value(&input).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
+    let reply = connect(&paths, caller)?.call("terminal.hc", input)?;
+    let text = |key: &str| reply[key].as_str().unwrap_or_default().to_owned();
+    let _ = std::io::stdout().write_all(text("stdout").as_bytes());
+    let _ = std::io::stderr().write_all(text("stderr").as_bytes());
+    // A signal leaves no code (-1): report plain failure.
+    Ok(ExitCode::from(reply["code"].as_i64().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)))
 }
 
 /// `ktrl doctor`: `setup.check` on this machine and every connected one, as text or JSON. Exit 1 when any check fails.

@@ -59,6 +59,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "run.list" => list_runs(inner, caller, params),
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
+        "terminal.hc" => terminal_hc(inner, params),
         "rules.resolve" | "machine.which" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "hive.inventory" | "hive.import" | "repo_folder.suggest" | "repo_folder.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "kv.list" | "session.prune" | "task.prune" | "file.read" | "file.bytes" | "file.watch" => by_machine(inner, method, params),
         _ if method.starts_with("review.") => reviews(inner, caller, method, params),
         _ if method.starts_with("inbox.") || method.starts_with("inbox_item.") => inbox(inner, caller, method, params),
@@ -125,7 +126,22 @@ fn own_project(machine: &str, params: &mut Value) -> Result<(), RpcError> {
     }
 }
 
+/// `terminal.hc` runs where its session lives, else on `machine`. The forward waits as long as hc may run.
+fn terminal_hc(inner: &Arc<Inner>, params: Value) -> Routed {
+    if params.get("session").is_some_and(|s| !s.is_null()) {
+        return by_reference(inner, "terminal.hc", "session", params);
+    }
+    by_machine(inner, "terminal.hc", params)
+}
+
+fn hc_wait(params: &Value) -> Duration {
+    Duration::from_secs_f64(params["timeout"].as_f64().unwrap_or(ktrlr_ops::core::terminals::HC_TIMEOUT_DEFAULT_S).clamp(0.0, ktrlr_ops::core::terminals::HC_TIMEOUT_MAX_S))
+}
+
 fn send_wait(method: &str, params: &Value) -> Duration {
+    if method == "terminal.hc" {
+        return hc_wait(params);
+    }
     if method == "session.send" && params["wait"].as_bool() == Some(true) {
         Duration::from_secs_f64(params["timeout"].as_f64().unwrap_or(DEFAULT_SEND_WAIT).clamp(0.0, 86_400.0))
     } else {
@@ -260,7 +276,11 @@ fn by_machine(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
         return Routed::Done(Err(not_linked(&machine)));
     }
     params["machine"] = json!(LOCAL);
-    let wait = if method == "repo.commit" { crate::repo_changes::COMMIT_TIMEOUT } else { Duration::ZERO };
+    let wait = match method {
+        "repo.commit" => crate::repo_changes::COMMIT_TIMEOUT,
+        "terminal.hc" => hc_wait(&params),
+        _ => Duration::ZERO,
+    };
     Routed::Done(forward(inner, &machine, method, params, wait))
 }
 

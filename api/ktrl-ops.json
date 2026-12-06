@@ -24880,6 +24880,95 @@
     },
     {
       "effect": "write",
+      "guidance": "A pass-through with nothing added: the daemon of the machine runs `hc <args>` in its own core session and answers its exit code, stdout and stderr. With a session or terminal, that terminal's address goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put; other commands run as given. A path in the arguments (`put`) is a path on the machine hc runs on. Nothing is piped to hc's stdin.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "args": {
+            "description": "What to give hc, as hc takes it: `read`, `send \"text\"`, `wait --output done`. The terminal goes after the command name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "description": "The machine to run hc on. Default: local, the daemon's own machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "A session: hc runs on the machine the session lives on, with the session's terminal filled in. Give this or machine, not both.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "terminal": {
+            "description": "With a session, the terminal's name in it (default: its agent). Without one, a terminal address on the machine, as hc takes it: `t7`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeout": {
+            "description": "Seconds hc may run before it is killed. Default: 180.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "args"
+        ],
+        "title": "TerminalHcIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "terminal.hc",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "description": "What `hc` printed and how it ended: a non-zero `code` is hc's own answer, not an error of the op.",
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "machine": {
+            "description": "The machine hc ran on.",
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "terminal": {
+            "description": "The terminal that was given to hc, as an address; None when no session or terminal was named.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "code",
+          "stdout",
+          "stderr"
+        ],
+        "title": "TerminalHcOut",
+        "type": "object"
+      },
+      "summary": "Run any herdr-core hc command against a terminal, on the machine it lives on",
+      "toolset": "terminals"
+    },
+    {
+      "effect": "write",
       "guidance": "Press the keys in order, for example escape to interrupt an agent or up and enter to pick a menu item.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

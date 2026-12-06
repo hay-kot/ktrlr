@@ -442,6 +442,13 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
         }
+    } else if method == "terminal.hc" {
+        if let Some(slot) = reply.get_mut("machine") {
+            set_machine(slot, machine);
+        }
+        if let Some(Value::String(address)) = reply.get_mut("terminal") {
+            qualify_address(machine, address);
+        }
     } else if method == "kv.list" {
         for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
             set_machine(&mut entry["machine"], machine);

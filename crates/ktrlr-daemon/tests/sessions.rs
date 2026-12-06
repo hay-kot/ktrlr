@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use jiff::ZonedDateTime;
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Status, Terminal};
 use core_client::watch::{Change, Event, EventKind};
-use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, Terminals};
+use ktrlr_daemon::{ChangeStream, Daemon, DaemonOptions, HcOutput, MachineCatalog, Terminals};
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 use serde_json::{Value, json};
 
@@ -216,6 +216,24 @@ struct Harness {
     /// The time the daemon's scheduler reads. It rests at `at("2026-12-05T08:59:30")`; tests that tick pass their own times.
     clock: Arc<Mutex<ZonedDateTime>>,
     seed_builtins: bool,
+    catalog: Option<Arc<dyn MachineCatalog>>,
+}
+
+/// An `hc` that records its arguments and answers `answer` for everything but the machine list.
+struct FakeHc {
+    calls: Mutex<Vec<Vec<String>>>,
+    answer: Mutex<(i32, String, String)>,
+}
+
+impl MachineCatalog for FakeHc {
+    fn hc(&self, args: &[&str], _input: Option<&[u8]>, _timeout: Duration) -> std::io::Result<HcOutput> {
+        if args.first() == Some(&"machine") {
+            return Ok(HcOutput { code: 0, stdout: r#"{"machines":[]}"#.into(), stderr: String::new() });
+        }
+        self.calls.lock().unwrap().push(args.iter().map(|a| (*a).to_owned()).collect());
+        let (code, stdout, stderr) = self.answer.lock().unwrap().clone();
+        Ok(HcOutput { code, stdout, stderr })
+    }
 }
 
 impl Harness {
@@ -230,15 +248,20 @@ impl Harness {
 
     /// Starts a daemon whose core already runs `terminals`.
     fn start_with(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>) -> Self {
-        Self::start_full(prepare, terminals, false)
+        Self::start_full(prepare, terminals, false, None)
+    }
+
+    /// Starts a daemon that runs `hc` through `catalog`.
+    fn start_with_hc(catalog: Arc<dyn MachineCatalog>) -> Self {
+        Self::start_full(|_, _| {}, Vec::new(), false, Some(catalog))
     }
 
     /// Starts a daemon that seeds the Ktrlr workspace, as a real one does.
     fn start_seeding_builtins() -> Self {
-        Self::start_full(|_, _| {}, Vec::new(), true)
+        Self::start_full(|_, _| {}, Vec::new(), true, None)
     }
 
-    fn start_full(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>, seed_builtins: bool) -> Self {
+    fn start_full(prepare: impl FnOnce(&Paths, &mut sessions::SessionStore), terminals: Vec<Terminal>, seed_builtins: bool, catalog: Option<Arc<dyn MachineCatalog>>) -> Self {
         let dir = tempfile::Builder::new().prefix("ks").tempdir_in("/tmp").unwrap();
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
@@ -249,16 +272,17 @@ impl Harness {
         let (fake, changes) = Fake::new();
         fake.core.lock().unwrap().terminals.extend(terminals.into_iter().map(|t| (t.address.clone(), t)));
         let clock = Arc::new(Mutex::new(at("2026-12-05T08:59:30")));
-        let daemon = Self::serve(&paths, &fake, &clock, seed_builtins);
-        Harness { dir, paths, daemon, fake, changes, clock, seed_builtins }
+        let daemon = Self::serve(&paths, &fake, &clock, seed_builtins, &catalog);
+        Harness { dir, paths, daemon, fake, changes, clock, seed_builtins, catalog }
     }
 
-    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>, seed_builtins: bool) -> Daemon {
+    fn serve(paths: &Paths, fake: &Arc<Fake>, clock: &Arc<Mutex<ZonedDateTime>>, seed_builtins: bool, catalog: &Option<Arc<dyn MachineCatalog>>) -> Daemon {
         let mut options = DaemonOptions::new(paths.clone());
         options.seed_builtins = seed_builtins;
         let clock = Arc::clone(clock);
         options.clock = Arc::new(move || clock.lock().unwrap().clone());
         options.terminals = Some(fake.clone());
+        options.machines = catalog.clone();
         options.claude_config_dir = Some(paths.data_home.join("claude"));
         // A path that never exists keeps every other test off the real `gh`; the pull request test writes the script.
         options.gh_program = paths.data_home.join("fake-gh");
@@ -281,7 +305,7 @@ impl Harness {
     fn restart(&mut self) {
         self.daemon.stop();
         std::fs::remove_file(&self.paths.socket).ok();
-        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, self.seed_builtins);
+        self.daemon = Self::serve(&self.paths, &self.fake, &self.clock, self.seed_builtins, &self.catalog);
     }
 
     /// What a session's terminals get as `KTRLR_SESSION`: `<machine_id>/<session id>`.
@@ -5061,4 +5085,31 @@ fn a_folder_name_with_a_slash_is_refused_in_a_sheet() {
     write_sheet(&h, "work", &INBOX_SHEET.replace("Pull requests", "a/b"));
     let refused = sub.event_until(|kind, data| kind == "inbox.sheet" && data["sheet"] == "work" && data["error"].is_string());
     assert!(refused["error"].as_str().unwrap().contains("folder"), "{refused}");
+}
+
+#[test]
+fn terminal_hc_runs_hc_with_the_terminal_after_the_command_and_answers_its_code_and_output() {
+    let hc = Arc::new(FakeHc { calls: Mutex::new(Vec::new()), answer: Mutex::new((0, "screen\n".into(), "note\n".into())) });
+    let h = Harness::start_with_hc(hc.clone());
+    let mut conn = h.conn();
+    create(&mut conn, json!({"name": "s", "path": h.folder("w")})).unwrap();
+    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
+
+    let read = conn.call("terminal.hc", json!({"session": "s", "args": ["read", "--lines", "5"]})).unwrap();
+    assert_eq!((read["machine"].as_str(), read["terminal"].as_str(), read["code"].as_i64()), (Some("local"), Some(agent.as_str()), Some(0)), "{read}");
+    assert_eq!((read["stdout"].as_str(), read["stderr"].as_str()), (Some("screen\n"), Some("note\n")), "hc's output comes back as it printed it");
+
+    *hc.answer.lock().unwrap() = (3, String::new(), "no such terminal\n".into());
+    let failed = conn.call("terminal.hc", json!({"terminal": "t9", "args": ["wait", "--output", "done"]})).unwrap();
+    assert_eq!((failed["code"].as_i64(), failed["stderr"].as_str()), (Some(3), Some("no such terminal\n")), "a failing hc is an answer, not an error: {failed}");
+    conn.call("terminal.hc", json!({"session": "s", "args": ["ls"]})).unwrap();
+    conn.call("terminal.hc", json!({"args": ["server", "status"]})).unwrap();
+
+    assert_eq!(
+        *hc.calls.lock().unwrap(),
+        [vec!["read".to_owned(), agent.clone(), "--lines".to_owned(), "5".to_owned()], vec!["wait".into(), "t9".into(), "--output".into(), "done".into()], vec!["ls".to_owned()], vec!["server".to_owned(), "status".to_owned()]],
+        "the terminal goes after a terminal command only; other commands run as given"
+    );
+    assert_eq!(kind(&conn.call("terminal.hc", json!({"session": "nope", "args": ["read"]})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("terminal.hc", json!({"session": "s", "machine": "local", "args": ["read"]})).unwrap_err()), "invalid");
 }

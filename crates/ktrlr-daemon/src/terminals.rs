@@ -10,7 +10,7 @@ use std::time::Duration;
 use core_client::types::{KeysResult, Labels, ReadResult, RunSpec, SendOptions, SendResult, Terminal};
 use core_client::watch::{Change, Filter, Watch};
 use core_client::{ConnectOptions, Core};
-use ktrlr_ops::core::terminals::{SendText, SentOut, TerminalInfo, TerminalKeys, TerminalList, TerminalListOut, TerminalRead, TerminalReadOut, TerminalReport, TerminalSend, split_label};
+use ktrlr_ops::core::terminals::{SendText, SentOut, TerminalHc, TerminalHcIn, TerminalHcOut, TerminalInfo, TerminalKeys, TerminalList, TerminalListOut, TerminalRead, TerminalReadOut, TerminalReport, TerminalSend, TERMINAL_COMMANDS, HC_TIMEOUT_DEFAULT_S, split_label};
 use ktrlr_proto::{ErrorKind, RpcError};
 use sessions::screen::Screen;
 
@@ -253,12 +253,66 @@ pub fn terminal_handlers(router: &mut Router) {
         let result = inner.terminals.keys(&input.terminal, &keys)?;
         Ok(sent(&input.terminal, result.turn, result.status))
     });
+
+    router.bind_free::<TerminalHc>(|inner, _, input| run_hc(inner, &input));
+}
+
+/// The arguments for `hc`: `args` as given, with `terminal` right after the command name when the command takes one.
+/// Flags before the command name (`--json`) stay in front.
+pub(crate) fn hc_argv(args: &[String], terminal: Option<&str>) -> Vec<String> {
+    let mut argv = args.to_vec();
+    if let Some(terminal) = terminal
+        && let Some(at) = argv.iter().position(|a| !a.starts_with('-'))
+        && TERMINAL_COMMANDS.contains(&argv[at].as_str())
+    {
+        argv.insert(at + 1, terminal.to_owned());
+    }
+    argv
+}
+
+/// Runs the hc command in this machine's core session and answers what it did. The daemon adds no check and no reading of the output:
+/// a failing hc is an answer with its `code`, so the caller sees what hc itself said.
+fn run_hc(inner: &Arc<crate::Inner>, input: &TerminalHcIn) -> Result<TerminalHcOut, RpcError> {
+    let catalog = inner.machines.catalog().ok_or_else(|| RpcError::new(ErrorKind::Unavailable, "this daemon has no herdr-core to run hc"))?;
+    let terminal = match &input.session {
+        Some(session) => Some(crate::agent_sessions::target(inner, session, input.terminal.as_deref())?.2),
+        None => input.terminal.clone(),
+    };
+    let argv = hc_argv(&input.args, terminal.as_deref());
+    let timeout = Duration::from_secs_f64(input.timeout.unwrap_or(HC_TIMEOUT_DEFAULT_S));
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let output = catalog.hc(&args, None, timeout).map_err(|e| {
+        let error = RpcError::new(ErrorKind::Unavailable, format!("cannot run hc: {e}"));
+        // The daemon kills hc at the deadline, after hc may have acted.
+        if e.kind() == std::io::ErrorKind::TimedOut { error.hint("hc was stopped when it ran too long and may have acted: look at the terminal before you run it again") } else { error }
+    })?;
+    Ok(TerminalHcOut { machine: ktrlr_ops::core::machines::LOCAL.to_owned(), terminal, code: output.code, stdout: output.stdout, stderr: output.stderr })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    fn argv(args: &[&str], terminal: Option<&str>) -> Vec<String> {
+        hc_argv(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), terminal)
+    }
+
+    #[test]
+    fn the_terminal_goes_right_after_the_command_name_of_a_terminal_command() {
+        for command in TERMINAL_COMMANDS {
+            assert_eq!(argv(&[command, "x"], Some("t7")), [command, "t7", "x"], "{command}");
+        }
+        assert_eq!(argv(&["wait", "--output", "done"], Some("t7")), ["wait", "t7", "--output", "done"]);
+        assert_eq!(argv(&["--json", "read", "--lines", "5"], Some("box/t7")), ["--json", "read", "box/t7", "--lines", "5"]);
+    }
+
+    #[test]
+    fn other_commands_and_a_call_without_a_terminal_pass_through_unchanged() {
+        assert_eq!(argv(&["ls", "--all"], Some("t7")), ["ls", "--all"]);
+        assert_eq!(argv(&["exec", "--on", "box", "read"], Some("t7")), ["exec", "--on", "box", "read"]);
+        assert_eq!(argv(&["read"], None), ["read"]);
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Instant;

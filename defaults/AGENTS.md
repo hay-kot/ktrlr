@@ -2614,6 +2614,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Enter, waits while a person has an unsent draft in the box, refuses a
   blocked program without `--force`, and `--if idle|working` types only on
   that exact status. `ktrl terminal list|read|send|keys` do the same for any core terminal.
+  `ktrl hc --session <session> <hc command...>` runs any herdr-core `hc` command against a session's terminal on the machine it lives on
+  (`--machine <name>` instead of a session runs it there with no terminal; `--terminal` names another terminal of the session). The terminal
+  goes right after the command name for send, keys, read, get, wait, interrupt, kill, rm, label, keep and put, so
+  `ktrl hc --session s-1a2b wait --output done` is `hc wait <its terminal> --output done` there. Nothing is added: hc's stdout and stderr print as they
+  are and `ktrl` exits with hc's exit code. A path in the arguments is a path on that machine, and nothing is piped to hc.
   `ktrl session wait <session>... [--until done,blocked] [--timeout 600]`
   sleeps until one of them reaches a status (`ready` is idle or done; no
   `--until` is any change) instead of polling the list.

@@ -226,6 +226,33 @@ fn two_machines_session_show() {
 }
 
 #[test]
+fn two_machines_terminal_hc() {
+    let f = Fixture::new(State::Active, State::Active);
+    let (local, remote) = (&f.machines.local, &f.machines.remote);
+    let agent = json!({"address": "t9", "state": "live", "labels": {"ktrlr.session": SAME_ID, "ktrlr.role": "agent", "ktrlr.terminal": "agent"}});
+    remote.write_file("terminals.json", &json!([agent]).to_string());
+    remote.write_file("hc-stdout.txt", "the remote screen\n");
+    remote.write_file("hc-stderr.txt", "a warning\n");
+
+    let read = local.run(&["hc", "--session", &Fixture::qualified(), "read", "--lines", "3"]);
+    assert_eq!((String::from_utf8_lossy(&read.stdout).as_ref(), String::from_utf8_lossy(&read.stderr).as_ref(), read.status.code()), ("the remote screen\n", "a warning\n", Some(0)));
+    assert!(remote.hc_calls().lines().any(|l| l == "read t9 --lines 3"), "the remote core's hc got its own terminal: {}", remote.hc_calls());
+    assert!(!local.hc_calls().contains("read"), "the local hc ran nothing: {}", local.hc_calls());
+
+    remote.write_file("hc-code.txt", "3");
+    let failed = local.run(&["hc", "--session", &Fixture::qualified(), "get"]);
+    assert_eq!(failed.status.code(), Some(3), "hc's exit code is ktrl's");
+    assert_eq!(String::from_utf8_lossy(&failed.stderr), "a warning\n");
+
+    let reply = local.json(&["terminal", "hc", "--session", &Fixture::qualified(), "read"]);
+    assert_eq!((reply["machine"].as_str(), reply["terminal"].as_str(), reply["code"].as_i64()), (Some(REMOTE), Some("box/t9"), Some(3)), "{reply}");
+
+    let by_machine = local.run(&["hc", "--machine", REMOTE, "read", "t4"]);
+    assert_eq!(by_machine.status.code(), Some(3));
+    assert!(remote.hc_calls().lines().any(|l| l == "read t4"), "{}", remote.hc_calls());
+}
+
+#[test]
 fn two_machines_session_wait() {
     let f = Fixture::new(State::Active, State::Active);
     let both = f.machines.local.json(&["session", "wait", &format!("local/{SAME_ID}"), &Fixture::qualified(), "--timeout", "0"]);
