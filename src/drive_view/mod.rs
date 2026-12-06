@@ -25,7 +25,7 @@ use gpui_base::TextViewState;
 use serde_json::Value;
 
 use crate::settings::{color as c, z};
-use crate::ui::{self, Icon, Select, SelectEvent, SelectItem};
+use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use data::{Document, Entry, Kind, Projects};
 
@@ -471,7 +471,7 @@ impl DriveView {
             .text_color(c("foreground"))
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
-            .child(icons::image(icons::for_file(entry.name()), z(14.0)))
+            .child(icons::image(icons::for_file(entry.name()), z(sidebar_icons::ROW_ICON)))
             .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
             .child(div().flex_none().font_family(mono).text_size(z(11.0)).text_color(c("dim")).child(crate::ui::time::ago(&entry.modified)))
             .on_click(cx.listener(move |this, _, window, cx| this.read(path.clone(), window, cx)));
@@ -484,7 +484,7 @@ impl DriveView {
         let dir = entry.kind == Kind::Dir;
         let open = !self.folded.contains(&entry.path);
         // Files keep the chevron's place, so a file's icon lines up with its folder's.
-        let chevron = div().flex_none().w(z(12.0)).when(dir, |d| d.child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, 12.0, c("dim"))));
+        let chevron = div().flex_none().w(z(sidebar_icons::CHEVRON)).when(dir, |d| d.child(ui::icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim"))));
         let icon = if dir { icons::for_folder(entry.name(), open) } else { icons::for_file(entry.name()) };
         let row = div()
             .id(SharedString::from(format!("drive-row-{path}")))
@@ -499,7 +499,7 @@ impl DriveView {
             .cursor_pointer()
             .when(!selected, |d| d.hover(|s| s.bg(c("row_step"))))
             .child(chevron)
-            .child(icons::image(icon, z(14.0)))
+            .child(icons::image(icon, z(sidebar_icons::ROW_ICON)))
             .child(div().flex_1().min_w_0().truncate().child(entry.label().to_owned()))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if dir {
@@ -640,7 +640,7 @@ fn section_heading(id: &'static str, title: &'static str, folded: bool, on_click
         .cursor_pointer()
         .on_click(on_click)
         .child(title)
-        .child(ui::icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim")))
+        .child(ui::icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim")))
 }
 
 /// Whether the body opens with `title` as its first heading, which then names the document on its own.

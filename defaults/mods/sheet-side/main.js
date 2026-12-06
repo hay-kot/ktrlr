@@ -8,6 +8,7 @@ import { SpaceList } from "./spaces.js";
 import { TerminalRows, newPlainTerminal, plainTerminals } from "./terminals.js";
 import { SectionHeight, isCollapsed, openSectionsMenu, toggleCollapsed } from "./sections.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { CHEVRON, CHROME_BUTTON, CHROME_ICON, HEADER_BUTTON, HEADER_ICON } from "./icons.js";
 
 const HEADER_HEIGHT = 34;
 
@@ -31,9 +32,17 @@ export default class SheetSide extends View {
   }
 
   button(t, id, glyph, label, action) {
-    return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7)
+    return h_flex().id(id).size(CHROME_BUTTON).flex_none().items_center().justify_center().rounded(7)
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 15));
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, CHROME_ICON));
+  }
+
+  // A section header's action, on the sidebar icon spec. `button` is the
+  // larger top-bar and footer control, which is chrome, not a section.
+  headerButton(t, id, glyph, label, action) {
+    return h_flex().id(id).size(HEADER_BUTTON).flex_none().items_center().justify_center().rounded(6)
+      .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, HEADER_ICON));
   }
 
   search(t, mac, width) {
@@ -89,7 +98,7 @@ export default class SheetSide extends View {
       .child(h_flex().items_center().gap(2).children(buttons)
         .child(h_flex().items_center().gap(8).ml(8)
           .when(count > 0, el => el.child(div().text_color(t.dim).child(String(count))))
-          .when(Boolean(section), el => el.child(icon(folded ? "chevron-right" : "chevron-down", 12).text_color(t.dim)))));
+          .when(Boolean(section), el => el.child(icon(folded ? "chevron-right" : "chevron-down", CHEVRON).text_color(t.dim)))));
   }
 
   footer(t, narrow) {
@@ -108,8 +117,8 @@ export default class SheetSide extends View {
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
       .child(h_flex().id("sheet-machines").h(28).min_w(0).px(8).gap(9).items_center().rounded(7)
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
-        .child(icon(scopeIcon, 15))
-        .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
+        .child(icon(scopeIcon, CHROME_ICON))
+        .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", CHEVRON)))
       .child(h_flex().gap(2).items_center()
         .child(this.button(t, "sheet-sections", "layers", "Sidebar sections", () => openSectionsMenu()))
         .child(settings));
@@ -142,7 +151,7 @@ export default class SheetSide extends View {
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
       .child(this.heading(t, narrow ? "" : "Sessions", "sheet-spaces-heading", "spaces", 0,
-        this.button(t, "sheet-new-space", "plus", "New terminal", () => run("space.new")))
+        this.headerButton(t, "sheet-new-space", "plus", "New terminal", () => run("space.new")))
         .when(narrow, el => el.justify_center().px(0)))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
@@ -161,7 +170,7 @@ export default class SheetSide extends View {
     return v_flex().size_full().min_h(0).text_size(13)
       .child(v_flex().id("sheet-terminals-head").flex_none().on_size_change(size => this.height.setHead(size))
         .when(!narrow, el => el.child(this.heading(t, title, "sheet-terminals-heading", "terminals", count,
-          this.button(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
+          this.headerButton(t, "sheet-new-terminal", "plus", "New terminal", newPlainTerminal))))
         .when(!narrow && count === 0, el => el.child(emptyHint(t, "sheet-terminals-empty", "Terminals outside any session show up here."))))
       .child(v_flex().id("sheet-terminals").flex_1().min_h(0)
         .overflow_y_scrollbar().mode("hover")
@@ -173,7 +182,7 @@ export default class SheetSide extends View {
 
   agentList(t, narrow) {
     const grouped = groupedBySpace();
-    const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
+    const sort = this.headerButton(t, "sheet-agent-sort", grouped ? "layers" : "clock",
       `Sort agents: ${grouped ? "Grouped by session" : "Priority"}`,
       () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
     const rows = this.agents.rows(t, narrow);

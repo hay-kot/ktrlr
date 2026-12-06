@@ -1470,10 +1470,11 @@ when the feature is on again; only closing a tab removes it.
   Code tab on `tag:project/hackathon`. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
   sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
-  shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does: its
-  Filter button (with a count) ticks machines, repositories, tags, statuses
-  and kinds into the text, keys and values complete as you type, and the X
-  clears it. A filtered tab shows a filter mark, and
+  shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does,
+  drawn as a sidebar row (hover it for the grammar): its Filter icon (accent
+  with a dot while a filter is on) ticks machines, repositories, tags,
+  statuses and kinds into the text, keys and values complete as you type,
+  and the X clears it. A filtered tab shows a filter mark, and
   its right-click menu offers Filter… and Duplicate. `panes()[].listed` says
   whether the Terminals section lists a terminal under the shown tab's filter
   (`spaces()[].listed` whether it can list the space's terminals at all).

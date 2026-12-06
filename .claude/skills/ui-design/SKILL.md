@@ -114,6 +114,15 @@ The sidebar is a stack of sections: the titled children of the `sidebar-lists` c
 - Drag a header to move the section: the drop line is the `drag` color (`src/window/section_drag.rs`).
 - Visibility, folds and order are layout clicks (`layout.toggle`, `layout.collapse`, `layout.move`), so each page keeps its own across restarts. Never write them to config files.
 
+## Sidebar icons: one size, one stroke, one colour rule
+
+Hayden (t-hz8h3ox3): icon sizes must not vary around the sidebar, and no `+` is white or bold. Every sidebar and section-header icon takes its size from `src/ui/sidebar_icons.rs` (Rust) or `defaults/mods/sheet-side/icons.js` (sheet-side), never a number: header actions are `HEADER_BUTTON` 22 / `HEADER_ICON` 14, fold chevrons `CHEVRON` 12, row action buttons `ROW_BUTTON` 20 and every icon on a row (marks, status, program, actions) `ROW_ICON` 14. The top bar and footer are chrome and keep their larger `CHROME_BUTTON` / `CHROME_ICON`.
+
+- Colour: `dim` at rest, `foreground` with the `hover` fill. No icon is brighter than its neighbours. Only a state brightens one: a filter that is on (accent plus a dot), an agent's status.
+- Rust: build buttons with `sidebar_icons::header_button` / `row_button` (or the `_frame` versions for an icon that shows a state). A gpui SVG draws in its own colour, not its parent's, so hover brightening goes through `button_icon`'s group.
+- The scope bar (Code tab filter) is a sidebar row, not a bordered field: search icon, a short placeholder ("Filter") with the grammar in its tooltip, the X, then Filter and Views as header icons, `SECTION_HEADER` tall with the section titles' 16 px inset (`QueryField::sidebar`).
+- `sidebar_icons_follow_one_spec` checks that both spec copies agree and that the sidebar files hold no literal icon size.
+
 ## Text areas where people write
 
 Comments, prompts and other free text get a multi-line text area: Enter types a newline, Cmd+Enter (Ctrl+Enter off macOS) sends, and the hint says so. See `ui::text_area` in `src/tasks_view/detail.rs`.

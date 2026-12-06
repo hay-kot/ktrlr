@@ -14,7 +14,7 @@ use crate::sessions::tree::{Action, Key, LooseTerminal, NodeId, Row};
 use crate::workspace_view::strings;
 use crate::sessions::{DaemonSessions, Offline, Session, SessionSource, SessionTerminal, TerminalFacts, Workspace};
 use crate::settings::{self, z};
-use crate::ui::{self, Icon, Tip, hover_only, icon};
+use crate::ui::{self, Icon, Tip, hover_only, icon, sidebar_icons};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
@@ -465,20 +465,10 @@ impl AppWindow {
     /// A dot says the tab's filter differs from its view.
     fn views_button(&self, page: String, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, edited) = crate::views::switch_label(&page, "Sessions");
-        div()
-            .id("sessions-views")
-            .relative()
-            .size(z(22.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(z(6.0))
-            .hover(|s| s.bg(c("hover")))
-            .cursor_pointer()
+        sidebar_icons::header_button("sessions-views", Icon::Bookmark)
             .tooltip(|_, cx| cx.new(|_| Tip("Views".into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.run("view.menu", json!({ "id": page }), window, cx)))
-            .child(icon(Icon::Bookmark, 14.0, c("dim")))
             .when(edited, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
     }
 
@@ -493,8 +483,11 @@ impl AppWindow {
             .size_full()
             .flex()
             .items_center()
-            .gap(z(4.0))
-            .px(z(10.0))
+            .gap(z(2.0))
+            // The search icon lines up with the section titles below, the
+            // buttons with their header buttons.
+            .pl(z(16.0))
+            .pr(z(12.0))
             .bg(c("section_header"))
             .border_b_1()
             .border_color(c("border"))
@@ -517,7 +510,7 @@ impl AppWindow {
             Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
             Section::Pinned => "Pinned".to_owned(),
         };
-        let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, 12.0, c("dim"));
+        let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
         let count = div().when(count > 0, |d| d.text_color(c("dim")).child(count.to_string()));
         let title = div().flex_1().min_w_0().truncate().child(label).into_any_element();
         div()
@@ -541,20 +534,10 @@ impl AppWindow {
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
             .child(title)
             .child(div().flex_none().flex().items_center().gap(z(2.0)).when(kind == Section::Sessions, |d| d.child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
-                div()
-                    .id("sessions-new")
+                sidebar_icons::header_button("sessions-new", Icon::Plus)
                     .debug_selector(|| "sessions-new".to_owned())
-                    .size(z(22.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(z(6.0))
-                    .text_size(z(15.0))
-                    .hover(|s| s.bg(c("hover")).text_color(c("foreground")))
-                    .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx)))
-                    .child("+"),
+                    .on_click(cx.listener(move |this, _, window, cx| this.run("session.new", if chats { json!({ "kind": "chat" }) } else { json!({}) }, window, cx))),
             )))
             .child(div().flex_none().flex().items_center().gap(z(8.0)).ml(z(8.0)).child(count).child(chevron))
     }
@@ -562,20 +545,10 @@ impl AppWindow {
     /// The Chats heading's folder button: a menu that makes a workspace or registers an existing folder.
     fn workspaces_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (rows, anchor) = (self.tree_rows.clone(), "workspaces-menu".to_owned());
-        div()
-            .id("sessions-workspaces")
-            .relative()
-            .size(z(22.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(z(6.0))
-            .hover(|s| s.bg(c("hover")))
-            .cursor_pointer()
+        sidebar_icons::header_button("sessions-workspaces", Icon::Folder)
             .tooltip(|_, cx| cx.new(|_| Tip(crate::sessions::WORKSPACE_LABEL.into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.tree_rows.track(anchor.clone()))
-            .child(icon(Icon::Folder, 14.0, c("dim")))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if let Some(bounds) = rows.bounds(&anchor) {
                     ktrlr_shell::clicked::set(bounds);
@@ -592,19 +565,10 @@ impl AppWindow {
     fn sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::sessions::tree::Order;
         let order = self.session_tree.order;
-        div()
-            .id("sessions-sort")
-            .size(z(22.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(z(6.0))
-            .hover(|s| s.bg(c("hover")))
-            .cursor_pointer()
+        sidebar_icons::header_button("sessions-sort", if order == Order::Priority { Icon::List } else { Icon::Layers })
             .tooltip(move |_, cx| cx.new(|_| Tip(format!("Sort sessions: {}", order.label()).into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| this.run("sessions.sort", json!({}), window, cx)))
-            .child(icon(if order == Order::Priority { Icon::List } else { Icon::Layers }, 14.0, c("dim")))
     }
 
     /// The sidebar's section picker, the same popup the sheet-side headers open.
@@ -686,19 +650,9 @@ impl AppWindow {
         let failed_create_run = row.note.as_ref().filter(|_| state.as_deref() == Some("failed")).and_then(|n| n.run_id.clone());
         let button = |name: &str, glyph: Icon| {
             let id = format!("sessions-{name}-{key}");
-            div()
-                .id(SharedString::from(id.clone()))
+            sidebar_icons::row_button(SharedString::from(id.clone()), glyph)
                 .debug_selector(move || id.clone())
-                .relative()
-                .size(z(18.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(z(4.0))
-                .text_color(c("dim"))
-                .hover(|s| s.bg(c("selected")).text_color(c("foreground")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(icon(glyph, 11.0, c("dim")))
         };
         let actions = div()
             .absolute()
@@ -706,7 +660,7 @@ impl AppWindow {
             .top_0()
             .bottom_0()
             .my_auto()
-            .h(z(18.0))
+            .h(z(sidebar_icons::ROW_BUTTON))
             .flex()
             .gap(z(2.0))
             // Hive's session row: + adds a terminal or agent to it.
@@ -1055,7 +1009,7 @@ impl AppWindow {
             .child(div().flex_1())
             .when_some(new, |d, (key, command, input)| d.child(self.band_new(key, command, input, offline.clone(), cx)))
             .when_some(more, |d, (node, anchor)| d.child(self.band_more(node, anchor, cx)))
-            .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, 13.0, c("dim"))))
+            .when(!open, |d| d.children(status_icon(row.status)).child(glyph(SHUT, sidebar_icons::CHEVRON, c("dim"))))
     }
 
     /// A group's name. A workspace's name opens its editor and the rest of the row folds it.
@@ -1081,20 +1035,11 @@ impl AppWindow {
     /// It shows on hover, like Hive's. `offline`: why that machine cannot take a session; the button stays, faded.
     fn band_new(&self, key: String, command: &'static str, input: Value, offline: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
         let tip = offline.clone();
-        div()
-            .id(SharedString::from(key.clone()))
+        sidebar_icons::row_button(SharedString::from(key.clone()), Icon::Plus)
             .debug_selector(move || key.clone())
-            .flex_none()
-            .size(z(20.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(z(5.0))
-            .text_size(z(14.0))
-            .text_color(c("dim"))
             .opacity(0.0)
             .group_hover(BAND, |s| s.opacity(1.0))
-            .when(offline.is_none(), |d| d.hover(|s| s.bg(c("selected")).text_color(c("foreground"))).cursor_pointer())
+            .when(offline.is_none(), |d| d.cursor_pointer())
             .when_some(tip, |d, why| d.tooltip(move |_, cx| cx.new(|_| Tip(why.clone().into())).into()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1103,29 +1048,18 @@ impl AppWindow {
                     this.run(command, input.clone(), window, cx);
                 }
             }))
-            .child("+")
     }
 
     /// A band's ⋮: the row's menu, hung from the button. It shows on hover beside the +.
     fn band_more(&self, node: NodeId, anchor: String, cx: &mut Context<Self>) -> impl IntoElement {
         let (rows, key) = (self.tree_rows.clone(), anchor.clone());
-        div()
-            .id(SharedString::from(format!("sessions-{anchor}")))
+        sidebar_icons::row_button(SharedString::from(format!("sessions-{anchor}")), Icon::MoreVertical)
             .debug_selector(move || format!("sessions-{key}"))
-            .relative()
-            .flex_none()
-            .size(z(20.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(z(5.0))
             .opacity(0.0)
             .group_hover(BAND, |s| s.opacity(1.0))
-            .hover(|s| s.bg(c("selected")))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.tree_rows.track(anchor.clone()))
-            .child(icon(Icon::MoreVertical, 11.0, c("dim")))
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 if let Some(bounds) = rows.bounds(&anchor) {
@@ -1154,7 +1088,7 @@ impl AppWindow {
             .child(self.row_label(row, false, place, cx))
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
-            .when(row.scheduled, |d| d.child(div().id(SharedString::from(format!("sessions-schedule-{}", row.id.key()))).flex_none().tooltip(|_, cx| cx.new(|_| Tip("Started by a schedule".into())).into()).child(icon(Icon::Clock, 13.0, c("dim")))))
+            .when(row.scheduled, |d| d.child(div().id(SharedString::from(format!("sessions-schedule-{}", row.id.key()))).flex_none().tooltip(|_, cx| cx.new(|_| Tip("Started by a schedule".into())).into()).child(icon(Icon::Clock, sidebar_icons::ROW_ICON, c("dim")))))
             .child(div().flex_1())
             .when_some(row.note.clone(), |d, note| {
                 let tone = if note.failed { ui::danger() } else { c("dim") };
@@ -1173,7 +1107,7 @@ impl AppWindow {
                     .gap(z(5.0))
                     .text_size(z(11.5))
                     .text_color(tone)
-                    .when(note.busy, |d| d.child(spinner(11.0, c("dim"))))
+                    .when(note.busy, |d| d.child(spinner(sidebar_icons::ROW_ICON, c("dim"))))
                     .child(div().min_w_0().truncate().child(note.text.clone()))
                     .when_some(note.tip.clone(), |d, tip| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into()))
                     // A call the machine did not answer: the note repeats it, with the same key.
@@ -1205,17 +1139,12 @@ impl AppWindow {
         let NodeId::Session(id) = node else { return div().into_any_element() };
         let id = id.clone();
         let tip = offline.clone().unwrap_or_else(|| "Start".into());
-        div()
-            .id(SharedString::from(format!("sessions-start-{id}")))
-            .flex_none()
-            .size(z(18.0))
-            // Clear of the hover + and ⋮ (two 18 px buttons, 8 px from the edge).
-            .mr(z(36.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(z(5.0))
-            .when(offline.is_none(), |d| d.hover(|s| s.bg(c("selected"))).cursor_pointer())
+        // Clear of the hover + and ⋮: two row buttons 2 px apart, 8 px from the
+        // row's edge, and 2 px more; the row's own 12 px right padding is already there.
+        let clear = 8.0 + 2.0 * sidebar_icons::ROW_BUTTON + 2.0 * 2.0 - 12.0;
+        sidebar_icons::row_button(SharedString::from(format!("sessions-start-{id}")), Icon::Play)
+            .mr(z(clear))
+            .when(offline.is_none(), |d| d.cursor_pointer())
             .when(offline.is_some(), |d| d.opacity(0.4))
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone().into())).into())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1225,7 +1154,6 @@ impl AppWindow {
                     this.run("session.start", json!({ "id": id }), window, cx);
                 }
             }))
-            .child(icon(Icon::Play, 11.0, c("muted")))
             .into_any_element()
     }
 
@@ -1455,10 +1383,10 @@ fn tag_slot(row: &Row) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("sessions-tags-{}", row.id.key())))
         .flex_none()
-        .size(z(13.0))
+        .size(z(sidebar_icons::ROW_ICON))
         .opacity(if mark.shown { 1.0 } else { 0.0 })
         .when_some(mark.tooltip, |d, text| d.tooltip(move |_, cx| cx.new(|_| Tip(text.clone().into())).into()))
-        .child(glyph(TAG, 13.0, c("dim")))
+        .child(glyph(TAG, sidebar_icons::ROW_ICON, c("dim")))
 }
 
 fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {
@@ -1480,7 +1408,7 @@ fn terminal_row_body<E: ParentElement + Styled>(el: E, row: &Row, label: AnyElem
         .child(div().absolute().left(z(4.0)).top_0().w(px(1.0)).when(row.last, |d| d.h(relative(0.5))).when(!row.last, |d| d.h_full()).bg(line))
         .child(div().absolute().left(z(4.0)).top(relative(0.5)).w(z(8.0)).h(px(1.0)).bg(line));
     let mark = match &row.icon {
-        Some((path, tint)) => ui::program_mark(path, *tint, 14.0, c("foreground")),
+        Some((path, tint)) => ui::program_mark(path, *tint, sidebar_icons::ROW_ICON, c("foreground")),
         None => div().w(z(16.0)).flex_none().font_family(mono).text_size(z(11.5)).text_color(c("dim")).child(">_").into_any_element(),
     };
     // A pinned terminal stands alone: it has no session row to hang its connector from.
@@ -1509,9 +1437,9 @@ fn spinner(size: f32, color: Hsla) -> impl IntoElement {
 
 fn status_icon(status: Option<&'static str>) -> Option<AnyElement> {
     Some(match status? {
-        "working" => spinner(15.0, c("working")).into_any_element(),
-        "blocked" => glyph(ALERT, 15.0, c("blocked")).into_any_element(),
-        "done" => glyph(CHECK, 15.0, c("accent")).into_any_element(),
-        _ => glyph(CHECK, 15.0, c("dim")).into_any_element(),
+        "working" => spinner(sidebar_icons::ROW_ICON, c("working")).into_any_element(),
+        "blocked" => glyph(ALERT, sidebar_icons::ROW_ICON, c("blocked")).into_any_element(),
+        "done" => glyph(CHECK, sidebar_icons::ROW_ICON, c("accent")).into_any_element(),
+        _ => glyph(CHECK, sidebar_icons::ROW_ICON, c("dim")).into_any_element(),
     })
 }

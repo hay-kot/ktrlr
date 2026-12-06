@@ -14,7 +14,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState, TextDecoration};
 
-use super::{FilterEvent, FilterField, FilterMenu, Icon, MenuAt};
+use super::{FilterEvent, FilterField, FilterMenu, Icon, MenuAt, sidebar_icons};
 use crate::settings::{self, color as c, z};
 
 /// The keys a query reads and how its Filter dropdown edits it.
@@ -180,8 +180,8 @@ pub struct QueryField {
     completion_closed: Option<String>,
     /// The text whose tokens the field colors now.
     decorated: Option<String>,
-    /// The Filter button only shows its icon and count (a narrow sidebar).
-    compact: bool,
+    /// Drawn as a sidebar row, not a bordered box: set with `sidebar`, the grammar hint it shows on hover.
+    sidebar: Option<SharedString>,
     anchors: super::Anchors,
     _subscriptions: [Subscription; 3],
 }
@@ -253,14 +253,17 @@ impl QueryField {
             completion_at: 0,
             completion_closed: None,
             decorated: None,
-            compact: false,
+            sidebar: None,
             anchors: super::Anchors::default(),
             _subscriptions: [changes, menu_events, keys],
         }
     }
 
-    pub fn compact(mut self, compact: bool) -> Self {
-        self.compact = compact;
+    /// Draws the field as a sidebar row (Hayden, t-jbo4yxiu): no box, the search
+    /// icon and the Filter button on the sidebar icon spec, and `hint` (the
+    /// grammar, too long for the short placeholder) in a tooltip.
+    pub fn sidebar(mut self, hint: &str) -> Self {
+        self.sidebar = Some(hint.to_owned().into());
         self
     }
 
@@ -487,13 +490,14 @@ impl QueryField {
 
     /// The X in the field: clears the whole text. Faded, not gone, when there is nothing to clear.
     fn clear_button(&self, empty: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id(SharedString::from(format!("{}-clear", self.id)))
-            .flex_none()
-            .rounded(z(4.0))
-            .when(empty, |d| d.opacity(0.35))
-            .when(!empty, |d| d.cursor_pointer().hover(|s| s.bg(c("hover"))))
-            .child(super::icon(Icon::Close, 12.0, c("dim")))
+        let id = SharedString::from(format!("{}-clear", self.id));
+        let el = if self.sidebar.is_some() {
+            sidebar_icons::row_button(id, Icon::Close)
+        } else {
+            div().id(id).flex_none().rounded(z(4.0)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim")))
+        };
+        el.when(empty, |d| d.opacity(0.35))
+            .when(!empty, |d| d.cursor_pointer())
             .when(!empty, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| {
                     this.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -524,19 +528,21 @@ impl Render for QueryField {
         });
         let button = super::control(SharedString::from(format!("{}-filter", self.id)), open)
             .relative()
-            .when(self.compact, |d| d.px(z(6.0)).gap(z(4.0)))
             .child(self.anchors.track("filter"))
             .child(super::icon(Icon::Filter, 13.0, c("muted")))
-            .when(!self.compact, |d| d.child("Filter"))
+            .child("Filter")
             .children(badge)
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.toggle_filter(event.position(), window, cx)
             }));
         let completion = self.render_completion(window, cx);
+        if let Some(hint) = self.sidebar.clone() {
+            return self.render_sidebar(hint, count, open, &text, completion, cx).into_any_element();
+        }
         div()
             .flex()
             .items_center()
-            .gap(z(if self.compact { 6.0 } else { 8.0 }))
+            .gap(z(8.0))
             .w_full()
             .child(
                 super::search_field(&self.input)
@@ -546,6 +552,61 @@ impl Render for QueryField {
                     .child(self.anchors.track("search"))
                     .child(self.clear_button(text.is_empty(), cx)),
             )
+            .child(button)
+            .children(completion)
+            .child(self.menu.clone())
+            .into_any_element()
+    }
+}
+
+impl QueryField {
+    /// The sidebar row: search icon, the text, its clear X, and Filter as a
+    /// header icon. A filter that is on turns Filter's icon to the accent with
+    /// a dot, the one state a sidebar header icon shows.
+    fn render_sidebar(
+        &self,
+        hint: SharedString,
+        count: usize,
+        open: bool,
+        text: &str,
+        completion: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let on = count > 0;
+        let tip = if on { format!("Filter ({count} on)") } else { "Filter".to_owned() };
+        let button = sidebar_icons::header_frame(SharedString::from(format!("{}-filter", self.id)))
+            .when(open, |d| d.bg(c("hover")))
+            .child(self.anchors.track("filter"))
+            .child(if on {
+                super::icon(Icon::Filter, sidebar_icons::HEADER_ICON, c("accent"))
+            } else {
+                sidebar_icons::button_icon(Icon::Filter, sidebar_icons::HEADER_ICON)
+            })
+            .when(on, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
+            .tooltip(move |_, cx| cx.new(|_| super::Tip(tip.clone().into())).into())
+            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                this.toggle_filter(event.position(), window, cx)
+            }));
+        let field = div()
+            .id(SharedString::from(format!("{}-field", self.id)))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(z(sidebar_icons::HEADER_BUTTON))
+            .flex()
+            .items_center()
+            .gap(z(6.0))
+            .child(self.anchors.track("search"))
+            .child(super::icon(Icon::Search, sidebar_icons::HEADER_ICON, c("dim")))
+            .child(div().flex_1().min_w_0().text_size(z(12.5)).child(gpui_base::input::Input::new(&self.input)))
+            .child(self.clear_button(text.is_empty(), cx))
+            .tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into());
+        div()
+            .flex()
+            .items_center()
+            .gap(z(2.0))
+            .w_full()
+            .child(field)
             .child(button)
             .children(completion)
             .child(self.menu.clone())

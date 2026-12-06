@@ -966,7 +966,7 @@ impl AppWindow {
             session_tree_focus: cx.focus_handle(),
             chats_focus: cx.focus_handle(),
             pinned_focus: cx.focus_handle(),
-            code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter: machine: repo: tag: status: kind:", &crate::sessions::filter::GRAMMAR, window, cx).compact(true)),
+            code_filter: cx.new(|cx| crate::ui::QueryField::new("code-filter", "Filter", &crate::sessions::filter::GRAMMAR, window, cx).sidebar("Filter by name, or by machine: repo: tag: status: kind:")),
             code_filter_events: None,
             session_tree_keys: false,
             chats_keys: false,

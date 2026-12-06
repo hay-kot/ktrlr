@@ -4,6 +4,7 @@ import { openOverlay, panes, spaces, run, theme } from "ktrlr";
 import { appIcon, mark } from "./agents.js";
 import { Rename } from "./rename.js";
 import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
+import { ROW_BUTTON, ROW_ICON } from "./icons.js";
 
 // Terminals no session owns: the panes of every space that is not a daemon session's
 // that the shown page tab's filter lists (`listed` on the space and the pane), in tab
@@ -98,19 +99,19 @@ export class TerminalRows {
 
   close(t, p, shown) {
     // Hidden by opacity, not removed, so hovering never shifts the row.
-    return div().id(`plain-close-${p.pane}`).size(16).flex_none().flex().items_center().justify_center().rounded(4)
+    return div().id(`plain-close-${p.pane}`).size(ROW_BUTTON).flex_none().flex().items_center().justify_center().rounded(5)
       .text_color(t.dim).opacity(shown ? 1 : 0).hover(s => s.bg(t.hover).text_color(t.foreground))
       .tooltip("Close terminal")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); run("pane.close", { pane: p.pane }); })
-      .child(svg("mods/pane/close.svg").size(10));
+      .child(svg("mods/pane/close.svg").size(ROW_ICON));
   }
 
   rows(t, rail) {
     const items = plainTerminals();
     const drop = this.target(items);
     return items.map(p => {
-      const pic = appIcon(p.program, 15, t) ?? svg("mods/workspace-chrome/terminal.svg").size(15).flex_none().text_color(t.dim);
+      const pic = appIcon(p.program, ROW_ICON, t) ?? svg("mods/workspace-chrome/terminal.svg").size(ROW_ICON).flex_none().text_color(t.dim);
       const editing = !rail && this.rename.editing(p.pane);
       const held = this.drag?.pane === p.pane;
       const row = h_flex().id(`plain-${p.pane}`).h(ROW).flex_none().items_center().relative()
