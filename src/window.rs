@@ -812,6 +812,17 @@ pub struct AppWindow {
     tree_rows: crate::ui::Anchors,
 }
 
+/// `drive.diagrams --out`: each SVG as `diagram-<index>.svg` in `out`, which is made if missing.
+fn write_diagram_files(out: &std::path::Path, svgs: &[(usize, Arc<str>)]) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    for (index, svg) in svgs {
+        let file = out.join(format!("diagram-{index}.svg"));
+        std::fs::write(&file, svg.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
+    Ok(())
+}
+
 impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_events = crate::files::watch(&mods::app_dir(), #[cfg(test)] cx.background_executor().clone());
@@ -1833,6 +1844,33 @@ impl AppWindow {
         let Some(view) = view else { return done(Err("no HTML document on screen".to_owned())) };
         let written = out.display().to_string();
         view.update(cx, |view, cx| view.snapshot(out, cx, Box::new(move |result| done(result.map(|()| json!({ "snapshot": written }))))));
+    }
+
+    /// `drive.diagrams`: the Mermaid fences of a Drive pane's Markdown document, and with `out` their SVG files.
+    fn drive_diagrams(&mut self, args: &Value, cx: &mut Context<Self>) -> Result<Value, String> {
+        let out = match Self::arg(args, "out").map(std::path::PathBuf::from) {
+            Some(out) if !out.is_absolute() => {
+                return Err("drive.diagrams needs out to be an absolute folder".to_owned());
+            }
+            out => out,
+        };
+        let view = match Self::arg(args, "pane") {
+            Some(pane) => self
+                .drive_views
+                .get(pane)
+                .map(|(view, _)| view.clone())
+                .ok_or_else(|| format!("no Drive pane {pane:?}"))?,
+            None => self
+                .drive_views_on_screen()
+                .into_iter()
+                .find(|view| view.read(cx).shows_markdown())
+                .ok_or("no Markdown document on screen")?,
+        };
+        let (report, svgs) = view.update(cx, |view, cx| view.diagrams(cx))?;
+        if let Some(out) = out {
+            write_diagram_files(&out, &svgs)?;
+        }
+        Ok(report)
     }
 
     /// A Drive pane opened a document: the pane names it, so a restart reopens it, and its tab takes the document's title.
@@ -5436,6 +5474,10 @@ impl AppWindow {
                 }
                 let page = self.ensure_drive_page(window, cx);
                 page.update(cx, |view, cx| view.open(project, path, window, cx));
+            }
+            "drive.diagrams" => {
+                let r = self.drive_diagrams(a, cx);
+                self.answer(r);
             }
             "drive.snapshot" => {
                 // A key or a mod has no one to read the reply: `ktrlr do` takes the asynchronous path in the request loop.
@@ -11391,6 +11433,55 @@ mod tests {
         assert!(errors[..3].iter().all(|e| e.starts_with("drive.snapshot needs out")), "{errors:?}");
         assert_eq!(errors[3], "no HTML document on screen");
         assert_eq!(errors[4], "no Drive pane \"nope\"");
+    }
+
+    #[test]
+    fn drive_diagrams_out_writes_one_svg_per_ready_diagram() {
+        let out = std::env::temp_dir()
+            .join(format!("ktrlr-drive-diagrams-{}", std::process::id()))
+            .join("nested");
+        super::write_diagram_files(
+            &out,
+            &[(0, "<svg>a</svg>".into()), (2, "<svg>c</svg>".into())],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("diagram-2.svg")).unwrap(),
+            "<svg>c</svg>"
+        );
+        assert!(!out.join("diagram-1.svg").exists());
+        std::fs::remove_dir_all(out.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn drive_diagrams_says_why_it_has_no_report() {
+        in_own_process("drive_diagrams_errors");
+    }
+
+    #[gpui::test]
+    fn drive_diagrams_errors(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("drive_diagrams_errors") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let errors: Vec<String> = view.update(cx, |this, cx| {
+            [
+                json!({}),
+                json!({ "out": "relative" }),
+                json!({ "pane": "nope" }),
+            ]
+            .iter()
+            .map(|args| this.drive_diagrams(args, cx).unwrap_err())
+            .collect()
+        });
+        assert_eq!(errors[0], "no Markdown document on screen");
+        assert_eq!(
+            errors[1],
+            "drive.diagrams needs out to be an absolute folder"
+        );
+        assert_eq!(errors[2], "no Drive pane \"nope\"");
     }
 
     #[test]

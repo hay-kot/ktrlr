@@ -399,6 +399,13 @@ reloads when its document changes. A web view (an HTML document in a Drive pane,
 the page alone and prints `{ "snapshot": ... }`, or fails with "no HTML document
 on screen". The pane's chrome and overlays are not in that picture.
 
+A top-level `mermaid` fence in a Drive Markdown document draws as a diagram card in the
+reader. Unlike an HTML page it is part of the window's own frame, so `shot` shows it.
+`ktrlr do drive.diagrams [--pane <id>] [--out /abs/folder]` prints each fence's
+`state` (ready, pending or failed, with `error` and `error_line`) and size, and `--out`
+writes `diagram-<index>.svg` for each ready one. A pending diagram settles in
+milliseconds: ask again before a `shot`.
+
 `ktrlr record <seconds> [file.mp4] [--fps n]` takes `shot` frames for that
 long (default 10 fps) and encodes them with ffmpeg, which must be installed.
 It prints the video's path and a poster PNG's path beside it. When a frame

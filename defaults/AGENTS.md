@@ -932,6 +932,19 @@ The main ones:
   `pane`: a Drive pane id, default the first Drive pane on screen with an HTML
   document) and answers `{snapshot: out}`, or fails with "no HTML document on
   screen". Overlays and the pane's chrome are not in it.
+  A top-level ```` ```mermaid ```` fence in a Markdown document (column 1; one inside a
+  list or a quote stays code) draws as a diagram card in the reader, in place:
+  a bordered card with a dotted grid and the diagram centered at 100% (fitted to
+  the column, never enlarged), in the app's theme (dark or light). The card's
+  zoom and full screen controls show faded and do not act yet. A diagram that
+  has not rendered yet shows an empty card at its least height, and the old one
+  faded while a theme change renders again. A fence Mermaid refuses shows no
+  card: `mermaid: <message>` in red, then the fence's text with line numbers and
+  the line Mermaid names marked. Diagrams are part of the window's own frame, so
+  `ktrlr shot` shows them. `drive.diagrams {pane?, out?}` reports each fence
+  (`{diagrams: [{index, line, state, width?, height?, error?, error_line?}]}`,
+  `state` ready, pending or failed) and with `out` (an absolute folder) writes
+  `diagram-<index>.svg` for each ready one.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive

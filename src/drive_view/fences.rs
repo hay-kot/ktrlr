@@ -1,7 +1,8 @@
 //! Drive's fenced components, drawn natively in the reader: `ktrlr-tree` (changed files),
 //! `ktrlr-calls` (a call tree) and `ktrlr-forge` (PR and issue cards). The `hive-` names render
 //! the same, so Hive's vault reads unchanged. The format is Hive's (`hive-drive` skill,
-//! `references/fences.md`): a YAML body, unknown keys ignored. Only a top-level fence is a
+//! `references/fences.md`): a YAML body, unknown keys ignored. `mermaid` is the exception: its
+//! body is Mermaid text, drawn as a diagram card. Only a top-level fence is a
 //! component; one inside a list or a quote stays a code block. A body that does not parse shows
 //! its error above the raw YAML, so the document still reads.
 
@@ -13,6 +14,7 @@ use gpui_base::markdown_ast::Node as Md;
 use gpui_base::{MarkdownExtensions, MarkdownNode};
 use serde::Deserialize;
 
+use super::mermaid::card::{self, ColumnWidth};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon};
 
@@ -23,6 +25,7 @@ pub enum Kind {
     Tree,
     Calls,
     Forge,
+    Mermaid,
 }
 
 impl Kind {
@@ -31,6 +34,7 @@ impl Kind {
             "ktrlr-tree" | "hive-tree" => Some(Kind::Tree),
             "ktrlr-calls" | "hive-calls" => Some(Kind::Calls),
             "ktrlr-forge" | "hive-forge" => Some(Kind::Forge),
+            "mermaid" => Some(Kind::Mermaid),
             _ => None,
         }
     }
@@ -145,6 +149,11 @@ pub enum Fence {
     Tree(Tree),
     Calls(Call),
     Forge(Forge),
+    /// Mermaid text. `index` is the fence's order among the document's Mermaid fences.
+    Mermaid {
+        source: String,
+        index: usize,
+    },
     /// The body did not fit the fence: the reason and the raw YAML.
     Invalid { lang: String, error: String, source: String },
     /// The reader's own header, which it puts first in the document (`reader::with_header`).
@@ -157,12 +166,94 @@ pub fn parse(lang: &str, body: &str) -> Option<Fence> {
         Kind::Tree => serde_yaml::from_str::<Tree>(body).map(Fence::Tree),
         Kind::Calls => serde_yaml::from_str::<Call>(body).map(Fence::Calls),
         Kind::Forge => serde_yaml::from_str::<Forge>(body).map(Fence::Forge),
+        // Mermaid's own parse runs in the renderer, so no body is invalid here.
+        Kind::Mermaid => {
+            return Some(Fence::Mermaid {
+                source: mermaid_source(body),
+                index: 0,
+            });
+        }
     };
     Some(parsed.unwrap_or_else(|e| Fence::Invalid { lang: lang.to_owned(), error: e.to_string(), source: body.to_owned() }))
 }
 
-/// The reader's Markdown extensions: the fence parser and its renderer.
-pub fn extensions() -> MarkdownExtensions {
+/// A Mermaid fence's text as the cache keys it: trailing blank space does not change a diagram.
+pub fn mermaid_source(body: &str) -> String {
+    body.trim_end().to_owned()
+}
+
+/// One Mermaid fence of a document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MermaidFence {
+    /// The fence's order among the document's Mermaid fences, from 0.
+    pub index: usize,
+    /// The 1-based line of its opening fence.
+    pub line: usize,
+    pub source: String,
+}
+
+/// The document's top-level Mermaid fences in order: what the reader draws as cards, found
+/// without a Markdown parse so the Drive view can ask for their diagrams as the document loads.
+/// A fence is top-level when it opens in column 1, outside any other fence, as in the block parser.
+pub fn mermaid_fences(markdown: &str) -> Vec<MermaidFence> {
+    struct Open {
+        mark: char,
+        length: usize,
+        line: usize,
+        mermaid: bool,
+        body: Vec<String>,
+    }
+    let mut fences = Vec::new();
+    let mut open: Option<Open> = None;
+    let finish = |open: Open, fences: &mut Vec<MermaidFence>| {
+        if open.mermaid {
+            fences.push(MermaidFence {
+                index: fences.len(),
+                line: open.line,
+                source: mermaid_source(&open.body.join("\n")),
+            });
+        }
+    };
+    for (n, line) in markdown.lines().enumerate() {
+        let line_number = n + 1;
+        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            if let Some(open) = &mut open {
+                open.body.push(line.to_owned());
+            }
+            continue;
+        };
+        let length = line.chars().take_while(|c| *c == mark).count();
+        let rest = &line[length..];
+        match &mut open {
+            Some(current)
+                if mark == current.mark && length >= current.length && rest.trim().is_empty() =>
+            {
+                let closed = open.take().expect("matched Some");
+                finish(closed, &mut fences);
+            }
+            Some(current) => current.body.push(line.to_owned()),
+            None if length >= 3 && !(mark == '`' && rest.contains('`')) => {
+                let language = rest.split_whitespace().next().unwrap_or("");
+                open = Some(Open {
+                    mark,
+                    length,
+                    line: line_number,
+                    mermaid: language == "mermaid",
+                    body: Vec::new(),
+                });
+            }
+            None => {}
+        }
+    }
+    if let Some(unclosed) = open {
+        finish(unclosed, &mut fences);
+    }
+    fences
+}
+
+/// The reader's Markdown extensions: the fence parser and its renderer. `column` is the reader's
+/// text column, which sizes a diagram card.
+pub fn extensions(column: ColumnWidth) -> MarkdownExtensions {
     MarkdownExtensions::default()
         .block_parser(|node, cx| {
             let Md::Code(code) = node else { return None };
@@ -176,15 +267,20 @@ pub fn extensions() -> MarkdownExtensions {
             if code.position.as_ref().is_some_and(|p| p.start.column != 1) {
                 return None;
             }
-            let fence = parse(code.lang.as_deref()?, &code.value)?;
+            let mut fence = parse(code.lang.as_deref()?, &code.value)?;
+            if let Fence::Mermaid { index, .. } = &mut fence {
+                let line = code.position.as_ref().map_or(usize::MAX, |p| p.start.line);
+                *index = mermaid_fences(cx.source()).iter().filter(|f| f.line < line).count();
+            }
             Some(MarkdownNode::new(NODE, fence).text(code.value.clone()).markdown(cx.node_source(node).unwrap_or_default()))
         })
-        .block_renderer(NODE, |node, window, cx| {
+        .block_renderer(NODE, move |node, window, cx| {
             let key = node.source_range().map_or(0, |r| r.start);
             match node.data::<Fence>() {
                 Some(Fence::Tree(tree)) => render_tree(tree, key, window, cx),
                 Some(Fence::Calls(call)) => render_calls(call, key, window, cx),
                 Some(Fence::Forge(forge)) => render_forge(forge, key),
+                Some(Fence::Mermaid { source, .. }) => card::render(source, key, column.get(), window, cx),
                 Some(Fence::Invalid { lang, error, source }) => render_invalid(lang, error, source),
                 Some(Fence::Header(header)) => super::reader::render_header(header, window, cx),
                 None => div().into_any_element(),
@@ -192,11 +288,11 @@ pub fn extensions() -> MarkdownExtensions {
         })
 }
 
-fn frame() -> Div {
+pub(super) fn frame() -> Div {
     div().my(z(6.0)).py(z(6.0)).rounded(z(8.0)).border_1().border_color(c("border")).bg(c("chrome")).text_size(z(12.5)).line_height(relative(1.4))
 }
 
-fn mono() -> SharedString {
+pub(super) fn mono() -> SharedString {
     crate::settings::get().font_family.clone().into()
 }
 
@@ -468,21 +564,14 @@ fn render_forge(forge: &Forge, key: usize) -> AnyElement {
 // ---- invalid ----
 
 fn render_invalid(lang: &str, error: &str, source: &str) -> AnyElement {
-    div()
-        .my(z(6.0))
-        .flex()
-        .flex_col()
-        .gap(z(4.0))
-        .child(div().text_size(z(11.5)).text_color(ui::danger()).child(format!("{lang}: {error}")))
-        .child(div().px(z(12.0)).py(z(10.0)).rounded(z(8.0)).bg(c("code")).text_color(c("code_foreground")).font_family(mono()).text_size(z(12.0)).whitespace_normal().child(source.trim_end().to_owned()))
-        .into_any_element()
+    card::code_block(&format!("{lang}: {error}"), source, None).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
-    use super::{CallKind, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, forge_url, parse, tree_rows};
+    use super::{CallKind, Fence, ForgeKind, ForgeState, Kind, Status, call_kind, call_rows, forge_url, mermaid_fences, parse, tree_rows};
 
     const TREE: &str = "root: internal/auth\nfiles:\n  - path: service.go\n    status: modified\n    note: \"NewService takes a clock; Login checks expiry\"\n  - path: service_test.go\n    status: modified\n  - path: store/sql.go\n    status: added\n  - path: legacy/cookie.go\n    status: deleted\n  - path: tokens.go\n    status: renamed\n    from: token.go\n";
 
@@ -540,5 +629,50 @@ mod tests {
         assert!(source.contains("a/b#1"));
         assert!(matches!(parse("hive-tree", "files: [{ path: a.go, status: moved }]"), Some(Fence::Invalid { .. })), "an unknown status is refused");
         assert!(matches!(parse("hive-tree", "files:\n  - path: a.go\n    extra: ignored\n"), Some(Fence::Tree(_))), "unknown keys are ignored");
+    }
+
+    #[test]
+    fn a_mermaid_fence_keeps_its_text_and_is_not_yaml() {
+        assert_eq!(Kind::of("mermaid"), Some(Kind::Mermaid));
+        assert_eq!(
+            parse("mermaid", "flowchart LR\n  A --> B: [not yaml\n\n"),
+            Some(Fence::Mermaid {
+                source: "flowchart LR\n  A --> B: [not yaml".into(),
+                index: 0
+            })
+        );
+    }
+
+    #[test]
+    fn mermaid_fences_come_in_order_and_only_from_column_one() {
+        let doc = "# T\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\n- item\n\n  ```mermaid\n  graph TD\n  ```\n\n````md\n```mermaid\nnested\n```\n````\n\n~~~mermaid\nsequenceDiagram\n  A->>B: hi\n~~~\n\n> ```mermaid\n> graph LR\n> ```\n";
+        let found: Vec<(usize, usize, String)> = mermaid_fences(doc)
+            .into_iter()
+            .map(|f| (f.index, f.line, f.source))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (0, 3, "flowchart LR\n  A-->B".to_owned()),
+                (1, 20, "sequenceDiagram\n  A->>B: hi".to_owned())
+            ],
+            "one in a list, one inside a longer fence and one in a quote are code"
+        );
+    }
+
+    #[test]
+    fn the_header_block_does_not_count_and_an_unclosed_fence_runs_to_the_end() {
+        let header = super::super::reader::Header {
+            title: Some("T".into()),
+            ..Default::default()
+        };
+        let doc =
+            super::super::reader::with_header(&header, "text\n\n```mermaid\ngraph TD\n  A-->B\n");
+        let found = mermaid_fences(&doc);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].index, found[0].line, found[0].source.as_str()),
+            (0, 7, "graph TD\n  A-->B")
+        );
     }
 }

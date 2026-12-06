@@ -17,6 +17,7 @@ use gpui_base::{TextView, TextViewState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::mermaid::card::ColumnWidth;
 use crate::settings::{Reader, color as c, z};
 use crate::ui::{self, Icon};
 
@@ -37,11 +38,11 @@ pub fn state(markdown: &str, cx: &mut App) -> Entity<TextViewState> {
 }
 
 /// The document as the reader draws it: selectable, and it scrolls on its own.
-pub fn view(state: &Entity<TextViewState>) -> TextView {
+pub fn view(state: &Entity<TextViewState>, column: ColumnWidth) -> TextView {
     TextView::new(state)
         .scrollable(true)
         .selectable(true)
-        .markdown_extensions(super::fences::extensions())
+        .markdown_extensions(super::fences::extensions(column))
         .shared_code_block_highlighter(fence_highlighter())
         .code_block_actions(|block, _, _| {
             let code = block.code();
@@ -174,10 +175,12 @@ pub fn side_padding(pane: Pixels, column: Pixels, margin: Pixels) -> Pixels {
 }
 
 /// The document across the whole pane, its text in a centered column `drive.reader.width` wide, so
-/// the scrollbar sits at the pane's edge. `pane` holds the pane's width from the last frame.
-pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>) -> Div {
+/// the scrollbar sits at the pane's edge. `pane` holds the pane's width from the last frame, and
+/// `column` takes the text's width for the diagram cards.
+pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>, column: ColumnWidth) -> Div {
     let reader = settings();
     let padding = side_padding(pane.get(), z(reader.width), z(28.0));
+    column.set((pane.get() - padding * 2.0).max(px(0.0)));
     let measure = canvas(
         move |bounds, window, _| {
             if pane.replace(bounds.size.width) != bounds.size.width {
@@ -194,7 +197,7 @@ pub fn column(state: &Entity<TextViewState>, pane: Rc<Cell<Pixels>>) -> Div {
         .text_size(z(reader.text_size))
         .line_height(relative(reader.line_spacing))
         .child(measure)
-        .child(view(state).size_full().px(padding).pb(z(24.0)))
+        .child(view(state, column).size_full().px(padding).pb(z(24.0)))
 }
 
 /// The front matter's keys and values as text, `title` left out (the header shows it). A nested

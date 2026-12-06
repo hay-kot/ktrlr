@@ -9,7 +9,7 @@ mod browser;
 pub mod data;
 pub mod fences;
 pub mod icons;
-mod mermaid;
+pub mod mermaid;
 pub mod reader;
 mod resize;
 pub mod web;
@@ -73,6 +73,8 @@ pub struct DriveView {
     seen: (u64, u64),
     /// The reader pane's width on the last frame, which centers the text column.
     pane_width: Rc<Cell<Pixels>>,
+    /// The reader's text column, which sizes the diagram cards.
+    column_width: mermaid::card::ColumnWidth,
     tree: resize::TreeWidth,
     /// The tree's Recent and Files sections, folded to their headers.
     recent_folded: bool,
@@ -152,6 +154,7 @@ impl DriveView {
             picker,
             seen: (0, 0),
             pane_width: Rc::new(Cell::new(px(0.0))),
+            column_width: mermaid::card::ColumnWidth::default(),
             tree: resize::TreeWidth::load(),
             recent_folded: false,
             files_folded: false,
@@ -290,6 +293,7 @@ impl DriveView {
                         Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
                         None => this.markdown = Some(reader::state(&text, cx)),
                     }
+                    this.ask_for_diagrams(&doc.body, cx);
                     this.document = Some(Load::Ready(doc));
                 }
                 Err(e) => this.document = Some(Load::Failed(e)),
@@ -353,6 +357,66 @@ impl DriveView {
 
     pub fn shows_web_view(&self) -> bool {
         self.web.is_some()
+    }
+
+    /// The open document's Markdown, when it is one.
+    fn markdown_body(&self) -> Option<&str> {
+        match &self.document {
+            Some(Load::Ready(doc)) if doc.kind == Kind::Markdown => Some(&doc.body),
+            _ => None,
+        }
+    }
+
+    pub fn shows_markdown(&self) -> bool {
+        self.markdown_body().is_some()
+    }
+
+    /// Starts every Mermaid fence of a document rendering, in order, so the diagrams below the
+    /// fold are ready before they scroll in.
+    fn ask_for_diagrams(&self, body: &str, cx: &mut Context<Self>) {
+        let waiting = cx.entity_id();
+        for fence in fences::mermaid_fences(body) {
+            mermaid::Diagrams::get(cx, &fence.source, waiting);
+        }
+    }
+
+    /// `drive.diagrams`: where each Mermaid fence of the open Markdown document stands, and the SVG
+    /// text of every ready one by its index.
+    pub fn diagrams(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Result<(Value, Vec<(usize, Arc<str>)>), String> {
+        let body = self
+            .markdown_body()
+            .ok_or("no Markdown document on screen")?
+            .to_owned();
+        let waiting = cx.entity_id();
+        let (mut diagrams, mut svgs) = (Vec::new(), Vec::new());
+        for fence in fences::mermaid_fences(&body) {
+            let (_, entry) = mermaid::Diagrams::get(cx, &fence.source, waiting);
+            let mut report = serde_json::json!({ "index": fence.index, "line": fence.line });
+            match entry {
+                mermaid::Entry::Pending => report["state"] = "pending".into(),
+                mermaid::Entry::Ready { size, text, .. } => {
+                    report["state"] = "ready".into();
+                    report["width"] = size.width.into();
+                    report["height"] = size.height.into();
+                    svgs.push((fence.index, text));
+                }
+                mermaid::Entry::Failed(error) => {
+                    report["state"] = "failed".into();
+                    report["error"] = error.to_string().into();
+                    if let mermaid::RenderError::Syntax {
+                        line: Some(line), ..
+                    } = error
+                    {
+                        report["error_line"] = line.into();
+                    }
+                }
+            }
+            diagrams.push(report);
+        }
+        Ok((serde_json::json!({ "diagrams": diagrams }), svgs))
     }
 
     /// Shows `page` as the open HTML document, as if a read had made it (window tests have no daemon to read from).
@@ -540,7 +604,7 @@ impl DriveView {
                 Some((_, state)) => reader::code_view(state).into_any_element(),
                 None => div().into_any_element(),
             },
-            (Kind::Markdown, Some(state)) => reader::column(state, self.pane_width.clone()).into_any_element(),
+            (Kind::Markdown, Some(state)) => reader::column(state, self.pane_width.clone(), self.column_width.clone()).into_any_element(),
             _ => div().into_any_element(),
         };
         div().flex().flex_col().size_full().child(top_bar(toggle, Some(doc))).child(div().flex_1().min_h_0().child(body)).into_any_element()
@@ -998,5 +1062,140 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.open(Some("box/drive/shared".into()), None, window, cx));
         cx.run_until_parked();
         view.update(cx, |v, _| assert_eq!(v.shown(), (Some("box/drive/shared"), None, vec![]), "another machine's project, and the document closes"));
+    }
+
+    const DIAGRAMS: &str = "# Plan\n\n```mermaid\nflowchart LR\n  A-->B\n```\n\ntext\n\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n```mermaid\nbad flow\n  oops\n```\n\n- item\n\n  ```mermaid\n  graph TD\n  ```\n";
+
+    fn diagram_view(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Arc<Mutex<Vec<String>>>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        gpui::Entity<DriveView>,
+        &mut gpui::VisualTestContext,
+    ) {
+        use super::mermaid::{RenderError, testing};
+        cx.update(ktrlr_shell::init);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let log = requests.clone();
+        let theme = cx.update(|cx| {
+            testing::install(cx, move |source| {
+                log.lock().unwrap().push(source.to_owned());
+                if source.starts_with("bad") {
+                    Err(RenderError::Syntax {
+                        message: "Parse error on line 2".into(),
+                        line: Some(2),
+                    })
+                } else {
+                    testing::tiny()
+                }
+            })
+        });
+        let fake = Arc::new(Fake {
+            entries: Mutex::new(vec![entry("plan.md", Kind::Markdown)]),
+            body: Mutex::new(DIAGRAMS.into()),
+            modified: Mutex::new("2026-12-05T12:00:00Z".into()),
+        });
+        let backend: Arc<dyn Backend> = fake;
+        let (view, cx) =
+            cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.read("plan.md".into(), window, cx));
+        cx.run_until_parked();
+        (requests, theme, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_markdown_document_asks_for_each_top_level_mermaid_fence_as_it_loads(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (requests, _, _, _) = diagram_view(cx);
+        let mut asked = requests.lock().unwrap().clone();
+        asked.sort();
+        assert_eq!(
+            asked,
+            [
+                "bad flow\n  oops",
+                "flowchart LR\n  A-->B",
+                "sequenceDiagram\n  A->>B: hi"
+            ],
+            "the fence in a list item is code and is not asked for"
+        );
+    }
+
+    #[gpui::test]
+    fn the_reader_draws_a_card_for_a_ready_diagram_and_leaves_a_fence_in_a_list_as_code(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (requests, _, _, cx) = diagram_view(cx);
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        assert!(
+            cx.debug_bounds("mermaid-card").is_some(),
+            "a card in the reader"
+        );
+        assert!(
+            cx.debug_bounds("mermaid-zoom")
+                .is_some_and(|b| b.size.width > gpui::px(0.0)),
+            "its percent shows"
+        );
+        assert!(
+            cx.debug_bounds("mermaid-marked-line").is_some(),
+            "the refused fence marks line 2"
+        );
+        assert_eq!(
+            requests.lock().unwrap().len(),
+            3,
+            "drawing asks for nothing more: the list item's fence stays code"
+        );
+    }
+
+    #[gpui::test]
+    fn drive_diagrams_reports_each_fence_and_writes_the_ready_ones(cx: &mut gpui::TestAppContext) {
+        let (_, theme, view, cx) = diagram_view(cx);
+        let (report, svgs) = view.update(cx, |v, cx| v.diagrams(cx)).unwrap();
+        assert_eq!(
+            report,
+            json!({ "diagrams": [
+                { "index": 0, "line": 3, "state": "ready", "width": 200.0, "height": 100.0 },
+                { "index": 1, "line": 10, "state": "ready", "width": 200.0, "height": 100.0 },
+                { "index": 2, "line": 15, "state": "failed", "error": "Parse error on line 2", "error_line": 2 },
+            ] })
+        );
+        assert_eq!(
+            svgs.iter()
+                .map(|(index, svg)| (*index, svg.starts_with("<svg")))
+                .collect::<Vec<_>>(),
+            [(0, true), (1, true)],
+            "a failed one has no SVG"
+        );
+
+        theme.store(1, std::sync::atomic::Ordering::SeqCst);
+        let (again, _) = view.update(cx, |v, cx| v.diagrams(cx)).unwrap();
+        assert_eq!(
+            again["diagrams"][0]["state"], "pending",
+            "a new theme renders again"
+        );
+    }
+
+    #[gpui::test]
+    fn drive_diagrams_needs_a_markdown_document(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake {
+            entries: Mutex::new(vec![]),
+            body: Mutex::new(String::new()),
+            modified: Mutex::new(String::new()),
+        });
+        let backend: Arc<dyn Backend> = fake;
+        let (view, cx) =
+            cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |v, cx| v.diagrams(cx))
+                .map(|(report, _)| report),
+            Err("no Markdown document on screen".to_owned())
+        );
     }
 }

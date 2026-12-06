@@ -4,8 +4,7 @@
 //! `render` is pure and works on any thread. `Diagrams` is the app-wide cache the reader asks
 //! for a fence's diagram and its raster.
 
-// The reader, the card and the full screen view (the next leaves) are the callers.
-#![allow(dead_code)]
+pub mod card;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -353,15 +352,20 @@ impl Diagrams {
         (key, Entry::Pending)
     }
 
-    /// The last ready entry for `source` in any theme: shown faded while a theme change renders.
-    pub fn stale<'a>(cx: &'a App, source: &str) -> Option<&'a Entry> {
+    /// The newest raster of `source` under a key other than `current` (another theme), with its
+    /// diagram's size: shown faded while the current theme's diagram or raster is on its way.
+    pub fn stale(cx: &App, source: &str, current: Key) -> Option<(Size<f32>, Arc<RenderImage>)> {
         let source = hash_of(&source);
         cx.global::<Self>()
             .slots
             .iter()
-            .filter(|(key, slot)| key.source == source && matches!(slot.entry, Entry::Ready { .. }))
-            .max_by_key(|(_, slot)| slot.last_used)
-            .map(|(_, slot)| &slot.entry)
+            .filter(|(key, _)| key.source == source && **key != current)
+            .filter_map(|(_, slot)| match &slot.entry {
+                Entry::Ready { size, rasters, .. } => rasters.last().map(|(_, image)| (slot.last_used, *size, image.clone())),
+                _ => None,
+            })
+            .max_by_key(|(last_used, ..)| *last_used)
+            .map(|(_, size, image)| (size, image))
     }
 
     /// A raster at `scale` (device px per diagram px), made on the background executor. Until
@@ -508,6 +512,36 @@ fn scale_bucket(scale: f32, size: Size<f32>) -> u32 {
     let area = (size.width * size.height).max(1.0);
     let cap = ((MAX_RASTER_PIXELS / area).sqrt() / GPUI_SMOOTHING * SCALE_STEPS_PER_UNIT).floor();
     wanted.min(cap.max(1.0)) as u32
+}
+
+/// A cache with a fake render function, for the tests of what draws the diagrams.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    pub const TINY_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" viewBox=\"0 0 200 100\"><rect width=\"200\" height=\"100\" fill=\"red\"/></svg>";
+
+    /// Installs the cache. The returned counter is the theme: a new value is a theme change.
+    pub fn install(
+        cx: &mut App,
+        render: impl Fn(&str) -> Result<RenderedSvg, RenderError> + Send + Sync + 'static,
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        let render: RenderFn = Arc::new(move |source, _| render(source));
+        let theme = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let current = theme.clone();
+        cx.set_global(Diagrams::new(
+            render,
+            Box::new(move || json!({ "t": current.load(std::sync::atomic::Ordering::SeqCst) })),
+        ));
+        theme
+    }
+
+    pub fn tiny() -> Result<RenderedSvg, RenderError> {
+        Ok(RenderedSvg {
+            svg: TINY_SVG.into(),
+            size: size(200.0, 100.0),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -691,10 +725,15 @@ mod tests {
         assert!(is_ready(&lookup(cx, "a").1));
         assert_eq!(fake.requests.lock().unwrap().len(), 1);
 
+        let (old, _) = lookup(cx, "a");
+        cx.update(|cx| Diagrams::raster(cx, old, 1.0, EntityId::from(1u64)));
+        cx.run_until_parked();
+
         fake.theme.store(1, Ordering::SeqCst);
-        assert!(matches!(lookup(cx, "a").1, Entry::Pending));
-        let stale = cx.update(|cx| Diagrams::stale(cx, "a").map(is_ready));
-        assert_eq!(stale, Some(true));
+        let (new, entry) = lookup(cx, "a");
+        assert!(matches!(entry, Entry::Pending));
+        assert!(cx.update(|cx| Diagrams::stale(cx, "a", new).is_some()), "the old theme's raster stands in");
+        assert!(cx.update(|cx| Diagrams::stale(cx, "a", old).is_none()), "a key is never its own stand-in");
         cx.run_until_parked();
         assert!(is_ready(&lookup(cx, "a").1));
         assert_eq!(fake.requests.lock().unwrap().len(), 2);
