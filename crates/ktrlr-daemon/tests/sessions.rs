@@ -4513,6 +4513,28 @@ fn dismiss_and_clear_change_a_status_and_keep_the_rows() {
 }
 
 #[test]
+fn seen_clears_unseen_and_announces_it_once() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let id = reviewed_session(&h, &mut conn);
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["reviews"]})).unwrap();
+    let put = conn.call("review.put", json!({"session": id, "author": "claude", "comments": [{"path": "keep.txt", "start_line": 2, "text": "a"}]})).unwrap();
+    sub.event_until(|_, data| data["review"] == put["id"]);
+
+    let state = conn.call("review.seen", json!({"session": id})).unwrap();
+    assert_eq!((state["unseen"].as_bool(), state["open"].as_array().unwrap().len()), (Some(false), 1), "{state}");
+    let event = sub.event_until(|kind, _| kind == "review.changed");
+    assert_eq!((event["open"].as_u64(), event["unseen"].as_bool()), (Some(1), Some(false)));
+
+    conn.call("review.seen", json!({"session": id})).unwrap();
+    conn.call("review.dismiss", json!({"session": id, "review": put["id"]})).unwrap();
+    let next = sub.event_until(|kind, _| kind == "review.changed");
+    assert_eq!(next["review"], put["id"], "a second seen announced nothing: {next}");
+    assert_eq!(kind(&conn.call("review.seen", json!({"session": "nope"})).unwrap_err()), "not_found");
+}
+
+#[test]
 fn reviews_stay_listable_by_repo_after_the_session_is_deleted() {
     let h = Harness::start();
     let mut conn = h.conn();

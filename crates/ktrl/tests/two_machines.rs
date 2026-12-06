@@ -507,6 +507,15 @@ fn two_machines_review_clear() {
 }
 
 #[test]
+fn two_machines_review_seen() {
+    let f = ReviewFixture::new();
+    f.put_on_box("one");
+    let state = f.machines.local.json(&["review", "seen", &Fixture::qualified()]);
+    assert_eq!((state["machine"].as_str(), state["session"].as_str(), state["unseen"].as_bool()), (Some(REMOTE), Some("box/s-same0001"), Some(false)), "{state}");
+    assert_eq!(f.box_state()["unseen"], false, "the box keeps the mark: {}", f.box_state());
+}
+
+#[test]
 fn two_machines_review_dismiss() {
     let f = ReviewFixture::new();
     let put = f.put_on_box("one");

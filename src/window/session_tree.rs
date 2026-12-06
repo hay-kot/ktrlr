@@ -1101,6 +1101,7 @@ impl AppWindow {
             .child(self.row_label(row, false, place, cx))
             .when_some(row.machine.clone(), |d, machine| d.child(machine_label(machine)))
             .child(tag_slot(row))
+            .child(review_dot(row))
             .when(row.scheduled, |d| d.child(div().id(SharedString::from(format!("sessions-schedule-{}", row.id.key()))).flex_none().tooltip(|_, cx| cx.new(|_| Tip("Started by a schedule".into())).into()).child(icon(Icon::Clock, sidebar_icons::ROW_ICON, c("dim")))))
             .child(div().flex_1())
             .when_some(row.note.clone(), |d, note| {
@@ -1400,6 +1401,20 @@ fn tag_slot(row: &Row) -> Stateful<Div> {
         .opacity(if mark.shown { 1.0 } else { 0.0 })
         .when_some(mark.tooltip, |d, text| d.tooltip(move |_, cx| cx.new(|_| Tip(text.clone().into())).into()))
         .child(glyph(TAG, sidebar_icons::ROW_ICON, c("dim")))
+}
+
+/// The "new review" dot. Its slot keeps its width while nothing is unseen, so a review that arrives shifts nothing.
+fn review_dot(row: &Row) -> Stateful<Div> {
+    let unseen = match &row.id {
+        NodeId::Session(id) => crate::daemon::review_summary(id).unseen,
+        _ => false,
+    };
+    div()
+        .id(SharedString::from(format!("sessions-review-{}", row.id.key())))
+        .flex_none()
+        .size(z(8.0))
+        .rounded_full()
+        .when(unseen, |d| d.bg(c("accent")).tooltip(|_, cx| cx.new(|_| Tip("New review".into())).into()))
 }
 
 fn glyph(data: &'static [u8], size: f32, color: Hsla) -> Svg {

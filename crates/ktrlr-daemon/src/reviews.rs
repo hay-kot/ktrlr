@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gitdiff::{Base, FileState, GitError, Repo, Row, Side, Target, span_quote};
-use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
+use ktrlr_ops::agent::reviews::{CommentInput, DraftKind, MAX_QUOTED_ROWS, NormalizedComment, ReviewClear, ReviewComment, ReviewCommentIn, ReviewSend, ReviewSendIn, ReviewSendOut, ReviewUncomment, ReviewUncommentIn, ReviewClearIn, ReviewClearOut, ReviewDismiss, ReviewDismissIn, ReviewList, ReviewListIn, ReviewListOut, ReviewPut, ReviewPutIn, ReviewSeen, ReviewSeenIn, ReviewStateIn, ReviewStateOp, ReviewViewed, ReviewViewedIn, DEFAULT_LIST_LIMIT};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_ops::core::terminals::SendText;
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
@@ -29,6 +29,7 @@ pub fn review_handlers(router: &mut Router) {
     router.bind_free::<ReviewComment>(|inner, _, input| comment(inner, &input));
     router.bind::<ReviewUncomment>(|ctx: &mut Ctx, input| uncomment(ctx.state, &input));
     router.bind_free::<ReviewSend>(|inner, _, input| send(inner, &input));
+    router.bind::<ReviewSeen>(|ctx: &mut Ctx, input| seen(ctx.state, &input));
 }
 
 pub(crate) fn review_error(error: ReviewError) -> RpcError {
@@ -217,6 +218,17 @@ fn send(inner: &Arc<Inner>, input: &ReviewSendIn) -> Result<ReviewSendOut, RpcEr
     }
     publish(&mut state, &session, None);
     Ok(ReviewSendOut { machine: LOCAL.to_owned(), session, address, sent: out.comments.len() as u32, text })
+}
+
+fn seen(state: &mut State, input: &ReviewSeenIn) -> Result<ReviewState, RpcError> {
+    let session = session_id(state, &input.session)?;
+    let before = state.reviews.state(&session).map_err(review_error)?;
+    state.reviews.mark_seen(&session).map_err(review_error)?;
+    // Only a change of `unseen` is news: the pane calls this on every open, and an event per open would wake every client.
+    if before.unseen {
+        publish(state, &session, None);
+    }
+    state.reviews.state(&session).map_err(review_error)
 }
 
 /// The folder of a session's checkout, or why a review of it makes no sense.

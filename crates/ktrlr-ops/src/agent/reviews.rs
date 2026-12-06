@@ -687,6 +687,35 @@ impl Op for ReviewSend {
     type Out = ReviewSendOut;
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct ReviewSeenIn {
+    /// The session's id (`box/s-1a2b` for another machine's), name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+}
+
+impl Validate for ReviewSeenIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)
+    }
+}
+
+pub struct ReviewSeen;
+
+impl Op for ReviewSeen {
+    const SPEC: Spec = Spec {
+        name: "review.seen",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Mark a session's reviews as seen by the person",
+        guidance: "Records that the person looked at the session's reviews now, so unseen turns false until a newer agent review arrives, and answers the session's state. \
+                   The diff pane calls it when it opens.",
+    };
+    type In = ReviewSeenIn;
+    type Out = ReviewState;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

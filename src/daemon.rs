@@ -583,8 +583,60 @@ fn is_final(status: &Value) -> bool {
     matches!(status.as_str(), Some("succeeded" | "failed" | "cancelled"))
 }
 
+/// What waits for the person in one session's reviews, as `review.changed` and the `reviews` snapshot carry it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReviewSummary {
+    /// The comments of open agent reviews.
+    pub open: u32,
+    /// An open agent review is newer than the last time the person looked.
+    pub unseen: bool,
+}
+
+/// The review summaries of every session that has something waiting, by app session id (`s-1`, `box/s-1`).
+#[derive(Debug, Default)]
+struct ReviewSummaries {
+    by_session: HashMap<String, ReviewSummary>,
+    seqs: HashMap<String, u64>,
+}
+
+impl ReviewSummaries {
+    fn replace(&mut self, machine: &str, seq: u64, rows: &[Value]) {
+        self.by_session.retain(|session, _| !TerminalTags::is_of(machine, session));
+        self.seqs.insert(machine.to_owned(), seq);
+        for row in rows {
+            self.set(row);
+        }
+    }
+
+    fn apply(&mut self, machine: &str, seq: u64, data: &Value) {
+        if self.seqs.get(machine).is_some_and(|&last| seq <= last) {
+            return;
+        }
+        self.seqs.insert(machine.to_owned(), seq);
+        self.set(data);
+    }
+
+    fn set(&mut self, row: &Value) {
+        let Some(session) = row["session"].as_str() else { return };
+        let summary = ReviewSummary { open: row["open"].as_u64().unwrap_or_default() as u32, unseen: row["unseen"].as_bool().unwrap_or_default() };
+        if summary == ReviewSummary::default() {
+            self.by_session.remove(session);
+        } else {
+            self.by_session.insert(session.to_owned(), summary);
+        }
+    }
+
+    fn forget(&mut self, machine: &str) {
+        self.by_session.retain(|session, _| !TerminalTags::is_of(machine, session));
+        self.seqs.remove(machine);
+    }
+}
+
 struct Shared {
     status: Status,
+    reviews: ReviewSummaries,
+    /// How many `review.changed` events named each session, by the app's session id: a diff pane reads its reviews again when its count moves.
+    review_changes: HashMap<String, u64>,
     tasks: Tasks,
     sessions: Sessions,
     runs: Runs,
@@ -618,7 +670,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), diff_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), diff_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -636,6 +688,10 @@ impl Shared {
         }
         if let Some(rows) = snapshot.tags {
             self.terminal_tags.replace(&machine, seq, &rows);
+        }
+        if let Some(mut rows) = snapshot.reviews {
+            rows.iter_mut().for_each(own_ids);
+            self.reviews.replace(&machine, seq, &rows);
         }
         // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
@@ -678,6 +734,11 @@ impl Shared {
             self.workspaces.apply(&machine, seq, &data);
         } else if kind == "schedule.changed" {
             self.apply_schedule_changed(&machine, &data);
+        } else if kind == "review.changed" {
+            self.reviews.apply(&machine, seq, &data);
+            if let Some(session) = data["session"].as_str() {
+                *self.review_changes.entry(session.to_owned()).or_default() += 1;
+            }
         } else if kind == "tag.changed" {
             self.terminal_tags.apply(&machine, seq, &data);
         } else if kind == "drive.changed" {
@@ -707,6 +768,7 @@ impl Shared {
                 self.tasks.forget(&name);
                 self.workspaces.forget(&name);
                 self.terminal_tags.forget(&name);
+                self.reviews.forget(&name);
             }
             return left;
         }
@@ -906,6 +968,16 @@ pub fn drive_changes(project: Option<&str>) -> u64 {
 /// How many `diff.changed` events named `session`: a diff pane reads again when it moves.
 pub fn diff_changes(session: &str) -> u64 {
     shared().diff_changes.get(session).copied().unwrap_or_default()
+}
+
+/// How many `review.changed` events named `session`: a diff pane reads its reviews again when it moves.
+pub fn review_changes(session: &str) -> u64 {
+    shared().review_changes.get(session).copied().unwrap_or_default()
+}
+
+/// What waits in `session`'s reviews; the default when nothing does.
+pub fn review_summary(session: &str) -> ReviewSummary {
+    shared().reviews.by_session.get(session).copied().unwrap_or_default()
 }
 
 /// A document or folder a `drive.changed` event says moved, as project-relative paths.
@@ -1183,7 +1255,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Config, Topic::Notifications])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
@@ -1444,6 +1516,30 @@ mod tests {
             DriveShow { session: "box/s-1".into(), project: "box/drive/hay-kot/ktrlr".into(), path: "plans/x.md".into(), title: Some("X plan".into()) },
             DriveShow { session: "s-2".into(), project: "local/drive/p".into(), path: "a.md".into(), title: None },
         ]);
+    }
+
+    #[test]
+    fn review_changed_keeps_a_summary_per_session_and_drops_one_with_nothing_waiting() {
+        let mut shared = Shared::new();
+        let changed = |seq, machine: &str, session: &str, open, unseen| Event { seq, machine: machine.into(), kind: "review.changed".into(), data: json!({ "machine": machine, "session": session, "review": null, "open": open, "unseen": unseen }) };
+        shared.apply_event(changed(1, "local", "local/s-1", 2, true));
+        shared.apply_event(changed(1, "box", "box/s-1", 1, false));
+        assert_eq!(shared.reviews.by_session.get("s-1"), Some(&ReviewSummary { open: 2, unseen: true }));
+        assert_eq!(shared.reviews.by_session.get("box/s-1"), Some(&ReviewSummary { open: 1, unseen: false }), "the same session id on two machines is two rows");
+        shared.apply_event(changed(2, "local", "local/s-1", 0, false));
+        assert!(!shared.reviews.by_session.contains_key("s-1"));
+        assert_eq!(shared.review_changes.get("s-1"), Some(&2));
+        shared.apply_event(changed(1, "box", "box/s-1", 9, true));
+        assert_eq!(shared.reviews.by_session.get("box/s-1").map(|s| s.open), Some(1), "an event older than the snapshot is ignored");
+    }
+
+    #[test]
+    fn a_reviews_snapshot_replaces_only_its_machines_rows() {
+        let mut shared = Shared::new();
+        shared.reviews.replace("local", 1, &[json!({ "session": "s-1", "open": 1, "unseen": true })]);
+        shared.reviews.replace("box", 1, &[json!({ "session": "box/s-1", "open": 3, "unseen": false })]);
+        shared.reviews.replace("box", 5, &[]);
+        assert_eq!(shared.reviews.by_session.keys().collect::<Vec<_>>(), ["s-1"]);
     }
 
     #[test]
