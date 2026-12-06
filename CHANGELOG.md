@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.71] - 2026-12-06
+
+### Features
+
+- The Diff pane can show the old and new sides in two columns (press s) and search the whole diff (press /, or Cmd-F on macOS), with the current match highlighted.
+- Drive has a Shared project for documents that belong to no repo, and one project per agent workspace. The project picker groups them as Repos, Workspaces and Shared.
+- [UI coming] Agents can leave reviews of a session's branch diff as line comments for you to read and act on. Reviews are kept as history, even after the session is deleted. Try it: `ktrl review state <session>`
+
+### Fixes
+
+- The Diff pane lists files in the same order as its file rail.
+- The Linux app builds again.
+
 ## [0.1.70] - 2026-12-06
 
 ### Features
