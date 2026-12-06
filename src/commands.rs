@@ -195,7 +195,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("app.check_updates", &[], "Look for a newer Ktrlr release now."),
     cmd("app.update_core", &[], "Bring herdr-core to the version this Ktrlr pins; terminals keep running."),
     cmd("app.reset", &[], "The escape hatch: set the shown layout and keys aside, back to the default screen."),
-    cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json)."),
+    cmd("app.theme", &[req("name")], "Use a theme (a preset or themes/<name>.json) for the half of its lightness: a light theme shows while the appearance is light, a dark one while it is dark (settings.json appearance)."),
     cmd("app.zoom_in", &[], "Make everything bigger."),
     cmd("app.zoom_out", &[], "Make everything smaller."),
     cmd("app.zoom_reset", &[], "Back to normal size."),
