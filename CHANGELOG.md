@@ -14,6 +14,7 @@
 
 - A chat or session set to "Notify me: always" now alerts even when your global notification filters leave it out.
 - An untouched keys.json from v0.1.54 or later now picks up new default shortcuts on upgrade.
+- A workspace create, save, add or delete whose reply got lost can now be retried safely: the editor's button says Retry, and the machine answers with the first result instead of "the folder exists" or "not found".
 
 ### Improvements
 
