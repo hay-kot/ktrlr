@@ -272,6 +272,20 @@ fn pick_start(saved: Option<&str>, pages: &[String]) -> String {
     saved.filter(|s| *s != "main").or(pages.first().map(String::as_str)).unwrap_or("main").to_owned()
 }
 
+/// Where a page tab's sidebar was when another tab took over: its trees' folds and cursors and their
+/// scroll. Each tab keeps its own, so going Code A, Chats, Code B and back finds each as it was left
+/// (t-ce8idf4j). The sort order is a preference, not a place: every tab follows the current one.
+#[derive(Default)]
+struct SidebarPlace {
+    session_tree: crate::sessions::tree::TreeState,
+    chats_tree: crate::sessions::tree::TreeState,
+    pinned_tree: crate::sessions::tree::TreeState,
+    sessions_scroll: ScrollHandle,
+    chats_scroll: ScrollHandle,
+    /// The keyboard was in the tree, by keys, when the tab was left: it goes back there, not to a terminal.
+    tree_keyboard: bool,
+}
+
 fn state_path(name: &str) -> PathBuf {
     file(&format!("layouts/.state/{name}.json"))
 }
@@ -752,6 +766,11 @@ pub struct AppWindow {
     chats_tree: crate::sessions::tree::TreeState,
     /// The Pinned list's own tree: its rows start folded, and its folds and cursor do not follow the Sessions tree's.
     pinned_tree: crate::sessions::tree::TreeState,
+    /// The sidebar places of the page tabs not shown, by tab id; the live fields above hold `sidebar_tab`'s.
+    sidebar_places: HashMap<String, SidebarPlace>,
+    sidebar_tab: Option<String>,
+    /// The tab just shown was left with the keyboard in its tree: `switch_layout` puts it back there.
+    tree_keyboard_back: bool,
     /// Pin keys in the order a drag just chose, tagged with the pins seq it was made against: rows keep it until the daemon's next `pins` event (a new seq) so they do not snap back while `pin.move` runs.
     pending_pin_order: Option<(u64, Vec<String>)>,
     /// Back and forward for each page tab (or layout off pages), `nav.back`.
@@ -938,6 +957,9 @@ impl AppWindow {
             chats_keys: false,
             pinned_keys: false,
             session_tree_by_keyboard: false,
+            sidebar_places: HashMap::new(),
+            sidebar_tab: None,
+            tree_keyboard_back: false,
             tree_rename: None,
             tree_rows: Default::default(),
         };
@@ -2118,6 +2140,7 @@ impl AppWindow {
         }
         crate::pages::save(&tabs);
         self.fit_active_space(&tabs, layout, true);
+        self.swap_sidebar_place(tabs.active.clone(), window);
         self.sync_code_filter(&tabs, window, cx);
         self.tasks_views.retain(|id, _| tabs.get(id).is_some());
         if let Some(tab) = tabs.active_tab().filter(|t| t.kind == layout) {
@@ -2135,6 +2158,33 @@ impl AppWindow {
             }
         }
         cx.notify();
+    }
+
+    /// Puts the shown sidebar's place away under the tab that had it, and takes out `arriving`'s,
+    /// or a fresh one (Pinned folded) for a tab not shown yet.
+    fn swap_sidebar_place(&mut self, arriving: Option<String>, window: &Window) {
+        if arriving == self.sidebar_tab {
+            return;
+        }
+        let leaving_keyboard = self.session_tree_by_keyboard && (self.session_tree_focus.is_focused(window) || self.chats_focus.is_focused(window));
+        let order = self.session_tree.order;
+        let mut place = self.sidebar_places.remove(arriving.as_deref().unwrap_or_default()).unwrap_or_else(|| SidebarPlace {
+            session_tree: crate::sessions::tree::TreeState::new(order),
+            pinned_tree: crate::sessions::tree::TreeState::folded(),
+            ..SidebarPlace::default()
+        });
+        place.session_tree.order = order;
+        std::mem::swap(&mut self.session_tree, &mut place.session_tree);
+        std::mem::swap(&mut self.chats_tree, &mut place.chats_tree);
+        std::mem::swap(&mut self.pinned_tree, &mut place.pinned_tree);
+        std::mem::swap(&mut self.sessions_scroll, &mut place.sessions_scroll);
+        std::mem::swap(&mut self.chats_scroll, &mut place.chats_scroll);
+        self.tree_keyboard_back = std::mem::replace(&mut place.tree_keyboard, leaving_keyboard);
+        if let Some(left) = std::mem::replace(&mut self.sidebar_tab, arriving) {
+            self.sidebar_places.insert(left, place);
+        }
+        let open = crate::pages::load(&crate::pages::kinds());
+        self.sidebar_places.retain(|id, _| open.get(id).is_some());
     }
 
     /// Notes on the shown page tab which space it shows, before another tab takes over.
@@ -2300,7 +2350,11 @@ impl AppWindow {
         self.agent_focused = None;
         self.sync(window, cx);
         // sync moves the keyboard only to a pane the page shows; without one, the old page's terminal would keep it and pull its session back.
-        if self.model.focused_pane().is_none() {
+        if std::mem::take(&mut self.tree_keyboard_back) {
+            self.session_tree_by_keyboard = true;
+            let tree = self.tree_focus().clone();
+            window.focus(&tree, cx);
+        } else if self.model.focused_pane().is_none() {
             self.restore_focus(window, cx);
         }
         if other {
@@ -10817,6 +10871,76 @@ mod tests {
         });
         cx.simulate_keystrokes("cmd-f");
         view.update_in(cx, |this, window, cx| assert!(this.code_filter.read(cx).typing(window, cx), "Cmd+F gives it the keyboard too"));
+    }
+
+    #[test]
+    fn each_page_tab_keeps_its_place_in_the_sidebar() {
+        in_own_process("page_tab_places");
+    }
+
+    /// t-ce8idf4j: Code A, a Chats tab and Code B each keep the session they show, their tree's folds and cursor
+    /// and their scroll; switching back finds each as it was left.
+    #[gpui::test]
+    fn page_tab_places(cx: &mut gpui::TestAppContext) {
+        use crate::sessions::tree::NodeId;
+        use serde_json::json;
+        if !running_alone("page_tab_places") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "api", "state": "active", "path": "/r/app", "repo": "a/app", "machine": "local", "terminals": []}),
+            json!({"id": "s-2", "name": "web", "state": "active", "path": "/r/web", "repo": "a/web", "machine": "local", "terminals": []}),
+        ]);
+        let repo = |name: &str| NodeId::Repo { machine: None, repo: Some(name.to_owned()) };
+        let folded = |this: &super::AppWindow, cx: &gpui::App, name: &str| {
+            let rows = this.session_tree.rows(&this.sessions(cx));
+            rows.iter().find(|r| r.id == repo(name)).and_then(|r| r.expanded) == Some(false)
+        };
+        let fold = |this: &mut super::AppWindow, cx: &gpui::App, name: &str| {
+            let rows = this.session_tree.rows(&this.sessions(cx));
+            let row = rows.iter().find(|r| r.id == repo(name)).expect("a repo row").clone();
+            this.session_tree.toggle(&row);
+        };
+        view.update_in(cx, |this, window, cx| {
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.model.add_space("s-2", "", "/r/web", crate::model::Tab::new("b", "", "pb", "t2"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let a = crate::pages::load(&crate::pages::kinds()).active.expect("a Code tab");
+            this.run_as("page.select", json!({ "id": a }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-1" }), false, window, cx);
+            fold(this, cx, "a/web");
+            this.session_tree.cursor = Some(NodeId::Session("s-1".into()));
+            this.session_tree_by_keyboard = true;
+            window.focus(&this.session_tree_focus, cx);
+
+            let chats = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("a Chats tab").to_owned();
+            this.run_as("page.filter", json!({ "id": chats, "filter": "kind:chat" }), false, window, cx);
+            assert!(!folded(this, cx, "a/web") && this.session_tree.cursor.is_none(), "a new tab starts with its own tree");
+            let b = this.run_as("page.duplicate", json!({}), false, window, cx)["id"].as_str().expect("Code B").to_owned();
+            this.run_as("page.filter", json!({ "id": b, "filter": "" }), false, window, cx);
+            this.run_as("space.select", json!({ "id": "s-2" }), false, window, cx);
+            fold(this, cx, "a/app");
+            this.session_tree.cursor = Some(NodeId::Session("s-2".into()));
+
+            for _ in 0..2 {
+                this.run_as("page.select", json!({ "id": a }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some("s-1"), "Code A shows its session again");
+                assert!(folded(this, cx, "a/web") && !folded(this, cx, "a/app"), "and its folds");
+                assert_eq!(this.session_tree.cursor, Some(NodeId::Session("s-1".into())), "and its cursor");
+                assert!(this.session_tree_focus.is_focused(window), "and the keyboard, in its tree");
+                this.run_as("page.select", json!({ "id": chats }), false, window, cx);
+                assert!(this.session_tree.cursor.is_none());
+                this.run_as("page.select", json!({ "id": b }), false, window, cx);
+                assert_eq!(this.model.active.as_deref(), Some("s-2"), "Code B keeps its own session");
+                assert!(folded(this, cx, "a/app") && !folded(this, cx, "a/web"));
+                assert_eq!(this.session_tree.cursor, Some(NodeId::Session("s-2".into())));
+                window.focus(&this.session_tree_focus, cx);
+                this.session_tree_by_keyboard = false;
+            }
+        });
     }
 
     #[test]
