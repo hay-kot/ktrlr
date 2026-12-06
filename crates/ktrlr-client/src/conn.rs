@@ -241,7 +241,7 @@ fn greeted(
 fn stream_to(paths: &Paths, launcher: Option<&Launcher>) -> Result<(Stream, bool), RpcError> {
     match Stream::connect(&paths.socket) {
         Ok(stream) => return Ok((stream, false)),
-        Err(e) if is_absent(&e) => {}
+        Err(e) if sys::no_daemon_at(&e) => {}
         Err(e) => return Err(io_error(e)),
     }
     let Some(launcher) = launcher else {
@@ -254,12 +254,6 @@ fn stream_to(paths: &Paths, launcher: Option<&Launcher>) -> Result<(Stream, bool
     start_daemon(paths, launcher)
 }
 
-fn is_absent(e: &io::Error) -> bool {
-    matches!(
-        e.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-    )
-}
 
 /// Serialises starters on `start.lock`, so clients that race spawn one
 /// daemon. `true` means this call spawned it.
@@ -286,7 +280,7 @@ fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), Rp
     loop {
         match Stream::connect(&paths.socket) {
             Ok(stream) => return Ok((stream, true)),
-            Err(e) if !is_absent(&e) => return Err(io_error(e)),
+            Err(e) if !sys::no_daemon_at(&e) => return Err(io_error(e)),
             Err(_) => {}
         }
         // A daemon that exits at once (bad socket path, lock held) will never
