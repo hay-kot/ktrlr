@@ -126,7 +126,8 @@ fn a_subscriber_sees_the_snapshot_then_events_from_ktrl() {
         panic!("expected an event")
     };
     assert_eq!(event.kind, "task.created");
-    assert_eq!(event.seq, reply.seq + 1);
+    // seq counts events of every topic, and the daemon's startup drive.changed can take a number before this one.
+    assert!(event.seq > reply.seq, "{} after snapshot {}", event.seq, reply.seq);
     assert_eq!(event.data["id"], created["id"]);
 }
 
