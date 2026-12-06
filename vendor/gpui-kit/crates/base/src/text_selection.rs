@@ -2445,7 +2445,11 @@ impl WindowSelectionState {
             .unwrap_or_else(|| endpoint.clone());
         self.anchor = Some(anchor.clone());
         self.cursor = Some(endpoint.clone());
-        self.did_hit_text = anchor.inside_text || endpoint.inside_text;
+        // HERDR: a press inside a text block, even past a line end or between
+        // lines, starts a drag that extends to the nearest text wherever the
+        // pointer goes. A press outside every block still needs a drag that
+        // reaches text, so a drag across plain chrome selects nothing.
+        self.did_hit_text = anchor.inside || endpoint.inside_text;
         self.is_selecting = true;
         // HERDR (B20): shift-click extension after double/triple-click stays
         // per-character instead of snapping to the unit (matching 1ccf011).

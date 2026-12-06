@@ -5021,6 +5021,99 @@ mod tests {
             release(p3, 3, p_cx);
             assert_eq!(selected(&p_state, p_cx), "second one");
         }
+
+        struct ReportingRoot {
+            text_view: Entity<TextViewState>,
+            reports: std::rc::Rc<std::cell::RefCell<Vec<Option<crate::TextViewSelection>>>>,
+        }
+
+        impl Render for ReportingRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let reports = self.reports.clone();
+                div()
+                    .w(px(400.))
+                    .pl(px(40.))
+                    .child(crate::TextSelectionLayer)
+                    .child(
+                        TextView::new(&self.text_view)
+                            .selectable(true)
+                            .on_selection_change(move |selection, _, _| {
+                                reports.borrow_mut().push(selection.cloned());
+                            }),
+                    )
+            }
+        }
+
+        /// Drags from inside the first line to `end_of` (a point derived from
+        /// the start) and releases there.
+        fn drag_off_text(
+            end_of: impl Fn(gpui::Point<Pixels>) -> gpui::Point<Pixels>,
+            cx: &mut TestAppContext,
+        ) {
+            drag_between(|start| start, end_of, "beta gamma", cx);
+        }
+
+        fn drag_between(
+            start_of: impl Fn(gpui::Point<Pixels>) -> gpui::Point<Pixels>,
+            end_of: impl Fn(gpui::Point<Pixels>) -> gpui::Point<Pixels>,
+            expected: &str,
+            cx: &mut TestAppContext,
+        ) {
+            cx.update(crate::init);
+            let reports = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (root, cx) = cx.add_window_view({
+                let reports = reports.clone();
+                move |_, cx| ReportingRoot {
+                    text_view: cx.new(|cx| TextViewState::markdown("alpha beta gamma\n\nsecond line", cx)),
+                    reports,
+                }
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let state = root.read_with(cx, |root, _| root.text_view.clone());
+            let on_text = position(&state, "alpha beta gamma", 6, cx);
+            let start = start_of(on_text);
+            let end = end_of(on_text);
+
+            press(start, 1, false, cx);
+            drag(end, cx);
+            let during = selected(&state, cx);
+            assert!(
+                during.starts_with(expected),
+                "mid-drag selection: {during:?}"
+            );
+            release(end, 1, cx);
+            let settled = selected(&state, cx);
+            assert!(settled.starts_with(expected), "settled selection: {settled:?}");
+            assert!(!state.read_with(cx, |state, _| state.is_selecting()));
+            let reported = reports.borrow().clone();
+            let last = reported.last().cloned().flatten().expect("a settled report");
+            assert!(last.text.starts_with(expected), "reported: {:?}", last.text);
+        }
+
+        #[gpui::test]
+        fn drag_released_past_the_line_end_selects_to_the_line_end(cx: &mut TestAppContext) {
+            // HERDR: the pointer off the text extends to the nearest text.
+            drag_off_text(|start| point(start.x + px(300.), start.y), cx);
+        }
+
+        #[gpui::test]
+        fn drag_from_past_a_line_end_to_outside_the_view_selects_the_nearest_text(
+            cx: &mut TestAppContext,
+        ) {
+            // The press is inside the text block but off every glyph.
+            drag_between(
+                |on_text| point(on_text.x + px(300.), on_text.y),
+                |on_text| point(on_text.x + px(900.), on_text.y + px(400.)),
+                "second line",
+                cx,
+            );
+        }
+
+        #[gpui::test]
+        fn drag_released_outside_the_view_selects_and_settles(cx: &mut TestAppContext) {
+            drag_off_text(|start| point(start.x + px(900.), start.y + px(400.)), cx);
+        }
     }
 
     mod copy_before_paint {
@@ -5569,7 +5662,7 @@ mod herdr_selection_and_highlights {
     struct Harness {
         state: Entity<TextViewState>,
         highlights: Vec<(std::ops::Range<usize>, gpui::Hsla)>,
-        reports: Rc<RefCell<Vec<Option<TextViewSelection>>>>,
+        reports: Rc<RefCell<Vec<Option<crate::TextViewSelection>>>>,
     }
 
     impl Render for Harness {
