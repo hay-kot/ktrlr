@@ -28,6 +28,7 @@
 - Every side panel resizes from its edge, including the Drive comments column, the task detail, and the Runs and Inbox lists. A kept task detail width resets once.
 - A line under the page bar separates it from the filter row, the tab row and each page's toolbar, on Code, Tasks, Drive and Runs.
 - Commenting on a Drive document starts from the text: select some and a Comment button shows at the end of the selection. Edit on a comment edits it in place, with Save and Cancel. The comment count pill and the whole-document Comment button are gone; general feedback goes in the Send dialog's note, and Send now looks like the diff view's.
+- The Drive view has one header row: the files toggle, the project picker and the document. Its search field looks like the Code sidebar's filter, and a machine that can't be reached shows in a strip under the tree, with the error on hover, instead of moving the tree.
 
 ## [0.1.83] - 2026-12-06
 

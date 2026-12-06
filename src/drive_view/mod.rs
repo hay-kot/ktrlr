@@ -46,8 +46,10 @@ const ROW_HEIGHT: f32 = file_tree::ROW_HEIGHT;
 /// The tree folds away from the reader's top bar. Narrower than `min` and the project picker
 /// clips its name; the reader keeps at least 40% of the view.
 const TREE: Spec = Spec { key: "drive.tree", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
-/// The reader's top bar; the tree's picker row is the same height, so the two lines up.
+/// The view's top row: a bar under the page bar, so its line meets the Code sidebar's scope row.
 const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
+/// The project picker in the top row, as wide as the diff view's ref picker.
+const PICKER_WIDTH: f32 = 240.0;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
 const NOTE_ROW_HEIGHT: f32 = 30.0;
 /// How many files the tree's Recent section lists.
@@ -1476,7 +1478,15 @@ impl DriveView {
         self.file.is_none().then_some(toggle)
     }
 
-    fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The project picker sits in the top row after the tree toggle, as the diff view's pickers do after its rail
+    /// toggle, so the view has one header row (t-vs8xubmq). It stays while the tree is folded: hiding it would move
+    /// the document's name.
+    fn top_picker(&self) -> Option<AnyElement> {
+        self.file.is_none().then(|| div().debug_selector(|| "drive-picker".into()).w(z(PICKER_WIDTH)).min_w(z(140.0)).child(self.picker.clone()).into_any_element())
+    }
+
+    /// The view's one top row and the reader under it.
+    fn render_reader(&self, cx: &mut Context<Self>) -> (Div, AnyElement) {
         let toggle = ui::icon_button("drive-tree-toggle", Icon::Sidebar, false)
             .tooltip(|_, cx| cx.new(|_| ui::Tip("Show or hide files".into())).into())
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1491,7 +1501,7 @@ impl DriveView {
                     Some(Load::Failed(e)) => failed_note(e.clone(), "drive-reader-retry", cx),
                     _ => ui::empty_state("No document open", Some("Pick one in the tree to read it here.".into())).into_any_element(),
                 };
-                return div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), None, None, None, None)).child(body).into_any_element();
+                return (top_bar(self.tree_toggle(toggle), self.top_picker(), None, None, None, None), body);
             }
         };
         let target = Target::Document(doc.path.clone());
@@ -1543,15 +1553,15 @@ impl DriveView {
         let column = (self.file.is_none() && doc.kind == Kind::Markdown && self.comments_visible()).then(|| self.render_comments_column(&doc.body, cx));
         let pick = (self.file.is_none() && doc.kind == Kind::Markdown).then(|| self.render_pick(cx)).flatten();
         let reading = div().flex().size_full().child(div().debug_selector(|| "drive-reader".into()).flex_1().min_w_0().h_full().child(body).children(pick)).children(column);
-        div().flex().flex_col().size_full().child(top_bar(self.tree_toggle(toggle), Some(doc), shown.as_deref(), controls, more)).child(div().flex_1().min_h_0().child(reading)).into_any_element()
+        (top_bar(self.tree_toggle(toggle), self.top_picker(), Some(doc), shown.as_deref(), controls, more), reading.into_any_element())
     }
 }
 
-/// The document's name, its folder and how long ago it changed, in a row that stays put.
-/// The toggle for the tree, then the document's name, folder and age, and at the end the comment controls and its More
-/// actions button while a document is open, in a row that stays put.
+/// The view's one header row, across the tree and the reader: the tree toggle and the project picker, then the
+/// document's name, folder and age, and at the end the comment controls and its More actions button while a document
+/// is open. It stays put.
 /// `shown` replaces the document's project path: a linked file shows its machine and absolute path.
-fn top_bar(toggle: Option<Stateful<Div>>, doc: Option<&Document>, shown: Option<&str>, comments: Option<AnyElement>, more: Option<Stateful<Div>>) -> Div {
+fn top_bar(toggle: Option<Stateful<Div>>, picker: Option<AnyElement>, doc: Option<&Document>, shown: Option<&str>, comments: Option<AnyElement>, more: Option<Stateful<Div>>) -> Div {
     let path = shown.unwrap_or_else(|| doc.map_or("", |d| d.path.as_str()));
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let mono = crate::settings::get().font_family.clone();
@@ -1568,6 +1578,7 @@ fn top_bar(toggle: Option<Stateful<Div>>, doc: Option<&Document>, shown: Option<
         .border_b_1()
         .border_color(c("border"))
         .children(toggle)
+        .children(picker)
         .child(div().min_w_0().truncate().text_size(z(13.0)).font_weight(FontWeight::SEMIBOLD).child(name.to_owned()))
         .when(!folder.is_empty(), |d| d.child(quiet(folder.to_owned())))
         .when(!folder.is_empty() && !age.is_empty(), |d| d.child(quiet("·".to_owned())))
@@ -1702,28 +1713,45 @@ fn no_project(projects: &Load<Projects>) -> String {
     }
 }
 
-/// The sidebar's machine lines. The project list is a snapshot: a machine whose link came back since then has none.
+/// What the tree's error strip says on hover, one line a machine. The project list is a snapshot: a machine whose link
+/// came back since then has none.
 fn banners(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> Vec<String> {
     match projects {
-        Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m)).map(|(m, e)| format!("{m}: {e}")).collect(),
+        Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m)).map(|(m, e)| format!("Couldn't connect to {m}: {e}")).collect(),
         Load::Failed(e) => vec![e.clone()],
         Load::Loading => Vec::new(),
     }
 }
 
-/// A machine's banner as a quiet row at the top of the sidebar's well, in the reader note's look.
-fn machine_notice(line: String) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(z(8.0))
-        .h(z(NOTE_ROW_HEIGHT))
-        .px(z(16.0))
-        .text_size(z(11.5))
-        .text_color(c("dim"))
-        .child(ui::icon(Icon::Alert, sidebar_icons::ROW_ICON, c("dim")))
-        .child(div().flex_1().min_w_0().truncate().child(line))
+/// The strip along the tree's bottom edge while a machine's Drive can't be read (t-vs8xubmq): an alert and a short
+/// label, the errors on hover. It sits under the tree, so a machine that drops or comes back never moves a row above
+/// it, and it is gone while every machine answers.
+fn error_strip(lines: Vec<String>) -> Option<AnyElement> {
+    let label = match lines.as_slice() {
+        [] => return None,
+        [one] => one.split_once(':').map_or(one.as_str(), |(head, _)| head).to_owned(),
+        many => format!("{} machines unreachable", many.len()),
+    };
+    let detail = SharedString::from(lines.join("\n"));
+    Some(
+        div()
+            .id("drive-machine-errors")
+            .debug_selector(|| "drive-machine-errors".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(z(8.0))
+            .h(z(ui::shell::FOOTER))
+            .px(z(16.0))
+            .border_t_1()
+            .border_color(c("border"))
+            .text_size(z(11.5))
+            .text_color(c("dim"))
+            .child(ui::icon(Icon::Alert, sidebar_icons::ROW_ICON, c("blocked")))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(detail.clone())).into())
+            .into_any_element(),
+    )
 }
 
 /// A machine the project list said was unreachable has its link up again, so the list is out of date.
@@ -1762,31 +1790,22 @@ fn note(text: impl Into<SharedString>) -> Div {
 
 impl Render for DriveView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let unreachable = banners(&self.projects, crate::daemon::machine_connected);
         let side = self
             .tree
             .panel("drive-tree-edge", |v: &mut Self| &mut v.tree, cx)
             .flex()
             .flex_col()
-            // The picker row is the Code sidebar's scope row: the section header band, a bottom line, then the well to the bottom.
-            .child(div().flex().flex_none().items_center().h(z(TOP_BAR_HEIGHT)).px(z(8.0)).bg(c("section_header")).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(self.picker.clone())))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .bg(c("section_body"))
-                    .children(unreachable.into_iter().map(machine_notice))
-                    .child(self.render_search_field(cx))
-                    .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_tree(cx))),
-            );
+            .child(self.render_search_field(cx))
+            .child(div().flex().flex_col().flex_1().min_h_0().bg(c("section_body")).child(self.render_tree(cx)))
+            .children(error_strip(banners(&self.projects, crate::daemon::machine_connected)));
+        let (top, reader) = self.render_reader(cx);
         let menu = self.render_menu(cx);
         div()
             .id("drive-view")
             .track_focus(&self.focus)
             .relative()
             .flex()
+            .flex_col()
             .size_full()
             .bg(c("background"))
             .text_color(c("foreground"))
@@ -1812,8 +1831,15 @@ impl Render for DriveView {
                     this.open_rename(path, window, cx);
                 }
             }))
-            .when(!self.tree.hidden() && self.file.is_none(), |d| d.child(side))
-            .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
+            .child(top)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(!self.tree.hidden() && self.file.is_none(), |d| d.child(side))
+                    .child(div().flex_1().min_w_0().h_full().child(reader)),
+            )
             .when(self.tree.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.tree, cx)))
             .when(self.comments.width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.comments.width, cx)))
             .children(menu)
@@ -2085,11 +2111,32 @@ mod tests {
         view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 2), "a reconnect reads the tree again with no drive.changed"));
     }
 
+    /// t-vs8xubmq: a machine that can't be reached shows in a strip under the tree, and nothing above it moves.
+    #[gpui::test]
+    fn an_unreachable_machine_shows_in_a_strip_under_the_tree_without_moving_it(cx: &mut gpui::TestAppContext) {
+        let (_, view, cx) = restored(cx, false);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("drive-machine-errors").is_none(), "no strip while every machine answers");
+        let picker = cx.debug_bounds("drive-picker").expect("the picker is in the top row");
+        let recent = cx.debug_bounds("drive-recent").expect("the tree shows");
+        assert!(picker.top() < recent.top(), "one header row above the tree");
+
+        view.update(cx, |v, cx| {
+            v.projects = super::Load::Ready(Projects { projects: vec![], unreachable: vec![("lab-strip-test".into(), "the transport ended".into())] });
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let strip = cx.debug_bounds("drive-machine-errors").expect("the strip shows the unreachable machine");
+        assert_eq!(cx.debug_bounds("drive-recent"), Some(recent), "the tree did not move");
+        assert_eq!(cx.debug_bounds("drive-picker"), Some(picker), "the header did not move");
+        assert!(strip.top() > recent.bottom(), "the strip is under the tree");
+    }
+
     #[test]
     fn machine_banners_follow_the_live_link() {
         use super::{Load, banners, unreachable_came_back};
         let projects = Load::Ready(Projects { projects: vec![], unreachable: vec![("lab-agent-01".into(), "the transport ended".into())] });
-        assert_eq!(banners(&projects, |_| false), ["lab-agent-01: the transport ended"]);
+        assert_eq!(banners(&projects, |_| false), ["Couldn't connect to lab-agent-01: the transport ended"]);
         assert!(banners(&projects, |m| m == "lab-agent-01").is_empty(), "connected again: no stale banner");
         assert!(unreachable_came_back(&projects, |m| m == "lab-agent-01"), "and the project list is read again");
         assert!(!unreachable_came_back(&projects, |_| false));

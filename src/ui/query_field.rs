@@ -492,13 +492,11 @@ impl QueryField {
     fn clear_button(&self, empty: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let id = SharedString::from(format!("{}-clear", self.id));
         let el = if self.sidebar.is_some() {
-            sidebar_icons::row_button(id, Icon::Close)
+            sidebar_clear(id, empty)
         } else {
-            div().id(id).flex_none().rounded(z(4.0)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim")))
+            div().id(id).flex_none().rounded(z(4.0)).hover(|s| s.bg(c("hover"))).child(super::icon(Icon::Close, 12.0, c("dim"))).when(empty, |d| d.opacity(0.35)).when(!empty, |d| d.cursor_pointer())
         };
-        el.when(empty, |d| d.opacity(0.35))
-            .when(!empty, |d| d.cursor_pointer())
-            .when(!empty, |d| {
+        el.when(!empty, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| {
                     this.input.update(cx, |s, cx| s.set_value("", window, cx));
                     this.focus(window, cx);
@@ -587,19 +585,8 @@ impl QueryField {
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 this.toggle_filter(event.position(), window, cx)
             }));
-        let field = div()
-            .id(SharedString::from(format!("{}-field", self.id)))
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h(z(sidebar_icons::HEADER_BUTTON))
-            .flex()
-            .items_center()
-            .gap(z(6.0))
+        let field = sidebar_search(SharedString::from(format!("{}-field", self.id)), &self.input, self.clear_button(text.is_empty(), cx))
             .child(self.anchors.track("search"))
-            .child(super::icon(Icon::Search, sidebar_icons::HEADER_ICON, c("dim")))
-            .child(div().flex_1().min_w_0().text_size(z(12.5)).child(gpui_base::input::Input::new(&self.input)))
-            .child(self.clear_button(text.is_empty(), cx))
             .tooltip(move |_, cx| cx.new(|_| super::Tip(hint.clone())).into());
         div()
             .flex()
@@ -611,4 +598,27 @@ impl QueryField {
             .children(completion)
             .child(self.menu.clone())
     }
+}
+
+/// The sidebar filter's field (Hayden, t-jbo4yxiu): no box, the search icon, the text, then `clear`, on the sidebar
+/// icon spec. The Code tabs' scope bar draws it through `QueryField::sidebar`; a plain search such as Drive's uses it
+/// directly, so both read as one field (t-vs8xubmq).
+pub fn sidebar_search(id: SharedString, input: &Entity<InputState>, clear: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(z(sidebar_icons::HEADER_BUTTON))
+        .flex()
+        .items_center()
+        .gap(z(6.0))
+        .child(super::icon(Icon::Search, sidebar_icons::HEADER_ICON, c("dim")))
+        .child(div().flex_1().min_w_0().text_size(z(12.5)).child(gpui_base::input::Input::new(input)))
+        .child(clear)
+}
+
+/// The sidebar field's X: faded, not gone, when there is nothing to clear. The click is the caller's.
+pub fn sidebar_clear(id: SharedString, empty: bool) -> Stateful<Div> {
+    sidebar_icons::row_button(id, Icon::Close).when(empty, |d| d.opacity(0.35)).when(!empty, |d| d.cursor_pointer())
 }

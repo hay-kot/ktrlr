@@ -18,7 +18,7 @@ const DEBOUNCE: Duration = Duration::from_millis(150);
 /// A hit is two lines of text and a title line, so the list never changes height with its content.
 const HIT_HEIGHT: f32 = 52.0;
 /// The field's row: fixed, so the tree under it does not move when a query starts.
-const FIELD_ROW_HEIGHT: f32 = 40.0;
+const FIELD_ROW_HEIGHT: f32 = crate::ui::shell::BAR;
 
 pub(super) struct Search {
     pub(super) input: Entity<InputState>,
@@ -175,7 +175,27 @@ impl DriveView {
     /// The field in its fixed row above the tree.
     pub(super) fn render_search_field(&self, cx: &mut Context<Self>) -> AnyElement {
         self.search.input.update(cx, |s, _| s.set_editor_style(ui::input_style()));
-        div().flex().flex_none().items_center().h(z(FIELD_ROW_HEIGHT)).px(z(8.0)).child(div().flex_1().min_w_0().child(ui::search_field(&self.search.input))).into_any_element()
+        let empty = self.search.input.read(cx).value().is_empty();
+        let clear = ui::query_field::sidebar_clear("drive-search-clear".into(), empty).when(!empty, |d| {
+            d.on_click(cx.listener(|this, _, window, cx| {
+                this.search.input.update(cx, |s, cx| s.set_value("", window, cx));
+                window.focus(&this.search.input.read(cx).focus_handle(cx), cx);
+                cx.notify();
+            }))
+        });
+        // The Code tabs' scope row, field and all (t-vs8xubmq): the section header band, the titles' 16 px inset and a line under it.
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(z(FIELD_ROW_HEIGHT))
+            .pl(z(16.0))
+            .pr(z(12.0))
+            .bg(c("section_header"))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(ui::query_field::sidebar_search("drive-search".into(), &self.search.input, clear))
+            .into_any_element()
     }
 
     /// The hits, in the well where Recent and Files would be.
