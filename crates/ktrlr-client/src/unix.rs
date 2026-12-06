@@ -199,9 +199,17 @@ pub fn connect_existing(paths: &Paths, client: &str) -> Result<Client, RpcError>
     greeted(paths, None, client, None, None).map(|(client, _)| client)
 }
 
-/// Connects without `hello`, starting the daemon when absent. The remote end
-/// of a relay speaks the protocol itself.
+/// Connects without `hello`, starting the daemon when absent and replacing one
+/// older than this build, as [`connect`] does. The remote end of a relay speaks
+/// the protocol itself, so the check uses a connection of its own. A hub that
+/// installed a newer ktrl on a machine reaches that build, not the daemon an
+/// older ktrl left running there (t-yelit0h4). When the check cannot greet the
+/// daemon (another generation), the relay still connects, so the hub's own
+/// `hello` names the problem.
 pub fn connect_raw(paths: &Paths, launcher: &Launcher) -> Result<UnixStream, RpcError> {
+    if let Ok((conn, _)) = connect(paths, Some(launcher), "ktrl daemon stdio", None, None) {
+        drop(conn);
+    }
     stream_to(paths, Some(launcher)).map(|(stream, _)| stream)
 }
 

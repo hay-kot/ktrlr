@@ -81,6 +81,23 @@ fn an_older_daemon_is_stopped_and_replaced() {
     assert_eq!(connected.version, ktrlr_client::VERSION);
 }
 
+/// t-yelit0h4: a hub that installed a newer ktrl on a machine links through
+/// `ktrl daemon stdio`, which must reach the new build, not the older daemon
+/// still running there.
+#[test]
+fn a_relay_replaces_an_older_daemon_before_it_connects() {
+    let s = Scratch::new();
+    let fake = fake_daemon(&paths(&s).socket, "0.0.1");
+    let stream = ktrlr_client::connect_raw(&paths(&s), &Launcher::new(KTRL)).unwrap();
+    assert!(fake.join().unwrap(), "the old daemon got daemon.stop");
+    let mut out = stream.try_clone().unwrap();
+    writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {"client": "hub", "generation": 1}})).unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["result"]["version"], ktrlr_client::VERSION, "{reply}");
+}
+
 #[test]
 fn a_newer_daemon_is_kept() {
     let s = Scratch::new();

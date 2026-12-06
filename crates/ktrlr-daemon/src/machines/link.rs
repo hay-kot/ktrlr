@@ -202,7 +202,7 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
         }
         // An older ktrl rejects a topic it does not know; its whole link would stay offline, so offer the update instead.
         Ok((Err(e), _)) if e.message.contains("unknown variant") => {
-            return Err(Failed { state: LinkState::Incompatible, error: format!("ktrl {} on the machine does not know every events topic: it is older than this daemon ({})", greeting.result.version, e.message) });
+            return Err(Failed { state: LinkState::Incompatible, error: format!("ktrl {} on the machine does not know every events topic: it is older than this daemon ({}). Update the machine to run ktrl {} there", greeting.result.version, e.message, env!("CARGO_PKG_VERSION")) });
         }
         Ok((Err(e), _)) => return Err(offline(format!("events.subscribe refused: {}", e.message))),
         Err(what) => return Err(transport_failure(&what, &events)),
