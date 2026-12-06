@@ -190,6 +190,7 @@ fn file_returns_bytes_and_mime_of_binary_and_non_utf8_files() {
     assert_eq!((page.bytes.as_slice(), page.mime), (latin1.as_slice(), "text/html; charset=utf-8"));
 }
 
+#[cfg(unix)] // Windows needs Developer Mode or admin to make a symlink.
 #[test]
 fn file_refuses_what_read_refuses_and_hidden_names() {
     let (_dir, root) = vault();
