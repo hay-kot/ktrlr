@@ -10,7 +10,7 @@ scripts/demo/run down           # stop it and delete the scratch home
 scripts/demo/render out.mp4 site/docs/assets/demo code-page   # MP4, GIF and poster
 ```
 
-The scene: the fake agents print the start of their transcripts and wait at their `@go` line. `clip` shows the `web-pricing` session, starts `ktrlr record` and then creates the go file. pi finishes, Codex edits and tests and then asks a question, and Claude finishes. To change the scene, edit `transcripts/` (directives: `@go`, `@sleep`, `@state`, `@pace`, documented in `fake-agent`). Keep Codex's question above the bottom-right toasts. `DEMO_ZOOM` sets the app zoom (default 1.35), `CLIP_SECS` and `CLIP_FPS` the recording.
+The scene: the fake agents print the start of their transcripts and wait at their `@go` line. `clip` shows the `web-pricing` session, starts `ktrlr record` and then creates the go file. pi finishes, Codex edits and tests and then asks a question, and Claude finishes. To change the scene, edit `transcripts/` (directives: `@go`, `@sleep`, `@state`, `@pace`, documented in `fake-agent`). Keep Codex's question above the bottom-right toasts. `DEMO_ZOOM` sets the app zoom (default 1.1), `CLIP_SECS` and `CLIP_FPS` the recording.
 
 Nothing touches your real home, daemon or core session. The scratch app gets its own `KTRLR_APP_HOME`, `HC_SESSION` and `XDG_STATE_HOME`, and an unreachable release feed so it never downloads an update.
 

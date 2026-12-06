@@ -31,7 +31,7 @@ up() {
   # Seen the welcome, no alert toasts or sounds: the picture is the work.
   printf '{"frame.welcomed":"skipped"}\n' >"$KTRLR_APP_HOME/shared.json"
   # Zoomed in, so the text stays readable when the site scales the clip down.
-  printf '{"zoom":%s,"notify_on":[],"sounds":{"enabled":false}}\n' "${DEMO_ZOOM:-1.35}" >"$KTRLR_APP_HOME/settings.json"
+  printf '{"zoom":%s,"notify_on":[],"sounds":{"enabled":false}}\n' "${DEMO_ZOOM:-1.1}" >"$KTRLR_APP_HOME/settings.json"
   # This version has already run, so no "Updated to" pill.
   printf '{"last_run":"%s","presented":[]}\n' "$("$bin" --version | awk '{print $2}')" >"$KTRLR_APP_HOME/update-notes.json"
   # An unreachable release feed: no "update is ready" toast, and the scratch
