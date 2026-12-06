@@ -16,10 +16,6 @@
 
 - The guide your agents read explains how GitHub inbox sources share requests, how dropped items are looked up, and what a rate-limit pause looks like, and the command reference now lists `flow.open`.
 
-### Fixes
-
-- The Code sidebar filter takes a space again, so you can type a second term after the first (`kind:chat kind:inbox`). The saved filter is trimmed, and saving it no longer removes the space you just typed.
-
 ## [0.1.93] - 2026-12-06
 
 ### Fixes
