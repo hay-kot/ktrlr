@@ -551,31 +551,24 @@ fn wait_for_status(conn: &mut Conn, session: &str, status: &str) {
 }
 
 #[test]
-fn send_if_done_or_ready_checks_the_status_people_see_and_leaves_the_raw_check_to_core() {
+fn send_passes_the_cores_own_if_through_and_has_no_guards_of_its_own() {
     let h = Harness::start();
     let mut conn = h.conn();
     let folder = h.folder("w");
-    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
-    h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
-    agent_status(&h, 1, "idle");
-    wait_for_status(&mut conn, &id, "idle");
-
-    let refused = conn.call("session.send", json!({"session": "s", "text": "next", "if": "done"})).unwrap_err();
-    assert_eq!(kind(&refused), "conflict", "{refused}");
-    assert!(refused["message"].as_str().unwrap().contains("is idle, not done"), "{refused}");
-    assert!(h.fake.core.lock().unwrap().sent.is_empty(), "nothing typed");
-
-    conn.call("session.send", json!({"session": "s", "text": "ready", "if": "ready"})).unwrap();
+    create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
     let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap();
-    h.fake.core.lock().unwrap().terminals.get_mut(&agent.address).unwrap().turn = 1;
-    conn.call("terminal.send", json!({"terminal": agent.address, "text": "done", "if": "done"})).unwrap();
-    conn.call("session.send", json!({"session": "s", "text": "plain", "if": "working"})).unwrap();
+
+    conn.call("session.send", json!({"session": "s", "text": "one", "if": "idle"})).unwrap();
+    conn.call("terminal.send", json!({"terminal": agent.address, "text": "two", "if": "working"})).unwrap();
+    conn.call("session.send", json!({"session": "s", "text": "three"})).unwrap();
     let core = h.fake.core.lock().unwrap();
     let texts: Vec<&str> = core.sent.iter().map(|(_, text)| text.as_str()).collect();
-    assert_eq!(texts, ["ready", "done", "plain"]);
-    assert_eq!(core.sent_if, [Some("idle".to_owned()), Some("idle".to_owned()), Some("working".to_owned())], "done and ready reach core as idle, which core checks with the send");
+    assert_eq!(texts, ["one", "two", "three"]);
+    assert_eq!(core.sent_if, [Some("idle".to_owned()), Some("working".to_owned()), None], "the core checks if with the send");
     drop(core);
-    assert_eq!(kind(&conn.call("session.send", json!({"session": "s", "text": "x", "if": "asleep"})).unwrap_err()), "invalid");
+    for dropped in ["done", "ready", "asleep"] {
+        assert_eq!(kind(&conn.call("session.send", json!({"session": "s", "text": "x", "if": dropped})).unwrap_err()), "invalid", "{dropped}");
+    }
 }
 
 #[test]
@@ -643,30 +636,6 @@ fn an_agents_input_box_is_on_its_view_and_on_a_fresh_read() {
     assert_eq!(input(&mut conn)["text"], "", "the view keeps the reading of the last status or turn change");
     let shell = conn.call("session.read", json!({"session": "s", "terminal": "shell"})).unwrap();
     assert_eq!(shell["input"], Value::Null, "a shell has no input box");
-}
-
-#[test]
-fn send_if_input_empty_types_only_into_an_empty_box() {
-    let h = Harness::start();
-    let mut conn = h.conn();
-    let folder = h.folder("w");
-    create(&mut conn, json!({"name": "s", "path": folder})).unwrap();
-    let agent = h.fake.terminals().into_iter().find(|t| t.labels["ktrlr.role"] == "agent").unwrap().address;
-    let rule = "─".repeat(40);
-    let screen = |text: String| h.fake.core.lock().unwrap().screens.insert(agent.clone(), text);
-    let send = |conn: &mut Conn| conn.call("session.send", json!({"session": "s", "text": "/clear", "if_input_empty": true}));
-
-    screen(format!("{rule}\n❯ my draft\n{rule}\n"));
-    let refused = send(&mut conn).unwrap_err();
-    assert_eq!((kind(&refused), refused["data"]["detail"]["text"].as_str()), ("conflict", Some("my draft")), "{refused}");
-    screen("Do you want to proceed?\n❯ 1. Yes\n".into());
-    assert_eq!(kind(&send(&mut conn).unwrap_err()), "conflict", "no box: it cannot tell");
-    assert!(h.fake.core.lock().unwrap().sent.is_empty());
-
-    screen(format!("{rule}\n❯\u{a0}\n{rule}\n"));
-    send(&mut conn).unwrap();
-    assert_eq!(h.fake.core.lock().unwrap().sent.len(), 1);
-    assert_eq!(kind(&conn.call("session.send", json!({"session": "s", "key": ["enter"], "if_input_empty": true})).unwrap_err()), "invalid");
 }
 
 #[test]

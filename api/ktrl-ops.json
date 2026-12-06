@@ -18168,15 +18168,11 @@
             "type": "boolean"
           },
           "if": {
-            "description": "Type only when the program's status is this: idle, working, done (a finished turn nobody has looked at) or ready (idle or done).",
+            "description": "Type only when the program's status is exactly this, as herdr-core checks it with the send: idle or working.",
             "type": [
               "string",
               "null"
             ]
-          },
-          "if_input_empty": {
-            "description": "Type only when the program's input box shows empty on its screen right before the send. No box on the screen (a dialog, a menu) refuses too.",
-            "type": "boolean"
           },
           "key": {
             "description": "A key to press instead of text, in herdr-core's names: enter, esc, ctrl+c, ... Repeat for more, in order.",
@@ -23434,7 +23430,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: it is waiting on a person. if types only when the status matches, and if_input_empty only when its input box shows empty; else the call is a conflict and nothing is typed. wait holds the answer until the turn the text starts has ended.",
+      "guidance": "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: it is waiting on a person. A person's unsent draft in the box holds the text until they send or clear it. if (idle or working) types only when the status matches; else the call is a conflict and nothing is typed. wait holds the answer until the turn the text starts has ended.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "description": "How `terminal.send` and `session.send` type text: shared so both read the same.",
@@ -23444,15 +23440,11 @@
             "type": "boolean"
           },
           "if": {
-            "description": "Type only when the program's status is this: idle, working, done (a finished turn nobody has looked at) or ready (idle or done).",
+            "description": "Type only when the program's status is exactly this, as herdr-core checks it with the send: idle or working.",
             "type": [
               "string",
               "null"
             ]
-          },
-          "if_input_empty": {
-            "description": "Type only when the program's input box shows empty on its screen right before the send. No box on the screen (a dialog, a menu) refuses too.",
-            "type": "boolean"
           },
           "terminal": {
             "description": "The terminal's address.",

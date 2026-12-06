@@ -216,31 +216,9 @@ pub(crate) fn info(t: &Terminal) -> TerminalInfo {
     }
 }
 
-/// Types `text` into `address` with the send options. `if` done or ready is the status people see (docs/labels.md), which core does not know:
-/// the daemon checks it, then sends with core's `if: idle`, so a program that started working in between still gets nothing.
+/// The options go to the core unchanged: it pastes, presses Enter, waits on a person's unsent draft and checks `if`.
 pub(crate) fn send_text(terminals: &dyn Terminals, address: &str, text: &str, options: &SendText) -> Result<SendResult, RpcError> {
-    let mut core_options = SendOptions { force: options.force, only_if: options.only_if.clone(), wait: options.wait, timeout: options.timeout };
-    if let Some(wanted @ ("done" | "ready")) = options.only_if.as_deref() {
-        let status = shown(&terminals.get(address)?);
-        let fits = match wanted {
-            "done" => status.as_deref() == Some("done"),
-            _ => matches!(status.as_deref(), Some("idle" | "done")),
-        };
-        if !fits {
-            let now = status.as_deref().unwrap_or("not reported");
-            return Err(RpcError::new(ErrorKind::Conflict, format!("{address} is {now}, not {wanted}; nothing typed")));
-        }
-        core_options.only_if = Some("idle".to_owned());
-    }
-    if options.if_input_empty {
-        // Core's own wait for a person's unsent draft covers keys typed between this read and the delivery.
-        match sessions::input::read(&terminals.screen(address)?) {
-            Some(input) if input.text.is_empty() => {}
-            Some(input) => return Err(RpcError::new(ErrorKind::Conflict, format!("{address}'s input box holds {:?}; nothing typed", input.text)).detail(serde_json::to_value(&input).unwrap_or_default())),
-            None => return Err(RpcError::new(ErrorKind::Conflict, format!("{address} shows no input box; nothing typed"))),
-        }
-    }
-    terminals.send(address, text, &core_options)
+    terminals.send(address, text, &SendOptions { force: options.force, only_if: options.only_if.clone(), wait: options.wait, timeout: options.timeout })
 }
 
 /// The status people see: blocked, working, done or idle; None when the program never reported.

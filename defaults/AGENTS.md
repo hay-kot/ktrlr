@@ -2605,10 +2605,11 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   with ahead and behind null without an upstream; and `pr`: `{number, url, state, draft, checks}`
   for the pull request of its branch, read every 60 s on the session's own machine (GitHub with `gh`, Gitea and Forgejo through the `tea` login there), null
   without one; `state` is open, merged or closed, `checks` is passing, failing, pending or null), `ktrl session read <session> [--terminal shell]`,
-  `ktrl session send <session> "text" [--wait] [--if ready]`, `--key
-  escape` to press keys. `--if idle|working|done|ready` types only on that
-  status (`ready` is idle or done); `--if-input-empty` types only into an
-  empty input box. `ktrl terminal list|read|send|keys` do the same for any core terminal.
+  `ktrl session send <session> "text" [--wait] [--if idle]`, `--key
+  escape` to press keys. The send is herdr-core's own: it pastes and presses
+  Enter, waits while a person has an unsent draft in the box, refuses a
+  blocked program without `--force`, and `--if idle|working` types only on
+  that exact status. `ktrl terminal list|read|send|keys` do the same for any core terminal.
   `ktrl session wait <session>... [--until done,blocked] [--timeout 600]`
   sleeps until one of them reaches a status (`ready` is idle or done; no
   `--until` is any change) instead of polling the list.

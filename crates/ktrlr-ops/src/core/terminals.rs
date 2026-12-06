@@ -128,14 +128,10 @@ impl Op for TerminalRead {
 /// How `terminal.send` and `session.send` type text: shared so both read the same.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
 pub struct SendText {
-    /// Type only when the program's status is this: idle, working, done (a finished turn nobody has looked at) or ready (idle or done).
+    /// Type only when the program's status is exactly this, as herdr-core checks it with the send: idle or working.
     #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
     #[arg(long = "if", value_name = "STATUS")]
     pub only_if: Option<String>,
-    /// Type only when the program's input box shows empty on its screen right before the send. No box on the screen (a dialog, a menu) refuses too.
-    #[serde(default, skip_serializing_if = "is_false")]
-    #[arg(long)]
-    pub if_input_empty: bool,
     /// Type even when the program reports blocked.
     #[serde(default, skip_serializing_if = "is_false")]
     #[arg(long)]
@@ -152,8 +148,8 @@ pub struct SendText {
 
 impl SendText {
     pub fn check(&self) -> Result<(), RpcError> {
-        if self.only_if.as_deref().is_some_and(|s| !matches!(s, "idle" | "working" | "done" | "ready")) {
-            return Err(RpcError::new(ErrorKind::Invalid, "if is idle, working, done or ready"));
+        if self.only_if.as_deref().is_some_and(|s| !matches!(s, "idle" | "working")) {
+            return Err(RpcError::new(ErrorKind::Invalid, "if is idle or working"));
         }
         if self.timeout.is_some_and(|t| !(0.0..=86_400.0).contains(&t)) {
             return Err(RpcError::new(ErrorKind::Invalid, "timeout is between 0 and 86400 seconds"));
@@ -200,7 +196,7 @@ impl Op for TerminalSend {
         toolset: TOOLSET,
         summary: "Type text into a terminal and press enter",
         guidance: "Paste the text and press enter. A program that reports blocked gets nothing unless force is set: \
-                   it is waiting on a person. if types only when the status matches, and if_input_empty only when its input box shows empty; else the call is a conflict and nothing is typed. \
+                   it is waiting on a person. A person's unsent draft in the box holds the text until they send or clear it. if (idle or working) types only when the status matches; else the call is a conflict and nothing is typed. \
                    wait holds the answer until the turn the text starts has ended.",
     };
     type In = TerminalSendIn;
