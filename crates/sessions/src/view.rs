@@ -41,6 +41,9 @@ pub struct SessionView {
     pub session: Session,
     /// The checkout's branch; None for a detached HEAD or a folder outside git.
     pub branch: Option<String>,
+    /// The checkout's uncommitted file count and its place against its upstream, as the daemon last read it (every 5 s). None for a chat, a folder outside git, or before the first read.
+    #[serde(default)]
+    pub git: Option<crate::git::GitStatus>,
     /// What needs the person most over its terminals: blocked, done, working or idle. None: no agent reports.
     pub status: Option<String>,
     /// Agents first, then by name.
@@ -115,7 +118,7 @@ impl SessionView {
     pub fn new(session: Session, branch: Option<String>, mut terminals: Vec<SessionTerminal>) -> Self {
         terminals.sort_by(|a, b| (a.role != Role::Agent, &a.name, &a.address).cmp(&(b.role != Role::Agent, &b.name, &b.address)));
         let status = rollup(terminals.iter().map(|t| t.status.as_deref()));
-        SessionView { refuses: session.kind.refuses(), session, branch, status, terminals, run_id: None }
+        SessionView { refuses: session.kind.refuses(), session, branch, git: None, status, terminals, run_id: None }
     }
 
     /// The named terminal, else the first agent, else the first terminal.

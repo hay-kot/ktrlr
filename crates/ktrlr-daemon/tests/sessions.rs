@@ -3676,3 +3676,17 @@ fn recycling_a_session_ends_its_space_only_terminals() {
     let left: Vec<String> = h.fake.terminals().into_iter().map(|t| t.address).collect();
     assert_eq!(left, [unrelated], "only the session's terminals end");
 }
+
+#[test]
+fn a_session_view_carries_its_checkouts_git_status_through_session_updated() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let folder = h.folder("w");
+    let id = create(&mut conn, json!({"name": "s", "path": folder})).unwrap()["id"].as_str().unwrap().to_owned();
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    std::fs::write(Path::new(&folder).join("new.txt"), "x").unwrap();
+    let data = sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["git"]["dirty"] == 1);
+    assert_eq!((data["git"]["ahead"].clone(), data["git"]["behind"].clone()), (Value::Null, Value::Null), "no upstream");
+}

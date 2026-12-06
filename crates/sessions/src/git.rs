@@ -125,6 +125,49 @@ pub fn recycle(runner: &dyn GitRunner, path: &Path) -> Result<(), SessionError> 
     Ok(())
 }
 
+/// A checkout's uncommitted work and its place against its upstream.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GitStatus {
+    /// Changed, staged and untracked entries.
+    pub dirty: u32,
+    /// Commits the branch has that its upstream lacks; None without an upstream.
+    pub ahead: Option<u32>,
+    /// Commits the upstream has that the branch lacks; None without an upstream.
+    pub behind: Option<u32>,
+}
+
+/// The status of the checkout at `path`, or None when git fails or `path` is no repository.
+/// Never takes `index.lock`: the daemon polls this while an agent runs its own git commands in the same folder.
+pub fn status(path: &Path) -> Option<GitStatus> {
+    let out = spawn::output(
+        Command::new("git")
+            .args(["-C"])
+            .arg(path)
+            .args(["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"])
+            .envs(GIT_ENV)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(Stdio::null()),
+    )
+    .ok()?;
+    out.status.success().then(|| parse_status(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn parse_status(porcelain: &str) -> GitStatus {
+    let mut status = GitStatus::default();
+    for line in porcelain.lines() {
+        match line.strip_prefix("# branch.ab ") {
+            Some(counts) => {
+                let mut parts = counts.split_whitespace();
+                status.ahead = parts.next().and_then(|a| a.strip_prefix('+')).and_then(|a| a.parse().ok());
+                status.behind = parts.next().and_then(|b| b.strip_prefix('-')).and_then(|b| b.parse().ok());
+            }
+            None if line.starts_with('#') || line.is_empty() => {}
+            None => status.dirty += 1,
+        }
+    }
+    status
+}
+
 /// The checked-out branch, read from HEAD without running git (views ask often).
 /// None for a detached HEAD or a folder that is not a checkout.
 pub fn branch(path: &Path) -> Option<String> {
@@ -250,5 +293,39 @@ mod tests {
         std::fs::write(dir.path().join("f.txt"), "x").unwrap();
         assert_eq!(risk(dir.path()), Risk::default());
         assert_eq!(risk(&dir.path().join("gone")), Risk::default());
+    }
+
+    const HEADER: &str = "# branch.oid 0123456789abcdef\n# branch.head main\n";
+
+    #[test]
+    fn status_of_a_clean_checkout_with_an_upstream() {
+        let out = format!("{HEADER}# branch.upstream origin/main\n# branch.ab +0 -0\n");
+        assert_eq!(parse_status(&out), GitStatus { dirty: 0, ahead: Some(0), behind: Some(0) });
+    }
+
+    #[test]
+    fn status_counts_changed_and_untracked_entries() {
+        let out = format!("{HEADER}1 .M N... 100644 100644 100644 aaaa bbbb a.txt\n2 R. N... 100644 100644 100644 aaaa bbbb R100 new.txt\told.txt\n? scratch.txt\nu UU N... 1 2 3 4 aaaa bbbb cccc c.txt\n");
+        assert_eq!(parse_status(&out), GitStatus { dirty: 4, ahead: None, behind: None });
+    }
+
+    #[test]
+    fn status_reads_ahead_and_behind() {
+        let out = format!("{HEADER}# branch.upstream origin/main\n# branch.ab +3 -12\n? x\n");
+        assert_eq!(parse_status(&out), GitStatus { dirty: 1, ahead: Some(3), behind: Some(12) });
+    }
+
+    #[test]
+    fn status_without_an_upstream_has_no_ahead_or_behind() {
+        assert_eq!(parse_status(HEADER), GitStatus::default());
+    }
+
+    #[test]
+    fn status_of_a_real_checkout_and_of_a_folder_outside_git() {
+        let (_root, _bare, checkout) = origin_and_clone();
+        std::fs::write(checkout.join("new.txt"), "x").unwrap();
+        assert_eq!(status(&checkout).map(|s| s.dirty), Some(1));
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(status(dir.path()), None);
     }
 }

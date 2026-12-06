@@ -44,6 +44,8 @@ pub struct LiveSessions {
     pub(crate) context: BTreeMap<String, sessions::context::ContextUse>,
     /// Each agent terminal's input box by address, as its screen last showed it.
     pub(crate) input: BTreeMap<String, sessions::input::InputBox>,
+    /// Each session's checkout status by session id, as the git status thread last read it.
+    pub(crate) git: BTreeMap<String, git::GitStatus>,
     /// The watcher has applied a snapshot from core, so `terminals` is current.
     loaded: bool,
 }
@@ -108,6 +110,7 @@ pub(crate) fn view(state: &State, session: &Session) -> SessionView {
     let mut record = session.clone();
     record.workspace = record.workspace.map(|key| WorkspaceId::new(LOCAL, key).to_string());
     let mut view = SessionView::new(record, git::branch(Path::new(&session.path)), terminals);
+    view.git = state.live.git.get(&session.id).cloned();
     view.run_id = state.runs.latest_for_session(&session.id, &SESSION_RUN_KINDS).unwrap_or_else(|e| {
         tracing::error!(session = %session.id, error = %e, "cannot look up a session's run");
         None
@@ -207,10 +210,55 @@ pub(crate) fn ensure_watching(inner: &Arc<Inner>) {
         return;
     }
     crate::herdr_labels::start_pin_sync(inner);
+    let inner_for_git = Arc::clone(inner);
     let inner = Arc::clone(inner);
     let spawned = std::thread::Builder::new().name("ktrl-sessions".into()).spawn(move || watch(&inner));
     if let Err(e) = spawned {
         tracing::error!(error = %e, "cannot start the session watcher");
+    }
+    let inner = Arc::clone(&inner_for_git);
+    let spawned = std::thread::Builder::new().name("ktrl-git-status".into()).spawn(move || watch_git_status(&inner));
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "cannot start the git status poller");
+    }
+}
+
+/// Git has no change feed, so the daemon polls. It polls only its own machine's folders; clients take the result from `session.updated` events and never poll.
+const GIT_STATUS_INTERVAL: Duration = Duration::from_secs(5);
+
+fn watch_git_status(inner: &Arc<Inner>) {
+    while !inner.stopping.load(Ordering::SeqCst) {
+        refresh_git_status(inner);
+        std::thread::sleep(GIT_STATUS_INTERVAL);
+    }
+}
+
+fn refresh_git_status(inner: &Arc<Inner>) {
+    let listed = inner.state().sessions.list().unwrap_or_default();
+    let tracked: Vec<Session> = listed
+        .into_iter()
+        .filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && Path::new(&s.path).is_dir())
+        .collect();
+    // Git runs with the state lock released: a slow repository must not stall the daemon's ops.
+    let read: Vec<(Session, Option<git::GitStatus>)> = tracked.into_iter().map(|s| {
+        let status = git::status(Path::new(&s.path));
+        (s, status)
+    }).collect();
+    let mut state = inner.state();
+    state.live.git.retain(|id, _| read.iter().any(|(s, _)| &s.id == id));
+    for (listed, status) in read {
+        // Re-read under the lock: a delete or recycle while git ran must not bring the session back in an event.
+        let Ok(session) = state.sessions.get(&listed.id) else {
+            state.live.git.remove(&listed.id);
+            continue;
+        };
+        match status {
+            Some(found) if session.path == listed.path => state.live.git.insert(session.id.clone(), found),
+            _ => state.live.git.remove(&session.id),
+        };
+        if matches!(session.state, SessionState::Active | SessionState::Stopped) {
+            publish(&mut state, &session, "session.updated");
+        }
     }
 }
 

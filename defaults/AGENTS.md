@@ -2281,7 +2281,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   working, done, idle, and `context`, its context use read off its status
   line: `used`, `window`, `percent`, or null; and `input`, its input box:
   `text`, with `certain` true only when empty, since a dim suggestion reads
-  like typing), `ktrl session read <session> [--terminal shell]`,
+  like typing; each session also has `git`: `{dirty, ahead, behind}` for its checkout,
+  refreshed every 5 s on the session's own machine, null for a chat or a folder outside git,
+  with ahead and behind null without an upstream), `ktrl session read <session> [--terminal shell]`,
   `ktrl session send <session> "text" [--wait] [--if ready]`, `--key
   escape` to press keys. `--if idle|working|done|ready` types only on that
   status (`ready` is idle or done); `--if-input-empty` types only into an
