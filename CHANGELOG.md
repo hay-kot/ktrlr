@@ -1,5 +1,24 @@
 # ktrlr changelog
 
+## [0.1.56] - 2026-12-06
+
+### Features
+- Settings opens on a new Setup section that checks this computer and each connected machine, with a button for each fix a check names.
+- A session whose clone failed can take a corrected remote from its Edit dialog, then Retry clones the new one.
+- Drive draws Mermaid diagrams in documents, on every platform. Drive is off by default: turn it on in features.json.
+
+- [Backend only] Each session reports its uncommitted file count, how far its branch is ahead of or behind its upstream, and its open pull request on GitHub, Gitea or Forgejo with state and checks, read on the session's own machine. Try it: `ktrl session show <session>`, then look for `git` and `pr`.
+
+- When daemon.json has an error, the app shows one toast that opens Setup. The daemon keeps the last good config meanwhile.
+
+### Improvements
+- Each machine keeps at most 5 idle recycled clones of a repository and deletes the oldest above that. Set `max_idle_clones` in daemon.json to change the cap.
+- Adding or updating a machine removes the older copies of ktrl it replaced, so they no longer pile up on the machine.
+
+### Fixes
+- A setting that a command just wrote is never undone by a config reload that started before it.
+- Opening the command palette no longer gives every session a colour. Colours assigned that way are cleared.
+
 ## [0.1.55] - 2026-12-06
 
 ### Features
