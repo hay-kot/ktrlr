@@ -165,7 +165,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("layout.select", &[req("stack"), req("child")], "Show one child of a stack."),
     cmd("layout.reset", &[opt("name")], "Reset a shipped layout and its clicks (the old file is kept aside)."),
     cmd("mod.open", &[req("name")], "Toggle a mod as the overlay its mod.json describes; calling again closes it. A popup whose mod shows in a slot (a page-bar pill) opens from that slot."),
-    cmd("overlay.close", &[opt("id")], "Close an overlay (default: the top dialog or popup)."),
+    cmd("overlay.close", &[opt("id")], "Close an overlay or dialog: id is an overlay id, a name from `ktrlr status` overlays (the newest by that name) or dialogs (new_session, session_risk, session_edit, question). Default: the top dialog or popup, else the open dialog, else the newest window such as Welcome or What's new."),
     // The app.
     cmd("app.help", &[], "Toggle the keys dialog."),
     cmd("app.welcome", &[], "Show the welcome again."),

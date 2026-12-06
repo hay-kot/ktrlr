@@ -6760,9 +6760,14 @@ impl AppWindow {
                 }
             }
             "overlay.close" => {
-                let id = Self::owned(a, "id").or_else(|| self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.id.clone()));
-                if let Some(id) = id {
-                    self.close_overlay(&id, window, cx);
+                match Self::owned(a, "id") {
+                    Some(id) => {
+                        if !self.close_dialog(&id, cx, window) {
+                            let id = self.overlay_named(&id).unwrap_or(id);
+                            self.close_overlay(&id, window, cx);
+                        }
+                    }
+                    None => self.close_top(window, cx),
                 }
                 return;
             }
@@ -7860,7 +7865,14 @@ impl AppWindow {
         }
         // Answers the open risk dialog for a recording, where no key can be sent; off unless the app starts with the variable.
         if let Some(answer) = cmd.get("dialog").and_then(Value::as_str).filter(|_| std::env::var_os("KTRLR_CONTROL_AS_PERSON").is_some()) {
-            let Some(dialog) = self.session_risk.as_ref().map(|(d, _)| d.clone()) else { return json!({ "error": "no risk dialog is open" }) };
+            let Some(dialog) = self.session_risk.as_ref().map(|(d, _)| d.clone()) else {
+                // Every other dialog only cancels: confirming one is its own command's work.
+                if answer == "cancel" && let Some(name) = self.open_dialogs(cx).last().and_then(|d| d.split(':').next()) {
+                    self.close_dialog(name, cx, window);
+                    return json!({ "ok": true });
+                }
+                return json!({ "error": if answer == "cancel" { "no dialog is open" } else { "no risk dialog is open" } });
+            };
             let event = if answer == "confirm" { crate::session_risk::SessionRiskEvent::Confirm } else { crate::session_risk::SessionRiskEvent::Cancel };
             dialog.update(cx, |_, cx| cx.emit(event));
             return json!({ "ok": true });
@@ -7897,10 +7909,7 @@ impl AppWindow {
                 "layout": self.layout_name,
                 "agent": self.shown_agent(),
                 "floats": self.float_status(),
-                "overlays": self.overlays.iter().map(|o| match &o.layout {
-                    Some(_) => Some("layout".to_owned()),
-                    None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
-                }).collect::<Vec<_>>(),
+                "overlays": self.overlays.iter().map(|o| self.overlay_name(o)).collect::<Vec<_>>(),
                 "dialogs": self.open_dialogs(cx),
                 "errors": errors,
                 "daemon": crate::daemon::report(),
@@ -7910,6 +7919,50 @@ impl AppWindow {
     }
 
     /// The window's own dialogs that are open, by name: they are not mod overlays, so `overlays` does not list them.
+    /// The name `ktrlr status` lists an overlay by: its mod, or `layout`.
+    fn overlay_name(&self, o: &Overlay) -> Option<String> {
+        match &o.layout {
+            Some(_) => Some("layout".to_owned()),
+            None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
+        }
+    }
+
+    /// An overlay's id, by its id or by the name status shows (the newest with that name).
+    fn overlay_named(&self, name: &str) -> Option<String> {
+        self.overlays.iter().find(|o| o.id == name).or_else(|| self.overlays.iter().rev().find(|o| self.overlay_name(o).as_deref() == Some(name))).map(|o| o.id.clone())
+    }
+
+    /// Closes the Rust dialog `ktrlr status` lists as `name`; false when none by that name is open.
+    fn close_dialog(&mut self, name: &str, cx: &mut Context<Self>, window: &mut Window) -> bool {
+        let open = self.open_dialogs(cx).iter().any(|d| d.split(':').next() == Some(name));
+        if open {
+            match name {
+                "new_session" => self.close_new_session(window, cx),
+                "session_risk" => self.close_session_risk(window, cx),
+                "session_edit" => self.close_item_edit(window, cx),
+                "question" => self.close_question(window, cx),
+                _ => return false,
+            }
+        }
+        open
+    }
+
+    /// `overlay.close` with no id: the top dialog or popup overlay, else the open Rust dialog, else the newest
+    /// window overlay (Welcome, What's new), which never holds the keyboard and so is never "on top" of it.
+    fn close_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.overlays.iter().rev().find(|o| o.kind.modal_keys()).map(|o| o.id.clone()) {
+            return self.close_overlay(&id, window, cx);
+        }
+        if let Some(name) = self.open_dialogs(cx).last().and_then(|d| d.split(':').next()) {
+            self.close_dialog(name, cx, window);
+            return;
+        }
+        if let Some(id) = self.overlays.iter().rev().find(|o| o.kind == OverlayKind::Window).map(|o| o.id.clone()) {
+            self.close_overlay(&id, window, cx);
+        }
+    }
+
+    /// The Rust dialogs that are open, by the names `ktrlr status` and `overlay.close` use; the last is on top.
     fn open_dialogs(&self, cx: &App) -> Vec<&'static str> {
         let mut open = Vec::new();
         if self.new_session.is_some() {
@@ -11539,6 +11592,40 @@ mod tests {
             // A split's terminal goes into the tab it splits, not a tab of its own.
             assert_eq!(asked[2]["tab"], "a");
             assert_eq!(this.cwds.get("st1").map(String::as_str), Some("/r/app"), "it starts in the checkout");
+        });
+    }
+
+    #[test]
+    fn overlay_close_reaches_rust_dialogs_and_windows() {
+        in_own_process("overlay_close_everything");
+    }
+
+    /// t-at6r2h7a: over the control socket, overlay.close closed only overlays that hold the keyboard, and only by
+    /// their internal id: a Rust dialog, Welcome and What's new stayed until a restart.
+    #[gpui::test]
+    fn overlay_close_everything(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("overlay_close_everything") { return; }
+        let layout = json!({ "id":"root", "type":"block", "content":{"tab":"active"} });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let names = |this: &super::AppWindow| this.overlays.iter().filter_map(|o| this.overlay_name(o)).collect::<Vec<_>>();
+        view.update_in(cx, |this, window, cx| {
+            this.ask("Close?", "", "Close", "app.help", json!({}), window, cx);
+            assert_eq!(this.open_dialogs(cx), ["question"]);
+            this.run("overlay.close", json!({}), window, cx);
+            assert!(this.open_dialogs(cx).is_empty(), "no id closes the open dialog");
+
+            this.ask("Close?", "", "Close", "app.help", json!({}), window, cx);
+            this.run("overlay.close", json!({ "id": "question" }), window, cx);
+            assert!(this.open_dialogs(cx).is_empty(), "by the name status lists it under");
+
+            this.run("app.welcome", json!({}), window, cx);
+            assert_eq!(names(this), ["frame-welcome"]);
+            this.run("overlay.close", json!({ "id": "frame-welcome" }), window, cx);
+            assert!(names(this).is_empty(), "by the name status lists");
+            this.run("app.welcome", json!({}), window, cx);
+            this.run("overlay.close", json!({}), window, cx);
+            assert!(names(this).is_empty(), "no id closes the newest window when nothing holds the keyboard");
         });
     }
 
