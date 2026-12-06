@@ -11,6 +11,7 @@
 //! machine's daemon reaches through links of its own.
 
 mod catalog;
+pub(crate) mod inputs;
 mod conn;
 mod install;
 mod link;

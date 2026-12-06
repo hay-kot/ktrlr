@@ -1731,7 +1731,7 @@
             "type": "string"
           },
           "target": {
-            "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.",
+            "description": "The terminal's address or the session's id: `t7` or `s-1a2b` on machine, or with its machine as replies name it: `box/t7`, `local/s-1a2b`.",
             "type": "string"
           }
         },
@@ -1924,7 +1924,7 @@
             "type": "string"
           },
           "target": {
-            "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.",
+            "description": "The terminal's address or the session's id: `t7` or `s-1a2b` on machine, or with its machine as replies name it: `box/t7`, `local/s-1a2b`.",
             "type": "string"
           }
         },
@@ -2031,7 +2031,7 @@
             "type": "string"
           },
           "target": {
-            "description": "The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.",
+            "description": "The terminal's address or the session's id: `t7` or `s-1a2b` on machine, or with its machine as replies name it: `box/t7`, `local/s-1a2b`.",
             "type": "string"
           }
         },

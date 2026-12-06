@@ -363,6 +363,7 @@ fn pin_commands_take_a_kind_a_target_and_a_machine() {
         input(&["pin", "move", "terminal", "t7", "--before", "session:s-1a2b"]).unwrap(),
         json!({ "machine": "local", "kind": "terminal", "target": "t7", "before": "session:s-1a2b" })
     );
-    assert!(input(&["pin", "add", "terminal", "box/t7"]).is_err());
+    assert!(input(&["pin", "add", "terminal", "box/t7"]).is_ok(), "a target with its machine");
+    assert!(input(&["pin", "add", "terminal", "box/t7", "--machine", "vps"]).is_err(), "two machines");
     assert!(input(&["pin", "add", "terminal", "t7", "--before", "terminal:t7"]).is_err());
 }

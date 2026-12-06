@@ -49,22 +49,32 @@ pub struct PinTarget {
     /// Whether the target is a terminal or a session (a chat is a session).
     #[arg(index = 1, value_enum)]
     pub kind: PinKind,
-    /// The terminal's address or the session's id on that machine, without the machine prefix: `t7` or `s-1a2b`. The machine goes in machine.
+    /// The terminal's address or the session's id: `t7` or `s-1a2b` on machine, or with its machine as replies name it: `box/t7`, `local/s-1a2b`.
     #[arg(index = 2)]
     pub target: String,
 }
 
 impl PinTarget {
+    /// A qualified target names its own machine; `machine` is then `local`, its default, or the same name.
     pub fn key(&self) -> sessions::PinKey<'_> {
-        (&self.machine, self.kind.into(), &self.target)
+        match self.target.split_once('/') {
+            Some((machine, target)) => (machine, self.kind.into(), target),
+            None => (&self.machine, self.kind.into(), &self.target),
+        }
     }
 
     fn validate(&self) -> Result<(), RpcError> {
         if self.machine.trim().is_empty() {
             return Err(invalid("give the machine's name"));
         }
-        if self.target.trim().is_empty() || self.target.contains('/') {
-            return Err(invalid("target is an address or id on the machine, such as t7 or s-1a2b; the machine goes in machine"));
+        let shape = || invalid("target is an address or id, such as t7 or s-1a2b, or one with its machine, such as box/t7");
+        match self.target.split_once('/') {
+            _ if self.target.trim().is_empty() => return Err(shape()),
+            Some((machine, target)) if machine.is_empty() || target.is_empty() || target.contains('/') => return Err(shape()),
+            Some((machine, _)) if self.machine != sessions::LOCAL_MACHINE && self.machine != machine => {
+                return Err(invalid(format!("target {} is on {machine}, but machine says {}", self.target, self.machine)));
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -226,4 +236,24 @@ impl Op for PinList {
     };
     type In = PinListIn;
     type Out = PinsOut;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PinKind, PinTarget};
+
+    fn target(machine: &str, target: &str) -> PinTarget {
+        PinTarget { machine: machine.into(), kind: PinKind::Session, target: target.into() }
+    }
+
+    #[test]
+    fn a_target_with_its_machine_names_the_same_pin_as_a_bare_one() {
+        assert_eq!(target("local", "local/s-1").key(), target("local", "s-1").key());
+        assert_eq!(target("local", "box/s-1").key(), target("box", "s-1").key(), "local is the default machine");
+        assert_eq!(target("box", "box/s-1").key(), target("box", "s-1").key());
+        assert!(target("vps", "box/s-1").validate().is_err(), "two machines");
+        for bad in ["", "/s-1", "box/", "box/a/b"] {
+            assert!(target("local", bad).validate().is_err(), "{bad:?}");
+        }
+    }
 }

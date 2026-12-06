@@ -267,7 +267,8 @@ pub fn run(paths: Paths) -> anyhow::Result<()> {
 }
 
 /// Runs one op. A session op that names another machine goes there and a list merges every machine (`machines::route`); the rest run here.
-pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {
+    machines::inputs::normalize(method, &mut params);
     match machines::route(inner, caller, method, params) {
         machines::Routed::Done(result) => result,
         machines::Routed::Here(mut params) => {

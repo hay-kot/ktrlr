@@ -2147,7 +2147,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   never touches the workspace folder. Session rows carry `kind` and
   `workspace`, and `workspace list` counts a workspace's `chats`.
 - `ktrl pin add <terminal|session> <target> [--machine box] [--before kind:target]`
-  pins a terminal (`t7`) or a session or chat (`s-1a2b`) on any machine; `pin
+  pins a terminal (`t7`) or a session or chat (`s-1a2b`) on any machine; a target
+  with its machine (`box/t7`, `local/s-1a2b`) names the machine itself; `pin
   remove`, `pin move` (same arguments) and `pin list [--machine box]` follow. The
   list order is the pin order, and every answer is `{pins}` in that order. The
   daemon keeps pins and sends the whole list on the `pins` topic. A pin ends

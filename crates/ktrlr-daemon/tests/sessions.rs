@@ -1663,13 +1663,15 @@ fn a_pin_survives_a_restart_and_names_its_machine() {
 
 /// A pin is the person's choice of what to keep in view: it needs no link to the agent's machine.
 #[test]
-fn a_session_pin_names_its_machine_and_a_prefixed_target_is_invalid() {
+fn a_pin_names_its_machine_and_a_prefixed_target_names_the_same_pin() {
     let h = Harness::start();
     let mut conn = h.conn();
     conn.call("pin.add", json!({"machine": "box", "kind": "terminal", "target": "t1"})).unwrap();
     assert_eq!(pins_of(&mut conn, json!({"machine": "box"})), [("box".to_owned(), "t1".to_owned())]);
     assert!(pins_of(&mut conn, json!({"machine": "local"})).is_empty());
-    assert_eq!(kind(&conn.call("pin.add", json!({"kind": "terminal", "target": "box/t1"})).unwrap_err()), "invalid");
+    conn.call("pin.add", json!({"kind": "terminal", "target": "box/t1"})).unwrap();
+    assert_eq!(pins_of(&mut conn, json!({"machine": "box"})), [("box".to_owned(), "t1".to_owned())], "the same pin, not a second one");
+    assert_eq!(kind(&conn.call("pin.add", json!({"machine": "vps", "kind": "terminal", "target": "box/t1"})).unwrap_err()), "invalid");
 }
 
 /// A core label ended with its terminal; a stored terminal pin is dropped at start once its local terminal is gone. A session pin is not a terminal and stays.

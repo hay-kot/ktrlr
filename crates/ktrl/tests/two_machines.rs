@@ -389,10 +389,34 @@ fn two_machines_session_list() {
 
 #[test]
 fn a_bare_id_means_this_machine() {
-    // Decision 5 asks for `invalid`; the app still sends bare ids, so the hub reads them as its own until the app qualifies them.
+    // Hayden, approval #15: a bare id is this machine's, as `local/<id>` is.
     let f = Fixture::new(State::Active, State::Stopped);
     let shown = f.machines.local.json(&["session", "show", SAME_ID]);
     assert_eq!((shown["machine"].as_str(), shown["state"].as_str()), (Some("local"), Some("active")), "{shown}");
+}
+
+#[test]
+fn a_local_id_from_a_reply_works_as_input_like_a_bare_one() {
+    let machines = Machines::new();
+    let local = &machines.local;
+    local.seed_tasks("Here", Status::Open);
+    local.seed_run("r-same0001", "Here run", "/tmp", runs::Status::Succeeded, 1);
+    local.seed_session(SAME_ID, SAME_NAME, "/tmp", State::Stopped);
+
+    let task = local.json(&["task", "show", "local/t-same0001"]);
+    assert_eq!(task["task"]["parent_id"].as_str().map(|p| p.trim_start_matches("local/")), Some("t-epic0001"), "{task}");
+    let updated = local.json(&["task", "update", "local/t-same0001", "--add-blocker", "local/t-epic0001"]);
+    assert_eq!(updated["blocker_ids"].as_array().map(Vec::len), Some(1), "{updated}");
+    let listed = local.json(&["task", "list", "local/t-epic0001"]);
+    assert_eq!(listed["tasks"].as_array().map(Vec::len), Some(1), "an epic filter: {listed}");
+
+    assert_eq!(local.json(&["run", "show", "local/r-same0001"])["run"]["title"], "Here run");
+    assert_eq!(local.json(&["run", "show", "r-same0001"])["run"]["title"], "Here run");
+
+    let pinned = local.json(&["pin", "add", "session", &format!("local/{SAME_ID}")]);
+    assert_eq!((pinned["pins"][0]["machine"].as_str(), pinned["pins"][0]["target"].as_str()), (Some("local"), Some(SAME_ID)), "{pinned}");
+    let unpinned = local.json(&["pin", "remove", "session", SAME_ID]);
+    assert_eq!(unpinned["pins"].as_array().map(Vec::len), Some(0), "the bare id names the same pin: {unpinned}");
 }
 
 #[test]
