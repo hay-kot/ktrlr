@@ -203,6 +203,18 @@ pub struct NewItem {
     pub props: Map<String, Value>,
 }
 
+/// An item with the items to create under it, for `TaskStore::create_tree`.
+#[derive(Clone, Debug)]
+pub struct NewTree {
+    /// A child's `kind` and `parent_id` are ignored: it is a task under its node.
+    pub item: NewItem,
+    /// The label other nodes name in `blockers`. Empty for none; unique in the tree.
+    pub reference: String,
+    /// References of nodes that must finish before this one.
+    pub blockers: Vec<String>,
+    pub children: Vec<NewTree>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ItemUpdate {
     pub status: Option<Status>,

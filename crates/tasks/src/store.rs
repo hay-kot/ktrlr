@@ -1,11 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, ErrorCode, Params, named_params, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, TaskError, Timestamp};
+use crate::model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, TaskError, Timestamp};
 use crate::tags;
 
 const MAX_DEPTH: u32 = 10;
@@ -17,9 +17,6 @@ const COMMENT_PREFIX: &str = "tc-";
 
 /// Each entry upgrades the schema by one `user_version`.
 const MIGRATIONS: &[&str] = &[SCHEMA_V1, MACHINE_V2];
-
-/// The machine name a daemon gives its own records.
-const LOCAL_MACHINE: &str = "local";
 
 const SCHEMA_V1: &str = "
 CREATE TABLE task_items (
@@ -103,80 +100,41 @@ impl TaskStore {
     }
 
     pub fn create(&mut self, new: NewItem) -> Result<(Item, Vec<Change>), TaskError> {
-        if new.title.trim().is_empty() {
-            return Err(TaskError::Invalid("title must not be empty".into()));
-        }
-        let item_tags = tags::checked(&new.tags)?;
-        let now = (self.clock)();
+        let (item, _, changes) = self.create_tree(NewTree { item: new, reference: String::new(), blockers: Vec::new(), children: Vec::new() })?;
+        Ok((item, changes))
+    }
 
+    /// Creates `tree.item` and every item under it in one transaction: all of them or none.
+    /// Children are tasks under their node. A node's `blockers` name other nodes of the tree by `reference`.
+    /// Answers the root, each reference with the id it got, and one `Created` per new item, root first.
+    pub fn create_tree(&mut self, tree: NewTree) -> Result<(Item, BTreeMap<String, String>, Vec<Change>), TaskError> {
+        let now = (self.clock)();
         let tx = self.conn.transaction()?;
         let before = index_by_id(snapshot(&tx)?);
 
-        let (epic_id, parent_id, depth) = match (new.kind, new.parent_id.as_deref().filter(|p| !p.is_empty())) {
-            (ItemType::Epic, Some(_)) => {
-                return Err(TaskError::Invalid("an epic cannot have a parent".into()));
+        let mut created = Vec::new();
+        let mut refs = BTreeMap::new();
+        let mut links = Vec::new();
+        insert_tree(&tx, &mut self.ids, now, tree, None, &mut created, &mut refs, &mut links)?;
+        for (blocked, reference) in links {
+            let blocker = refs.get(&reference).ok_or_else(|| TaskError::Invalid(format!("blocker {reference:?} names no ref in the tree")))?;
+            if would_cycle(&blocker_edges(&tx)?, blocker, &blocked) {
+                return Err(TaskError::Cycle { blocker: blocker.clone(), blocked });
             }
-            (ItemType::Epic, None) => (String::new(), String::new(), 0),
-            (ItemType::Task, None) => {
-                return Err(TaskError::Invalid("a task needs a parent_id".into()));
-            }
-            (ItemType::Task, Some(parent_id)) => {
-                let parent = get_item(&tx, parent_id)?;
-                let depth = if parent.kind == ItemType::Epic { 1 } else { parent.depth + 1 };
-                if depth > MAX_DEPTH {
-                    return Err(TaskError::Invalid(format!("depth {depth} is over the maximum of {MAX_DEPTH}")));
-                }
-                let epic_id = if parent.kind == ItemType::Epic { parent.id.clone() } else { parent.epic_id.clone() };
-                (epic_id, parent.id, depth)
-            }
-        };
+            tx.execute("INSERT OR IGNORE INTO task_blockers (blocker_id, blocked_id) VALUES (?, ?)", params![blocker, blocked])?;
+        }
 
-        let mut item = Item {
-            id: String::new(),
-            machine: LOCAL_MACHINE.to_owned(),
-            kind: new.kind,
-            status: Status::Open,
-            title: new.title,
-            desc: new.desc,
-            epic_id,
-            parent_id,
-            session_id: new.session_id,
-            repo: new.repo,
-            tags: item_tags,
-            blocked: false,
-            blocker_ids: Vec::new(),
-            depth,
-            props: new.props,
-            created_at: now,
-            updated_at: now,
+        let mut changes = Vec::with_capacity(created.len());
+        for id in &created {
+            changes.push(Change::Created(get_item(&tx, id)?));
+        }
+        let root = match changes.first() {
+            Some(Change::Created(root)) => root.clone(),
+            _ => unreachable!("insert_tree inserts the root first"),
         };
-        item.id = insert_with_fresh_id(&mut self.ids, ITEM_PREFIX, |id| {
-            tx.execute(
-                "INSERT INTO task_items (id, repo, epic_id, parent_id, session_id, title, desc, type, status, depth, tags, props, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    id,
-                    item.repo,
-                    item.epic_id,
-                    item.parent_id,
-                    item.session_id,
-                    item.title,
-                    item.desc,
-                    item.kind.as_str(),
-                    item.status.as_str(),
-                    item.depth,
-                    encode_tags(&item.tags),
-                    encode_props(&item.props),
-                    item.created_at.0,
-                    item.updated_at.0
-                ],
-            )
-        })?;
-
-        let created = get_item(&tx, &item.id)?;
-        let changes = collect_changes(&tx, Change::Created(created.clone()), &created.id, &before)?;
+        changes.extend(collect_changes(&tx, None, &before)?);
         tx.commit()?;
-        Ok((created, changes))
+        Ok((root, refs, changes))
     }
 
     pub fn get(&self, id: &str) -> Result<Item, TaskError> {
@@ -258,7 +216,7 @@ impl TaskStore {
         }
 
         let updated = get_item(&tx, id)?;
-        let changes = collect_changes(&tx, Change::Updated(updated.clone()), id, &before)?;
+        let changes = collect_changes(&tx, Some((Change::Updated(updated.clone()), id)), &before)?;
         tx.commit()?;
         Ok((updated, changes))
     }
@@ -275,7 +233,7 @@ impl TaskStore {
             return Err(TaskError::Invalid(format!("task {id:?} has tasks under it: delete or move them first")));
         }
         tx.execute("DELETE FROM task_items WHERE id = ?", [id])?;
-        let changes = collect_changes(&tx, Change::Deleted(id.to_string()), id, &before)?;
+        let changes = collect_changes(&tx, Some((Change::Deleted(id.to_string()), id)), &before)?;
         tx.commit()?;
         Ok(changes)
     }
@@ -353,6 +311,82 @@ pub fn would_cycle(edges: &[(String, String)], blocker: &str, blocked: &str) -> 
         }
     }
     false
+}
+
+/// Inserts `tree` under `parent`, depth first, and records each new id, each reference and each blocker link for the caller to resolve.
+#[allow(clippy::too_many_arguments)]
+fn insert_tree(
+    tx: &Connection,
+    ids: &mut Box<dyn FnMut(&str) -> String + Send>,
+    now: Timestamp,
+    tree: NewTree,
+    parent: Option<&str>,
+    created: &mut Vec<String>,
+    refs: &mut BTreeMap<String, String>,
+    links: &mut Vec<(String, String)>,
+) -> Result<(), TaskError> {
+    let NewTree { mut item, reference, blockers, children } = tree;
+    if let Some(parent) = parent {
+        item.kind = ItemType::Task;
+        item.parent_id = Some(parent.to_owned());
+    }
+    let id = insert_item(tx, ids, now, item)?;
+    created.push(id.clone());
+    if !reference.is_empty() && refs.insert(reference.clone(), id.clone()).is_some() {
+        return Err(TaskError::Invalid(format!("ref {reference:?} names more than one item")));
+    }
+    links.extend(blockers.into_iter().map(|blocker| (id.clone(), blocker)));
+    for child in children {
+        insert_tree(tx, ids, now, child, Some(&id), created, refs, links)?;
+    }
+    Ok(())
+}
+
+fn insert_item(tx: &Connection, ids: &mut Box<dyn FnMut(&str) -> String + Send>, now: Timestamp, new: NewItem) -> Result<String, TaskError> {
+    if new.title.trim().is_empty() {
+        return Err(TaskError::Invalid("title must not be empty".into()));
+    }
+    let item_tags = tags::checked(&new.tags)?;
+    let (epic_id, parent_id, depth) = match (new.kind, new.parent_id.as_deref().filter(|p| !p.is_empty())) {
+        (ItemType::Epic, Some(_)) => {
+            return Err(TaskError::Invalid("an epic cannot have a parent".into()));
+        }
+        (ItemType::Epic, None) => (String::new(), String::new(), 0),
+        (ItemType::Task, None) => {
+            return Err(TaskError::Invalid("a task needs a parent_id".into()));
+        }
+        (ItemType::Task, Some(parent_id)) => {
+            let parent = get_item(tx, parent_id)?;
+            let depth = if parent.kind == ItemType::Epic { 1 } else { parent.depth + 1 };
+            if depth > MAX_DEPTH {
+                return Err(TaskError::Invalid(format!("depth {depth} is over the maximum of {MAX_DEPTH}")));
+            }
+            let epic_id = if parent.kind == ItemType::Epic { parent.id.clone() } else { parent.epic_id.clone() };
+            (epic_id, parent.id, depth)
+        }
+    };
+    insert_with_fresh_id(ids, ITEM_PREFIX, |id| {
+        tx.execute(
+            "INSERT INTO task_items (id, repo, epic_id, parent_id, session_id, title, desc, type, status, depth, tags, props, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![
+                id,
+                new.repo,
+                epic_id,
+                parent_id,
+                new.session_id,
+                new.title,
+                new.desc,
+                new.kind.as_str(),
+                Status::Open.as_str(),
+                depth,
+                encode_tags(&item_tags),
+                encode_props(&new.props),
+                now.0,
+                now.0
+            ],
+        )
+    })
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), TaskError> {
@@ -501,11 +535,12 @@ fn blocker_edges(conn: &Connection) -> Result<Vec<(String, String)>, TaskError> 
     Ok(edges)
 }
 
-/// The primary change comes first. Other items follow in snapshot order, only when their serialized state moved.
-fn collect_changes(conn: &Connection, primary: Change, primary_id: &str, before: &HashMap<String, Item>) -> Result<Vec<Change>, TaskError> {
-    let mut changes = vec![primary];
+/// The primary change comes first. Items that existed before follow in snapshot order, only when their serialized state moved.
+fn collect_changes(conn: &Connection, primary: Option<(Change, &str)>, before: &HashMap<String, Item>) -> Result<Vec<Change>, TaskError> {
+    let primary_id = primary.as_ref().map(|(_, id)| *id);
+    let mut changes: Vec<Change> = primary.map(|(change, _)| change).into_iter().collect();
     for item in snapshot(conn)? {
-        if item.id != primary_id && before.get(&item.id).is_some_and(|old| *old != item) {
+        if Some(item.id.as_str()) != primary_id && before.get(&item.id).is_some_and(|old| *old != item) {
             changes.push(Change::Updated(item));
         }
     }

@@ -4,7 +4,7 @@ mod model;
 mod store;
 pub mod tags;
 
-pub use model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, StatusFilter, TaskError, Timestamp};
+pub use model::{Change, Comment, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, StatusFilter, TaskError, Timestamp};
 pub use store::{TaskStore, would_cycle};
 
 #[cfg(test)]

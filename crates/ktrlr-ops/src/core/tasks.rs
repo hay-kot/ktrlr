@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use clap::Args;
 use ktrlr_proto::{ErrorKind, RpcError};
 use ktrlr_tasks::{Comment, Item, ItemType, Status, StatusFilter};
@@ -65,6 +67,59 @@ pub struct TaskCreateIn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[arg(long, value_name = "JSON", value_parser = parse_props)]
     pub props: Option<Map<String, Value>>,
+    /// Tasks to create under this item in the same call, each with its own children. `ktrl task create --input` reads them as JSON.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(skip)]
+    pub children: Vec<TaskChildIn>,
+}
+
+/// A task created under its parent in a `task.create` tree.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskChildIn {
+    /// A label for the task, unique in the call, that other tasks of the call name in blockers. The answer's refs maps it to the task's id.
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desc: Option<String>,
+    /// owner/repo. Default: the repo of the call's top item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// The refs of tasks in the same call that must finish before this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blockers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props: Option<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<TaskChildIn>,
+}
+
+/// Checks a tree before any daemon is asked: titles, unique refs, and blockers that name a ref of the tree.
+fn validate_children(children: &[TaskChildIn]) -> Result<(), RpcError> {
+    fn walk<'a>(children: &'a [TaskChildIn], refs: &mut Vec<&'a str>, blockers: &mut Vec<&'a str>) -> Result<(), RpcError> {
+        for child in children {
+            if child.title.trim().is_empty() {
+                return Err(invalid("a child's title is empty"));
+            }
+            if let Some(reference) = child.reference.as_deref().filter(|r| !r.is_empty()) {
+                if refs.contains(&reference) {
+                    return Err(invalid(&format!("ref {reference:?} names more than one task")));
+                }
+                refs.push(reference);
+            }
+            blockers.extend(child.blockers.iter().map(String::as_str));
+            walk(&child.children, refs, blockers)?;
+        }
+        Ok(())
+    }
+    let (mut refs, mut blockers) = (Vec::new(), Vec::new());
+    walk(children, &mut refs, &mut blockers)?;
+    match blockers.into_iter().find(|blocker| !refs.contains(blocker)) {
+        Some(unknown) => Err(invalid(&format!("blocker {unknown:?} names no ref in the call"))),
+        None => Ok(()),
+    }
 }
 
 impl Validate for TaskCreateIn {
@@ -77,8 +132,18 @@ impl Validate for TaskCreateIn {
                 "a task needs a parent_id; use type epic for a root item",
             ));
         }
-        Ok(())
+        validate_children(&self.children)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TaskCreateOut {
+    /// The item the call created at the top.
+    #[serde(flatten)]
+    pub task: Item,
+    /// Each child's ref with the id it got. Absent when no child has a ref.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refs: BTreeMap<String, String>,
 }
 
 pub struct TaskCreate;
@@ -97,10 +162,12 @@ impl Op for TaskCreate {
                    Set assign to take the task yourself. \
                    repo (owner/repo) defaults to the repo of the calling session (KTRLR_SESSION), never to the working directory; give repo to choose another, or an empty repo for none. \
                    An item lives on one machine. machine, or the machine part of parent_id, picks it; the id of an item on another machine starts with its name (box/t-1a2b). \
-                   The parent and the new item share a machine, and assign is for the local machine only.",
+                   The parent and the new item share a machine, and assign is for the local machine only. \
+                   children creates a whole tree in one call, all of it or none: each child is a task under its node, takes the top item's repo unless it names one, \
+                   and may carry a ref that other children name in blockers. The answer is the top item with refs, each ref with its task's id.",
     };
     type In = TaskCreateIn;
-    type Out = Item;
+    type Out = TaskCreateOut;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]

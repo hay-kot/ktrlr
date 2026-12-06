@@ -12804,7 +12804,7 @@
     },
     {
       "effect": "write",
-      "guidance": "Create one item and answer with it. An epic is a root item. Every other task needs a parent_id, the id of an epic or of another task. `task next` walks the tree and hands out only leaf tasks, and a parent task resolves when its children are done. Set assign to take the task yourself. repo (owner/repo) defaults to the repo of the calling session (KTRLR_SESSION), never to the working directory; give repo to choose another, or an empty repo for none. An item lives on one machine. machine, or the machine part of parent_id, picks it; the id of an item on another machine starts with its name (box/t-1a2b). The parent and the new item share a machine, and assign is for the local machine only.",
+      "guidance": "Create one item and answer with it. An epic is a root item. Every other task needs a parent_id, the id of an epic or of another task. `task next` walks the tree and hands out only leaf tasks, and a parent task resolves when its children are done. Set assign to take the task yourself. repo (owner/repo) defaults to the repo of the calling session (KTRLR_SESSION), never to the working directory; give repo to choose another, or an empty repo for none. An item lives on one machine. machine, or the machine part of parent_id, picks it; the id of an item on another machine starts with its name (box/t-1a2b). The parent and the new item share a machine, and assign is for the local machine only. children creates a whole tree in one call, all of it or none: each child is a task under its node, takes the top item's repo unless it names one, and may carry a ref that other children name in blockers. The answer is the top item with refs, each ref with its task's id.",
       "input_schema": {
         "$defs": {
           "ItemType": {
@@ -12813,6 +12813,64 @@
               "task"
             ],
             "type": "string"
+          },
+          "TaskChildIn": {
+            "description": "A task created under its parent in a `task.create` tree.",
+            "properties": {
+              "blockers": {
+                "description": "The refs of tasks in the same call that must finish before this one.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/TaskChildIn"
+                },
+                "type": "array"
+              },
+              "desc": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "props": {
+                "additionalProperties": true,
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "ref": {
+                "description": "A label for the task, unique in the call, that other tasks of the call name in blockers. The answer's refs maps it to the task's id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "repo": {
+                "description": "owner/repo. Default: the repo of the call's top item.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -12820,6 +12878,13 @@
           "assign": {
             "description": "Assign the task to the caller.",
             "type": "boolean"
+          },
+          "children": {
+            "description": "Tasks to create under this item in the same call, each with its own children. `ktrl task create --input` reads them as JSON.",
+            "items": {
+              "$ref": "#/$defs/TaskChildIn"
+            },
+            "type": "array"
           },
           "desc": {
             "description": "The task's description.",
@@ -12951,6 +13016,13 @@
             "description": "Client-defined data. The store keeps it as given and never reads it.",
             "type": "object"
           },
+          "refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Each child's ref with the id it got. Absent when no child has a ref.",
+            "type": "object"
+          },
           "repo": {
             "type": "string"
           },
@@ -12995,7 +13067,7 @@
           "created_at",
           "updated_at"
         ],
-        "title": "Item",
+        "title": "TaskCreateOut",
         "type": "object"
       },
       "summary": "Create a task or an epic",

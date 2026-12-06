@@ -77,6 +77,7 @@ fn root() -> Command {
     writes
         .fold(cli::command(&catalog, root), |root, path| with_op_id(root, &path))
         .mut_subcommand("session", |session| session.mut_subcommand("create", input::add_input_flag))
+        .mut_subcommand("task", |task| task.mut_subcommand("create", input::add_task_input_flag))
         .mut_subcommand("run", |run| {
         run.mut_subcommand("logs", |logs| {
             logs.arg(
@@ -207,6 +208,13 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
     {
         let input = with_key(input::session_create(create, source)?, matches);
         return connect(&paths, caller)?.call("session.create", input).map(Some);
+    }
+    if let Some(("task", task)) = matches.subcommand()
+        && let Some(("create", create)) = task.subcommand()
+        && let Some(source) = create.get_one::<String>("input")
+    {
+        let input = with_key(input::task_create(create, source)?, matches);
+        return connect(&paths, caller)?.call("task.create", input).map(Some);
     }
     let (op, mut input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;

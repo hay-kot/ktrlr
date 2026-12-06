@@ -1,8 +1,8 @@
-use ktrlr_ops::core::tasks::{DEFAULT_PRUNE_AGE, PruneStatus, TaskComment, TaskCreate, TaskDelete, TaskDeleteOut, TaskPrune, TaskPruneOut, parse_age, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
+use ktrlr_ops::core::tasks::{DEFAULT_PRUNE_AGE, PruneStatus, TaskChildIn, TaskComment, TaskCreate, TaskCreateOut, TaskDelete, TaskDeleteOut, TaskPrune, TaskPruneOut, parse_age, TaskList, TaskNext, TaskShow, TaskShowOut, TaskListOut, TaskUpdate};
 use ktrlr_proto::{ErrorKind, RpcError, Topic};
 use std::collections::BTreeMap;
 
-use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NextFilter, Status, StatusFilter, TaskError, Timestamp};
+use ktrlr_tasks::{Change, Item, ItemType, ItemUpdate, ListFilter, NewItem, NewTree, NextFilter, Status, StatusFilter, TaskError, Timestamp};
 
 use crate::{Ctx, EventHub, Router};
 
@@ -38,6 +38,23 @@ pub(crate) fn publish_changes(hub: &mut EventHub, changes: Vec<Change>) {
     }
 }
 
+/// A child takes the repo of the call's top item unless it names its own.
+fn child_tree(child: TaskChildIn, repo: &str) -> NewTree {
+    let repo = child.repo.unwrap_or_else(|| repo.to_owned());
+    let children = child.children.into_iter().map(|grandchild| child_tree(grandchild, &repo)).collect();
+    let item = NewItem {
+        kind: ItemType::Task,
+        title: child.title,
+        desc: child.desc.unwrap_or_default(),
+        parent_id: None,
+        repo,
+        tags: child.tags,
+        session_id: String::new(),
+        props: child.props.unwrap_or_default(),
+    };
+    NewTree { item, reference: child.reference.unwrap_or_default(), blockers: child.blockers, children }
+}
+
 fn need_caller<'a>(ctx: &Ctx<'a>) -> Result<&'a str, RpcError> {
     ctx.caller.ok_or_else(|| RpcError::new(ErrorKind::Invalid, "assign needs KTRLR_SESSION"))?.assignee()
 }
@@ -45,19 +62,22 @@ fn need_caller<'a>(ctx: &Ctx<'a>) -> Result<&'a str, RpcError> {
 pub fn task_handlers(router: &mut Router) {
     router.bind::<TaskCreate>(|ctx, input| {
         let session_id = if input.assign { need_caller(ctx)?.to_string() } else { String::new() };
-        let new = NewItem {
+        let repo = input.repo.unwrap_or_default();
+        let children = input.children.into_iter().map(|child| child_tree(child, &repo)).collect();
+        let root = NewItem {
             kind: input.kind.unwrap_or(ItemType::Task),
             title: input.title,
             desc: input.desc.unwrap_or_default(),
             parent_id: input.parent_id,
-            repo: input.repo.unwrap_or_default(),
+            repo,
             tags: input.tags,
             session_id,
             props: input.props.unwrap_or_default(),
         };
-        let (item, changes) = ctx.state.tasks.create(new).map_err(task_error)?;
+        let tree = NewTree { item: root, reference: String::new(), blockers: Vec::new(), children };
+        let (task, refs, changes) = ctx.state.tasks.create_tree(tree).map_err(task_error)?;
         publish_changes(&mut ctx.state.hub, changes);
-        Ok(item)
+        Ok(TaskCreateOut { task, refs })
     });
 
     router.bind::<TaskList>(|ctx, input| {

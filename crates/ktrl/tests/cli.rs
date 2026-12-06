@@ -117,6 +117,20 @@ fn session_create_input_checks_a_list_before_any_daemon_starts() {
 }
 
 #[test]
+fn task_create_input_makes_a_tree_with_blockers() {
+    let s = Scratch::new();
+    let file = s.dir.path().join("tree.json");
+    std::fs::write(&file, r#"{"title":"Ship","type":"epic","children":[{"ref":"a","title":"Design"},{"ref":"b","title":"Build","blockers":["a"]}]}"#).unwrap();
+    let epic = s.json(&["task", "create", "--input", file.to_str().unwrap()]);
+    assert_eq!(epic["title"], json!("Ship"));
+    let build = s.json(&["task", "show", epic["refs"]["b"].as_str().unwrap()]);
+    assert_eq!(build["task"]["blocker_ids"], json!([epic["refs"]["a"]]));
+
+    let both = s.run(&["task", "create", "x", "--input", file.to_str().unwrap()]);
+    assert_eq!(common::parse_line(&both.stderr)["kind"], json!("invalid"), "a title flag next to --input is a mistake");
+}
+
+#[test]
 fn daemon_status_and_stop() {
     let s = Scratch::new();
     let absent = s.run(&["daemon", "status"]);

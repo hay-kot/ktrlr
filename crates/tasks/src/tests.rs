@@ -658,3 +658,68 @@ fn delete_of_an_unknown_id_is_not_found() {
     let mut s = store();
     assert!(matches!(s.delete("t-nope"), Err(TaskError::NotFound(_))));
 }
+
+fn node(title: &str, reference: &str, blockers: &[&str], children: Vec<NewTree>) -> NewTree {
+    NewTree { item: new(ItemType::Task, title, None), reference: reference.into(), blockers: blockers.iter().map(|b| (*b).to_owned()).collect(), children }
+}
+
+#[test]
+fn a_tree_creates_its_children_refs_and_blockers_in_one_write() {
+    let mut s = store();
+    let mut root = node("ship", "", &[], vec![node("design", "d", &[], vec![]), node("build", "b", &["d"], vec![node("tests", "t", &[], vec![])]), node("release", "r", &["b", "t"], vec![])]);
+    root.item.kind = ItemType::Epic;
+    let (epic, refs, changes) = s.create_tree(root).unwrap();
+
+    assert_eq!(epic.kind, ItemType::Epic);
+    assert_eq!(refs.keys().map(String::as_str).collect::<Vec<_>>(), ["b", "d", "r", "t"]);
+    let created: Vec<&str> = changes.iter().filter_map(|c| if let Change::Created(i) = c { Some(i.title.as_str()) } else { None }).collect();
+    assert_eq!(created, ["ship", "design", "build", "tests", "release"], "root first, then depth first");
+    assert!(updated_ids(&changes).is_empty(), "nothing existed before");
+
+    let tests = s.get(&refs["t"]).unwrap();
+    assert_eq!((tests.parent_id.as_str(), tests.epic_id.as_str(), tests.depth), (refs["b"].as_str(), epic.id.as_str(), 2));
+    assert_eq!(s.get(&refs["b"]).unwrap().blocker_ids, [refs["d"].clone()]);
+    let mut release = s.get(&refs["r"]).unwrap().blocker_ids;
+    release.sort();
+    let mut want = vec![refs["b"].clone(), refs["t"].clone()];
+    want.sort();
+    assert_eq!(release, want);
+    let next = s.next(&NextFilter { epic_id: Some(epic.id.clone()), ..Default::default() }).unwrap().id;
+    assert!(next == refs["d"] || next == refs["t"], "only the unblocked leaves are actionable, got {next}");
+}
+
+#[test]
+fn a_bad_tree_creates_nothing() {
+    let mut s = store();
+    let parent = epic(&mut s, "e");
+    let count = |s: &TaskStore| s.all().unwrap().len();
+
+    let unknown = node("a", "a", &["nope"], vec![]);
+    let mut root = node("root", "", &[], vec![unknown]);
+    root.item.parent_id = Some(parent.id.clone());
+    assert!(matches!(s.create_tree(root), Err(TaskError::Invalid(_))));
+    assert_eq!(count(&s), 1);
+
+    let mut twice = node("root", "", &[], vec![node("a", "x", &[], vec![]), node("b", "x", &[], vec![])]);
+    twice.item.parent_id = Some(parent.id.clone());
+    assert!(matches!(s.create_tree(twice), Err(TaskError::Invalid(_))));
+
+    let mut cycle = node("root", "", &[], vec![node("a", "a", &["b"], vec![]), node("b", "b", &["a"], vec![])]);
+    cycle.item.parent_id = Some(parent.id.clone());
+    assert!(matches!(s.create_tree(cycle), Err(TaskError::Cycle { .. })));
+
+    let mut empty = node("root", "", &[], vec![node(" ", "", &[], vec![])]);
+    empty.item.parent_id = Some(parent.id.clone());
+    assert!(matches!(s.create_tree(empty), Err(TaskError::Invalid(_))));
+    assert_eq!(count(&s), 1, "every failed tree rolled back");
+}
+
+#[test]
+fn a_tree_under_an_existing_task_reports_the_parent_it_blocked() {
+    let mut s = store();
+    let e = epic(&mut s, "e");
+    let mut root = node("sub", "", &[], vec![node("leaf", "", &[], vec![])]);
+    root.item.parent_id = Some(e.id.clone());
+    let (_, _, changes) = s.create_tree(root).unwrap();
+    assert_eq!(updated_ids(&changes), [e.id.clone()]);
+}

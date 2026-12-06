@@ -750,6 +750,41 @@ fn a_task_created_from_a_session_takes_its_repo_unless_the_call_names_one() {
 }
 
 #[test]
+fn a_task_tree_is_created_in_one_call_with_refs_and_blockers() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["tasks"]})).unwrap();
+    let tree = json!({"title": "ship", "type": "epic", "repo": "acme/app", "children": [
+        {"ref": "design", "title": "design"},
+        {"ref": "build", "title": "build", "blockers": ["design"], "children": [{"title": "tests", "repo": "acme/tests"}]},
+    ]});
+    let epic = conn.call("task.create", tree).unwrap();
+    let epic_id = epic["id"].as_str().unwrap().to_owned();
+    assert!(epic_id.starts_with("local/"), "{epic}");
+    let refs = epic["refs"].as_object().unwrap();
+    assert_eq!(refs.keys().collect::<Vec<_>>(), ["build", "design"]);
+    assert!(refs.values().all(|id| id.as_str().unwrap().starts_with("local/")), "refs name their machine: {refs:?}");
+
+    let build = conn.call("task.show", json!({"id": refs["build"]})).unwrap()["task"].clone();
+    assert_eq!(build["blocker_ids"], json!([refs["design"]]));
+    assert_eq!((build["parent_id"].as_str(), build["repo"].as_str()), (Some(epic_id.as_str()), Some("acme/app")), "a child takes the top item's repo");
+    let listed = conn.call("task.list", json!({"epic_id": epic_id})).unwrap()["tasks"].clone();
+    let tests = listed.as_array().unwrap().iter().find(|t| t["title"] == "tests").unwrap();
+    assert_eq!((tests["parent_id"].clone(), tests["repo"].as_str()), (refs["build"].clone(), Some("acme/tests")));
+    for title in ["ship", "design", "build", "tests"] {
+        sub.event_until(|kind, data| kind == "task.created" && data["title"] == title);
+    }
+
+    let before = conn.call("task.list", json!({"status": "all"})).unwrap()["tasks"].as_array().unwrap().len();
+    let bad = conn.call("task.create", json!({"title": "x", "type": "epic", "children": [{"title": "a", "blockers": ["nope"]}]})).unwrap_err();
+    assert_eq!(kind(&bad), "invalid");
+    let cycle = conn.call("task.create", json!({"title": "x", "type": "epic", "children": [{"ref": "a", "title": "a", "blockers": ["b"]}, {"ref": "b", "title": "b", "blockers": ["a"]}]})).unwrap_err();
+    assert_eq!(kind(&cycle), "conflict");
+    assert_eq!(conn.call("task.list", json!({"status": "all"})).unwrap()["tasks"].as_array().unwrap().len(), before, "a refused tree leaves nothing behind");
+}
+
+#[test]
 fn recycling_a_folder_ends_its_terminals_and_never_resets_it() {
     let h = Harness::start();
     let mut conn = h.conn();

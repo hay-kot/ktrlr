@@ -2216,6 +2216,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   finished). `ktrl task <verb> --help` for the rest.
 - A task created from a session's terminal takes that session's repo
   (`owner/repo`), wherever ktrl runs; `--repo` picks another, `--repo ""` none.
+- A whole tree in one call, all of it or none: `ktrl task create --input
+  tree.json` (or `-` for stdin), where the JSON is task.create's input plus
+  `children`, each a `title` with an optional `ref`, `blockers` naming other
+  refs, and `children` of its own:
+  `{"title": "Ship", "type": "epic", "children": [{"ref": "a", "title":
+  "Design"}, {"title": "Build", "blockers": ["a"]}]}`. The answer is the top
+  item with `refs`, each ref with its task's id.
 - `--assign` and `next --assign` act for the caller: `$KTRLR_SESSION`
   (`<machine_id>/<session id>` in a session's terminal; any other string is
   stored as given). Without it, assign fails, and a session of another machine

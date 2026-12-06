@@ -400,7 +400,15 @@ fn drive_reply(machine: &str, method: &str, reply: &mut Value) {
 
 fn task_reply(machine: &str, method: &str, reply: &mut Value) {
     match method {
-        "task.create" | "task.update" | "task.next" => task_item(machine, reply),
+        "task.create" => {
+            task_item(machine, reply);
+            for id in reply.get_mut("refs").and_then(Value::as_object_mut).into_iter().flat_map(|refs| refs.values_mut()) {
+                if let Some(qualified) = id.as_str().map(|bare| qualify(machine, bare)) {
+                    *id = Value::String(qualified);
+                }
+            }
+        }
+        "task.update" | "task.next" => task_item(machine, reply),
         "task.delete" => qualify_id_field(machine, reply, "id"),
         "task.prune" => qualify_ids(machine, reply, "deleted"),
         "task.comment" => task_comment(machine, reply),

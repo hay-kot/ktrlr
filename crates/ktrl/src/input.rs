@@ -1,14 +1,17 @@
-//! `ktrl session create --input`: the JSON for one session or a list, from a file or stdin.
+//! `ktrl session create --input` and `ktrl task create --input`: an op's JSON input from a file or stdin.
 
 use clap::parser::ValueSource;
 use clap::{Arg, ArgMatches, Command};
 use ktrlr_ops::Validate;
 use ktrlr_ops::agent::sessions::{SessionCreateIn, validate_entries};
+use ktrlr_ops::core::tasks::TaskCreateIn;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_json::{Value, json};
 
 /// The flags that describe one session. With `--input` the JSON describes them, so giving both is a mistake.
 const SESSION_FLAGS: [&str; 10] = ["name", "machine", "remote", "path", "clone", "agent", "no_agent", "prompt", "terminals", "props"];
+/// The flags that describe the top item of a task tree.
+const TASK_FLAGS: [&str; 9] = ["title", "kind", "desc", "parent_id", "machine", "repo", "tags", "assign", "props"];
 
 fn invalid(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorKind::Invalid, message)
@@ -24,17 +27,32 @@ pub fn add_input_flag(create: Command) -> Command {
     )
 }
 
+/// Adds `--input` to `task create`, which then needs no title argument.
+pub fn add_task_input_flag(create: Command) -> Command {
+    create
+        .arg(
+            Arg::new("input")
+                .long("input")
+                .value_name("FILE")
+                .help("Read the task as JSON from FILE, or from stdin with `-`: task.create's input, with children (each a title, an optional ref, blockers naming refs, and children of its own) to create a tree in one call"),
+        )
+        .mut_arg("title", |title| title.required(false).required_unless_present("input"))
+}
+
+fn read_source(source: &str) -> Result<String, RpcError> {
+    if source == "-" {
+        std::io::read_to_string(std::io::stdin()).map_err(|e| invalid(format!("cannot read stdin: {e}")))
+    } else {
+        std::fs::read_to_string(source).map_err(|e| invalid(format!("cannot read {source}: {e}")))
+    }
+}
+
 /// The `session.create` input for `--input`, checked as the daemon would check it so a mistake fails before a daemon starts.
 pub fn session_create(create: &ArgMatches, source: &str) -> Result<Value, RpcError> {
     if let Some(flag) = SESSION_FLAGS.iter().find(|id| create.value_source(id) == Some(ValueSource::CommandLine)) {
         return Err(invalid(format!("--input gives the sessions: drop the {flag} flag, or put it in the JSON")));
     }
-    let text = if source == "-" {
-        std::io::read_to_string(std::io::stdin()).map_err(|e| invalid(format!("cannot read stdin: {e}")))?
-    } else {
-        std::fs::read_to_string(source).map_err(|e| invalid(format!("cannot read {source}: {e}")))?
-    };
-    let mut input = parse(&text)?;
+    let mut input = parse(&read_source(source)?)?;
     if create.get_flag("wait") {
         input["wait"] = json!(true);
     }
@@ -48,6 +66,23 @@ fn parse(text: &str) -> Result<Value, RpcError> {
         object @ Value::Object(_) => Ok(object),
         _ => Err(invalid("the input is an object (one session, or {\"sessions\": [...]}) or an array of sessions")),
     }
+}
+
+/// The `task.create` input for `--input`, checked as the daemon would check it so a mistake fails before a daemon starts.
+pub fn task_create(create: &ArgMatches, source: &str) -> Result<Value, RpcError> {
+    if let Some(flag) = TASK_FLAGS.iter().find(|id| create.value_source(id) == Some(ValueSource::CommandLine)) {
+        return Err(invalid(format!("--input gives the task: drop the {flag} flag, or put it in the JSON")));
+    }
+    check_task(serde_json::from_str(&read_source(source)?).map_err(|e| invalid(format!("the input is not JSON: {e}")))?)
+}
+
+fn check_task(input: Value) -> Result<Value, RpcError> {
+    if !input.is_object() {
+        return Err(invalid("the input is one object: task.create's input, with children for a tree"));
+    }
+    let typed: TaskCreateIn = serde_json::from_value(input.clone()).map_err(|e| invalid(e.to_string()))?;
+    typed.validate()?;
+    Ok(input)
 }
 
 fn check(input: Value) -> Result<Value, RpcError> {
@@ -92,6 +127,16 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::Invalid);
         let detail = error.data.detail.unwrap();
         assert_eq!(detail.as_array().unwrap().iter().map(|d| d["index"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn a_task_tree_is_checked_before_any_daemon_is_asked() {
+        let tree = json!({"title": "ship", "type": "epic", "children": [{"title": "a", "ref": "a"}, {"title": "b", "blockers": ["a"], "children": [{"title": "c"}]}]});
+        assert_eq!(check_task(tree.clone()).unwrap(), tree);
+        let unknown = check_task(json!({"title": "ship", "type": "epic", "children": [{"title": "b", "blockers": ["nope"]}]})).unwrap_err();
+        assert!(unknown.message.contains("nope"), "{}", unknown.message);
+        assert_eq!(check_task(json!({"title": "ship", "type": "epic", "children": [{"title": "a", "ref": "x"}, {"title": "b", "ref": "x"}]})).unwrap_err().kind(), ErrorKind::Invalid);
+        assert_eq!(check_task(json!([{"title": "a"}])).unwrap_err().kind(), ErrorKind::Invalid);
     }
 
     #[test]
