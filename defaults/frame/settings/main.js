@@ -278,22 +278,23 @@ export default class Settings extends View {
           .child(div().text_size(13.5).text_color(t.foreground).child(title))
           .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about))),
       )
-      .child(div().flex_none().max_w_full().child(control));
+      .child(div().flex_none().max_w_full().when(column, (el) => el.w(CONTROL_COLUMN)).child(control));
   }
 
-  // `disabled` fades the button and ignores clicks; it keeps its place.
+  // `ui::Button`'s Secondary at the shell's button height (shell::BUTTON, 28): an outline in `ring`, no fill.
+  // `disabled` dims the label and ignores clicks; it keeps its place.
   button(t, id, label, onClick, disabled = false) {
-    return div()
+    return h_flex()
       .id(id)
+      .flex_none()
+      .h(28)
       .px(12)
-      .py(5)
+      .items_center()
       .rounded(7)
       .border_1()
-      .border_color(t.border)
-      .bg(t.raised)
+      .border_color(t.ring)
       .text_size(13)
-      .text_color(t.foreground)
-      .when(disabled, (el) => el.opacity(0.4))
+      .text_color(disabled ? t.dim : t.foreground)
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(onClick))
       .child(label);
   }
@@ -334,7 +335,8 @@ export default class Settings extends View {
       .rounded(10)
       .p(2)
       .cursor_pointer()
-      .bg(on ? t.accent : t.hover)
+      // Off: a `ring` track that shows on both a dark and a light card, and a `dim` knob.
+      .bg(on ? t.accent : t.ring)
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click(onClick)
