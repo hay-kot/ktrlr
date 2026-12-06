@@ -12,7 +12,10 @@ use ktrlr_proto::{RpcError, Topic};
 use serde_json::{Value, json};
 use sessions::{ItemKind, LOCAL_MACHINE, TagChanges};
 
+use ktrlr_tasks::ItemUpdate;
+
 use crate::agent_sessions::{publish, session_error};
+use crate::tasks::{publish_changes, task_error};
 use crate::{Ctx, Inner, Router, State};
 
 enum Change<'a> {
@@ -37,6 +40,16 @@ fn change(inner: &Arc<Inner>, kind: TagKind, id: &str, change: Change<'_>) -> Re
             let session = state.sessions.get(&session.id).map_err(session_error)?;
             publish(&mut state, &session, "session.updated");
             Ok(TagsOut { kind, id: session.id, tags })
+        }
+        TagKind::Task => {
+            let mut state = inner.state();
+            let update = match change {
+                Change::Edit(changes) => ItemUpdate { add_tags: changes.add, remove_tags: changes.remove, ..ItemUpdate::default() },
+                Change::Set(tags) => ItemUpdate { clear_tags: true, add_tags: tags.to_vec(), ..ItemUpdate::default() },
+            };
+            let (item, changes) = state.tasks.update(id, update).map_err(task_error)?;
+            publish_changes(&mut state.hub, changes);
+            Ok(TagsOut { kind, id: item.id, tags: item.tags })
         }
         TagKind::Terminal => {
             // Asked before the state lock: a core call must not hold up every other connection. A kept terminal that exited
@@ -91,8 +104,18 @@ pub(crate) fn forget_terminals(state: &mut State, ended: &BTreeSet<String>) {
     }
 }
 
+/// Sessions and terminals from the tag table, joined by tag (case ignored) with the tasks' own tags.
 fn list(state: &State) -> Result<TagListOut, RpcError> {
-    let tags = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals }).collect();
+    let mut tags: Vec<TagRow> = state.sessions.tag_counts().map_err(session_error)?.into_iter().map(|c| TagRow { machine: LOCAL_MACHINE.to_owned(), tag: c.tag, sessions: c.sessions, terminals: c.terminals, tasks: 0 }).collect();
+    for item in state.tasks.all().map_err(task_error)? {
+        for tag in item.tags {
+            match tags.iter_mut().find(|row| row.tag.to_lowercase() == tag.to_lowercase()) {
+                Some(row) => row.tasks += 1,
+                None => tags.push(TagRow { machine: LOCAL_MACHINE.to_owned(), tag, tasks: 1, ..TagRow::default() }),
+            }
+        }
+    }
+    tags.sort_by_key(|row| row.tag.to_lowercase());
     Ok(TagListOut { tags, machines: Vec::new() })
 }
 

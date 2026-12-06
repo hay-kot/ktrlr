@@ -9663,6 +9663,11 @@
                 "const": "terminal",
                 "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
                 "type": "string"
+              },
+              {
+                "const": "task",
+                "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
+                "type": "string"
               }
             ]
           }
@@ -9677,7 +9682,7 @@
             "type": "array"
           },
           "id": {
-            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`) or with its machine (`box/s-1a2b`, `local/t7`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`) or with its machine (`box/s-1a2b`, `local/t7`).",
             "type": "string"
           },
           "kind": {
@@ -9715,6 +9720,11 @@
                 "const": "terminal",
                 "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
                 "type": "string"
+              },
+              {
+                "const": "task",
+                "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
+                "type": "string"
               }
             ]
           }
@@ -9745,7 +9755,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Add or remove tags on a session, chat or terminal",
+      "summary": "Add or remove tags on a session, chat, terminal or task",
       "toolset": "sessions"
     },
     {
@@ -9870,6 +9880,12 @@
                 "description": "The tag as it was first spelled there.",
                 "type": "string"
               },
+              "tasks": {
+                "description": "Tasks and epics that carry it.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "terminals": {
                 "description": "Plain terminals that carry it.",
                 "format": "uint32",
@@ -9881,7 +9897,8 @@
               "machine",
               "tag",
               "sessions",
-              "terminals"
+              "terminals",
+              "tasks"
             ],
             "type": "object"
           },
@@ -9933,6 +9950,11 @@
                 "const": "terminal",
                 "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
                 "type": "string"
+              },
+              {
+                "const": "task",
+                "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
+                "type": "string"
               }
             ]
           }
@@ -9940,7 +9962,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "id": {
-            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`) or with its machine (`box/s-1a2b`, `local/t7`).",
+            "description": "Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`) or with its machine (`box/s-1a2b`, `local/t7`).",
             "type": "string"
           },
           "kind": {
@@ -9979,6 +10001,11 @@
                 "const": "terminal",
                 "description": "A plain terminal, by its address: `t7`. Its tags end with it.",
                 "type": "string"
+              },
+              {
+                "const": "task",
+                "description": "A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.",
+                "type": "string"
               }
             ]
           }
@@ -10009,7 +10036,7 @@
         "title": "TagsOut",
         "type": "object"
       },
-      "summary": "Replace the tags of a session, chat or terminal",
+      "summary": "Replace the tags of a session, chat, terminal or task",
       "toolset": "sessions"
     },
     {

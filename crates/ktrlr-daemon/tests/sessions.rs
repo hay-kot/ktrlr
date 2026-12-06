@@ -690,8 +690,19 @@ fn tag_ops_edit_and_replace_a_sessions_tags_and_list_them() {
     let set = conn.call("tag.set", json!({"kind": "session", "id": bare, "tags": ["ui"]})).unwrap();
     assert_eq!(set["tags"], json!(["ui"]));
     let listed = conn.call("tag.list", json!({})).unwrap();
-    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "ui", "sessions": 1, "terminals": 0}]));
+    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "ui", "sessions": 1, "terminals": 0, "tasks": 0}]));
 
+    let task = conn.call("task.create", json!({"title": "port it", "type": "epic", "tags": ["UI"]})).unwrap();
+    let task_id = task["id"].as_str().unwrap().to_owned();
+    let mut tasks = h.conn();
+    tasks.call("events.subscribe", json!({"topics": ["tasks"]})).unwrap();
+    let tagged = conn.call("tag.edit", json!({"kind": "task", "id": task_id, "add": ["project/hackathon"], "remove": ["ui"]})).unwrap();
+    assert_eq!(tagged["tags"], json!(["project/hackathon"]));
+    tasks.event_until(|kind, data| kind == "task.updated" && data["tags"] == json!(["project/hackathon"]));
+    assert_eq!(conn.call("tag.set", json!({"kind": "task", "id": task_id, "tags": ["ui", "UI"]})).unwrap()["tags"], json!(["ui"]));
+    assert_eq!(conn.call("task.show", json!({"id": task_id})).unwrap()["task"]["tags"], json!(["ui"]));
+    let listed = conn.call("tag.list", json!({})).unwrap();
+    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "ui", "sessions": 1, "terminals": 0, "tasks": 1}]), "a task and a session with one tag, spelled two ways, count as one tag");
     assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "session", "id": "s-nope", "add": ["x"]})).unwrap_err()), "not_found");
     assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "session", "id": id, "add": ["a,b"]})).unwrap_err()), "invalid");
 }
@@ -1790,7 +1801,7 @@ fn a_terminal_carries_tags_until_core_no_longer_lists_it() {
     let subscribed = late.call("events.subscribe", json!({"topics": ["tags"]})).unwrap();
     assert_eq!(subscribed["snapshot"]["tags"], json!([{"kind": "terminal", "id": "t1", "tags": ["hack", "docker"]}]));
     let listed = conn.call("tag.list", json!({})).unwrap();
-    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "docker", "sessions": 0, "terminals": 1}, {"machine": "local", "tag": "hack", "sessions": 0, "terminals": 1}]));
+    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "docker", "sessions": 0, "terminals": 1, "tasks": 0}, {"machine": "local", "tag": "hack", "sessions": 0, "terminals": 1, "tasks": 0}]));
 
     h.changes.send(vec![Change::Snapshot(vec![live("t2")])]).unwrap();
     sub.event_until(|kind, data| kind == "tag.changed" && data["id"] == "t1" && data["tags"] == json!([]));

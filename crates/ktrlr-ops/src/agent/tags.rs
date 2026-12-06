@@ -25,6 +25,8 @@ pub enum TagKind {
     Session,
     /// A plain terminal, by its address: `t7`. Its tags end with it.
     Terminal,
+    /// A task or epic, by its id: `t-1a2b`. Its tags stay in the task store, which the Tasks page filters on.
+    Task,
 }
 
 // No doc comment: clap would show it as the about text of every tag subcommand.
@@ -33,7 +35,7 @@ pub struct TagItem {
     /// What kind of item it is.
     #[arg(index = 1, value_enum)]
     pub kind: TagKind,
-    /// Its id or address, bare for this machine (`s-1a2b`, `t7`) or with its machine (`box/s-1a2b`, `local/t7`).
+    /// Its id or address, bare for this machine (`s-1a2b`, `t7`, `t-1a2b`) or with its machine (`box/s-1a2b`, `local/t7`).
     #[arg(index = 2)]
     pub id: String,
 }
@@ -94,7 +96,7 @@ impl Op for TagEdit {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Add or remove tags on a session, chat or terminal",
+        summary: "Add or remove tags on a session, chat, terminal or task",
         guidance: "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
                    Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. \
                    A terminal must exist on its machine; its tags end when core removes it, because core gives its address to the next terminal. \
@@ -130,7 +132,7 @@ impl Op for TagSet {
         effect: Effect::Write,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "Replace the tags of a session, chat or terminal",
+        summary: "Replace the tags of a session, chat, terminal or task",
         guidance: "Replace the item's tags with tags: repeats that differ only in case keep the first. This is for an editor that shows the whole list; \
                    an agent that adds or removes a tag uses tag.edit, so it never drops a tag someone else just added. Answer with the item's tags.",
     };
@@ -159,6 +161,8 @@ pub struct TagRow {
     pub sessions: u32,
     /// Plain terminals that carry it.
     pub terminals: u32,
+    /// Tasks and epics that carry it.
+    pub tasks: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

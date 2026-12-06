@@ -2203,9 +2203,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   --add x --remove y` adds then removes (two writers that each add keep both, so
   agents use it), `ktrl tag set <kind> <id> --tag a --tag b` replaces the list
   (for an editor), and `ktrl tag list [--machine box]` lists the tags in use on
-  every machine with how many sessions and terminals carry each (`{tags:
-  [{machine, tag, sessions, terminals}]}`). Kind is `session` (a chat is a
-  session) or `terminal` (a plain terminal by address, `t7`); the id may name
+  every machine with how many sessions, terminals and tasks carry each
+  (`{tags: [{machine, tag, sessions, terminals, tasks}]}`). Kind is `session`
+  (a chat is a session), `terminal` (a plain terminal by address, `t7`) or
+  `task` (`t-1a2b`, the same tags `task update --add-tag` edits); the id may name
   its machine (`box/s-1a2b`, `box/t7`), and the op runs on that machine, where
   the item's tags live. A terminal's tags end when core removes it, because core
   gives its address to the next terminal; they go out on the `tags` event topic
