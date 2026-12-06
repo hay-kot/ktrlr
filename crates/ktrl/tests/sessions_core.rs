@@ -3,9 +3,6 @@
 //! way Claude Code and Codex do. Without the pinned core the test prints why
 //! and passes; `KTRLR_REQUIRE_CORE=1` makes that a failure.
 
-// The agent is an sh script that writes OSC 7501. The Windows run with the real core is the smoke step of the Windows CI job.
-#![cfg(unix)]
-
 mod common;
 
 use std::path::PathBuf;
@@ -15,6 +12,7 @@ use std::time::{Duration, Instant};
 use common::Scratch;
 use serde_json::Value;
 
+#[cfg(unix)]
 const AGENT: &str = r#"#!/bin/sh
 st() { printf '\033]7501;state=%s:app=fake\033\\' "$1"; }
 st idle
@@ -28,7 +26,7 @@ done
 fn pinned_hc() -> Option<PathBuf> {
     let hc = match std::env::var_os("KTRLR_TEST_HC") {
         Some(hc) => PathBuf::from(hc),
-        None => core_client::pin::pinned_dir(&PathBuf::from(std::env::var_os("HOME")?)).join("hc"),
+        None => core_client::pin::pinned_dir(&PathBuf::from(std::env::var_os("HOME")?)).join(format!("hc{}", std::env::consts::EXE_SUFFIX)),
     };
     let version = Command::new(&hc).arg("--version").output().ok()?;
     String::from_utf8_lossy(&version.stdout).contains(core_client::pin::pinned_version()).then_some(hc)
@@ -54,7 +52,10 @@ struct Run<'a> {
 impl Run<'_> {
     fn json(&self, args: &[&str]) -> Value {
         let mut command = self.scratch.command(args);
-        command.env("KTRLR_HC", &self.core.hc).env("KTRLR_HC_SESSION", &self.core.name).env("SHELL", "/bin/sh");
+        command.env("KTRLR_HC", &self.core.hc).env("KTRLR_HC_SESSION", &self.core.name);
+        if cfg!(unix) {
+            command.env("SHELL", "/bin/sh");
+        }
         let output = command.output().unwrap();
         assert_eq!(output.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         serde_json::from_slice(&output.stdout).unwrap()
@@ -82,6 +83,8 @@ fn core_or_skip() -> Option<PathBuf> {
     hc
 }
 
+// The agent and the setup commands start through a POSIX shell; on Windows that is t-5ojpo5kp.
+#[cfg(unix)]
 #[test]
 fn a_session_runs_its_agent_in_core_and_reports_its_status() {
     let Some(hc) = core_or_skip() else { return };
@@ -120,6 +123,8 @@ fn a_session_runs_its_agent_in_core_and_reports_its_status() {
 /// ktrl takes over. Its sessions' terminals live in herdr-core, so they keep
 /// running, and the new daemon finds the session active with the same
 /// terminal, which still answers.
+// The agent and the setup commands start through a POSIX shell; on Windows that is t-5ojpo5kp.
+#[cfg(unix)]
 #[test]
 fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
     let Some(hc) = core_or_skip() else { return };
@@ -145,6 +150,8 @@ fn stopping_the_daemon_leaves_its_sessions_terminals_running_in_core() {
 }
 
 /// The fake core in the daemon tests cannot show what core reports when a kept terminal's program ends; this does.
+// The agent and the setup commands start through a POSIX shell; on Windows that is t-5ojpo5kp.
+#[cfg(unix)]
 #[test]
 fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
     let Some(hc) = core_or_skip() else { return };
@@ -164,4 +171,29 @@ fn a_failed_setup_command_in_core_fails_its_step_and_the_agent_still_starts() {
     assert_eq!((setup["status"].as_str(), setup["exit_code"].as_i64()), (Some("failed"), Some(7)), "{detail}");
     let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["sh", "shell"], "the agent starts after a failed setup");
+}
+
+/// A session with only a shell, which core starts with its own default shell, so it runs on every OS.
+#[test]
+fn a_shell_only_session_runs_in_core_and_answers_a_command() {
+    let Some(hc) = core_or_skip() else { return };
+    let scratch = Scratch::new();
+    let core = CoreSession { hc, name: format!("tkh{}", std::process::id()) };
+    let run = Run { scratch: &scratch, core: &core };
+    let folder = scratch.dir.path().join("work");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(Command::new("git").arg("-C").arg(&folder).args(["init", "-q"]).status().unwrap().success());
+
+    let created = run.json(&["session", "create", "plain", "--path", folder.to_str().unwrap(), "--no-agent", "--wait"]);
+    assert_eq!(created["state"], "active", "{created}");
+    let names: Vec<&str> = created["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["shell"]);
+
+    // The typed line holds "echo"; only the shell's answer is a line of the word alone.
+    run.wait_for("the shell's prompt", || !run.json(&["session", "read", "plain", "--terminal", "shell"])["text"].as_str().unwrap().trim().is_empty());
+    run.json(&["session", "send", "plain", "echo ktrlr-answers", "--terminal", "shell"]);
+    run.wait_for("the shell's answer", || run.json(&["session", "read", "plain", "--terminal", "shell"])["text"].as_str().unwrap().lines().any(|l| l.trim() == "ktrlr-answers"));
+
+    let recycled = run.json(&["session", "recycle", "plain"]);
+    assert_eq!(recycled["state"], "recycled");
 }

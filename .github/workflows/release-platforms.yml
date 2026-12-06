@@ -241,6 +241,49 @@ jobs:
           cargo nextest run "${opt[@]}" ${PKGS//-p ktrlr /} || status=1
           cargo nextest run "${opt[@]}" -p ktrlr "${app[@]}" || status=1
           exit $status
+      # The pinned core from herdr's release server, installed by the app's own code into a scratch home, then the
+      # ktrl tests that need a real core on it.
+      - name: Real core
+        timeout-minutes: 15
+        env:
+          KTRLR_CORE_INSTALL_ROOT: ${{ runner.temp }}\ktrlr-home\.local\share\ktrlr
+        run: |
+          opt=(--locked --profile windows --no-fail-fast --config 'profile.dev.package."*".opt-level=0')
+          cargo nextest run "${opt[@]}" -p ktrlr --bins --run-ignored only -E 'test(the_pinned_core_release_installs_and_runs)'
+          KTRLR_TEST_HC="$KTRLR_CORE_INSTALL_ROOT\bin\hc.exe" KTRLR_REQUIRE_CORE=1 cargo nextest run "${opt[@]}" -p ktrl --test sessions_core
+      # The app on that home and core. A hosted runner may not give it a desktop to draw on, so this step reports
+      # and does not fail the job; the artifact holds its log, status and the frame it drew.
+      - name: App on the real core
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          USERPROFILE: ${{ runner.temp }}\ktrlr-home
+          HOME: ${{ runner.temp }}\ktrlr-home
+          KTRLR_APP_HOME: ${{ runner.temp }}\ktrlr-app
+          KTRLR_HC_SESSION: ktrlr-ci
+          KTRLR_HOST_NAME: demo-ci
+        run: |
+          out="$RUNNER_TEMP/app-smoke"
+          mkdir -p "$out"
+          app=target/debug/ktrlr.exe
+          "$app" >"$out/app.log" 2>&1 &
+          pid=$!
+          drew=1
+          for _ in $(seq 60); do
+            if "$app" shot "$out/ktrlr-shot.png" >>"$out/shot.log" 2>&1; then drew=0; break; fi
+            sleep 2
+          done
+          "$app" status >"$out/status.json" 2>>"$out/shot.log" || true
+          kill "$pid" 2>/dev/null || true
+          HC_SESSION=ktrlr-ci "$USERPROFILE/.local/share/ktrlr/bin/hc.exe" server stop >/dev/null 2>&1 || true
+          cat "$out/status.json" "$out/shot.log"
+          exit $drew
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-app-smoke
+          path: ${{ runner.temp }}/app-smoke
+          if-no-files-found: ignore
 
   publish:
     needs: [ktrl, app]
