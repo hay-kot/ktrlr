@@ -6,3 +6,5 @@
 /docs/assets/images/ktrlr.svg
 /docs/assets/images/agents/
 /docs/assets/fonts/
+# Demo media lives on the demo-media release, not in git (scripts/demo).
+/docs/assets/demo/

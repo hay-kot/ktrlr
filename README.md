@@ -7,6 +7,9 @@
 Ktrlr is a desktop control plane for coding agents: sessions, tasks and terminals on every machine, driven from one window or from the `ktrl` CLI.
 Keep work in sessions, see which agents need you, and leave terminals running when you close the window.
 
+<!-- The GIF lives on the demo-media prerelease, so the repo carries no media. scripts/demo makes it. -->
+![The Ktrlr Code page: three agents work in three sessions. pi and Claude finish, and Codex stops to ask a question.](https://github.com/hay-kot/ktrlr/releases/download/demo-media/code-page.gif)
+
 ## Install
 
 On an Apple Silicon Mac:
