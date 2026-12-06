@@ -9779,7 +9779,7 @@ impl AppWindow {
 const TOAST_STACK_ID: &str = "toast-stack";
 
 /// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
-const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete"];
+const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete", "space.close"];
 
 /// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
 fn inbox_side(sections: &[(String, bool)]) -> Vec<String> {

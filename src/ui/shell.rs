@@ -60,7 +60,7 @@ pub fn bar() -> Div {
     div().flex().flex_none().items_center().gap(z(8.0)).h(z(BAR)).px(z(BAR_PAD)).border_b_1().border_color(c("border")).overflow_hidden()
 }
 
-/// How a bar button's icon reads: muted, or the theme's `blocked` red for something that is wrong.
+/// How a bar button's icon reads: muted, or the theme's `danger` red for something that is wrong.
 #[derive(Clone, Copy, PartialEq)]
 pub enum ButtonTone {
     Plain,
@@ -73,7 +73,7 @@ pub fn bar_button(id: impl Into<SharedString>, icon: &str, label: impl Into<Shar
     let id: SharedString = id.into();
     let label: SharedString = label.into();
     let ink = match tone {
-        ButtonTone::Danger => c("blocked"),
+        ButtonTone::Danger => c("danger"),
         ButtonTone::Plain if enabled => c("muted"),
         ButtonTone::Plain => c("dim"),
     };

@@ -139,6 +139,7 @@ export class AgentList {
       cx.notify();
     };
     const duration = age(now - this.changed[a.address].at);
+    const hovered = this.hovered === a.address;
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
     const pic = appIcon(a.program, ROW_ICON, t);
     const full = byPriority;
@@ -158,7 +159,7 @@ export class AgentList {
       .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)
         .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))
       .child(h_flex().flex_1().min_w(0).items_center().gap(5)
-        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(title))
+        .child(div().min_w(0).max_w(full && detail ? 112 : 200).truncate().text_color(a.focused ? t.focus : a.status === "idle" ? t.muted : t.foreground).child(title))
         .when(full && Boolean(detail), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${detail}`))))
       .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
       .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
@@ -168,16 +169,20 @@ export class AgentList {
           .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
         .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(CHEVRON))
         .when(folded, btn => btn.child(String(members.length)))))
-      .when(this.hovered === a.address, el => el.child(
-        h_flex().id(`pin-${a.address}`).size(ROW_BUTTON).items_center().justify_center().rounded(5).flex_none().text_color(t.dim).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.togglePin(a);
-          })
+      // The duration gives its place to the pin on hover; both stay laid out, so the label never
+      // re-truncates (Rust's ui::hidden_on_hover, done with the row's hover state here).
+      .child(div().relative().flex_none().h(ROW_BUTTON).flex().items_center()
+        .child(div().text_size(11.5).text_color(t.dim).opacity(hovered ? 0 : 1).child(duration))
+        .child(h_flex().id(`pin-${a.address}`).absolute().right(0).top(0).size(ROW_BUTTON).items_center().justify_center().rounded(5).text_color(t.dim)
+          .opacity(hovered ? 1 : 0)
+          .when(hovered, btn => btn.cursor_pointer()
+            .hover(s => s.bg(t.hover).text_color(t.foreground))
+            .tooltip(a.pinned ? "Unpin" : "Pin to the top")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              this.togglePin(a);
+            }))
           .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(ROW_ICON))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration)))
       .child(mark(t, a.status, byPriority));
   }
 

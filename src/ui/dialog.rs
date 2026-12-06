@@ -73,8 +73,8 @@ impl Dialog {
         self
     }
 
-    /// Whether the dialog deletes or removes something: then its header tile takes `danger`. Pair it
-    /// with a `ButtonKind::Danger` primary.
+    /// Whether the dialog deletes or removes something: then its header tile and its primary take
+    /// `danger`, so Enter never lands on a warm button that destroys.
     pub fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
         self
@@ -90,7 +90,8 @@ impl RenderOnce for Dialog {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let narrow = self.narrow;
         let (tile, glyph) = if self.danger { (super::danger(), super::danger()) } else { (warm(), c("focus")) };
-        let actions = self.actions.map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel, primary) });
+        let danger = self.danger;
+        let actions = self.actions.map(|(cancel, primary)| (cancel, if danger { primary.destructive() } else { primary })).map(|(cancel, primary)| if narrow { (cancel.fit(), primary.fit()) } else { (cancel, primary) });
         let dismiss = self.on_dismiss;
         let close = dismiss.clone();
         let scrim_dismiss = dismiss;

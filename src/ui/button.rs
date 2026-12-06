@@ -58,6 +58,14 @@ impl Button {
         self
     }
 
+    /// A primary in a dialog that deletes or removes something becomes `Danger`.
+    pub(crate) fn destructive(mut self) -> Self {
+        if self.kind == ButtonKind::Primary {
+            self.kind = ButtonKind::Danger;
+        }
+        self
+    }
+
     /// Undoes `grow`: a narrow dialog sizes its buttons to their labels.
     pub(crate) fn fit(mut self) -> Self {
         self.grow = false;

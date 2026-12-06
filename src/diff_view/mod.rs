@@ -33,7 +33,7 @@ pub const VIEW: &str = "diff";
 
 /// The changed-files tree on the pane's left: resizes and folds away as Drive's tree does, and
 /// every diff pane keeps the same width.
-const RAIL: Spec = Spec { key: "diff.rail", side: side_width::Side::Left, default: Size::Px(260.0), min: 180.0, max_share: 0.5 };
+const RAIL: Spec = Spec { key: "diff.rail", side: side_width::Side::Left, default: Size::Px(shell::SIDEBAR), min: 180.0, max_share: 0.5 };
 const HEADER: f32 = 32.0;
 
 #[derive(Clone, Copy)]

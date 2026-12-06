@@ -57,13 +57,12 @@ impl Render for Confirm {
             self.focus.focus(window, cx);
         }
         let weak = cx.entity().downgrade();
-        let primary_kind = if self.danger { ButtonKind::Danger } else { ButtonKind::Primary };
         div().id("confirm").absolute().inset_0().track_focus(&self.focus).child(
             Dialog::new("confirm-panel", self.title.clone(), Icon::Ban)
                 .child(div().text_size(z(13.0)).text_color(c("muted")).child(self.detail.clone()))
                 .actions(
                     Button::new("confirm-cancel", "Cancel", ButtonKind::Secondary).on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Cancel))),
-                    Button::new("confirm-primary", self.primary.clone(), primary_kind).kbd("\u{21b5}").on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),
+                    Button::new("confirm-primary", self.primary.clone(), ButtonKind::Primary).kbd("\u{21b5}").on_click(cx.listener(|_, _, _, cx| cx.emit(ConfirmEvent::Confirm))),
                 )
                 .narrow()
                 .danger(self.danger)

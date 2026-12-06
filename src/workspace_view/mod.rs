@@ -947,15 +947,9 @@ impl WorkspaceView {
             Mode::Add => strings::add_title(),
         };
         let place = self.detail.as_ref().filter(|_| self.mode == Mode::Edit).map(|d| format!("{} \u{b7} {}", d.path, crate::new_session::machine_label(&d.machine)));
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
+        ui::shell::bar()
             .gap(z(10.0))
-            .h(z(44.0))
             .px(z(20.0))
-            .border_b_1()
-            .border_color(c("border"))
             .child(ui::icon(Icon::Chat, 15.0, c("muted")))
             .child(div().flex_none().text_size(z(14.0)).font_weight(FontWeight::MEDIUM).child(title))
             .when_some(place, |d, place| d.child(div().flex_1().min_w_0().truncate().text_size(z(11.5)).text_color(c("dim")).child(place)))

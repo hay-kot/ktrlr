@@ -276,7 +276,8 @@ impl Render for SessionRisk {
             RiskState::Ready(risk) => risk.branch.clone(),
             _ => None,
         };
-        let mut dialog = Dialog::new("session-risk-panel", lifecycle.title(), Icon::Ban).child(
+        // Both end the session's terminals and can drop its checkout.
+        let mut dialog = Dialog::new("session-risk-panel", lifecycle.title(), Icon::Ban).danger(true).child(
             div()
                 .flex()
                 .flex_col()

@@ -54,8 +54,51 @@ fn files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Which lines of a Rust file are test code: each item under a `#[cfg(test)]` (a `mod tests { }`,
+/// a test-only fn or use), to its closing brace at the item's own indent. Production code after a
+/// test module is still scanned. A raw string's lines (mod scripts in tests) never close the item,
+/// even when one starts with `}`.
+fn test_lines(source: &str) -> Vec<bool> {
+    let mut marks = Vec::new();
+    let (mut next_is_test, mut open_until, mut in_raw): (bool, Option<String>, bool) = (false, None, false);
+    for line in source.lines() {
+        let indent = &line[..line.len() - line.trim_start().len()];
+        if let Some(close) = &open_until {
+            marks.push(true);
+            let opens = line.matches("r#\"").count();
+            let closes = line.matches("\"#").count();
+            if in_raw {
+                in_raw = closes == 0;
+            } else if opens > closes {
+                in_raw = true;
+            } else if line.starts_with(close.as_str()) {
+                open_until = None;
+            }
+            continue;
+        }
+        if line.trim_start().starts_with("#[cfg(test)]") {
+            marks.push(true);
+            next_is_test = true;
+            continue;
+        }
+        if next_is_test {
+            marks.push(true);
+            if line.trim_start().starts_with("#[") {
+                continue;
+            }
+            next_is_test = false;
+            if line.trim_end().ends_with('{') {
+                open_until = Some(format!("{indent}}}"));
+            }
+            continue;
+        }
+        marks.push(false);
+    }
+    marks
+}
+
 /// The lines of `source` that hold a literal colour outside the allowlist.
-/// Rust test code is skipped: from a file's `#[cfg(test)]` on, and `*_tests.rs`.
+/// Rust test code is skipped: items under `#[cfg(test)]`, and `*_tests.rs`.
 fn literals(file: &str, source: &str) -> Vec<String> {
     if ALLOWED_FILES.iter().any(|(allowed, _)| file == *allowed || file.starts_with(&format!("{allowed}/"))) {
         return Vec::new();
@@ -65,10 +108,11 @@ fn literals(file: &str, source: &str) -> Vec<String> {
         return Vec::new();
     }
     let re = literal_colour();
+    let tests = if rust { test_lines(source) } else { Vec::new() };
     source
         .lines()
         .enumerate()
-        .take_while(|(_, line)| !(rust && line.starts_with("#[cfg(test)]")))
+        .filter(|(n, _)| !tests.get(*n).copied().unwrap_or(false))
         .filter(|(_, line)| re.is_match(&transparent(line)))
         .filter(|(_, line)| !ALLOWED_LINES.iter().any(|(f, text, _)| *f == file && line.contains(text)))
         .map(|(n, line)| format!("{file}:{}: {}", n + 1, line.trim()))
@@ -107,5 +151,8 @@ fn a_planted_literal_colour_fails_the_guard() {
     assert!(literals("src/x.rs", "    .bg(c(\"scrim\"))").is_empty());
     assert!(literals("defaults/mods/x/main.js", r##"el.border_color("#00000000")"##).is_empty());
     assert!(literals("src/x.rs", "#[cfg(test)]\nfn t() { hsla(0.0, 0.0, 0.0, 1.0); }").is_empty());
+    assert!(literals("src/x.rs", "#[cfg(test)]\nmod tests {\n    fn t() {\n        hsla(0.0, 0.0, 0.0, 1.0);\n    }\n}").is_empty());
+    assert!(literals("src/x.rs", "#[cfg(test)]\nmod tests {\n    let js = r#\"\nclass A {\n}\n\"#;\n    hsla(0.0, 0.0, 0.0, 1.0);\n}").is_empty(), "a raw string's brace does not end the module");
+    assert_eq!(literals("src/x.rs", "#[cfg(test)]\nmod a;\n#[cfg(test)]\nmod tests {\n}\nfn paint() { hsla(0.0, 0.0, 0.0, 1.0); }").len(), 1, "code after a test module is scanned");
     assert!(literals("defaults/mods/win98/kit.js", r##"face: "#c0c0c0","##).is_empty());
 }
