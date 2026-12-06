@@ -504,8 +504,9 @@ pub(super) fn search_row(input: &Entity<InputState>) -> Div {
         .child(div().flex_1().min_w_0().child(Input::new(input)))
 }
 
-/// One row of a popover list. `at` is the keyboard's row; the others tint
-/// under the pointer when `hoverable`.
+/// One row of a popover list. `at` is the keyboard's row and wears `selected`,
+/// as in every menu; the others take the lighter `hover` under the pointer when
+/// `hoverable`.
 pub(crate) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -517,7 +518,7 @@ pub(crate) fn row(id: impl Into<ElementId>, at: bool, hoverable: bool) -> Statef
         .px(z(10.0))
         .py(z(7.0))
         .rounded(z(7.0))
-        .when(at, |d| d.bg(c("hover")))
+        .when(at, |d| d.bg(c("selected")))
         .when(!at && hoverable, |d| d.hover(|s| s.bg(c("hover"))))
 }
 

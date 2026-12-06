@@ -15,11 +15,16 @@ export default class PageMenu extends View {
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.at = 0;
   }
+  // Rows register their action as they render, in order, so the arrows and Enter walk the same list.
   row(id, path, name, action, query) {
     const t = theme();
+    const i = this.actions.push(action) - 1;
     return h_flex().id(id).h(31).px(9).gap(10).rounded(7).items_center().flex_none()
-      .text_color(t.foreground).cursor_pointer().hover(s => s.bg(t.selected))
+      .text_color(t.foreground).cursor_pointer()
+      .when(i === this.at, el => el.bg(t.selected))
+      .when(i !== this.at, el => el.hover(s => s.bg(t.hover)))
       .on_click(() => { closeOverlay(props().overlay); action(); })
       .child(svg(path).size(14).flex_none().text_color(t.muted)).child(div().flex_grow(1).min_w(0).truncate().child(name))
       // The query gives way first: the name is what someone picks by.
@@ -36,25 +41,41 @@ export default class PageMenu extends View {
     return this.row(`page-menu-view-${kind}-${v.id}`, "mods/page-bar/filter.svg", v.name, () => run("view.open", { kind, id: v.id }), v.query)
       .pl(33);
   }
-  sidebarMenu(t) {
+  keys(el, cx) {
+    return el.on_key_down((e) => {
+      if (e.modifiers.control || e.modifiers.platform || e.modifiers.alt) return;
+      const n = this.actions.length;
+      if (!n) return;
+      if (e.key === "down" || e.key === "up") {
+        this.at = (this.at + (e.key === "down" ? 1 : n - 1)) % n;
+        return cx.notify();
+      }
+      if (e.key !== "enter") return;
+      const action = this.actions[Math.min(this.at, n - 1)];
+      closeOverlay(props().overlay);
+      action();
+    });
+  }
+  sidebarMenu(t, cx) {
     const page = (layout()?.children ?? []).find(c => c.id === "page")?.children ?? [];
     const right = page.length > 1 && page[page.length - 1]?.id === "sidebar";
     const hidden = page.find(c => c.id === "sidebar")?.hidden;
-    return v_flex().w_full().h(10 + 2 * 31).bg(t.popover).p(5).text_size(12.8)
-      .id("page-menu").track_focus(this.handle)
+    return this.keys(v_flex().w_full().h(10 + 2 * 31).bg(t.popover).p(5).text_size(12.8)
+      .id("page-menu").track_focus(this.handle), cx)
       .child(this.row("page-menu-sidebar-toggle", "mods/page-bar/sidebar.svg", hidden ? "Show sidebar" : "Hide sidebar", () => run("layout.toggle", { id: "sidebar" })))
       .child(this.row("page-menu-sidebar-flip", "mods/page-bar/sidebar.svg", right ? "Move sidebar to the left" : "Move sidebar to the right", () => run("layout.flip", { id: "sidebar" })));
   }
-  render() {
+  render(cx) {
     const t = theme();
-    if (props().sidebar) return this.sidebarMenu(t);
+    this.actions = [];
+    if (props().sidebar) return this.sidebarMenu(t, cx);
     const kinds = pageKinds();
     const saved = views();
     const viewsOf = k => saved[k.layout] ?? [];
     const rows = kinds.reduce((n, k) => n + 1 + viewsOf(k).length, 0) + 2;
     const groups = kinds.filter((k, i) => i === 0 || kinds[i - 1].group !== k.group).length;
-    return v_flex().w_full().h(10 + rows * 31 + groups * GROUP_H + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(12.8)
-      .id("page-menu").track_focus(this.handle)
+    return this.keys(v_flex().w_full().h(10 + rows * 31 + groups * GROUP_H + (kinds.length ? 9 : 0)).bg(t.popover).p(5).text_size(12.8)
+      .id("page-menu").track_focus(this.handle), cx)
       .children(kinds.flatMap((k, i) => [
         ...(i === 0 || kinds[i - 1].group !== k.group ? [this.groupLabel(k.group)] : []),
         this.row(`page-menu-${k.layout}`, icon(k.icon), k.title, () => run("page.open", { kind: k.layout, new: true })),
