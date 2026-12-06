@@ -948,7 +948,8 @@ The main ones:
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
   (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
   by settings.json `editor`. The terminal editor (the default) runs `$VISUAL` or
-  `$EDITOR` as `<editor> +<line> ./<path>` in a pane split beside the session's
+  `$EDITOR` as `<editor> +<line> ./<path>` (or `./<path>:<line>`, see
+  `editor_line`) in a pane split beside the session's
   diff pane (else `pane`, the focused pane or the tab's first pane), in the
   checkout on the session's machine, with that machine's login and interactive
   shell profiles loaded: a remote session's file opens on its machine, in its
@@ -1469,6 +1470,10 @@ What's about the user, never a look:
   (through their URL; a file on another machine opens in their ssh remote mode,
   which needs the machine's ssh target, so a `--via` machine takes only the
   terminal editor). Changes apply to the next `file.edit`.
+- `editor_line`: how the terminal editor takes the line: `"auto"` (default:
+  `file:line` when the editor's program is `hx` or `helix`, else `+line file`,
+  which vi, vim, nvim, emacs, nano, micro and kakoune read), `"plus"` or
+  `"colon"` for an editor `"auto"` gets wrong.
 - `copy_on_select`: copy a mouse selection to the clipboard on release (default
   `true`). Set `false` to leave the clipboard untouched while keeping the selection
   visible; `terminal.copy` (Cmd+C/Ctrl+Shift+C) still copies it. Where Linux

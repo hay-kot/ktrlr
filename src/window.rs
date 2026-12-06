@@ -2387,7 +2387,7 @@ impl AppWindow {
             return Ok(json!({ "url": url }));
         }
         let target = pane.or_else(|| self.editor_beside(&found.session)).ok_or_else(|| format!("open session {} first: the editor opens in a pane of its tab", found.session))?;
-        let line_of_shell = crate::editor::shell_line(&crate::editor::terminal_argv(line, &found.path));
+        let line_of_shell = crate::editor::shell_line(&crate::editor::terminal_argv(self.person.editor_line, line, &found.path));
         // Unlike an agent's argv, no shell of ours waits after the editor: it ends as an editor's tab would.
         let program = Program { argv: Some(crate::remote_shell::run_line(&line_of_shell)), env: BTreeMap::new(), name: "editor".into(), role: "shell" };
         let opened = self.split_program(target, Axis::Row, program, Some(found.folder), window)?;
@@ -11572,7 +11572,7 @@ mod tests {
             assert_eq!((opened["terminal"].as_str(), opened["role"].as_str(), opened["tab"].as_str()), (Some("editor"), Some("shell"), Some("a")), "{opened}");
             let argv: Vec<&str> = opened["argv"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
             let line = argv.last().unwrap();
-            assert!(line.contains("'12' './src/a.rs'") && line.contains("EDITOR"), "the editor gets the line and the file: {line}");
+            assert!(line.contains("'auto' '12' './src/a.rs'") && line.contains("EDITOR"), "the editor gets the line and the file: {line}");
             assert_eq!(this.model.space("s-1").unwrap().tabs[0].root.panes().len(), 2, "beside the pane, in the session's tab");
         });
 

@@ -19,14 +19,50 @@ impl Editor {
     }
 }
 
+/// `settings.json` `editor_line`: how a terminal editor takes the line to open at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EditorLine {
+    /// By the editor's program name: `file:line` for helix, `+line file` for the rest.
+    #[default]
+    Auto,
+    /// `+line file`: vi, vim, nvim, emacs, nano, micro, kakoune.
+    Plus,
+    /// `file:line`: helix.
+    Colon,
+}
+
+impl EditorLine {
+    pub fn is_auto(&self) -> bool {
+        *self == Self::Auto
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Plus => "plus",
+            Self::Colon => "colon",
+        }
+    }
+}
+
 /// The command of a terminal editor pane, run in the checkout on the file's machine, inside
 /// that machine's login and interactive shell (so `$EDITOR` from an rc file is set).
-/// `$EDITOR` is left unquoted on purpose: `EDITOR="nvim -p"` must split into its words.
+/// The editor is only known there, so the script picks the line form from its program name.
+/// `$e` is left unquoted on purpose: `EDITOR="nvim -p"` must split into its words.
 /// The `./` keeps a file named like `-x` from reading as an option.
-pub fn terminal_argv(line: Option<u32>, relative: &str) -> Vec<String> {
-    let script = r#"exec ${VISUAL:-${EDITOR:-vi}} ${1:+"+$1"} "$2""#;
+pub fn terminal_argv(style: EditorLine, line: Option<u32>, relative: &str) -> Vec<String> {
+    let script = r#"e=${VISUAL:-${EDITOR:-vi}}
+style=$1
+if [ "$style" = auto ]; then
+  name=${e%% *}
+  case ${name##*/} in hx|helix) style=colon ;; *) style=plus ;; esac
+fi
+if [ -z "$2" ]; then exec $e "$3"; fi
+if [ "$style" = colon ]; then exec $e "$3:$2"; fi
+exec $e "+$2" "$3""#;
     let line = line.filter(|l| *l > 0).map(|l| l.to_string()).unwrap_or_default();
-    ["sh", "-c", script, "edit", &line, &format!("./{relative}")].map(str::to_owned).to_vec()
+    ["sh", "-c", script, "edit", style.word(), &line, &format!("./{relative}")].map(str::to_owned).to_vec()
 }
 
 /// `argv` as one line for a machine's own shell (`remote_shell::run_line`): every word single-quoted,
@@ -86,7 +122,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_terminal_editor_gets_the_line_and_the_file_with_editor_words_split() {
+    fn the_terminal_editor_gets_the_line_in_its_own_form_and_the_file() {
         let dir = std::env::temp_dir().join(format!("ktrlr-editor-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let out = dir.join("args");
@@ -94,19 +130,30 @@ mod tests {
         std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", out.display())).unwrap();
         std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         // As a pane runs it: one line in the machine's own shell, here plain sh with no profiles.
-        let run = |line: Option<u32>, visual: Option<&str>| {
-            let argv = crate::remote_shell::run_line(&shell_line(&terminal_argv(line, "src/a b's.rs")));
+        let run = |style: EditorLine, line: Option<u32>, editor: &str| {
+            let argv = crate::remote_shell::run_line(&shell_line(&terminal_argv(style, line, "src/a b's.rs")));
             let mut cmd = std::process::Command::new(&argv[0]);
-            cmd.args(&argv[1..]).env("SHELL", "/bin/sh").env("HOME", &dir).env_remove("VISUAL").env("EDITOR", format!("{} -p", stub.display()));
-            if let Some(v) = visual {
-                cmd.env("VISUAL", v);
-            }
+            cmd.args(&argv[1..]).env("SHELL", "/bin/sh").env("HOME", &dir).env_remove("VISUAL").env("EDITOR", editor);
             assert!(cmd.status().unwrap().success());
             std::fs::read_to_string(&out).unwrap()
         };
-        assert_eq!(run(Some(12), None), "-p\n+12\n./src/a b's.rs\n");
-        assert_eq!(run(None, None), "-p\n./src/a b's.rs\n", "no line, no +");
-        assert_eq!(run(Some(4), Some(&stub.display().to_string())), "+4\n./src/a b's.rs\n", "VISUAL wins");
+        let stub_p = format!("{} -p", stub.display());
+        assert_eq!(run(EditorLine::Auto, Some(12), &stub_p), "-p\n+12\n./src/a b's.rs\n", "words split, +line");
+        assert_eq!(run(EditorLine::Auto, None, &stub_p), "-p\n./src/a b's.rs\n", "no line, no +");
+        assert_eq!(run(EditorLine::Colon, Some(4), &stub_p), "-p\n./src/a b's.rs:4\n", "the setting wins");
+        let hx = dir.join("bin").join("hx");
+        std::fs::create_dir_all(hx.parent().unwrap()).unwrap();
+        std::fs::copy(&stub, &hx).unwrap();
+        assert_eq!(run(EditorLine::Auto, Some(7), &hx.display().to_string()), "./src/a b's.rs:7\n", "helix by its name");
+        assert_eq!(run(EditorLine::Plus, Some(7), &hx.display().to_string()), "+7\n./src/a b's.rs\n");
+        let visual = {
+            let argv = crate::remote_shell::run_line(&shell_line(&terminal_argv(EditorLine::Auto, Some(4), "a.rs")));
+            let mut cmd = std::process::Command::new(&argv[0]);
+            cmd.args(&argv[1..]).env("SHELL", "/bin/sh").env("HOME", &dir).env("VISUAL", &hx).env("EDITOR", &stub);
+            assert!(cmd.status().unwrap().success());
+            std::fs::read_to_string(&out).unwrap()
+        };
+        assert_eq!(visual, "./a.rs:4\n", "VISUAL wins over EDITOR");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
