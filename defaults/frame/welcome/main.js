@@ -125,7 +125,7 @@ export default class Welcome extends View {
     cx.timer.every(500, startWhenConnected);
     // Machines added meanwhile (the Add a machine dialog) appear.
     cx.timer.every(3000, (cx) => {
-      if (this.page !== 2) return;
+      if (this.page !== PAGES) return;
       cx.spawn(async (cx) => {
         await this.loadMachines();
         cx.notify();
@@ -178,7 +178,13 @@ export default class Welcome extends View {
         rows = catalog.filter((p) => found.has(p.command)).map((p) => {
           const d = found.get(p.command);
           const row = old.get(p.key) ?? { ...p, use: anyProfile ? Boolean(d.profile) : true, level: d.profile?.level ?? "ask", error: null };
-          return Object.assign(row, { path: d.found, levels: d.levels, profile: d.profile });
+          Object.assign(row, { path: d.found, levels: d.levels, profile: d.profile, wiring: d.wiring });
+          if (row.wireMcp === undefined) {
+            const now = d.wiring.current;
+            const any = now.mcp || now.skills;
+            Object.assign(row, { wireMcp: d.wiring.mcp && (any ? now.mcp : true), wireSkills: d.wiring.skills && (any ? now.skills : true), wireError: null });
+          }
+          return row;
         });
         if (!rows.some((r) => r.key === state.default && r.use)) {
           const used = rows.filter((r) => r.use);
@@ -228,11 +234,37 @@ export default class Welcome extends View {
   }
 
   next(cx) {
-    if (this.page !== 1) return this.go(this.page + 1, cx);
+    const apply = { 1: () => this.applyAgents(cx), 2: () => this.applyWiring(cx) }[this.page];
+    if (!apply) return this.go(this.page + 1, cx);
     if (!this.daemonConnected() || this.agentState[this.agentMachine]?.applying) return;
+    const from = this.page;
     cx.spawn(async (cx) => {
-      if (await this.applyAgents(cx)) this.go(2, cx);
+      if (await apply()) this.go(from + 1, cx);
     });
+  }
+
+  // Writes the wiring of each picked agent that differs from what the machine has now.
+  async applyWiring(cx) {
+    const machine = this.agentMachine;
+    const state = this.agentState[machine];
+    const rows = (state?.rows ?? []).filter((r) => r.use && (r.wireMcp !== r.wiring.current.mcp || r.wireSkills !== r.wiring.current.skills));
+    if (!rows.length) return true;
+    state.applying = true;
+    rows.forEach((r) => (r.wireError = null));
+    cx.notify();
+    let ok = true;
+    for (const r of rows) {
+      const answer = await daemonCall("agent.wire", { machine, agent: r.command, mcp: r.wireMcp, skills: r.wireSkills });
+      if (!answer.ok) {
+        r.wireError = answer.error?.message || "It didn't work.";
+        ok = false;
+        break;
+      }
+      r.wiring = { ...r.wiring, current: { mcp: r.wireMcp, skills: r.wireSkills } };
+    }
+    state.applying = false;
+    cx.notify();
+    return ok;
   }
 
   go(page, cx) {
@@ -474,7 +506,7 @@ export default class Welcome extends View {
       .h(16)
       .rounded(4)
       .border_1()
-      .border_color(on ? t.accent : t.input)
+      .border_color(on ? t.accent : enabled ? t.input : t.dim)
       .when(on, (el) => el.bg(t.accent))
       .flex()
       .items_center()
@@ -540,6 +572,56 @@ export default class Welcome extends View {
           .when(!levels, (el) => el.tooltip(`No permission levels for ${r.name}`))
           .child(levels ? levelSegment : div().h(30).px(11).flex().items_center().rounded(8).border_1().border_color(t.border).opacity(0.4).text_size(12.5).text_color(t.muted).child("No levels")),
       );
+  }
+
+  wireRow(t, state, r) {
+    const locked = state.applying;
+    const box = (key, field, label, can, why) =>
+      h_flex()
+        .gap(8)
+        .items_center()
+        .when(!can, (el) => el.tooltip(why))
+        .opacity(can ? 1 : 0.4)
+        .child(this.checkbox(t, `w-wire-${key}-${r.key}`, r[field], can && !locked, (cx) => {
+          r[field] = !r[field];
+          r.wireError = null;
+          cx.notify();
+        }))
+        .child(div().text_size(13).text_color(t.foreground).child(label));
+    return v_flex()
+      .gap(4)
+      .child(
+        h_flex()
+          .gap(16)
+          .items_center()
+          .child(div().w(110).flex_none().text_size(13.5).font_semibold().text_color(t.foreground).child(r.name))
+          .child(div().w(120).flex_none().child(box("mcp", "wireMcp", "ktrl tools", r.wiring.mcp, `${r.name} takes MCP servers only from its own config`)))
+          .child(div().child(box("skills", "wireSkills", "Skills", r.wiring.skills, `${r.name} takes skills only from files in the checkout`))),
+      )
+      .when(Boolean(r.wireError), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.blocked).child(r.wireError)));
+  }
+
+  pageConnect(t) {
+    const machines = this.connectedMachines();
+    const machine = machines.includes(this.agentMachine) ? this.agentMachine : "local";
+    const state = this.agentState[machine];
+    const rows = (state?.rows ?? []).filter((r) => r.use);
+    return v_flex()
+      .gap(16)
+      .child(this.title(t, "Let your agents drive Ktrlr", `They get ktrl's tools (sessions, tasks, Drive) and the Ktrlr skills in every session Ktrlr starts${machine === "local" ? "" : ` on ${machine}`}.`))
+      .child(
+        v_flex()
+          .gap(14)
+          .opacity(state?.applying ? 0.5 : 1)
+          .when(rows.length === 0, (el) => el.child(div().h(40).text_size(13).text_color(t.muted).child("No agents picked. Go back to pick one, or skip this.")))
+          .children(rows.map((r) => this.wireRow(t, state, r))),
+      )
+      .child(this.para(t, "That means sessions from the new-session dialog, ktrl session create and tasks. Agents started from the new-tab menu in a plain terminal, and rule terminals, do not get it."))
+      .child(this.para(t, "It is added when a session starts. Your ~/.claude and ~/.codex are not touched."));
+  }
+
+  pageLast(t) {
+    return v_flex().gap(22).child(this.pageFour(t)).child(div().h(1).bg(t.border)).child(this.pageMachines(t));
   }
 
   pageAgents(t) {
@@ -608,7 +690,7 @@ export default class Welcome extends View {
       .child(div().w(8).h(8).rounded(4).bg(ok ? t.ansi2 : t.dim));
   }
 
-  pageTwo(t) {
+  pageMachines(t) {
     return v_flex()
       .gap(18)
       .child(this.title(t, "Add your other machines", "Pick a host from your ssh config. Ktrlr connects, installs what it needs there, and lists that machine in the sidebar with its own sessions."))
@@ -838,7 +920,7 @@ export default class Welcome extends View {
               .overflow_y_scroll()
               // Padding inside, not on the scroll area: there it counts as
               // content and a page that fits still shows a bar.
-              .child(div().px(22).pt(22).pb(20).child([this.pageAgents, this.pageTwo, this.pageThree, this.pageOne, this.pageHive, this.pageFour][this.page - 1].call(this, t))),
+              .child(div().px(22).pt(22).pb(20).child([this.pageAgents, this.pageConnect, this.pageThree, this.pageOne, this.pageHive, this.pageLast][this.page - 1].call(this, t))),
           )
           .child(Scrollbar.vertical("w-body").mode("always").absolute().inset_0()),
       )
@@ -857,7 +939,7 @@ export default class Welcome extends View {
           .when(this.page > 1, (el) => el.child(this.button(t, "w-back", "Back", false, (_e, cx) => this.go(this.page - 1, cx))))
           .child(
             this.page < PAGES
-              ? this.button(t, "w-next", this.page === 2 && !this.machines.length ? "Not now" : "Next", true, (_e, cx) => this.next(cx), "arrow-right").opacity(this.page === 1 && !this.daemonConnected() ? 0.4 : 1)
+              ? this.button(t, "w-next", "Next", true, (_e, cx) => this.next(cx), "arrow-right").opacity(this.page === 1 && !this.daemonConnected() ? 0.4 : 1)
               : this.button(t, "w-start", spaces().length ? "Done" : "Open a terminal", true, () => this.start(), "arrow-right"),
           ),
       );
