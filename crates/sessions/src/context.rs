@@ -16,7 +16,7 @@ pub struct ContextUse {
     pub window: Option<u64>,
     /// Percent of the window used, 0 to 100.
     pub percent: u8,
-    /// Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).
+    /// Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).
     pub source: String,
 }
 
@@ -61,11 +61,20 @@ fn status_bar(line: &str) -> Option<ContextUse> {
     })
 }
 
-/// `73% context left`, case-insensitive.
+/// `73% context left`, or `Context 73% left` as newer Codex prints it; case-insensitive.
 fn context_left(line: &str) -> Option<ContextUse> {
     let lower = line.to_lowercase();
-    let at = lower.find("% context left")?;
-    let digits: String = lower[..at].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+    let digits: String = if let Some(at) = lower.find("% context left") {
+        lower[..at].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect()
+    } else {
+        let start = lower.find("context ")? + "context ".len();
+        let rest = &lower[start..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        if !rest[digits.len()..].starts_with("% left") {
+            return None;
+        }
+        digits
+    };
     if digits.is_empty() || digits.len() > 3 {
         return None;
     }
@@ -115,6 +124,8 @@ mod tests {
     fn codex_shows_what_is_left() {
         let screen = "› \n\n  73% context left · ? for shortcuts\n";
         assert_eq!(read(screen), Some(ContextUse { used: None, window: None, percent: 27, source: "context-left".into() }));
+        assert_eq!(read("  GPT-6.2-Sol default · Context 98% left · ~/demo · main · 5h 100% left\n").map(|c| c.percent), Some(2));
+        assert_eq!(read("  5h 100% left\n"), None, "a rate limit is not the context");
     }
 
     #[test]

@@ -11990,7 +11990,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -12068,7 +12068,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -12314,7 +12314,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -12738,7 +12738,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -12816,7 +12816,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -13079,7 +13079,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -13454,7 +13454,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -13532,7 +13532,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -13711,7 +13711,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -14112,7 +14112,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -14150,7 +14150,7 @@
               }
             ],
             "default": null,
-            "description": "For an agent, its input box as this screen shows it; None for a shell or a screen with no box. Text in it is never certain: a plain read cannot tell a dim suggestion from typing."
+            "description": "For an agent, its input box as this screen shows it; None for a shell or a screen with no box. Dim text (Claude Code's prompt suggestion, Codex's placeholder) is not input; `certain` is false only when the core could not give a styled read."
           },
           "session": {
             "type": "string"
@@ -14211,7 +14211,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -14289,7 +14289,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -14468,7 +14468,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -14923,7 +14923,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -15001,7 +15001,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -15180,7 +15180,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -15459,7 +15459,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -15537,7 +15537,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -15716,7 +15716,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -15995,7 +15995,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -16073,7 +16073,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -16252,7 +16252,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -16567,7 +16567,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -16645,7 +16645,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -16824,7 +16824,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",
@@ -17121,7 +17121,7 @@
                 "type": "integer"
               },
               "source": {
-                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left`).",
+                "description": "Which reading found it: `status-bar` (`117k/1m 12%` in a `·`-separated line, as a Claude Code status line prints it) or `context-left` (Codex's `73% context left` or `Context 73% left`).",
                 "type": "string"
               },
               "used": {
@@ -17199,7 +17199,7 @@
             "description": "The text in an agent's input box.",
             "properties": {
               "certain": {
-                "description": "True when the reading cannot be a suggestion or placeholder: only an empty box is.",
+                "description": "True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.",
                 "type": "boolean"
               },
               "source": {
@@ -17378,7 +17378,7 @@
                   }
                 ],
                 "default": null,
-                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`."
+                "description": "An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`."
               },
               "machine": {
                 "description": "The machine its core runs on (`local` for this one), from the address.",

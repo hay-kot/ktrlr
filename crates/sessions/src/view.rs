@@ -76,7 +76,7 @@ pub struct SessionTerminal {
     /// An agent's context use, read from its screen's status line when its status or turn moves; None when the screen shows none.
     #[serde(default)]
     pub context: Option<crate::context::ContextUse>,
-    /// An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Text in it is never certain: see `InputBox`.
+    /// An agent's input box, read from its screen when its status or turn moves; None when the screen shows no box. Dim suggestions are not input: see `InputBox`.
     #[serde(default)]
     pub input: Option<crate::input::InputBox>,
 }

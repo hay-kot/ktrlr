@@ -12,6 +12,7 @@ use core_client::watch::{Change, Filter, Watch};
 use core_client::{ConnectOptions, Core};
 use ktrlr_ops::core::terminals::{SendText, SentOut, TerminalInfo, TerminalKeys, TerminalList, TerminalListOut, TerminalRead, TerminalReadOut, TerminalReport, TerminalSend, split_label};
 use ktrlr_proto::{ErrorKind, RpcError};
+use sessions::screen::Screen;
 
 use crate::Router;
 
@@ -38,6 +39,10 @@ pub trait Terminals: Send + Sync {
     /// Sets labels on a terminal; an empty value removes the label.
     fn label(&self, terminal: &str, labels: &Labels) -> Result<(), RpcError>;
     fn watch(&self) -> Result<Box<dyn ChangeStream>, RpcError>;
+    /// The screen with its dim cells known where the core can paint it, else as plain text.
+    fn screen(&self, terminal: &str) -> Result<Screen, RpcError> {
+        Ok(Screen::plain(&self.read(terminal, 0)?.text))
+    }
     /// One terminal, live or finished. `box/t7` reaches another machine's core.
     fn get(&self, terminal: &str) -> Result<Terminal, RpcError> {
         self.list(&Labels::new(), true)?.into_iter().find(|t| t.address == terminal).ok_or_else(|| RpcError::new(ErrorKind::NotFound, format!("no terminal {terminal}")))
@@ -156,6 +161,17 @@ impl Terminals for CoreLink {
         self.with(|core| core.keys(terminal, keys))
     }
 
+    fn screen(&self, terminal: &str) -> Result<Screen, RpcError> {
+        // Not through `with`: a paint that fails says nothing about the connection, and the plain read below finds out.
+        match self.core()?.paint(terminal, PAINT_QUIET, PAINT_LIMIT) {
+            Ok(paint) => Ok(Screen::from_paint(&paint.bytes, paint.cols, paint.rows)),
+            Err(e) => {
+                tracing::debug!(%terminal, "no styled paint, reading plain text: {e:#}");
+                Ok(Screen::plain(&self.read(terminal, 0)?.text))
+            }
+        }
+    }
+
     fn kill(&self, terminal: &str) -> Result<(), RpcError> {
         self.with(|core| core.kill(terminal))
     }
@@ -181,6 +197,10 @@ impl Terminals for CoreLink {
 }
 
 pub(crate) const DEFAULT_LINES: usize = 200;
+
+/// The core sends a paint as soon as the attach answers, in one or a few frames.
+const PAINT_QUIET: Duration = Duration::from_millis(40);
+const PAINT_LIMIT: Duration = Duration::from_secs(2);
 
 pub(crate) fn info(t: &Terminal) -> TerminalInfo {
     TerminalInfo {
@@ -214,8 +234,7 @@ pub(crate) fn send_text(terminals: &dyn Terminals, address: &str, text: &str, op
     }
     if options.if_input_empty {
         // Core's own wait for a person's unsent draft covers keys typed between this read and the delivery.
-        let screen = terminals.read(address, 0)?;
-        match sessions::input::read(&screen.text) {
+        match sessions::input::read(&terminals.screen(address)?) {
             Some(input) if input.text.is_empty() => {}
             Some(input) => return Err(RpcError::new(ErrorKind::Conflict, format!("{address}'s input box holds {:?}; nothing typed", input.text)).detail(serde_json::to_value(&input).unwrap_or_default())),
             None => return Err(RpcError::new(ErrorKind::Conflict, format!("{address} shows no input box; nothing typed"))),

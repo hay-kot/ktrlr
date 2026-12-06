@@ -1,20 +1,22 @@
-//! What an agent's input box holds, read from its screen as plain text.
+//! What an agent's input box holds, read from its screen.
 //!
-//! A plain-text read cannot tell typed text from a dim prompt suggestion
-//! (Claude Code) or placeholder (Codex): both print in the same cells. So an
-//! empty box is certain, and text is reported with `certain: false`. An agent
-//! that never shows suggestions (Claude Code with `promptSuggestionEnabled:
-//! false`) shows typed text only, and a client that set that can trust it.
+//! Claude Code's prompt suggestion and Codex's placeholder print dim in the
+//! cells typed text would take. A styled read (`Screen::from_paint`) blanks
+//! dim cells first, so what it finds is typed and certain. A plain-text read
+//! cannot tell the two apart: an empty box is certain, and text is reported
+//! with `certain: false`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+use crate::screen::Screen;
 
 /// The text in an agent's input box.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct InputBox {
     /// What the box holds, lines joined with `\n`, trailing spaces trimmed. Empty when the box is empty.
     pub text: String,
-    /// True when the reading cannot be a suggestion or placeholder: only an empty box is.
+    /// True when the text cannot be a suggestion or placeholder: a styled read, which drops dim text, or an empty box.
     pub certain: bool,
     /// Which reading found the box: `claude-box` (between Claude Code's two `─` rules) or `prompt-line` (a `›` prompt, as Codex draws it).
     pub source: String,
@@ -25,10 +27,13 @@ const BOTTOM_LINES: usize = 40;
 const PROMPTS: [char; 4] = ['❯', '>', '›', '▌'];
 
 /// The input box the screen shows, None when it shows none (a dialog, a menu, a shell).
-pub fn read(screen: &str) -> Option<InputBox> {
-    let lines: Vec<&str> = screen.trim_end().lines().collect();
+pub fn read(screen: &Screen) -> Option<InputBox> {
+    let text = screen.undimmed_text();
+    let lines: Vec<&str> = text.lines().collect();
     let bottom = &lines[lines.len().saturating_sub(BOTTOM_LINES)..];
-    claude_box(bottom).or_else(|| prompt_line(bottom))
+    let mut found = claude_box(bottom).or_else(|| prompt_line(bottom))?;
+    found.certain |= screen.styled();
+    Some(found)
 }
 
 fn is_rule(line: &str) -> bool {
@@ -73,6 +78,10 @@ fn prompt_line(lines: &[&str]) -> Option<InputBox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read(text: &str) -> Option<InputBox> {
+        super::read(&Screen::plain(text))
+    }
 
     const RULE: &str = "────────────────────────────────────────";
 

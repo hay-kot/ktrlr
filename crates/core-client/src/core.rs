@@ -93,6 +93,13 @@ pub struct Attached {
     pub terminal: Value,
 }
 
+/// A viewer's paint of a terminal (`Core::paint`) and the terminal's size in cells.
+pub struct Paint {
+    pub bytes: Vec<u8>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
 #[derive(Debug)]
 pub struct ConnectError(pub String);
 
@@ -405,6 +412,13 @@ impl Core {
             result = active?;
             channel = channel_of(&result)?;
         }
+        let automatic_input = self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true;
+        let stream = self.route(channel, automatic_input);
+        Ok(Attached { channel, stream, terminal: result["terminal"].clone(), size_control: params["size_control"] == true && result["size_control"] == true })
+    }
+
+    /// Starts delivering `channel`'s frames, including any that arrived before the attach answered.
+    fn route(&self, channel: u32, automatic_input: bool) -> async_channel::Receiver<Stream> {
         let (tx, rx) = async_channel::unbounded();
         let mut r = self.routes.lock().unwrap();
         let mut closed = r.closed;
@@ -414,11 +428,51 @@ impl Core {
         }
         if !closed {
             r.streams.insert(channel, tx);
+            if automatic_input {
+                r.automatic_input.insert(channel);
+            }
         }
-        if !closed && self.hello["features"].as_array().is_some_and(|features| features.iter().any(|f| f == "automatic_input")) && result["automatic_input"] == true {
-            r.automatic_input.insert(channel);
+        rx
+    }
+
+    /// The terminal's screen as a viewer would paint it, escape sequences and all,
+    /// from a watch-only attach: it never types, resizes or takes the terminal from
+    /// its viewers. The core sends the paint at once; it ends when the stream has
+    /// been quiet for `quiet`, or at `limit`. Output the program prints meanwhile is
+    /// part of it, as it would be on a viewer's screen.
+    pub fn paint(&self, terminal: &str, quiet: Duration, limit: Duration) -> Result<Paint> {
+        let result = self.call("terminal.attach", json!({"terminal": terminal, "cols": 80, "rows": 24, "observe": true}))?;
+        let channel = result["channel"].as_u64().map(|ch| ch as u32).ok_or_else(|| anyhow!("attach returned no channel"))?;
+        let size = |key: &str| result["terminal"][key].as_u64().and_then(|n| u16::try_from(n).ok());
+        let stream = self.route(channel, false);
+        let started = std::time::Instant::now();
+        let mut last_data = None;
+        let mut bytes = Vec::new();
+        let ended = loop {
+            match stream.try_recv() {
+                Ok(Stream::Data(data)) => {
+                    self.credit(channel, data.len());
+                    bytes.extend(data);
+                    last_data = Some(std::time::Instant::now());
+                }
+                Ok(Stream::SizeControl { .. }) => {}
+                Ok(Stream::Closed(_) | Stream::Lost) | Err(async_channel::TryRecvError::Closed) => break true,
+                Err(async_channel::TryRecvError::Empty) => {
+                    if last_data.is_some_and(|at| at.elapsed() >= quiet) || started.elapsed() >= limit {
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        };
+        if !ended {
+            self.detach(channel);
         }
-        Ok(Attached { channel, stream: rx, terminal: result["terminal"].clone(), size_control: params["size_control"] == true && result["size_control"] == true })
+        match (size("cols"), size("rows")) {
+            (Some(cols), Some(rows)) if !bytes.is_empty() => Ok(Paint { bytes, cols, rows }),
+            (Some(_), Some(_)) => bail!("{terminal} sent no paint"),
+            _ => bail!("terminal.attach returned no size for {terminal}"),
+        }
     }
 
     /// Whether replies on `channel` go out as automatic input rather than typing.

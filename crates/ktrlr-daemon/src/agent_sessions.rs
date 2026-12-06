@@ -401,11 +401,10 @@ impl ScreenReads {
         if due.is_empty() && gone.is_empty() {
             return;
         }
-        // Screen only: history is not needed, and a full-screen app is never scrolled for it.
         let read: Vec<(String, Option<sessions::context::ContextUse>, Option<sessions::input::InputBox>)> = due
             .into_iter()
-            .filter_map(|address| match inner.terminals.read(&address, 0) {
-                Ok(screen) => Some((address, sessions::context::read(&screen.text), sessions::input::read(&screen.text))),
+            .filter_map(|address| match inner.terminals.screen(&address) {
+                Ok(screen) => Some((address, sessions::context::read(&screen.text()), sessions::input::read(&screen))),
                 Err(e) => {
                     tracing::debug!(terminal = %address, "cannot read an agent's screen for its context use: {}", e.message);
                     None
@@ -1147,7 +1146,7 @@ pub fn session_handlers(router: &mut Router) {
     router.bind_free::<SessionRead>(|inner, _, input| {
         let (session, terminal, address, role) = target(inner, &input.session, input.terminal.as_deref())?;
         let read = inner.terminals.read(&address, input.lines.unwrap_or(DEFAULT_LINES))?;
-        let input = if role == Role::Agent { sessions::input::read(&read.text) } else { None };
+        let input = if role == Role::Agent { sessions::input::read(&inner.terminals.screen(&address)?) } else { None };
         Ok(SessionReadOut { session, terminal, address, text: read.text, complete: read.complete, input })
     });
 

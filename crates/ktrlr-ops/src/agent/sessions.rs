@@ -793,7 +793,7 @@ pub struct SessionReadOut {
     pub address: String,
     pub text: String,
     pub complete: bool,
-    /// For an agent, its input box as this screen shows it; None for a shell or a screen with no box. Text in it is never certain: a plain read cannot tell a dim suggestion from typing.
+    /// For an agent, its input box as this screen shows it; None for a shell or a screen with no box. Dim text (Claude Code's prompt suggestion, Codex's placeholder) is not input; `certain` is false only when the core could not give a styled read.
     #[serde(default)]
     pub input: Option<sessions::input::InputBox>,
 }

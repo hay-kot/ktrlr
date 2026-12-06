@@ -181,3 +181,22 @@ fn a_status_board_follows_working_blocked_done() {
     assert!(matches!(watch.try_next().as_slice(), [] | [Change::Event(_), ..]));
     session.core.kill(&address).unwrap();
 }
+
+#[test]
+fn a_paint_keeps_dim_text_and_leaves_the_size_alone() {
+    let Some(session) = session() else { return };
+    let address = session.core.run(&sh("printf 'typed \\033[2mdim\\033[0m done'; sleep 30")).unwrap();
+    wait_for("the program's output", || session.core.read(&address, 0).ok().filter(|r| r.text.contains("done")));
+    let size = || {
+        let t = session.core.call("terminal.get", serde_json::json!({"terminal": address})).unwrap();
+        (t["cols"].as_u64().unwrap() as u16, t["rows"].as_u64().unwrap() as u16)
+    };
+    let before = size();
+
+    let paint = session.core.paint(&address, Duration::from_millis(40), Duration::from_secs(2)).unwrap();
+    let text = String::from_utf8_lossy(&paint.bytes);
+    assert!(text.contains("typed ") && text.contains("\x1b[2mdim"), "the paint keeps the dim style: {text:?}");
+    assert_eq!((paint.cols, paint.rows), before, "the paint is of the terminal's own size");
+    assert_eq!(size(), before, "a watch-only attach never resizes");
+    session.core.kill(&address).unwrap();
+}
