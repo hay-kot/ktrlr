@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.78] - 2026-12-06
+
+### Features
+
+- [UI coming] An inbox on one home machine collects GitHub searches you define in workflow sheets (YAML files in the inbox folder of the config home), polls them on their interval and keeps what you have seen. Try it: `ktrl inbox list`
+
 ## [0.1.77] - 2026-12-06
 
 ### Features
