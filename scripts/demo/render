@@ -2,7 +2,7 @@
 # Turns a recorded clip into the files the site and the README use:
 #   <name>.mp4  H.264 for <video autoplay muted loop playsinline> on the site
 #   <name>.gif  for the README, because GitHub does not autoplay video
-#   <name>.png  the last frame, as the video's poster and for no-motion users
+#   <name>.webp the last frame, as the video's poster and for no-motion users
 #
 #   scripts/demo/render <clip.mp4> <out-dir> <name>
 #
@@ -27,5 +27,12 @@ ffmpeg -v error -y -i "$in" -i "$lights" -filter_complex "[0][1]overlay" -c:v li
   -tune animation -pix_fmt yuv420p -movflags +faststart -an "$dir/$name.mp4"
 ffmpeg -v error -y -i "$in" -i "$lights" -filter_complex "[0][1]overlay,fps=12,scale=1200:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
   -loop 0 "$dir/$name.gif"
-ffmpeg -v error -y -sseof -0.1 -i "$in" -i "$lights" -filter_complex "[0][1]overlay" -frames:v 1 "$dir/$name.png"
-ls -l "$dir/$name".{mp4,gif,png} | awk '{print $5, $NF}'
+# The poster is the first thing the hero paints, so it is a WebP at the
+# largest size the page shows (about 1100 CSS px, 2x).
+# (Homebrew's ffmpeg has no WebP encoder, so ImageMagick converts it.)
+poster=$(mktemp -t ktrlr-poster).png
+trap 'rm -f "$lights" "$poster"' EXIT
+ffmpeg -v error -y -sseof -0.1 -i "$in" -i "$lights" -filter_complex "[0][1]overlay,scale=2200:-2:flags=lanczos" \
+  -frames:v 1 "$poster"
+magick "$poster" -quality 80 "$dir/$name.webp"
+ls -l "$dir/$name".{mp4,gif,webp} | awk '{print $5, $NF}'

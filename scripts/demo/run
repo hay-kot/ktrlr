@@ -45,6 +45,11 @@ up() {
     "$bin" shot "$root/ready.png" >/dev/null 2>&1 && break
     sleep 0.2
   done
+  # The sidebar shows Sessions only: the other sections are empty in the
+  # demo world and draw the eye away from the agents.
+  for node in pinned agents terminals chats; do
+    "$bin" do layout.hide --id "$node" >/dev/null
+  done
   KTRL_BIN=$ktrl DEMO_BIN=$root/bin "$here/seed"
 }
 
