@@ -106,14 +106,14 @@ impl RenderOnce for Dialog {
             .max_w(relative(0.94))
             .rounded(z(12.0))
             .border_1()
-            .border_color(c("border"))
+            .border_color(c("panel_border"))
             .bg(c("popover"))
             .shadow_lg()
             .text_color(c("foreground"))
             .child(header)
             .child(div().flex().flex_col().gap(z(16.0)).p(z(20.0)).children(self.body))
             .children(self.error)
-            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).bg(c("chrome")).rounded_b(z(12.0)).when(narrow, |d| d.justify_end()).when_some(actions, |d, (cancel, primary)| d.child(cancel).child(primary)));
+            .child(div().flex().items_center().gap(z(12.0)).px(z(20.0)).py(z(16.0)).border_t_1().border_color(c("border")).rounded_b(z(12.0)).when(narrow, |d| d.justify_end()).when_some(actions, |d, (cancel, primary)| d.child(cancel).child(primary)));
         deferred(
             div()
                 .id("dialog-scrim")

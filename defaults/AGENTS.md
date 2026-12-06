@@ -1995,7 +1995,7 @@ Rules:
   action, `secondary`/`secondary_foreground` for its other buttons, `focus`
   for the bar on the row the keys act on and what is selected, `info` for a
   plain notice, `label` for a section heading, `tab_selected`/`tab_hover`
-  for a tab.
+  for a tab, `panel_border` for the rim of a panel that floats over the page.
 - A bar or a tab a mod draws takes its size from `shell()`: `bar` is the
   height of the page bar and of every bar right under it, `tab` the height
   and radius of a page or pane tab, so a mod's bar lines up with the app's.

@@ -152,6 +152,8 @@ const HIVE_LIGHT: Palette = Palette {
         ("hover", "#d6dce6"),
         ("selected", "#fdecd9"),
         ("border", "#e3e8ef"),
+        // On the light scrim, #e3e8ef left the Settings panel with no visible rim.
+        ("panel_border", "#c9d1dc"),
         ("input", "#e4e8ef"),
         ("foreground", "#121722"),
         ("muted", "#4b5568"),
@@ -546,6 +548,9 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     ("label", "dim"),
     // The bar on the row the keys act on, and on a selected row.
     ("focus", "accent"),
+    // The rim of a floating panel (dialogs, popups, Settings): over the scrim it must show where `border`, a
+    // divider inside a surface, is too faint.
+    ("panel_border", "border"),
     // Neutral marks that sit beside `blocked` (a diff's renamed files and hunk headers): the palette's blue,
     // which every theme has. Not `accent`: in the hive themes that is amber, the colour of `blocked`.
     ("info", "ansi4"),
