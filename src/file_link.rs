@@ -16,6 +16,11 @@ pub struct FileLink {
     pub path: String,
 }
 
+/// Whether a launch argument is a ktrlr link, which a desktop passes to the app to open.
+pub fn is_link(arg: &str) -> bool {
+    arg.get(..SCHEME.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+}
+
 impl FileLink {
     pub fn parse(url: &str) -> Result<FileLink, String> {
         let rest = url.strip_prefix(FILE_PREFIX).ok_or_else(|| format!("{url} is not a {FILE_PREFIX}<machine>/<path> link"))?;
@@ -105,6 +110,13 @@ mod tests {
     #[test]
     fn escapes_decode_in_the_machine_and_every_segment() {
         assert_eq!(FileLink::parse("ktrlr://file/my%20box/srv/100%25/%23x%3F.md"), Ok(link("my box", "/srv/100%/#x?.md")));
+    }
+
+    #[test]
+    fn a_launch_argument_is_a_link_by_its_scheme_in_any_case() {
+        assert!(is_link("ktrlr://file/local/tmp/a.md"));
+        assert!(is_link("KTRLR://file/box/a.md"));
+        assert!(!is_link("--help") && !is_link("ktrlr") && !is_link("https://example.com"));
     }
 
     #[test]

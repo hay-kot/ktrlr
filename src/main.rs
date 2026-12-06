@@ -77,6 +77,8 @@ ktrlr: the Ktrlr desktop app. With no arguments it opens the window.
 
 Usage:
   ktrlr                        open the window
+  ktrlr ktrlr://file/<machine>/<path>
+                               open a file link, in the running window if there is one
   ktrlr ls                     sessions, their tabs and terminals, in the open window
   ktrlr do <command> [args]    run a command: --name api --argv '[\"pi\"]', or one JSON object
   ktrlr commands               every command, its arguments, what it does
@@ -187,6 +189,13 @@ fn main() {
         // Already open on this home: that window comes to the front.
         None if control::raise_running() => return,
         None => {}
+        // A desktop that opens a ktrlr link starts `ktrlr <link>` (Linux: the .desktop file's x-scheme-handler).
+        Some(link) if file_link::is_link(link) => {
+            if control::open_link_in_running(link) {
+                return;
+            }
+            file_link::deliver(vec![link.to_owned()]);
+        }
         Some("-h" | "--help" | "help") => return print!("{HELP}"),
         Some("--skill") => return print!("{}", include_str!("SKILL.md")),
         Some("-V" | "--version" | "version") => {

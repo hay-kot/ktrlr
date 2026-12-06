@@ -58,13 +58,23 @@ fn serve(stream: UnixStream, tx: async_channel::Sender<Request>) {
 /// front and quits. True when one is running (even one too busy to answer:
 /// a second window would ring every alert twice).
 pub fn raise_running() -> bool {
-    raise_running_at(&socket())
+    raise_running_at(&socket(), None)
 }
 
-fn raise_running_at(path: &std::path::Path) -> bool {
+/// `raise_running` for a launch with a ktrlr link (Linux hands one over as an argument): the running window
+/// opens it as it comes to the front.
+pub fn open_link_in_running(link: &str) -> bool {
+    raise_running_at(&socket(), Some(link))
+}
+
+fn raise_running_at(path: &std::path::Path, link: Option<&str>) -> bool {
     let Ok(mut stream) = UnixStream::connect(path) else { return false };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    if stream.write_all(format!("{}\n", json!({ "raise": true })).as_bytes()).is_ok() {
+    let mut cmd = json!({ "raise": true });
+    if let Some(link) = link {
+        cmd["link"] = json!(link);
+    }
+    if stream.write_all(format!("{cmd}\n").as_bytes()).is_ok() {
         let _ = BufReader::new(&stream).read_line(&mut String::new());
     }
     true
@@ -240,7 +250,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ktrlr.sock");
         // Nothing running: this launch opens its own window.
-        assert!(!raise_running_at(&path));
+        assert!(!raise_running_at(&path, None));
         // One running: it gets asked to come to the front.
         let listener = UnixListener::bind(&path).unwrap();
         let asked = std::thread::spawn(move || {
@@ -250,8 +260,28 @@ mod tests {
             (&stream).write_all(b"{\"ok\":true}\n").unwrap();
             serde_json::from_str::<Value>(&line).unwrap()
         });
-        assert!(raise_running_at(&path));
+        assert!(raise_running_at(&path, None));
         assert_eq!(asked.join().unwrap(), json!({ "raise": true }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_launch_with_a_link_hands_it_to_the_running_window() {
+        let dir = std::env::temp_dir().join(format!("ktrlr-raise-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ktrlr.sock");
+        let link = "ktrlr://file/box/srv/notes/plan.md";
+        assert!(!raise_running_at(&path, Some(link)), "nothing running: this launch opens the link itself");
+        let listener = UnixListener::bind(&path).unwrap();
+        let asked = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        });
+        assert!(raise_running_at(&path, Some(link)));
+        assert_eq!(asked.join().unwrap(), json!({ "raise": true, "link": link }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

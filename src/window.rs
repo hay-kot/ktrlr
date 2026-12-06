@@ -7959,6 +7959,9 @@ impl AppWindow {
         }
         // Ktrlr was launched again: this window comes to the front instead.
         if cmd.get("raise").is_some() {
+            if let Some(link) = cmd["link"].as_str() {
+                crate::file_link::deliver(vec![link.to_owned()]);
+            }
             cx.activate(true);
             window.activate_window();
             return json!({ "ok": true });

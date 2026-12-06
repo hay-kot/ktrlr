@@ -171,7 +171,9 @@ case $url in */latest.json) cp "{manifest}" "$out" ;; release) cp "{archive}" "$
         self.assertFalse((ktrlr / "app.new").exists())
         self.assertEqual(os.readlink(home / ".local/bin/ktrlr"), str(ktrlr / "app/ktrlr"))
         self.assertEqual(os.readlink(home / ".local/bin/ktrl"), str(ktrlr / "app/ktrl"))
-        self.assertIn(f"Exec={home}/.local/bin/ktrlr", (data / "applications/ktrlr.desktop").read_text())
+        desktop = (data / "applications/ktrlr.desktop").read_text()
+        self.assertIn(f"Exec={home}/.local/bin/ktrlr %u", desktop)
+        self.assertIn("MimeType=x-scheme-handler/ktrlr;", desktop, "ktrlr:// links open the app")
 
     def test_linux_installer_refuses_an_app_folder_that_holds_daemon_data_or_a_core(self):
         for kept in ["machine_id", "sessions.db", "core", "bin"]:

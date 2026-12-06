@@ -98,13 +98,16 @@ if [ "$os" = linux ]; then
 Type=Application
 Name=Ktrlr
 Comment=Terminals and coding agents that keep running
-Exec=$bin/ktrlr
+Exec=$bin/ktrlr %u
 Icon=ktrlr
 Terminal=false
 Categories=Development;
 StartupWMClass=ktrlr
+MimeType=x-scheme-handler/ktrlr;
 EOF
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" 2>/dev/null || true
+  # ktrlr:// links (a browser, an approval) open the app.
+  command -v xdg-mime >/dev/null 2>&1 && xdg-mime default ktrlr.desktop x-scheme-handler/ktrlr 2>/dev/null || true
   [ -f "$data/icons/hicolor/icon-theme.cache" ] && gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
   # Plasma remembers a missing icon until it is told the theme changed,
   # so a fresh install shows an empty page in the taskbar.

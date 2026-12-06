@@ -19,13 +19,16 @@ cat > "$data/applications/ktrlr.desktop" <<EOF
 Type=Application
 Name=Ktrlr
 Comment=Terminals and coding agents that keep running
-Exec=$HOME/.local/bin/ktrlr
+Exec=$HOME/.local/bin/ktrlr %u
 Icon=ktrlr
 Terminal=false
 Categories=Development;
 StartupWMClass=ktrlr
+MimeType=x-scheme-handler/ktrlr;
 EOF
 update-desktop-database "$data/applications" 2>/dev/null || true
+# ktrlr:// links (a browser, an approval) open the app.
+command -v xdg-mime >/dev/null 2>&1 && xdg-mime default ktrlr.desktop x-scheme-handler/ktrlr 2>/dev/null || true
 # A stale icon cache hides new icons until it's rebuilt.
 [[ -f $data/icons/hicolor/icon-theme.cache ]] && gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
 # Plasma remembers a missing icon until it is told the theme changed,

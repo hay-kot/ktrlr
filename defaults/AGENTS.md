@@ -2868,8 +2868,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   tab of the active session: Markdown and HTML as in Drive, other text
   read-only. The app reads it through that machine's daemon (`file read`, and
   `file bytes` for the images and files beside it that a page uses). A
-  click on one in a terminal opens it, macOS opens the app for one clicked in a
-  browser or another app, and `ktrlr do link.open --url <link>` opens one. A
+  click on one in a terminal opens it, macOS and Linux open the app for one
+  clicked in a browser or another app (Linux runs `ktrlr <link>`, which hands it
+  to the running window), and `ktrlr do link.open --url <link>` opens one. A
   tab that shows the file already comes forward instead, and an open tab reads
   the file again when it changes on its machine.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
