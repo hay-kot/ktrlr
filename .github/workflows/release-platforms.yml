@@ -162,6 +162,8 @@ jobs:
       # As ci.yml off Linux: ktrlr-shell's tests predate the fork and fail there.
       PKGS: -p ktrlr -p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl
       ZIG_SHA256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
+      NEXTEST_VERSION: 0.9.152
+      NEXTEST_SHA256: cc6bf4b6a7ac18e462cd6c9bae67e26921b888249c2988c6acabf3df387ed9d6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,6 +181,14 @@ jobs:
           echo "$ZIG_SHA256  $RUNNER_TEMP/zig.zip" | sha256sum -c -
           7z x -y -o"$RUNNER_TEMP" "$RUNNER_TEMP/zig.zip" >/dev/null
           echo "$RUNNER_TEMP\\$name" >> "$GITHUB_PATH"
+      # nextest, not cargo test: its per-test timeout (.config/nextest.toml) names a hung test.
+      - name: nextest
+        run: |
+          name="cargo-nextest-$NEXTEST_VERSION-x86_64-pc-windows-msvc.zip"
+          curl -fsSL --retry 3 "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST_VERSION/$name" -o "$RUNNER_TEMP/nextest.zip"
+          echo "$NEXTEST_SHA256  $RUNNER_TEMP/nextest.zip" | sha256sum -c -
+          7z x -y -o"$(cygpath -w "$HOME/.cargo/bin")" "$RUNNER_TEMP/nextest.zip" >/dev/null
+          cargo nextest --version
       # Windows builds are slow and this job is how every Windows slice gets
       # checked, so it keeps target/ between runs, keyed like ci.yml.
       - name: Restore build cache
@@ -218,16 +228,18 @@ jobs:
       - name: Tests
         # The app's shot_pixels test (harness = false) needs a desktop, which
         # Windows runners lack, so the app runs its other targets by name.
+        # nextest skips doctests; the macOS and Linux runs cover those.
+        timeout-minutes: 45
         run: |
-          opt=(--locked --no-fail-fast --config 'profile.dev.package."*".opt-level=0')
+          opt=(--locked --profile windows --no-fail-fast --config 'profile.dev.package."*".opt-level=0')
           app=(--bins)
           for t in tests/*.rs; do
             name=$(basename "$t" .rs)
             [ "$name" = shot_pixels ] || app+=(--test "$name")
           done
           status=0
-          cargo test "${opt[@]}" ${PKGS//-p ktrlr /} || status=1
-          cargo test "${opt[@]}" -p ktrlr "${app[@]}" || status=1
+          cargo nextest run "${opt[@]}" ${PKGS//-p ktrlr /} || status=1
+          cargo nextest run "${opt[@]}" -p ktrlr "${app[@]}" || status=1
           exit $status
 
   publish:
