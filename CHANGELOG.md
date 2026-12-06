@@ -1,5 +1,23 @@
 # ktrlr changelog
 
+## [0.1.54] - 2026-12-06
+
+### Features
+- Tag sessions, chats, terminals and tasks on any machine, and list every machine's tags with counts: `ktrl tag edit session <id> --add review`, then `ktrl tag list`.
+- On Linux and Windows, a Drive HTML document has an Open in browser action. The browser gets a copy of the page without the files beside it. Drive is off by default: turn it on in features.json.
+
+- [CLI only] Each machine's daemon finds which agents it has and saves your agent choices and permission level. Try it: `ktrl agent detect claude codex`, then `ktrl agent set claude --level auto`.
+- The Code filter narrows chats, terminals and pinned items as well as sessions: `tag:` and name words match every kind, and `kind:chat` is new.
+- One Edit dialog sets the name and tags of a session, chat, terminal or task, from Edit... in the pane or task menu.
+
+### Improvements
+- Dialogs and popups can show any view, and close on Escape unless they hold a terminal.
+
+### Fixes
+- Editing a workspace whose chat is stopped no longer opens the editor in another chat's tabs.
+- Chats can be deleted from the app: the Delete dialog says a chat has no checkout and that its workspace folder stays.
+- Updating a machine starts its new daemon, so the machine no longer shows as incompatible right after an update.
+
 ## [0.1.53] - 2026-12-06
 
 ### Improvements
