@@ -424,6 +424,20 @@ pub struct SessionRef {
 
 impl Validate for SessionRef {}
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, Args)]
+pub struct SessionShowIn {
+    /// The session's id, or an active or stopped session's name or slug. Without it: the caller's own session, else the one at cwd.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(index = 1)]
+    pub session: Option<String>,
+    /// A folder on the daemon's machine, for a caller outside any session: the session whose checkout holds it. ktrl fills it with its working directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub cwd: Option<String>,
+}
+
+impl Validate for SessionShowIn {}
+
 pub struct SessionShow;
 
 impl Op for SessionShow {
@@ -433,9 +447,9 @@ impl Op for SessionShow {
         layer: Layer::Agent,
         toolset: TOOLSET,
         summary: "Read one coding session with its terminals and agent status",
-        guidance: "Answer with the session as session.list shows it.",
+        guidance: "Answer with the session as session.list shows it. Without session, read the caller's own session (the one its KTRLR_SESSION names), else the session whose checkout holds cwd, a folder on this machine; ktrl fills cwd with its working directory. With neither, or no session there, answer invalid.",
     };
-    type In = SessionRef;
+    type In = SessionShowIn;
     type Out = SessionView;
 }
 

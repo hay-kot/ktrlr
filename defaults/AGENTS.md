@@ -2373,7 +2373,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   names its `machine`, and a session on another machine has an id that starts
   with the machine's name (`box/s-1a2b`). Give that id to `session show`,
   `update`, `stop`, `start`, `recycle`, `delete`, `risk`, `open`, `read` and
-  `send`, and `--machine box` to `session create` or `session list`. `machines`
+  `send`, and `--machine box` to `session create` or `session list`.
+  `ktrl session show` with no session shows your own (the one your
+  `KTRLR_SESSION` names), or from a plain shell the session whose checkout
+  holds the current folder. `machines`
   in the list says how each machine answered. A machine that is offline is
   listed from the daemon's last copy of its sessions, marked `stale` with
   `as_of`; a change to it fails at once with "nothing changed". A path or

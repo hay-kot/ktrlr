@@ -8263,19 +8263,26 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the session as session.list shows it.",
+      "guidance": "Answer with the session as session.list shows it. Without session, read the caller's own session (the one its KTRLR_SESSION names), else the session whose checkout holds cwd, a folder on this machine; ktrl fills cwd with its working directory. With neither, or no session there, answer invalid.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "cwd": {
+            "description": "A folder on the daemon's machine, for a caller outside any session: the session whose checkout holds it. ktrl fills it with its working directory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
-            "description": "The session's id, or an active or stopped session's name or slug.",
-            "type": "string"
+            "description": "The session's id, or an active or stopped session's name or slug. Without it: the caller's own session, else the one at cwd.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "session"
-        ],
-        "title": "SessionRef",
+        "title": "SessionShowIn",
         "type": "object"
       },
       "layer": "agent",

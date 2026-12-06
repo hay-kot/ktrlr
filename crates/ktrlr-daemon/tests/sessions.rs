@@ -2737,6 +2737,28 @@ fn session_end_stops_the_callers_own_session_when_its_token_verifies() {
 }
 
 #[test]
+fn session_show_without_a_session_shows_the_callers_own_else_the_one_at_cwd() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let outer = h.folder("outer");
+    let a = create(&mut conn, json!({"name": "a", "path": outer, "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let inner = Path::new(&outer).join("inner");
+    std::fs::create_dir_all(inner.join("deep")).unwrap();
+    let b = create(&mut conn, json!({"name": "b", "path": inner.to_str().unwrap(), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+
+    let mut agent = conn_as(&h, Some(&h.caller_token(&a)), None);
+    assert_eq!(agent.call("session.show", json!({"cwd": inner.to_str().unwrap()})).unwrap()["id"], a.as_str(), "the caller's own session wins over cwd");
+    assert_eq!(agent.call("session.show", json!({"session": "b"})).unwrap()["id"], b.as_str(), "a named session wins over both");
+
+    let deep = inner.join("deep");
+    assert_eq!(conn.call("session.show", json!({"cwd": deep.to_str().unwrap()})).unwrap()["id"], b.as_str(), "the deepest checkout holds it");
+    assert_eq!(conn.call("session.show", json!({"cwd": outer})).unwrap()["id"], a.as_str());
+    let elsewhere = h.folder("elsewhere");
+    assert_eq!(kind(&conn.call("session.show", json!({"cwd": elsewhere})).unwrap_err()), "invalid");
+    assert_eq!(kind(&conn.call("session.show", json!({})).unwrap_err()), "invalid");
+}
+
+#[test]
 fn session_end_waits_for_its_delay() {
     let h = chat_harness();
     let mut conn = h.conn();

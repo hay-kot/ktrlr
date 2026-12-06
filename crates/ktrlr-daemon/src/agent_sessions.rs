@@ -967,6 +967,36 @@ fn delete(inner: &Arc<Inner>, reference: &str, force: bool) -> Result<SessionDel
     Ok(SessionDeleteOut { id: session.id, removed })
 }
 
+/// The session `session.show` names: the given one, else the caller's own, else the one whose checkout holds `cwd`.
+/// A read needs no proof, so an unverified `KTRLR_SESSION` claim is enough here; `session.end` asks for the token.
+fn shown_session(state: &State, caller: Option<&Caller>, input: &ktrlr_ops::agent::sessions::SessionShowIn) -> Result<Session, RpcError> {
+    if let Some(reference) = &input.session {
+        return resolve(state, reference);
+    }
+    if let Some(caller) = caller.filter(|c| c.foreign_machine.is_none()) {
+        return resolve(state, &caller.id);
+    }
+    let Some(cwd) = &input.cwd else {
+        return Err(RpcError::new(ErrorKind::Invalid, "name a session: this caller runs in no session").hint("ktrl session show <session>"));
+    };
+    session_at(&state.sessions.list().map_err(session_error)?, Path::new(cwd)).ok_or_else(|| RpcError::new(ErrorKind::Invalid, format!("no session's checkout holds {cwd}")).hint("ktrl session show <session>"))
+}
+
+/// The session whose checkout holds `folder`, the deepest one when checkouts nest (a worktree under its clone).
+/// Only active and stopped sessions: a recycled clone's folder belongs to whatever takes it next.
+fn session_at(sessions: &[Session], folder: &Path) -> Option<Session> {
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    sessions
+        .iter()
+        .filter(|s| matches!(s.state, SessionState::Active | SessionState::Stopped) && s.kind != Kind::Chat && !s.path.is_empty())
+        .filter_map(|s| {
+            let path = Path::new(&s.path).canonicalize().ok()?;
+            folder.starts_with(&path).then(|| (path.components().count(), s))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, s)| s.clone())
+}
+
 /// The session and the address of its named terminal (its agent by default),
 /// from a fresh core listing.
 fn target(inner: &Arc<Inner>, reference: &str, terminal: Option<&str>) -> Result<(String, String, String, Role), RpcError> {
@@ -1064,10 +1094,10 @@ pub fn session_handlers(router: &mut Router) {
         Ok(SessionListOut { sessions, machines: Vec::new() })
     });
 
-    router.bind_free::<SessionShow>(|inner, _, input| {
+    router.bind_free::<SessionShow>(|inner, caller, input| {
         refresh_if_cold(inner);
         let state = inner.state();
-        let session = resolve(&state, &input.session)?;
+        let session = shown_session(&state, caller, &input)?;
         Ok(view(&state, &session))
     });
 

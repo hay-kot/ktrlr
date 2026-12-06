@@ -204,8 +204,14 @@ fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
         let input = with_key(input::session_create(create, source)?, matches);
         return connect(&paths, caller)?.call("session.create", input).map(Some);
     }
-    let (op, input) =
+    let (op, mut input) =
         cli::matched(&catalog, matches).expect("clap only matches declared subcommands")?;
+    // A person's shell outside any session finds its session by the folder it stands in; ktrl runs on the daemon's machine, so the path means the same there.
+    if op.spec.name == "session.show" && input.get("session").is_none_or(Value::is_null) && input.get("cwd").is_none_or(Value::is_null)
+        && let Ok(cwd) = std::env::current_dir()
+    {
+        input["cwd"] = json!(cwd.to_string_lossy());
+    }
     connect(&paths, caller)?.call(op.spec.name, with_key(input, matches)).map(Some)
 }
 
