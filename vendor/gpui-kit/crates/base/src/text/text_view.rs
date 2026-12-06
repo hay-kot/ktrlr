@@ -161,6 +161,10 @@ pub struct TextViewSelection {
     /// Where the selection ended, in window coordinates: where the pointer
     /// was released, or the point of a double or triple click.
     pub position: Option<gpui::Point<Pixels>>,
+    /// Where the selection began, in window coordinates: where the pointer
+    /// was pressed, or the point of a double or triple click. Above
+    /// `position` when the person dragged upward.
+    pub anchor: Option<gpui::Point<Pixels>>,
 }
 
 pub(crate) type SelectionChangeHandlerFn =
