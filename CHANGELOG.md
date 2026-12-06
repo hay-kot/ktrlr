@@ -6,6 +6,7 @@
 
 - A click in a diff comment, reply or edit box now focuses it, so you can type right away.
 - Selecting lines in the Diff pane always starts a comment. An open box with text is saved as a draft first, so nothing is lost and nothing is sent early.
+- A double-click on the page bar zooms the window once, instead of zooming and then going back.
 
 ### Improvements
 
