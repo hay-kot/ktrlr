@@ -12,9 +12,16 @@ pub struct PullRequest {
     pub draft: bool,
     /// `passing`, `failing` or `pending`; None when the pull request has no checks.
     pub checks: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    /// The pull request's own line counts, as its forge reports them.
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
 }
 
-/// Maps the output of `gh pr view --json number,url,state,isDraft,statusCheckRollup`. None when the JSON is not that shape or the state is unknown.
+/// Maps the output of `gh pr view --json number,url,state,isDraft,statusCheckRollup,title,additions,deletions`. None when the JSON is not that shape or the state is unknown.
 pub fn from_gh_json(json: &str) -> Option<PullRequest> {
     let view: GhView = serde_json::from_str(json).ok()?;
     let state = match view.state.as_str() {
@@ -23,7 +30,7 @@ pub fn from_gh_json(json: &str) -> Option<PullRequest> {
         "CLOSED" => "closed",
         _ => return None,
     };
-    Some(PullRequest { number: view.number, url: view.url, state: state.to_owned(), draft: view.is_draft, checks: rollup(&view.status_check_rollup) })
+    Some(PullRequest { number: view.number, url: view.url, state: state.to_owned(), draft: view.is_draft, checks: rollup(&view.status_check_rollup), title: view.title, additions: view.additions, deletions: view.deletions })
 }
 
 /// A Gitea or Forgejo pull request from the pulls list, before its checks are known.
@@ -35,11 +42,14 @@ pub struct GiteaPull {
     pub draft: bool,
     /// The head commit, whose combined status gives the checks.
     pub sha: String,
+    pub title: String,
+    pub additions: u64,
+    pub deletions: u64,
 }
 
 impl GiteaPull {
     pub fn with_checks(self, checks: Option<String>) -> PullRequest {
-        PullRequest { number: self.number, url: self.url, state: self.state, draft: self.draft, checks }
+        PullRequest { number: self.number, url: self.url, state: self.state, draft: self.draft, checks, title: self.title, additions: self.additions, deletions: self.deletions }
     }
 }
 
@@ -56,6 +66,10 @@ struct GiteaPullJson {
     title: String,
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
+    additions: u64,
+    #[serde(default)]
+    deletions: u64,
     head: GiteaHead,
 }
 
@@ -78,9 +92,9 @@ pub fn gitea_pull_for_branch(json: &str, branch: &str) -> Option<GiteaPull> {
         _ => return None,
     };
     // Gitea has no draft flag on older versions: a "WIP:" or "[WIP]" title prefix is its convention.
-    let title = pull.title.trim_start().to_lowercase();
-    let draft = pull.draft || title.starts_with("wip:") || title.starts_with("[wip]");
-    Some(GiteaPull { number: pull.number, url: pull.html_url, state: state.to_owned(), draft, sha: pull.head.sha })
+    let lower = pull.title.trim_start().to_lowercase();
+    let draft = pull.draft || lower.starts_with("wip:") || lower.starts_with("[wip]");
+    Some(GiteaPull { number: pull.number, url: pull.html_url, state: state.to_owned(), draft, sha: pull.head.sha, title: pull.title, additions: pull.additions, deletions: pull.deletions })
 }
 
 /// The checks of a `GET /repos/{owner}/{repo}/commits/{sha}/status` answer. None when the commit has no statuses or the JSON is not that shape.
@@ -114,6 +128,12 @@ struct GhView {
     is_draft: bool,
     #[serde(rename = "statusCheckRollup", default)]
     status_check_rollup: Vec<GhCheck>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    additions: u64,
+    #[serde(default)]
+    deletions: u64,
 }
 
 /// A `CheckRun` has `status` and `conclusion`; a `StatusContext` (a commit status) has `state`.
@@ -156,7 +176,7 @@ mod tests {
     #[test]
     fn a_passing_pull_request_maps_every_field() {
         let rollup = r#"[{"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","workflowName":"ci"},{"__typename":"StatusContext","context":"lint","state":"SUCCESS"},{"__typename":"CheckRun","name":"docs","status":"COMPLETED","conclusion":"SKIPPED"}]"#;
-        assert_eq!(from_gh_json(&view("OPEN", false, rollup)), Some(PullRequest { number: 42, url: "https://github.com/o/r/pull/42".into(), state: "open".into(), draft: false, checks: Some("passing".into()) }));
+        assert_eq!(from_gh_json(&view("OPEN", false, rollup)), Some(PullRequest { number: 42, url: "https://github.com/o/r/pull/42".into(), state: "open".into(), draft: false, checks: Some("passing".into()), title: String::new(), additions: 0, deletions: 0 }));
     }
 
     #[test]

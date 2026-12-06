@@ -134,6 +134,11 @@ pub struct GitStatus {
     pub ahead: Option<u32>,
     /// Commits the upstream has that the branch lacks; None without an upstream.
     pub behind: Option<u32>,
+    /// Lines added and removed against the default branch (`line_counts`).
+    #[serde(default)]
+    pub additions: u32,
+    #[serde(default)]
+    pub deletions: u32,
 }
 
 /// The status of the checkout at `path`, or None when git fails or `path` is no repository.
@@ -149,7 +154,69 @@ pub fn status(path: &Path) -> Option<GitStatus> {
             .stdin(Stdio::null()),
     )
     .ok()?;
-    out.status.success().then(|| parse_status(&String::from_utf8_lossy(&out.stdout)))
+    let mut status = out.status.success().then(|| parse_status(&String::from_utf8_lossy(&out.stdout)))?;
+    (status.additions, status.deletions) = line_counts(path).unwrap_or_default();
+    Some(status)
+}
+
+/// Lines added and removed in tracked files, committed or not, since HEAD left the
+/// remote's default branch, as Hive's status bar counts them (`DiffStats`). It
+/// compares against origin's copy of that branch, because a local one goes stale,
+/// else the local branch, else HEAD. Untracked files do not count.
+///
+/// `git diff` refreshes the index it reads, which takes `index.lock`; it reads a
+/// copy here, so an agent's git commands in the same checkout never fail on it.
+pub fn line_counts(path: &Path) -> Option<(u32, u32)> {
+    let read = |args: &[&str], index: Option<&Path>| -> Option<String> {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(path).arg("--no-optional-locks").args(args).envs(GIT_ENV).env("GIT_OPTIONAL_LOCKS", "0").stdin(Stdio::null());
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        let out = spawn::output(&mut command).ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let branch = read(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], None)
+        .and_then(|r| r.strip_prefix("origin/").map(str::to_owned))
+        .unwrap_or_else(|| "main".into());
+    let remote = format!("refs/remotes/origin/{branch}");
+    let base_ref = if read(&["rev-parse", "--verify", "--quiet", &format!("{remote}^{{commit}}")], None).is_some() { remote } else { format!("refs/heads/{branch}") };
+    let base = read(&["merge-base", "--end-of-options", &base_ref, "HEAD"], None).unwrap_or_else(|| "HEAD".into());
+    let index = read(&["rev-parse", "--path-format=absolute", "--git-path", "index"], None)?;
+    let scratch = ScratchIndex::copy(Path::new(&index))?;
+    let stat = read(&["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--shortstat", &base, "--"], Some(&scratch.0))?;
+    Some(parse_shortstat(&stat))
+}
+
+/// A copy of a checkout's index in the temp folder, removed when dropped.
+struct ScratchIndex(std::path::PathBuf);
+
+impl ScratchIndex {
+    fn copy(index: &Path) -> Option<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let scratch = Self(std::env::temp_dir().join(format!("ktrl-git-index-{}-{n}", std::process::id())));
+        match std::fs::copy(index, &scratch.0) {
+            Ok(_) => Some(scratch),
+            // A repository with nothing added has no index, which git reads as an empty one.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(scratch),
+            Err(_) => None,
+        }
+    }
+}
+
+impl Drop for ScratchIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `git diff --shortstat`: " 3 files changed, 10 insertions(+), 5 deletions(-)".
+fn parse_shortstat(stat: &str) -> (u32, u32) {
+    let count = |word: &str| {
+        stat.split(',').find(|part| part.contains(word)).and_then(|part| part.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0)
+    };
+    (count("insertion"), count("deletion"))
 }
 
 fn parse_status(porcelain: &str) -> GitStatus {
@@ -300,19 +367,19 @@ mod tests {
     #[test]
     fn status_of_a_clean_checkout_with_an_upstream() {
         let out = format!("{HEADER}# branch.upstream origin/main\n# branch.ab +0 -0\n");
-        assert_eq!(parse_status(&out), GitStatus { dirty: 0, ahead: Some(0), behind: Some(0) });
+        assert_eq!(parse_status(&out), GitStatus { dirty: 0, ahead: Some(0), behind: Some(0), ..GitStatus::default() });
     }
 
     #[test]
     fn status_counts_changed_and_untracked_entries() {
         let out = format!("{HEADER}1 .M N... 100644 100644 100644 aaaa bbbb a.txt\n2 R. N... 100644 100644 100644 aaaa bbbb R100 new.txt\told.txt\n? scratch.txt\nu UU N... 1 2 3 4 aaaa bbbb cccc c.txt\n");
-        assert_eq!(parse_status(&out), GitStatus { dirty: 4, ahead: None, behind: None });
+        assert_eq!(parse_status(&out), GitStatus { dirty: 4, ahead: None, behind: None, ..GitStatus::default() });
     }
 
     #[test]
     fn status_reads_ahead_and_behind() {
         let out = format!("{HEADER}# branch.upstream origin/main\n# branch.ab +3 -12\n? x\n");
-        assert_eq!(parse_status(&out), GitStatus { dirty: 1, ahead: Some(3), behind: Some(12) });
+        assert_eq!(parse_status(&out), GitStatus { dirty: 1, ahead: Some(3), behind: Some(12), ..GitStatus::default() });
     }
 
     #[test]
@@ -327,5 +394,47 @@ mod tests {
         assert_eq!(status(&checkout).map(|s| s.dirty), Some(1));
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(status(dir.path()), None);
+    }
+
+    #[test]
+    fn shortstat_reads_insertions_and_deletions_either_alone() {
+        assert_eq!(parse_shortstat(" 3 files changed, 10 insertions(+), 5 deletions(-)"), (10, 5));
+        assert_eq!(parse_shortstat(" 1 file changed, 1 insertion(+)"), (1, 0));
+        assert_eq!(parse_shortstat(" 1 file changed, 2 deletions(-)"), (0, 2));
+        assert_eq!(parse_shortstat(""), (0, 0));
+    }
+
+    /// Hive's counting: committed and uncommitted lines since the branch left
+    /// origin's default branch; untracked files and main's own later commits do not count.
+    #[test]
+    fn line_counts_cover_the_branch_since_it_left_the_default_branch_and_take_no_index_lock() {
+        let (_root, bare, checkout) = origin_and_clone();
+        let commit = |dir: &Path, m: &str| run(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-am", m]);
+        std::fs::write(checkout.join("a.txt"), "1\n2\n3\n").unwrap();
+        run(&checkout, &["add", "a.txt"]);
+        commit(&checkout, "base");
+        run(&checkout, &["push", "-q", "origin", "main"]);
+        run(&checkout, &["remote", "set-head", "origin", "main"]);
+        run(&checkout, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(checkout.join("a.txt"), "1\n2\nthree\nfour\n").unwrap();
+        commit(&checkout, "feature work");
+        std::fs::write(checkout.join("a.txt"), "1\nthree\nfour\nfive\n").unwrap();
+        std::fs::write(checkout.join("untracked.txt"), "x\ny\n").unwrap();
+        // main moves on after the branch left it: its lines are not the branch's.
+        let other = bare.parent().unwrap().join("other");
+        clone(&SYSTEM, &bare.to_string_lossy(), &other).unwrap();
+        std::fs::write(other.join("b.txt"), "b\n").unwrap();
+        run(&other, &["add", "b.txt"]);
+        commit(&other, "main moves");
+        run(&other, &["push", "-q", "origin", "main"]);
+        run(&checkout, &["fetch", "-q", "origin"]);
+
+        assert_eq!(line_counts(&checkout), Some((3, 2)), "a.txt 1 2 3 -> 1 three four five");
+        let index = checkout.join(".git/index");
+        let before = std::fs::metadata(&index).unwrap().modified().unwrap();
+        let status = status(&checkout).unwrap();
+        assert_eq!((status.additions, status.deletions), (3, 2));
+        assert_eq!(std::fs::metadata(&index).unwrap().modified().unwrap(), before, "the checkout's own index is untouched");
+        assert!(!checkout.join(".git/index.lock").exists());
     }
 }

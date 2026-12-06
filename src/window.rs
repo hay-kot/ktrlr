@@ -3525,6 +3525,7 @@ impl AppWindow {
                 json["refuses"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["refuses"].clone())).filter(Value::is_array).unwrap_or_else(|| json!([]));
                 json["git"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["git"].clone())).filter(Value::is_object).unwrap_or(Value::Null);
                 json["pr"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["pr"].clone())).filter(Value::is_object).unwrap_or(Value::Null);
+                json["tags"] = crate::daemon::with_sessions(|d| d.items.get(&p.id).map(|s| s["tags"].clone())).filter(Value::is_array).unwrap_or_else(|| json!([]));
                 json
             })
             .collect();

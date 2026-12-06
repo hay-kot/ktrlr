@@ -535,6 +535,12 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     // A selected page or pane tab, and a tab under the pointer: one tab style for both bars (ui::shell).
     ("tab_selected", "raised"),
     ("tab_hover", "hover"),
+    // A session's status bar: changed lines and a pull request's checks (after `danger`, which they start from).
+    ("git_added", "working"),
+    ("git_removed", "danger"),
+    ("ci_pass", "working"),
+    ("ci_fail", "danger"),
+    ("ci_pending", "blocked"),
 ];
 
 /// The theme token every drag affordance uses: a resizable edge under the

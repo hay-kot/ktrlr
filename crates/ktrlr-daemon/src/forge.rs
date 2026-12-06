@@ -56,7 +56,7 @@ pub(crate) fn pull_request(forge: Forge, host: &str, remote: &str, path: &Path, 
 
 fn github(host: &str, path: &Path, branch: &str, gh: &Path) -> Option<PullRequest> {
     let mut command = Command::new(gh);
-    command.current_dir(path).args(["pr", "view", branch, "--json", "number,url,state,isDraft,statusCheckRollup"]).env("GH_PROMPT_DISABLED", "1");
+    command.current_dir(path).args(["pr", "view", branch, "--json", "number,url,state,isDraft,statusCheckRollup,title,additions,deletions"]).env("GH_PROMPT_DISABLED", "1");
     if host != GITHUB_HOST {
         command.env("GH_HOST", host);
     }

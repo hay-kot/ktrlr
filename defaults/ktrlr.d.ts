@@ -268,13 +268,16 @@ export interface SpaceInfo {
    *  daemon refuse them; menus leave them out. Empty for a plain space. */
   refuses: string[];
   /** A ktrl daemon session's checkout: changed, staged and untracked entries, and commits
-   *  ahead of and behind its upstream (null without one). Null for a chat, a folder outside
+   *  ahead of and behind its upstream (null without one), and lines added and removed in
+   *  tracked files since the branch left the default branch. Null for a chat, a folder outside
    *  git or a plain space. Its session's daemon reads it every few seconds. */
-  git: { dirty: number; ahead: number | null; behind: number | null } | null;
+  git: { dirty: number; ahead: number | null; behind: number | null; additions: number; deletions: number } | null;
   /** The pull request of the session's branch, from its forge (`forges` in daemon.json):
    *  `checks` null when it has none. Null when the branch has no pull request or the forge
-   *  can't be read. */
-  pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null } | null;
+   *  can't be read. `additions` and `deletions` are the pull request's own line counts. */
+  pr: { number: number; url: string; state: "open" | "merged" | "closed"; draft: boolean; checks: "passing" | "failing" | "pending" | null; title: string; additions: number; deletions: number } | null;
+  /** A ktrl daemon session's tags (`session.update --tag`); empty for a plain space. */
+  tags: string[];
 }
 
 /** A kind of view a pane can show (Tasks, ...), from the features that are on. */

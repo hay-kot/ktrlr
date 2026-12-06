@@ -234,6 +234,17 @@
                   }
                 }
               }
+            },
+            {
+              "id": "session-status",
+              "type": "block",
+              "size": {
+                "px": 28
+              },
+              "hide_when_empty": true,
+              "content": {
+                "mod": "session-status"
+              }
             }
           ]
         }
@@ -241,6 +252,12 @@
     }
   ],
   "options": {
+    "status_bar": {
+      "kind": "switch",
+      "label": "Session status bar",
+      "description": "A bar under a session's panes with its branch, changed lines, pull request and checks.",
+      "default": true
+    },
     "space_marks": {
       "kind": "choice",
       "label": "Session marks",

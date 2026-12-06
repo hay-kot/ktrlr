@@ -1745,29 +1745,44 @@ fn pane_header_divider_faces_the_terminal(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_session_pane_header_shows_its_git_state_and_pull_request(cx: &mut TestAppContext) {
+fn the_session_status_bar_shows_hives_chips_for_a_code_session_only(cx: &mut TestAppContext) {
     cx.update(ktrlr_shell::init);
     let staged = Staged::new();
-    let mut header = |git: Value, pr: Value, session: bool| {
+    let pr = json!({"number": 42, "url": "https://github.com/o/r/pull/42", "state": "open", "draft": true, "checks": "failing", "title": "Fix it", "additions": 5, "deletions": 1});
+    let git = json!({"dirty": 3, "ahead": 2, "behind": null, "additions": 12, "deletions": 4});
+    let mut bar = |space: Value, options: Value| {
         let mut values = fixture(true, props(), updates("current", "current"));
-        let space = &mut values.get_mut("spaces").unwrap()[0];
-        space["session"] = json!(session);
-        space["git"] = git;
-        space["pr"] = pr;
-        describe_with_values(cx, &staged, "mods/sheet-pane", values, None).unwrap()
+        let shown = &mut values.get_mut("spaces").unwrap()[0];
+        for (key, value) in space.as_object().unwrap() {
+            shown[key] = value.clone();
+        }
+        values.insert("layoutOptions".into(), options);
+        describe_with_effects(cx, &staged, "mods/session-status", values, None).unwrap()
     };
-    let pr = json!({"number": 42, "url": "https://github.com/o/r/pull/42", "state": "open", "draft": true, "checks": "failing"});
-    let tree = header(json!({"dirty": 3, "ahead": 2, "behind": null}), pr.clone(), true);
-    assert!(tree.contains("●3 ↑2"), "dirty and ahead, nothing for a missing behind: {tree}");
-    assert!(!tree.contains('↓'), "{tree}");
-    assert!(tree.contains("#42") && tree.contains("draft"), "{tree}");
-    assert!(tree.contains("Checks failing"), "the checks say how they stand: {tree}");
+    let empty = |effects: &[(String, Vec<Value>)]| effects.iter().rev().find(|(name, _)| name == "setSectionEmpty").map(|(_, args)| args[0].clone());
+    let session = json!({"session": true, "branch": "feat/x", "repo": "o/r", "machine": "lab", "git": git, "pr": pr, "tags": ["bug", "ui"]});
 
-    let clean = header(json!({"dirty": 0, "ahead": 0, "behind": 0}), Value::Null, true);
-    assert!(!clean.contains("ph-git-") && !clean.contains("ph-pr-"), "a clean branch without a pull request shows nothing: {clean}");
+    let (tree, effects) = bar(session.clone(), json!({}));
+    assert_eq!(empty(&effects), Some(json!(false)));
+    for (part, why) in [("feat/x", "the branch"), ("+12", "lines added"), ("−4", "lines removed"), ("status-dirty", "uncommitted mark"), ("status-unpushed", "unpushed mark"), ("#42", "the pull request"), ("git-pull-request-draft.svg", "a draft's icon"), ("x.svg", "failing checks"), ("Draft · Checks fail", "its tooltip"), ("status-copy", "copy link"), ("bug, ui", "the tags"), ("status-host", "the machine badge"), ("lab", "the machine")] {
+        assert!(tree.contains(part), "{why} ({part}): {tree}");
+    }
+    assert!(!tree.contains("●"), "no round marker: {tree}");
 
-    let plain = header(json!({"dirty": 3, "ahead": 2, "behind": 1}), pr, false);
-    assert!(!plain.contains("ph-git-") && !plain.contains("ph-pr-"), "only a session's panes show it: {plain}");
+    let mut clean = session.clone();
+    clean["git"] = json!({"dirty": 0, "ahead": 0, "behind": 0, "additions": 0, "deletions": 0});
+    clean["pr"] = Value::Null;
+    clean["machine"] = Value::Null;
+    let (tree, _) = bar(clean, json!({}));
+    assert!(tree.contains("feat/x") && !tree.contains("status-diff") && !tree.contains("status-dirty") && !tree.contains("status-pr") && !tree.contains("status-host"), "a clean local branch with no pull request: {tree}");
+
+    for (space, options, why) in [
+        (json!({"session": false, "git": null, "pr": null, "branch": "main"}), json!({}), "a plain space"),
+        (session, json!({"status_bar": false}), "the option off"),
+    ] {
+        let (_, effects) = bar(space, options);
+        assert_eq!(empty(&effects), Some(json!(true)), "{why} hides the block");
+    }
 }
 
 #[gpui::test]

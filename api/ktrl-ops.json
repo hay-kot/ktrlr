@@ -6531,6 +6531,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -6548,6 +6555,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -6631,12 +6644,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -6648,6 +6674,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -7249,6 +7279,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -7266,6 +7303,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -7433,12 +7476,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -7450,6 +7506,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -7935,6 +7995,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -7952,6 +8019,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -8035,12 +8108,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -8052,6 +8138,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -8662,6 +8752,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -8679,6 +8776,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -8762,12 +8865,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -8779,6 +8895,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -9344,6 +9464,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -9361,6 +9488,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -9444,12 +9577,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -9461,6 +9607,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -9850,6 +10000,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -9867,6 +10024,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -9950,12 +10113,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -9967,6 +10143,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -10356,6 +10536,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -10373,6 +10560,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -10456,12 +10649,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -10473,6 +10679,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -10898,6 +11108,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -10915,6 +11132,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -10998,12 +11221,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -11015,6 +11251,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
@@ -11422,6 +11662,13 @@
           "GitStatus": {
             "description": "A checkout's uncommitted work and its place against its upstream.",
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "Lines added and removed against the default branch (`line_counts`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "ahead": {
                 "description": "Commits the branch has that its upstream lacks; None without an upstream.",
                 "format": "uint32",
@@ -11439,6 +11686,12 @@
                   "integer",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
               },
               "dirty": {
                 "description": "Changed, staged and untracked entries.",
@@ -11522,12 +11775,25 @@
           },
           "PullRequest": {
             "properties": {
+              "additions": {
+                "default": 0,
+                "description": "The pull request's own line counts, as its forge reports them.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "checks": {
                 "description": "`passing`, `failing` or `pending`; None when the pull request has no checks.",
                 "type": [
                   "string",
                   "null"
                 ]
+              },
+              "deletions": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               },
               "draft": {
                 "type": "boolean"
@@ -11539,6 +11805,10 @@
               },
               "state": {
                 "description": "`open`, `merged` or `closed`.",
+                "type": "string"
+              },
+              "title": {
+                "default": "",
                 "type": "string"
               },
               "url": {
