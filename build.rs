@@ -49,10 +49,6 @@ fn session_daemon() -> Option<std::path::PathBuf> {
     None
 }
 
-fn output(program: &str, args: &[&str], dir: &Path, secs: u64) -> Option<String> {
-    run(std::process::Command::new(program).args(args).current_dir(dir), secs)
-}
-
 /// `ktrl` pinned to the daemon at `socket`, with no scratch home in its way.
 fn output_with(program: &str, args: &[&str], dir: &Path, secs: u64, socket: &Path) -> Option<String> {
     let mut command = std::process::Command::new(program);
@@ -92,14 +88,13 @@ fn stamp(base: &Path) {
     if std::env::var_os("KTRLR_APP_RELEASE").is_some() {
         return;
     }
-    // A commit moves HEAD's ref, not HEAD itself, while a checkout stays on main.
-    for path in ["HEAD", "packed-refs"].into_iter().map(str::to_owned).chain(output("git", &["symbolic-ref", "-q", "HEAD"], base, 5)) {
-        if let Some(file) = output("git", &["rev-parse", "--path-format=absolute", "--git-path", &path], base, 5) {
-            println!("cargo:rerun-if-changed={file}");
+    if let Some(head) = Head::read(base) {
+        for file in &head.watch {
+            println!("cargo:rerun-if-changed={}", file.display());
         }
-    }
-    if let Some(commit) = output("git", &["rev-parse", "--short", "HEAD"], base, 5) {
-        println!("cargo:rustc-env=KTRLR_BUILD_COMMIT={commit}");
+        if let Some(commit) = head.commit {
+            println!("cargo:rustc-env=KTRLR_BUILD_COMMIT={}", &commit[..commit.len().min(8)]);
+        }
     }
     let session = std::env::var("KTRLR_BUILD_SESSION").ok().filter(|s| !s.is_empty()).or_else(|| {
         let id = std::env::var("KTRLR_SESSION").ok()?;
@@ -114,6 +109,45 @@ fn stamp(base: &Path) {
     });
     if let Some(session) = session {
         println!("cargo:rustc-env=KTRLR_BUILD_SESSION={session}");
+    }
+}
+
+/// The checkout's commit and the files that move when it does, read from `.git` itself. Asking git
+/// with a deadline lost the watch list whenever a loaded machine made git slow, and the chip then kept
+/// an old commit until some other watched file changed.
+struct Head {
+    commit: Option<String>,
+    watch: Vec<std::path::PathBuf>,
+}
+
+impl Head {
+    fn read(base: &Path) -> Option<Head> {
+        let dot_git = base.ancestors().map(|dir| dir.join(".git")).find(|p| p.exists())?;
+        // A linked worktree's `.git` is a file that names its git dir; its refs live in the common dir.
+        let git_dir = if dot_git.is_file() {
+            let line = std::fs::read_to_string(&dot_git).ok()?;
+            let named = Path::new(line.trim().strip_prefix("gitdir:")?.trim()).to_path_buf();
+            if named.is_absolute() { named } else { dot_git.parent()?.join(named) }
+        } else {
+            dot_git
+        };
+        let common = std::fs::read_to_string(git_dir.join("commondir")).ok().map(|c| git_dir.join(c.trim())).unwrap_or_else(|| git_dir.clone());
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        // A commit moves HEAD's ref, not HEAD itself, while a checkout stays on its branch; a missing
+        // loose ref (packed) makes cargo rerun every build, which is only slower.
+        let mut watch = vec![git_dir.join("HEAD"), common.join("packed-refs")];
+        let commit = match head.trim().strip_prefix("ref:") {
+            Some(name) => {
+                let name = name.trim();
+                watch.push(common.join(name));
+                std::fs::read_to_string(common.join(name)).ok().map(|c| c.trim().to_owned()).or_else(|| {
+                    let packed = std::fs::read_to_string(common.join("packed-refs")).ok()?;
+                    packed.lines().find_map(|l| l.split_once(' ').filter(|(_, r)| *r == name).map(|(sha, _)| sha.to_owned()))
+                })
+            }
+            None => Some(head.trim().to_owned()),
+        };
+        Some(Head { commit: commit.filter(|c| c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit())), watch })
     }
 }
 
