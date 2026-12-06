@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.95] - 2026-12-06
+
+### Fixes
+
+- You can type a space in the Code sidebar filter again, so a second term such as `kind:chat kind:inbox` works. The Tasks and Inbox search fields keep a typed space too.
+
+### Improvements
+
+- Session pull request status now uses one batched GitHub lookup per poll instead of one request per session, and it pauses with the inbox sources on a rate limit. A failed or paused lookup keeps the pull request a session already shows. A branch whose pull request goes from a fork into its parent repository no longer shows that pull request.
+
 ## [0.1.94] - 2026-12-06
 
 ### Improvements
