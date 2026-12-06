@@ -20,14 +20,8 @@
 
 ## [0.1.98] - 2026-12-06
 
-### Fixes
-
-- Scrolling with the pointer in the margins beside a Drive document scrolls the document, as a browser page does.
-- A Drive document's text runs to the bottom edge of the pane instead of stopping above an empty band.
-
 ### Improvements
 
-- Drive documents are easier to read: body text in a softer ink with headings brighter, more line height, smaller headings, tighter code blocks, and tables drawn as rules between rows, after Hive's reader. The default `drive.reader.line_spacing` is 1.65.
 - The session picker in the Drive Send comments and Send to agent dialogs lines up its machine and status columns, highlights the whole row, and ends the list on a full row. It hides the machine label when every session is on one machine.
 
 ## [0.1.97] - 2026-12-06
