@@ -4,7 +4,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
-use crate::model::{Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, Timestamp};
+use crate::model::{ItemKind, Kind, Launch, Pin, PinKind, ScheduleState, Session, SessionError, State, TagCount, Timestamp};
 use crate::name;
 use crate::tags::{self, TagChanges};
 
@@ -99,9 +99,24 @@ INSERT INTO pins_next (machine, kind, target, position, pinned_at)
   FROM sessions WHERE kind = 'chat' AND in_code = 1 AND machine = 'local';
 DROP TABLE pins;
 ALTER TABLE pins_next RENAME TO pins;
+",
+// One tag table for every kind of item this daemon runs (sessions and chats, plain terminals), so tags follow one set of rules and ops.
+// A session's tags move out of its JSON column, in their order.
+"
+CREATE TABLE item_tags (
+  machine TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('session','terminal')), target TEXT NOT NULL,
+  tag TEXT NOT NULL, position INTEGER NOT NULL,
+  PRIMARY KEY (machine, kind, target, tag));
+INSERT OR IGNORE INTO item_tags (machine, kind, target, tag, position)
+  SELECT s.machine, 'session', s.id, j.value, j.key FROM sessions s, json_each(s.tags) j WHERE j.type = 'text';
+ALTER TABLE sessions DROP COLUMN tags;
 "];
 
-const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, tags, kind, workspace, agent_session_id, token_hash";
+/// The columns a save writes. Tags are in `item_tags`, written beside the row.
+const COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash";
+/// The columns a read takes: `COLUMNS` with the session's tags, in order, as a JSON array.
+const READ_COLUMNS: &str = "id, name, slug, remote, repo, path, owned, state, props, created_at, updated_at, launch, machine, kind, workspace, agent_session_id, token_hash, \
+  (SELECT json_group_array(tag) FROM (SELECT tag FROM item_tags t WHERE t.machine = sessions.machine AND t.kind = 'session' AND t.target = sessions.id ORDER BY position))";
 
 /// The session records of one machine.
 pub struct SessionStore {
@@ -174,10 +189,10 @@ impl SessionStore {
 
     /// Inserts or replaces the record with this id.
     pub fn save(&mut self, s: &Session) -> Result<(), SessionError> {
-        self.conn.execute(
-            &format!("INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, encode_tags(&s.tags), s.kind.as_str(), s.workspace, s.agent_session_id, s.token_hash],
-        )?;
+        let tx = self.conn.transaction()?;
+        insert_session(&tx, "INSERT OR REPLACE", s)?;
+        write_tags(&tx, (&s.machine, ItemKind::Session, &s.id), &s.tags)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -185,33 +200,35 @@ impl SessionStore {
     /// reused clone gets a new session and the old record goes.
     pub fn replace(&mut self, old_id: &str, next: &Session) -> Result<(), SessionError> {
         let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM item_tags WHERE kind = 'session' AND target = ?", params![old_id])?;
         tx.execute("DELETE FROM sessions WHERE id = ?", params![old_id])?;
-        tx.execute(
-            &format!("INSERT INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-            params![next.id, next.name, next.slug, next.remote, next.repo, next.path, next.owned, next.state.as_str(), encode_props(&next.props), next.created_at.0, next.updated_at.0, encode_launch(&next.launch), next.machine, encode_tags(&next.tags), next.kind.as_str(), next.workspace, next.agent_session_id, next.token_hash],
-        )?;
+        insert_session(&tx, "INSERT", next)?;
+        write_tags(&tx, (&next.machine, ItemKind::Session, &next.id), &next.tags)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn get(&self, id: &str) -> Result<Session, SessionError> {
         self.conn
-            .query_row(&format!("SELECT {COLUMNS} FROM sessions WHERE id = ?"), params![id], row_to_session)
+            .query_row(&format!("SELECT {READ_COLUMNS} FROM sessions WHERE id = ?"), params![id], row_to_session)
             .optional()?
             .ok_or_else(|| SessionError::NotFound(format!("no session {id}")))
     }
 
     /// Forgets the record. The checkout is the caller's to deal with.
     pub fn delete(&mut self, id: &str) -> Result<(), SessionError> {
-        match self.conn.execute("DELETE FROM sessions WHERE id = ?", params![id])? {
-            0 => Err(SessionError::NotFound(format!("no session {id}"))),
-            _ => Ok(()),
+        let tx = self.conn.transaction()?;
+        if tx.execute("DELETE FROM sessions WHERE id = ?", params![id])? == 0 {
+            return Err(SessionError::NotFound(format!("no session {id}")));
         }
+        tx.execute("DELETE FROM item_tags WHERE kind = 'session' AND target = ?", params![id])?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Every record, oldest first.
     pub fn list(&self) -> Result<Vec<Session>, SessionError> {
-        let mut stmt = self.conn.prepare(&format!("SELECT {COLUMNS} FROM sessions ORDER BY created_at ASC, id ASC"))?;
+        let mut stmt = self.conn.prepare(&format!("SELECT {READ_COLUMNS} FROM sessions ORDER BY created_at ASC, id ASC"))?;
         let rows = stmt.query_map([], row_to_session)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -243,6 +260,50 @@ impl SessionStore {
         session.updated_at = now;
         self.save(&session)?;
         Ok(session)
+    }
+
+    /// The item's tags, in the order they were added.
+    pub fn item_tags(&self, key: ItemKey<'_>) -> Result<Vec<String>, SessionError> {
+        read_tags(&self.conn, key)
+    }
+
+    /// Adds then removes tags on an item, by the tag rules, and answers its tags after. Nothing changes when a tag is refused.
+    pub fn edit_item_tags(&mut self, key: ItemKey<'_>, changes: &TagChanges) -> Result<Vec<String>, SessionError> {
+        let tx = self.conn.transaction()?;
+        let tags = tags::apply(&read_tags(&tx, key)?, &changes.add, &changes.remove)?;
+        write_tags(&tx, key, &tags)?;
+        tx.commit()?;
+        Ok(tags)
+    }
+
+    /// Replaces an item's tags with `wanted`, by the tag rules, and answers them.
+    pub fn set_item_tags(&mut self, key: ItemKey<'_>, wanted: &[String]) -> Result<Vec<String>, SessionError> {
+        let tags = tags::check(wanted)?;
+        let tx = self.conn.transaction()?;
+        write_tags(&tx, key, &tags)?;
+        tx.commit()?;
+        Ok(tags)
+    }
+
+    /// Every tag in use, with how many items of each kind carry it, by its first spelling and then by name.
+    pub fn tag_counts(&self) -> Result<Vec<TagCount>, SessionError> {
+        let mut stmt = self.conn.prepare("SELECT tag, kind FROM item_tags ORDER BY machine, kind, target, position")?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut counts: Vec<TagCount> = Vec::new();
+        for row in rows {
+            let (tag, kind) = row?;
+            let Some(kind) = ItemKind::parse(&kind) else { continue };
+            let at = match counts.iter().position(|c| c.tag.to_lowercase() == tag.to_lowercase()) {
+                Some(at) => at,
+                None => {
+                    counts.push(TagCount { tag, ..TagCount::default() });
+                    counts.len() - 1
+                }
+            };
+            counts[at].add(kind);
+        }
+        counts.sort_by_key(|c| c.tag.to_lowercase());
+        Ok(counts)
     }
 
     /// Every pin, in list order.
@@ -435,8 +496,30 @@ fn encode_props(props: &Map<String, Value>) -> String {
     serde_json::to_string(props).expect("a JSON object serializes")
 }
 
-fn encode_tags(tags: &[String]) -> String {
-    serde_json::to_string(tags).expect("tags serialize")
+fn insert_session(conn: &Connection, verb: &str, s: &Session) -> Result<(), SessionError> {
+    conn.execute(
+        &format!("{verb} INTO sessions ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+        params![s.id, s.name, s.slug, s.remote, s.repo, s.path, s.owned, s.state.as_str(), encode_props(&s.props), s.created_at.0, s.updated_at.0, encode_launch(&s.launch), s.machine, s.kind.as_str(), s.workspace, s.agent_session_id, s.token_hash],
+    )?;
+    Ok(())
+}
+
+/// An item's identity for its tags: machine, kind and its id or address on that machine.
+pub type ItemKey<'a> = (&'a str, ItemKind, &'a str);
+
+fn read_tags(conn: &Connection, (machine, kind, target): ItemKey<'_>) -> Result<Vec<String>, SessionError> {
+    let mut stmt = conn.prepare("SELECT tag FROM item_tags WHERE machine = ? AND kind = ? AND target = ? ORDER BY position")?;
+    let rows = stmt.query_map(params![machine, kind.as_str(), target], |row| row.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+fn write_tags(conn: &Connection, (machine, kind, target): ItemKey<'_>, tags: &[String]) -> Result<(), SessionError> {
+    conn.execute("DELETE FROM item_tags WHERE machine = ? AND kind = ? AND target = ?", params![machine, kind.as_str(), target])?;
+    let mut stmt = conn.prepare("INSERT INTO item_tags (machine, kind, target, tag, position) VALUES (?, ?, ?, ?, ?)")?;
+    for (position, tag) in tags.iter().enumerate() {
+        stmt.execute(params![machine, kind.as_str(), target, tag, position as i64])?;
+    }
+    Ok(())
 }
 
 fn encode_launch(launch: &Launch) -> String {
@@ -503,8 +586,8 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let state: String = row.get(7)?;
     let props: String = row.get(8)?;
     let launch: String = row.get(11)?;
-    let tags: String = row.get(13)?;
-    let kind: String = row.get(14)?;
+    let kind: String = row.get(13)?;
+    let tags: String = row.get(17)?;
     Ok(Session {
         id: row.get(0)?,
         machine: row.get(12)?,
@@ -517,13 +600,13 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         state: State::parse(&state).ok_or_else(|| bad(7, format!("unknown state {state:?}")))?,
         launch: serde_json::from_str(&launch).map_err(|e| bad(11, e.to_string()))?,
         props: serde_json::from_str(&props).map_err(|e| bad(8, e.to_string()))?,
-        tags: serde_json::from_str(&tags).map_err(|e| bad(13, e.to_string()))?,
+        tags: serde_json::from_str(&tags).map_err(|e| bad(17, e.to_string()))?,
         created_at: Timestamp(row.get(9)?),
         updated_at: Timestamp(row.get(10)?),
-        kind: Kind::parse(&kind).ok_or_else(|| bad(14, format!("unknown kind {kind:?}")))?,
-        workspace: row.get(15)?,
-        agent_session_id: row.get(16)?,
-        token_hash: row.get(17)?,
+        kind: Kind::parse(&kind).ok_or_else(|| bad(13, format!("unknown kind {kind:?}")))?,
+        workspace: row.get(14)?,
+        agent_session_id: row.get(15)?,
+        token_hash: row.get(16)?,
     })
 }
 
@@ -892,6 +975,51 @@ mod tests {
         );
         let version: u32 = store.conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
         assert_eq!(version as usize, MIGRATIONS.len());
+    }
+
+    #[test]
+    fn the_tag_migration_moves_session_tags_into_item_tags_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions.db");
+        let before = MIGRATIONS.len() - 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..before] {
+                conn.execute_batch(migration).unwrap();
+            }
+            conn.pragma_update(None, "user_version", before as u32).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO sessions (id, name, slug, path, state, created_at, updated_at, machine, tags) VALUES
+                   ('s-a', 'A', 'a', '/w/1', 'active', 1, 1, 'local', '["Bug","ui"]'),
+                   ('s-b', 'B', 'b', '/w/2', 'stopped', 2, 2, 'local', '[]');"#,
+            )
+            .unwrap();
+        }
+        let store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.get("s-a").unwrap().tags, ["Bug", "ui"]);
+        assert!(store.get("s-b").unwrap().tags.is_empty());
+        assert_eq!(store.item_tags(("local", ItemKind::Session, "s-a")).unwrap(), ["Bug", "ui"]);
+    }
+
+    #[test]
+    fn item_tags_edit_set_and_count_across_kinds() {
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let mut a = new_session("s-a".into(), "A".into(), "/w".into(), String::new(), false, Map::new(), Timestamp(1));
+        a.tags = vec!["Hackathon".into()];
+        store.save(&a).unwrap();
+        let t7 = ("local", ItemKind::Terminal, "t7");
+        let changes = TagChanges { add: vec!["hackathon".into(), "docker".into()], remove: vec![] };
+        assert_eq!(store.edit_item_tags(t7, &changes).unwrap(), ["hackathon", "docker"]);
+        assert!(store.edit_item_tags(t7, &TagChanges { add: vec!["a,b".into()], remove: vec![] }).is_err());
+        assert_eq!(store.item_tags(t7).unwrap(), ["hackathon", "docker"], "a refused edit changes nothing");
+        assert_eq!(store.set_item_tags(("local", ItemKind::Session, "s-a"), &["ui".into(), "UI".into()]).unwrap(), ["ui"]);
+        assert_eq!(store.get("s-a").unwrap().tags, ["ui"], "the session record reads the table");
+        store.edit_item_tags(("local", ItemKind::Session, "s-a"), &TagChanges { add: vec!["HACKATHON".into()], remove: vec![] }).unwrap();
+        let counts = store.tag_counts().unwrap();
+        let hack = counts.iter().find(|c| c.tag.eq_ignore_ascii_case("hackathon")).unwrap();
+        assert_eq!((hack.sessions, hack.terminals), (1, 1));
+        store.delete("s-a").unwrap();
+        assert!(store.item_tags(("local", ItemKind::Session, "s-a")).unwrap().is_empty(), "a deleted session takes its tags");
     }
 
     #[test]

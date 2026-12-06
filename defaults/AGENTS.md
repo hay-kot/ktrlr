@@ -2198,6 +2198,16 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Tags are trimmed, at most 40 characters, with no comma, and compare without
   case. The tree's tag icon shows them in a tooltip; "Tags..." in a session's
   menu edits them.
+- One set of tag ops covers every kind of item: `ktrl tag edit <kind> <id>
+  --add x --remove y` adds then removes (two writers that each add keep both, so
+  agents use it), `ktrl tag set <kind> <id> --tag a --tag b` replaces the list
+  (for an editor), and `ktrl tag list [--machine box]` lists the tags in use on
+  every machine with how many sessions carry each (`{tags: [{machine, tag,
+  sessions}]}`). Kind is `session` (a chat is a session); the id may name its
+  machine (`box/s-1a2b`), and the op runs on that machine, where the item's tags
+  live. A Code page filtered on `tag:x` shows what carries `x` from every
+  machine, so tag what you create for a project (`project/hackathon`) to put
+  it on that page. Nothing inherits tags: tag each item you make.
 - `session create` answers at once with the session in state `creating`
   and its `run_id`; the clone and the terminals run in the background as
   that run's steps. Follow it with `ktrl run logs <run_id> --follow`, or

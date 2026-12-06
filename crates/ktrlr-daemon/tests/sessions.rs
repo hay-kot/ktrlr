@@ -673,6 +673,30 @@ fn updating_a_session_renames_it_merges_props_and_tells_subscribers() {
 }
 
 #[test]
+fn tag_ops_edit_and_replace_a_sessions_tags_and_list_them() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    let created = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true, "tags": ["Bug"]})).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+
+    let mut sub = h.conn();
+    sub.call("events.subscribe", json!({"topics": ["sessions"]})).unwrap();
+    let edited = conn.call("tag.edit", json!({"kind": "session", "id": id, "add": ["project/hackathon", "bug"], "remove": ["nope"]})).unwrap();
+    assert_eq!(edited["tags"], json!(["Bug", "project/hackathon"]));
+    sub.event_until(|kind, data| kind == "session.updated" && data["id"] == id.as_str() && data["tags"] == json!(["Bug", "project/hackathon"]));
+    assert_eq!(conn.call("session.show", json!({"session": id})).unwrap()["tags"], json!(["Bug", "project/hackathon"]));
+
+    let bare = id.strip_prefix("local/").unwrap_or(&id);
+    let set = conn.call("tag.set", json!({"kind": "session", "id": bare, "tags": ["ui"]})).unwrap();
+    assert_eq!(set["tags"], json!(["ui"]));
+    let listed = conn.call("tag.list", json!({})).unwrap();
+    assert_eq!(listed["tags"], json!([{"machine": "local", "tag": "ui", "sessions": 1}]));
+
+    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "session", "id": "s-nope", "add": ["x"]})).unwrap_err()), "not_found");
+    assert_eq!(kind(&conn.call("tag.edit", json!({"kind": "session", "id": id, "add": ["a,b"]})).unwrap_err()), "invalid");
+}
+
+#[test]
 fn recycling_a_folder_ends_its_terminals_and_never_resets_it() {
     let h = Harness::start();
     let mut conn = h.conn();

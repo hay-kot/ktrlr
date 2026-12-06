@@ -9,6 +9,7 @@ pub mod config;
 mod drive;
 mod events;
 mod herdr_labels;
+mod item_tags;
 mod kv;
 pub mod hive_import;
 mod logging;
@@ -67,6 +68,7 @@ pub fn all_handlers(router: &mut Router) {
     run_handlers(router);
     machine_handlers(router);
     pin_handlers(router);
+    item_tags::tag_handlers(router);
     workspace_handlers(router);
     rules_handlers(router);
     schedule_handlers(router);

@@ -31,6 +31,29 @@ impl PinKind {
     }
 }
 
+/// What a tag sits on: the same two kinds a pin points at (a chat is a session).
+pub type ItemKind = PinKind;
+
+/// One tag in use on this daemon, with how many items of each kind carry it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TagCount {
+    /// The tag as it was first spelled.
+    pub tag: String,
+    /// Sessions and chats that carry it.
+    pub sessions: u32,
+    /// Plain terminals that carry it.
+    pub terminals: u32,
+}
+
+impl TagCount {
+    pub fn add(&mut self, kind: ItemKind) {
+        match kind {
+            ItemKind::Session => self.sessions += 1,
+            ItemKind::Terminal => self.terminals += 1,
+        }
+    }
+}
+
 /// A terminal or session kept in the Pinned list. The list order is the pin order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Pin {

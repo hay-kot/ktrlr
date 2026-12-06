@@ -63,6 +63,11 @@ fn qualify_address(machine: &str, address: &mut String) {
 }
 
 /// A session as `session.show` has it.
+/// A `tag.list` row of `machine`.
+pub(crate) fn tag_row(machine: &str, row: &mut Value) {
+    set_machine(&mut row["machine"], machine);
+}
+
 pub(crate) fn session_view(machine: &str, view: &mut Value) {
     qualify_field(machine, view, "id");
     qualify_field(machine, view, "run_id");
@@ -337,7 +342,7 @@ pub(crate) const QUALIFIED_OPS: &[&str] = &[
     "drive.projects", "drive.show", "machine.add", "machine.update", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
     "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
-    "session.stop", "session.update", "session.wait", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
+    "session.stop", "session.update", "session.wait", "tag.edit", "tag.set", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
     "task.show", "task.update", "workspace.add", "workspace.create", "workspace.delete", "workspace.library", "workspace.list", "workspace.show",
     "workspace.update",
 ];
@@ -360,6 +365,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         schedule_reply(machine, method, reply);
     } else if method.starts_with("drive.") {
         drive_reply(machine, method, reply);
+    } else if matches!(method, "tag.edit" | "tag.set") {
+        qualify_field(machine, reply, "id");
     } else {
         session_reply(machine, method, reply);
     }

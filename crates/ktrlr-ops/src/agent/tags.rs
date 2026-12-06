@@ -1,0 +1,181 @@
+//! Tags: one set of ops for every kind of item a person sees in the Code sidebar. Each item's
+//! tags live on the daemon of the machine that runs it, so an op on `box/s-1a2b` goes to box.
+//! Tags follow one rule set (`sessions::tags`): trimmed, compared case-insensitively, the first
+//! spelling kept, at most 40 characters, no commas.
+
+use clap::{Args, ValueEnum};
+use ktrlr_proto::{ErrorKind, RpcError};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::core::machines::MachineStatus;
+use crate::{Effect, Layer, Op, Spec, Validate};
+
+use super::sessions::TOOLSET;
+
+fn invalid(message: impl Into<String>) -> RpcError {
+    RpcError::new(ErrorKind::Invalid, message)
+}
+
+/// The kind of item a tag sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum TagKind {
+    /// A coding session or a chat (a chat is a session), by its id: `s-1a2b`.
+    Session,
+}
+
+// No doc comment: clap would show it as the about text of every tag subcommand.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TagItem {
+    /// What kind of item it is.
+    #[arg(index = 1, value_enum)]
+    pub kind: TagKind,
+    /// Its id, bare for this machine (`s-1a2b`) or with its machine (`box/s-1a2b`, `local/s-1a2b`).
+    #[arg(index = 2)]
+    pub id: String,
+}
+
+impl TagItem {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.id.trim().is_empty() {
+            return Err(invalid("give the item's id, such as s-1a2b or box/s-1a2b"));
+        }
+        Ok(())
+    }
+}
+
+/// An item's tags after a change.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TagsOut {
+    pub kind: TagKind,
+    /// The id as the item's machine knows it; replies through the hub name the machine.
+    pub id: String,
+    /// Its tags, in the order they were added.
+    pub tags: Vec<String>,
+}
+
+fn check_tags(tags: &[String]) -> Result<(), RpcError> {
+    sessions::tags::check(tags).map(drop).map_err(|e| invalid(e.to_string()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TagEditIn {
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub item: TagItem,
+    /// A tag to add. Repeat for more. A tag the item already carries keeps its spelling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "add", value_name = "TAG")]
+    pub add: Vec<String>,
+    /// A tag to remove, after the adds. Repeat for more. A tag the item does not carry is ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[arg(long = "remove", value_name = "TAG")]
+    pub remove: Vec<String>,
+}
+
+impl Validate for TagEditIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.item.validate()?;
+        if self.add.is_empty() && self.remove.is_empty() {
+            return Err(invalid("give a tag to add or remove"));
+        }
+        check_tags(&self.add)
+    }
+}
+
+pub struct TagEdit;
+
+impl Op for TagEdit {
+    const SPEC: Spec = Spec {
+        name: "tag.edit",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Add or remove tags on a session or chat",
+        guidance: "Add the tags in add, then remove the tags in remove: tags compare case-insensitively, a tag already there keeps its spelling, and a tag that is not there is ignored. \
+                   Two writers that each add a tag keep both, so agents use this rather than tag.set. Answer with the item's tags after the change. \
+                   A Code page that filters on tag:x shows every item tagged x, from any machine; tag what you create (for example project/hackathon) to put it on that page.",
+    };
+    type In = TagEditIn;
+    type Out = TagsOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TagSetIn {
+    #[serde(flatten)]
+    #[command(flatten)]
+    pub item: TagItem,
+    /// The item's tags after the change, in order. Repeat for more; none clears them.
+    #[serde(default)]
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+}
+
+impl Validate for TagSetIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        self.item.validate()?;
+        check_tags(&self.tags)
+    }
+}
+
+pub struct TagSet;
+
+impl Op for TagSet {
+    const SPEC: Spec = Spec {
+        name: "tag.set",
+        effect: Effect::Write,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Replace the tags of a session or chat",
+        guidance: "Replace the item's tags with tags: repeats that differ only in case keep the first. This is for an editor that shows the whole list; \
+                   an agent that adds or removes a tag uses tag.edit, so it never drops a tag someone else just added. Answer with the item's tags.",
+    };
+    type In = TagSetIn;
+    type Out = TagsOut;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct TagListIn {
+    /// Only the tags of this machine. Default: every machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[arg(long)]
+    pub machine: Option<String>,
+}
+
+impl Validate for TagListIn {}
+
+/// One tag in use on one machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TagRow {
+    /// The machine whose items carry it: `local` for this one.
+    pub machine: String,
+    /// The tag as it was first spelled there.
+    pub tag: String,
+    /// Sessions and chats that carry it.
+    pub sessions: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TagListOut {
+    /// Each tag in use, once per machine, by name.
+    pub tags: Vec<TagRow>,
+    /// Every machine asked, with its link state; rows of one that did not answer are missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineStatus>,
+}
+
+pub struct TagList;
+
+impl Op for TagList {
+    const SPEC: Spec = Spec {
+        name: "tag.list",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "List the tags in use, with how many items carry each",
+        guidance: "Answer with every tag in use on each machine and how many items of each kind carry it, so a new tag can reuse an existing spelling.",
+    };
+    type In = TagListIn;
+    type Out = TagListOut;
+}

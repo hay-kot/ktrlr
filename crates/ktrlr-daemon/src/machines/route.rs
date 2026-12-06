@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use ktrlr_ops::agent::repos::RepoListIn;
 use ktrlr_ops::agent::sessions::SessionListIn;
+use ktrlr_ops::agent::tags::TagListIn;
 use ktrlr_ops::agent::workspaces::WorkspaceId;
 use ktrlr_ops::core::machines::{LOCAL, LinkState, MachineStatus};
 use ktrlr_ops::core::runs::{DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT, RunListIn};
@@ -32,7 +33,7 @@ use crate::{Caller, Inner, State, op_ids};
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "kv.get", "kv.list"];
+const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "kv.get", "kv.list"];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
@@ -51,6 +52,8 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "session.list" => list(inner, caller, params),
         "session.create" => create(inner, params),
         "session.update" => by_reference(inner, method, "id", params),
+        "tag.edit" | "tag.set" => by_reference(inner, method, "id", params),
+        "tag.list" => list_tags(inner, caller, params),
         "run.list" => list_runs(inner, caller, params),
         "repo.list" => list_repos(inner, caller, params),
         "run.exec" => exec(inner, params),
@@ -328,6 +331,15 @@ fn list(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
     let how = Merge { method: "session.list", key: "sessions", qualify_row: qualify::session_view, cached: cached_sessions, keep: &keep };
     // Every remote lists only its own sessions, whatever it links to.
     Routed::Done(merged(inner, caller, input.machine.as_deref(), &local_params, &local_params, &how).map(|(sessions, machines)| json!({ "sessions": sessions, "machines": machines })))
+}
+
+/// `tag.list`: each machine's tags, merged with their machine. Tags are not cached, so an offline machine adds none.
+fn list_tags(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Routed {
+    let Ok(input) = serde_json::from_value::<TagListIn>(params.clone()) else { return Routed::Here(params) };
+    let own = json!({ "machine": LOCAL });
+    let keep = |_: &Value| true;
+    let how = Merge { method: "tag.list", key: "tags", qualify_row: qualify::tag_row, cached: |_, _| None, keep: &keep };
+    Routed::Done(merged(inner, caller, input.machine.as_deref(), &own, &own, &how).map(|(tags, machines)| json!({ "tags": tags, "machines": machines })))
 }
 
 /// What differs between the lists the hub merges: the rows' key in a reply, how a remote's row is qualified, where its cached rows are, and which of them a filter keeps.

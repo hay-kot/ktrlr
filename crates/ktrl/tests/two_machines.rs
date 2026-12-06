@@ -250,6 +250,38 @@ fn two_machines_session_update() {
 }
 
 #[test]
+fn two_machines_tag_edit() {
+    let f = Fixture::new(State::Active, State::Active);
+    let edited = f.machines.local.json(&["tag", "edit", "session", &Fixture::qualified(), "--add", "project/hack", "--add", "ui", "--remove", "ui"]);
+    assert_eq!((edited["id"].as_str(), edited["tags"].clone()), (Some("box/s-same0001"), json!(["project/hack"])), "{edited}");
+    assert_eq!(f.there()["tags"], json!(["project/hack"]));
+    assert_eq!(f.here()["tags"], json!([]), "the local session with the same id must not change");
+}
+
+#[test]
+fn two_machines_tag_set() {
+    let f = Fixture::new(State::Active, State::Active);
+    f.machines.local.json(&["tag", "edit", "session", &Fixture::qualified(), "--add", "old"]);
+    let set = f.machines.local.json(&["tag", "set", "session", &Fixture::qualified(), "--tag", "a", "--tag", "b"]);
+    assert_eq!((set["id"].as_str(), set["tags"].clone()), (Some("box/s-same0001"), json!(["a", "b"])), "{set}");
+    assert_eq!(f.there()["tags"], json!(["a", "b"]));
+    assert_eq!(f.here()["tags"], json!([]));
+}
+
+#[test]
+fn two_machines_tag_list() {
+    let f = Fixture::new(State::Active, State::Active);
+    f.machines.local.json(&["tag", "edit", "session", &Fixture::qualified(), "--add", "there"]);
+    f.machines.local.json(&["tag", "edit", "session", SAME_ID, "--add", "here"]);
+    let listed = f.machines.local.json(&["tag", "list"]);
+    let mut rows: Vec<(&str, &str, u64)> = listed["tags"].as_array().unwrap().iter().map(|r| (r["machine"].as_str().unwrap(), r["tag"].as_str().unwrap(), r["sessions"].as_u64().unwrap())).collect();
+    rows.sort();
+    assert_eq!(rows, [(REMOTE, "there", 1), ("local", "here", 1)], "{listed}");
+    let only = f.machines.local.json(&["tag", "list", "--machine", REMOTE]);
+    assert_eq!(only["tags"].as_array().unwrap().len(), 1, "{only}");
+}
+
+#[test]
 fn two_machines_session_stop() {
     let f = Fixture::new(State::Active, State::Active);
     let stopped = f.machines.local.json(&["session", "stop", &Fixture::qualified()]);
