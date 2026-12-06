@@ -595,6 +595,8 @@ mod tests {
         assert!(is_older_ktrl("/b/ktrl-0.9.99") == (parse_version(VERSION).unwrap() > (0, 9, 99)));
     }
 
+    // Prune runs sh and ps on the remote machine, which is Linux or macOS: LocalSh stands in for it here.
+    #[cfg(unix)]
     #[test]
     fn prune_removes_older_idle_ktrl_and_keeps_the_running_current_newer_and_part_files() {
         let home = tempfile::tempdir().unwrap();
