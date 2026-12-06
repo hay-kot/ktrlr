@@ -2199,6 +2199,9 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   folders and the Drive folder. Each check answers `ok`, `warn`, `fail` or
   `skip` with a detail, and one an op can fix names it in `fix` (`agent.wire`
   for an agent in use without wiring). It changes nothing.
+  `ktrl doctor [--machine box] [--json]` runs it on this machine and every
+  machine in `ktrl machine list` and prints one line per check; a machine whose
+  link is down counts as a fail. It exits 1 when any check fails.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`

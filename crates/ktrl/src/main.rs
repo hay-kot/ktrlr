@@ -46,6 +46,13 @@ fn root() -> Command {
                 ),
         )
         .subcommand(
+            Command::new("doctor")
+                .about("Check that every machine's daemon, core, agents, wiring and repo folders work together")
+                .long_about("Runs `setup.check` on this machine and on each machine in `ktrl machine list`, and prints each check as ok, warn, fail or skip with its detail and fix. A machine whose link is down counts as a fail. Exits 1 when any check fails. Changes nothing.")
+                .arg(Arg::new("machine").long("machine").value_name("NAME").help("Check only this machine (default: this one and every other)"))
+                .arg(Arg::new("json").long("json").action(clap::ArgAction::SetTrue).help("Print the reports as JSON")),
+        )
+        .subcommand(
             Command::new("mcp")
                 .about("Serve the ops as an MCP server on stdio")
                 .arg(
@@ -115,21 +122,26 @@ fn main() -> ExitCode {
             });
         }
     };
+    if let Some(("doctor", doctor_matches)) = matches.subcommand() {
+        return doctor(doctor_matches).unwrap_or_else(|e| report_error(&e));
+    }
     match run(&matches) {
         Ok(Some(value)) => {
             println!("{value}");
             ExitCode::SUCCESS
         }
         Ok(None) => ExitCode::SUCCESS,
-        Err(e) => {
-            let mut report = json!({"kind": e.kind().as_str(), "message": e.message, "hint": e.data.hint});
-            if let Some(detail) = &e.data.detail {
-                report["detail"] = detail.clone();
-            }
-            eprintln!("{report}");
-            ExitCode::from(e.kind().exit_code())
-        }
+        Err(e) => report_error(&e),
     }
+}
+
+fn report_error(e: &RpcError) -> ExitCode {
+    let mut report = json!({"kind": e.kind().as_str(), "message": e.message, "hint": e.data.hint});
+    if let Some(detail) = &e.data.detail {
+        report["detail"] = detail.clone();
+    }
+    eprintln!("{report}");
+    ExitCode::from(e.kind().exit_code())
 }
 
 fn run(matches: &clap::ArgMatches) -> Result<Option<Value>, RpcError> {
@@ -296,4 +308,62 @@ fn internal(e: anyhow::Error) -> RpcError {
         Ok(e) => e,
         Err(e) => RpcError::new(ErrorKind::Internal, format!("{e:#}")),
     }
+}
+
+/// `ktrl doctor`: `setup.check` on this machine and every connected one, as text or JSON. Exit 1 when any check fails.
+fn doctor(matches: &clap::ArgMatches) -> Result<ExitCode, RpcError> {
+    let paths = Paths::from_env();
+    let caller = std::env::var("KTRLR_SESSION").ok().filter(|s| !s.is_empty());
+    let mut client = connect(&paths, caller)?;
+    let names = match matches.get_one::<String>("machine") {
+        Some(machine) => vec![(machine.clone(), None)],
+        None => {
+            let listed = client.call("machine.list", json!({}))?;
+            listed["machines"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| {
+                    let name = m["name"].as_str().unwrap_or_default().to_owned();
+                    let up = name == "local" || m["link"] == "connected";
+                    let down = (!up).then(|| format!("link {}: {}", m["link"].as_str().unwrap_or("unknown"), m["error"].as_str().unwrap_or("no answer")));
+                    (name, down)
+                })
+                .collect()
+        }
+    };
+    let mut reports = Vec::new();
+    for (machine, down) in names {
+        let report = match down {
+            Some(reason) => json!({"machine": machine, "checks": [{"key": "link", "title": "Link", "state": "fail", "detail": reason}]}),
+            None => client.call("setup.check", json!({"machine": machine})).unwrap_or_else(|e| json!({"machine": machine, "checks": [{"key": "link", "title": "Link", "state": "fail", "detail": e.message}]})),
+        };
+        reports.push(report);
+    }
+    let failed = reports.iter().flat_map(|r| r["checks"].as_array().into_iter().flatten()).any(|c| c["state"] == "fail");
+    if matches.get_flag("json") {
+        println!("{}", json!({"machines": reports}));
+    } else {
+        print!("{}", doctor_text(&reports));
+    }
+    Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+}
+
+fn doctor_text(reports: &[Value]) -> String {
+    let mut out = String::new();
+    for report in reports {
+        out.push_str(report["machine"].as_str().unwrap_or_default());
+        out.push('\n');
+        let checks = report["checks"].as_array().cloned().unwrap_or_default();
+        let width = checks.iter().map(|c| c["title"].as_str().unwrap_or_default().len()).max().unwrap_or(0);
+        for check in &checks {
+            let state = check["state"].as_str().unwrap_or_default();
+            let title = check["title"].as_str().unwrap_or_default();
+            out.push_str(&format!("  {state:<4}  {title:<width$}  {}\n", check["detail"].as_str().unwrap_or_default()));
+            if let Some(fix) = check.get("fix").filter(|f| f.is_object()) {
+                out.push_str(&format!("        {:<width$}  fix: {} ({} {})\n", "", fix["label"].as_str().unwrap_or_default(), fix["op"].as_str().unwrap_or_default(), fix["input"]));
+            }
+        }
+    }
+    out
 }

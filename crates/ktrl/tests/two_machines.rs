@@ -801,6 +801,30 @@ fn two_machines_setup_check() {
 }
 
 #[test]
+fn doctor_checks_this_machine_and_every_linked_one() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"workspaces": ["/no/such/ktrlr"], "machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let text = machines.local.run(&["doctor"]);
+    assert_eq!(text.status.code(), Some(1), "a missing repo folder is a fail: {}", String::from_utf8_lossy(&text.stderr));
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.starts_with("local\n") && stdout.contains(&format!("\n{REMOTE}\n")), "{stdout}");
+    assert!(stdout.lines().any(|l| l.trim_start().starts_with("fail") && l.contains("Repo folders") && l.contains("/no/such/ktrlr")), "{stdout}");
+
+    let json_out = machines.local.run(&["doctor", "--json"]);
+    let reports: Value = serde_json::from_slice(&json_out.stdout).unwrap();
+    let names: Vec<&str> = reports["machines"].as_array().unwrap().iter().map(|r| r["machine"].as_str().unwrap()).collect();
+    assert_eq!(names, ["local", REMOTE], "{reports}");
+
+    let one = machines.local.run(&["doctor", "--json", "--machine", REMOTE]);
+    let one: Value = serde_json::from_slice(&one.stdout).unwrap();
+    assert_eq!(one["machines"].as_array().unwrap().len(), 1, "{one}");
+    assert_eq!(one["machines"][0]["machine"], REMOTE, "{one}");
+}
+
+#[test]
 fn two_machines_repo_info() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);
