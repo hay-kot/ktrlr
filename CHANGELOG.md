@@ -6,6 +6,11 @@
 
 - [UI coming] Rename a workflow without losing what you wrote in its file: only its `name:` line changes, comments included. Try it: `ktrl workflow rename <workflow> "<title>"`
 
+### Fixes
+
+- A diff pane opened before the daemon was up shows its agent comments, summary and Send count once the daemon answers, instead of staying empty until a review changed.
+- The first comment walk in a diff pane, and other jumps to far rows, show the right rows instead of rows far above them.
+
 ## [0.1.99] - 2026-12-06
 
 ### Features
