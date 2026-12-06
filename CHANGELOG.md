@@ -1,5 +1,13 @@
 # ktrlr changelog
 
+## [0.1.102] - 2026-12-06
+
+### Features
+
+- Create, rename, move and delete inboxes and folders from the Inbox section, and rename workflows from the Workflows section. New inbox and New folder ask which machine when you have more than one. Deleting an inbox that a workflow still delivers to asks again before it goes.
+- In the workflow editor, a deliver node's inbox is a searchable list of the inboxes on the workflow's machine, with New inbox... at the end.
+- [UI coming] Drive tells where a document's wikilinks and relative links point, so the reader can open them and mark broken ones. Try it: `ktrl drive resolve --project <project> --from <path> --name <wikilink>`
+
 ## [0.1.101] - 2026-12-06
 
 ### Fixes
