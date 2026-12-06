@@ -390,7 +390,7 @@ function settledAction(invoke: (cx: unknown) => void) {
   });
 }
 
-const machine = (name: string, link: string, more: Record<string, unknown> = {}) => ({ name, target: `me@${name}`, link, core_version: "0.1.22", version: "0.1.22", ...more });
+const machine = (name: string, link: string, more: Record<string, unknown> = {}) => ({ name, target: `me@${name}`, link, core_version: "0.1.22", version: "0.1.22", outdated: ["incompatible", "not_installed"].includes(link), ...more });
 
 // A rendered machines card, as strings and controls: what a person sees and can click.
 function machineCard(list: any[]) {
