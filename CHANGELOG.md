@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.90] - 2026-12-06
+
+### Features
+
+- The inbox flow view edits a sheet: drag nodes to move them, drag from an output port to an input port to add a wire, select a wire and press Delete to remove it, then Save. If the file changes while you have unsaved edits, the view keeps your edits and tells you, and Save writes them.
+
 ## [0.1.89] - 2026-12-06
 
 ### Features
