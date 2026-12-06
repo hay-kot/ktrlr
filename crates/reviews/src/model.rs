@@ -118,7 +118,28 @@ pub struct Comment {
     pub target: Option<Target>,
 }
 
-/// A review of a session's diff with its comments.
+/// What a review is about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Subject {
+    /// A session's changes.
+    #[default]
+    Diff,
+    /// A document in a Drive project.
+    Doc,
+}
+text_enum!(Subject { Diff => "diff", Doc => "doc" });
+
+/// A document in a Drive project.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct DocRef {
+    /// The Drive project folder, such as `hay-kot/ktrlr`.
+    pub project: String,
+    /// The document's path in the project.
+    pub path: String,
+}
+
+/// A review of a session's diff or of a document, with its comments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Review {
     /// `rv-xxxxxxxx`; `box/rv-xxxxxxxx` for another machine's.
@@ -145,6 +166,12 @@ pub struct Review {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<Timestamp>,
     pub comments: Vec<Comment>,
+    /// What the review is about. A `doc` review has no session and its `target` holds no meaning.
+    #[serde(default)]
+    pub subject: Subject,
+    /// The document, for a `doc` review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<DocRef>,
 }
 
 /// A file's diff the person marked as read, and the version it had.
@@ -242,6 +269,9 @@ pub enum ReviewError {
     /// The write does not fit the rows as they are, such as a reply to a comment that is no longer open.
     #[error("{0}")]
     Conflict(String),
+    /// The input itself is wrong, whatever the rows hold: an empty comment, lines that end before they start.
+    #[error("{0}")]
+    Invalid(String),
     #[error("database is newer than this ktrl; update ktrl")]
     TooNew,
     #[error("database error: {0}")]

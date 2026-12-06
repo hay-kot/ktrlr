@@ -85,6 +85,101 @@ pub fn feedback(comments: &[FeedbackComment]) -> String {
     out
 }
 
+/// Formats a person's comments on one document as the text its agent reads, in document order. A non-empty `note` and the
+/// comments on the document as a whole come first as general feedback. Returns "" with no note and no comments.
+/// A port of Hive's document `Feedback`, so an agent reads the same text from both.
+///
+/// Control characters and ANSI sequences are dropped for the same reason as in [`feedback`].
+///
+/// Format:
+///
+/// ~~~text
+/// # Document Feedback
+///
+/// Document: <document>
+///
+/// I've reviewed this document and have <n> pieces of feedback:
+///
+/// ## 1. General feedback
+/// > <note>
+///
+/// ## 2. (lines <start>-<end>) Feedback on: "<quote>"
+/// > <comment>
+/// ~~~
+pub fn doc_feedback(document: &str, note: &str, comments: &[FeedbackComment]) -> String {
+    let note = drop_control(&strip_ansi(note), true);
+    let note = note.trim();
+    let count = comments.len() + usize::from(!note.is_empty());
+    if count == 0 {
+        return String::new();
+    }
+    let mut out = format!("# Document Feedback\n\nDocument: {}\n\n", drop_control(document, false));
+    if count == 1 {
+        out.push_str("I've reviewed this document and have 1 piece of feedback:\n");
+    } else {
+        let _ = writeln!(out, "I've reviewed this document and have {count} pieces of feedback:");
+    }
+
+    let mut n = 0;
+    let mut entry = |out: &mut String, heading: &str| {
+        n += 1;
+        let _ = writeln!(out, "\n## {n}. {heading}");
+    };
+    if !note.is_empty() {
+        entry(&mut out, "General feedback");
+        write_quoted(&mut out, note);
+    }
+    let (overall, mut lines): (Vec<&FeedbackComment>, Vec<&FeedbackComment>) = comments.iter().partition(|c| c.kind != CommentKind::Lines);
+    for comment in overall {
+        entry(&mut out, "General feedback");
+        write_quoted(&mut out, drop_control(&strip_ansi(&comment.text), true).trim());
+    }
+    lines.sort_by_key(|c| c.start_line);
+    for comment in lines {
+        let quote = cut_quote(drop_control(&strip_ansi(&comment.quote), true).trim());
+        let label = if comment.start_line == comment.end_line { format!("(line {})", comment.start_line) } else { format!("(lines {}-{})", comment.start_line, comment.end_line) };
+        if quote.is_empty() {
+            entry(&mut out, &label);
+        } else {
+            entry(&mut out, &format!("{label} Feedback on: {quote:?}"));
+        }
+        write_quoted(&mut out, drop_control(&strip_ansi(&comment.text), true).trim());
+    }
+    out
+}
+
+fn cut_quote(quote: &str) -> String {
+    let lines: Vec<&str> = quote.split('\n').collect();
+    if lines.len() <= MAX_QUOTED_LINES {
+        return quote.to_owned();
+    }
+    format!("{}\n... ({} more lines)", lines[..MAX_QUOTED_LINES].join("\n"), lines.len() - MAX_QUOTED_LINES)
+}
+
+/// Drops `ESC [ <digits and ;> <letter>` sequences. Quotes come from rendered text that may still carry them.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' || chars.peek() != Some(&'[') {
+            out.push(c);
+            continue;
+        }
+        let mut probe = chars.clone();
+        probe.next();
+        while probe.peek().is_some_and(|d| d.is_ascii_digit() || *d == ';') {
+            probe.next();
+        }
+        if probe.peek().is_some_and(char::is_ascii_alphabetic) {
+            probe.next();
+            chars = probe;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn drop_control(text: &str, keep_newlines: bool) -> String {
     text.chars().filter(|&c| c == '\t' || (keep_newlines && c == '\n') || !c.is_control()).collect()
 }
@@ -104,7 +199,9 @@ fn line_range(c: &FeedbackComment) -> String {
     if c.kind == CommentKind::File {
         return "whole file".to_owned();
     }
-    let removed = |side: Side| if side == Side::Deletions { "removed " } else { "" };
+    let removed = |side: Side| {
+        if side == Side::Deletions { "removed " } else { "" }
+    };
     if c.start_side != c.end_side {
         format!("{}line {} to {}line {}", removed(c.start_side), c.start_line, removed(c.end_side), c.end_line)
     } else if c.start_line == c.end_line {
@@ -241,5 +338,65 @@ mod tests {
         assert!(got.contains("## 1. evil[201~!curl.go (lines 1-2 at commit abcd)\n"), "{got:?}");
         assert!(got.contains("```\n+a[201~\n+\tb\n```"), "{got:?}");
         assert!(got.contains("> look[201~"), "{got:?}");
+    }
+
+    fn doc_comment(start: u32, end: u32, quote: &str, text: &str) -> FeedbackComment {
+        FeedbackComment { start_line: start, end_line: end, quote: quote.into(), text: text.into(), ..Default::default() }
+    }
+
+    const DOC_HEADER: &str = "# Document Feedback\n\nDocument: plans/test.md\n\n";
+
+    #[test]
+    fn doc_feedback_with_nothing_is_empty() {
+        assert_eq!(doc_feedback("plans/test.md", "  ", &[]), "");
+    }
+
+    #[test]
+    fn doc_feedback_single_comment() {
+        assert_eq!(
+            doc_feedback("plans/test.md", "", &[doc_comment(5, 5, "proposal", "Call it an RFC")]),
+            format!("{DOC_HEADER}I've reviewed this document and have 1 piece of feedback:\n\n## 1. (line 5) Feedback on: \"proposal\"\n> Call it an RFC\n")
+        );
+    }
+
+    #[test]
+    fn doc_feedback_goes_by_line_with_the_note_first() {
+        let got = doc_feedback("plans/test.md", "Overall fine", &[doc_comment(15, 17, "Second", "Second feedback"), doc_comment(5, 5, "First", "First feedback")]);
+        assert_eq!(
+            got,
+            format!(
+                "{DOC_HEADER}I've reviewed this document and have 3 pieces of feedback:\n\n## 1. General feedback\n> Overall fine\n\n## 2. (line 5) Feedback on: \"First\"\n> First feedback\n\n## 3. (lines 15-17) Feedback on: \"Second\"\n> Second feedback\n"
+            )
+        );
+    }
+
+    #[test]
+    fn doc_feedback_escapes_a_multi_line_quote_and_keeps_blank_lines_of_the_comment() {
+        let got = doc_feedback("plans/test.md", "", &[doc_comment(10, 12, "Line 1\nLine 2", "Check\n\nthese")]);
+        assert!(got.ends_with("## 1. (lines 10-12) Feedback on: \"Line 1\\nLine 2\"\n> Check\n>\n> these\n"), "{got}");
+    }
+
+    #[test]
+    fn doc_feedback_strips_ansi_and_skips_an_empty_quote() {
+        let got = doc_feedback("plans/test.md", "", &[doc_comment(1, 1, "\x1b[1mbold\x1b[0m", "ok"), doc_comment(2, 3, "", "no quote")]);
+        assert!(got.contains("## 1. (line 1) Feedback on: \"bold\"\n> ok\n"), "{got}");
+        assert!(got.contains("## 2. (lines 2-3)\n> no quote\n"), "{got}");
+    }
+
+    #[test]
+    fn doc_feedback_note_only_and_whole_document_comments_are_general() {
+        let whole = FeedbackComment { kind: CommentKind::Review, text: "Rethink".into(), ..Default::default() };
+        let got = doc_feedback("plans/test.md", "Rethink the approach", &[whole]);
+        assert_eq!(got, format!("{DOC_HEADER}I've reviewed this document and have 2 pieces of feedback:\n\n## 1. General feedback\n> Rethink the approach\n\n## 2. General feedback\n> Rethink\n"));
+    }
+
+    #[test]
+    fn doc_feedback_cuts_long_quotes_and_drops_control_characters() {
+        let quote = (0..MAX_QUOTED_LINES + 2).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
+        let got = doc_feedback("a\x1b.md", "", &[doc_comment(1, 40, &quote, "why\x1b[201~")]);
+        assert!(got.contains("Document: a.md\n"), "{got:?}");
+        assert!(got.contains("l29\\n... (2 more lines)\""), "{got:?}");
+        assert!(got.contains("> why[201~"), "{got:?}");
+        assert!(!got.contains('\x1b'), "{got:?}");
     }
 }

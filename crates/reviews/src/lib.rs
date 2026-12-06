@@ -4,14 +4,16 @@
 //! agent reads. It reads no git and types into no terminal: the daemon does
 //! that and writes what happens here.
 
+mod doc;
 mod feedback;
 mod model;
 mod outgoing;
 mod store;
 
-pub use feedback::{FeedbackComment, feedback};
+pub use doc::{DocComment, DocState};
+pub use feedback::{FeedbackComment, doc_feedback, feedback};
 pub use outgoing::{Outgoing, outgoing};
 pub use model::{
-    AuthorKind, Comment, CommentKind, CommentStatus, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Summary, Viewed, LOCAL_MACHINE,
+    AuthorKind, Comment, CommentKind, CommentStatus, DocRef, ListFilter, NewComment, NewDraftComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary, Viewed, LOCAL_MACHINE,
 };
 pub use store::{Store, new_id};

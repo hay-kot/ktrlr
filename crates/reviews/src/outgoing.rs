@@ -102,6 +102,8 @@ mod tests {
             created_at: Timestamp(0),
             sent_at: None,
             comments,
+            subject: Default::default(),
+            doc: None,
         }
     }
 

@@ -5,11 +5,12 @@ use gitdiff::Side;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
 use crate::model::{
-    AuthorKind, Comment, CommentKind, CommentStatus, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Summary, Timestamp, Viewed,
+    AuthorKind, Comment, CommentKind, CommentStatus, DocRef, LOCAL_MACHINE, ListFilter, NewDraftComment, NewReview, Review, ReviewError, ReviewState, ReviewStatus, Severity, Subject, Summary,
+    Timestamp, Viewed,
 };
 
-const REVIEW_PREFIX: &str = "rv-";
-const COMMENT_PREFIX: &str = "rc-";
+pub(crate) const REVIEW_PREFIX: &str = "rv-";
+pub(crate) const COMMENT_PREFIX: &str = "rc-";
 const ID_LENGTH: usize = 8;
 const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
@@ -40,12 +41,20 @@ CREATE TABLE review_seen (
 );
 ", "
 ALTER TABLE review_comments ADD COLUMN target TEXT;
+", "
+ALTER TABLE reviews ADD COLUMN subject TEXT NOT NULL DEFAULT 'diff';
+ALTER TABLE reviews ADD COLUMN project TEXT;
+ALTER TABLE reviews ADD COLUMN doc_path TEXT;
+DROP INDEX reviews_one_draft;
+CREATE UNIQUE INDEX reviews_one_draft ON reviews(machine, session_id) WHERE status = 'draft' AND subject = 'diff';
+CREATE UNIQUE INDEX reviews_one_doc_draft ON reviews(machine, project, doc_path) WHERE status = 'draft' AND subject = 'doc';
+CREATE INDEX reviews_doc ON reviews(machine, project, doc_path, status, created_at);
 "];
 
-const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at";
-const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target";
+pub(crate) const REVIEW_COLUMNS: &str = "id, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, status, created_at, sent_at, subject, project, doc_path";
+pub(crate) const COMMENT_COLUMNS: &str = "id, review_id, parent_id, kind, path, start_side, start_line, end_side, end_line, quote, version, text, severity, status, target";
 /// The label of the person's draft. Their replies read "My reply" in the text the agent gets.
-const PERSON: &str = "me";
+pub(crate) const PERSON: &str = "me";
 
 /// A new id: the prefix and eight base-36 characters.
 pub fn new_id(prefix: &str) -> String {
@@ -63,9 +72,9 @@ pub fn new_id(prefix: &str) -> String {
 
 /// The reviews of one machine.
 pub struct Store {
-    conn: Connection,
-    clock: Box<dyn Fn() -> Timestamp + Send>,
-    ids: Box<dyn FnMut(&str) -> String + Send>,
+    pub(crate) conn: Connection,
+    pub(crate) clock: Box<dyn Fn() -> Timestamp + Send>,
+    pub(crate) ids: Box<dyn FnMut(&str) -> String + Send>,
 }
 
 impl Store {
@@ -111,7 +120,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let target = serde_json::to_string(&new.target).expect("a target serializes");
         tx.execute(
-            &format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)"),
+            &format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'diff', NULL, NULL)"),
             params![id, LOCAL_MACHINE, new.session, new.repo, AuthorKind::Agent.as_str(), new.author, new.agent, new.author_session, new.head, target, new.summary, ReviewStatus::Open.as_str(), created_at.0],
         )?;
         for (seq, (comment, comment_id)) in new.comments.iter().zip(&comment_ids).enumerate() {
@@ -157,7 +166,7 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    fn with_comments(&self, reviews: Vec<Review>) -> Result<Vec<Review>, ReviewError> {
+    pub(crate) fn with_comments(&self, reviews: Vec<Review>) -> Result<Vec<Review>, ReviewError> {
         reviews
             .into_iter()
             .map(|mut review| {
@@ -169,7 +178,7 @@ impl Store {
 
     /// Reviews that match, newest first.
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Review>, ReviewError> {
-        let mut clauses = vec!["machine = ?".to_owned()];
+        let mut clauses = vec!["machine = ?".to_owned(), "subject = 'diff'".to_owned()];
         let mut args: Vec<String> = vec![LOCAL_MACHINE.to_owned()];
         for (column, value) in [("session_id", &filter.session), ("repo", &filter.repo), ("author", &filter.author)] {
             if let Some(value) = value {
@@ -201,7 +210,7 @@ impl Store {
 
     fn unseen(&self, session: &str) -> Result<bool, ReviewError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM reviews WHERE machine = ?1 AND session_id = ?2 AND author_kind = 'agent' AND status = 'open'
+            "SELECT EXISTS (SELECT 1 FROM reviews WHERE machine = ?1 AND session_id = ?2 AND subject = 'diff' AND author_kind = 'agent' AND status = 'open'
                AND created_at > COALESCE((SELECT at FROM review_seen WHERE machine = ?1 AND session_id = ?2), 0))",
             params![LOCAL_MACHINE, session],
             |row| row.get(0),
@@ -212,7 +221,7 @@ impl Store {
     pub fn summary(&self, session: &str) -> Result<Summary, ReviewError> {
         let open: u32 = self.conn.query_row(
             "SELECT COUNT(*) FROM review_comments c JOIN reviews r ON r.id = c.review_id
-             WHERE r.machine = ? AND r.session_id = ? AND r.author_kind = 'agent' AND r.status = 'open' AND c.status = 'open'",
+             WHERE r.machine = ? AND r.session_id = ? AND r.subject = 'diff' AND r.author_kind = 'agent' AND r.status = 'open' AND c.status = 'open'",
             params![LOCAL_MACHINE, session],
             |row| row.get(0),
         )?;
@@ -221,7 +230,7 @@ impl Store {
 
     /// The summary of every session that has something waiting, for the `reviews` snapshot.
     pub fn summaries(&self) -> Result<Vec<Summary>, ReviewError> {
-        let mut stmt = self.conn.prepare("SELECT DISTINCT session_id FROM reviews WHERE machine = ? AND author_kind = 'agent' AND status = 'open' ORDER BY session_id")?;
+        let mut stmt = self.conn.prepare("SELECT DISTINCT session_id FROM reviews WHERE machine = ? AND subject = 'diff' AND author_kind = 'agent' AND status = 'open' ORDER BY session_id")?;
         let sessions: Vec<String> = stmt.query_map(params![LOCAL_MACHINE], |row| row.get(0))?.collect::<Result<_, _>>()?;
         let mut out = Vec::new();
         for session in sessions {
@@ -252,7 +261,7 @@ impl Store {
             Some(draft) => draft,
             None => {
                 tx.execute(
-                    &format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, ?, '', ?, ?, NULL)"),
+                    &format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, '', NULL, ?, ?, '', ?, ?, NULL, 'diff', NULL, NULL)"),
                     params![fresh_draft, LOCAL_MACHINE, new.session, new.repo, AuthorKind::Human.as_str(), PERSON, new.head, target, ReviewStatus::Draft.as_str(), now.0],
                 )?;
                 fresh_draft
@@ -273,7 +282,7 @@ impl Store {
     pub fn edit_draft_comment(&mut self, session: &str, id: &str, text: &str) -> Result<(), ReviewError> {
         let changed = self.conn.execute(
             "UPDATE review_comments SET text = ?1 WHERE id = ?2 AND status = 'open'
-               AND review_id IN (SELECT id FROM reviews WHERE machine = ?3 AND session_id = ?4 AND status = 'draft')",
+               AND review_id IN (SELECT id FROM reviews WHERE machine = ?3 AND session_id = ?4 AND subject = 'diff' AND status = 'draft')",
             params![text, id, LOCAL_MACHINE, session],
         )?;
         if changed == 0 {
@@ -287,7 +296,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         let deleted = tx.execute(
             "DELETE FROM review_comments WHERE id = ?1 AND status = 'open'
-               AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND status = 'draft')",
+               AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND subject = 'diff' AND status = 'draft')",
             params![id, LOCAL_MACHINE, session],
         )?;
         if deleted == 0 {
@@ -310,7 +319,7 @@ impl Store {
             let review: Option<String> = tx
                 .query_row(
                     "SELECT review_id FROM review_comments WHERE id = ?1 AND status = 'open'
-                       AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND author_kind = 'agent')",
+                       AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND subject = 'diff' AND author_kind = 'agent')",
                     params![id, LOCAL_MACHINE, session],
                     |row| row.get(0),
                 )
@@ -336,7 +345,7 @@ impl Store {
                 if left > 0 {
                     tx.execute(
                         &format!(
-                            "INSERT INTO reviews ({REVIEW_COLUMNS}) SELECT ?1, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, 'draft', ?2, NULL FROM reviews WHERE id = ?3"
+                            "INSERT INTO reviews ({REVIEW_COLUMNS}) SELECT ?1, machine, session_id, repo, author_kind, author, agent, author_session, head, target, summary, 'draft', ?2, NULL, subject, project, doc_path FROM reviews WHERE id = ?3"
                         ),
                         params![fresh_draft, now.0, draft],
                     )?;
@@ -355,7 +364,7 @@ impl Store {
         let review: String = tx
             .query_row(
                 "SELECT r.id FROM review_comments c JOIN reviews r ON r.id = c.review_id
-                 WHERE c.id = ? AND r.machine = ? AND r.session_id = ? AND r.author_kind = 'agent'",
+                 WHERE c.id = ? AND r.machine = ? AND r.session_id = ? AND r.subject = 'diff' AND r.author_kind = 'agent'",
                 params![id, LOCAL_MACHINE, session],
                 |row| row.get(0),
             )
@@ -372,7 +381,7 @@ impl Store {
     pub fn dismiss_review(&mut self, session: &str, id: &str) -> Result<(), ReviewError> {
         let tx = self.conn.transaction()?;
         let found: Option<String> = tx
-            .query_row("SELECT status FROM reviews WHERE id = ? AND machine = ? AND session_id = ? AND author_kind = 'agent'", params![id, LOCAL_MACHINE, session], |row| row.get(0))
+            .query_row("SELECT status FROM reviews WHERE id = ? AND machine = ? AND session_id = ? AND subject = 'diff' AND author_kind = 'agent'", params![id, LOCAL_MACHINE, session], |row| row.get(0))
             .optional()?;
         match found.as_deref() {
             None => return Err(ReviewError::NotFound(format!("no agent review {id} in session {session}"))),
@@ -387,7 +396,8 @@ impl Store {
     pub fn clear(&mut self, session: &str, author: Option<&str>) -> Result<u32, ReviewError> {
         let tx = self.conn.transaction()?;
         let ids: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT id FROM reviews WHERE machine = ?1 AND session_id = ?2 AND author_kind = 'agent' AND status = 'open' AND (?3 IS NULL OR author = ?3)")?;
+            let mut stmt =
+                tx.prepare("SELECT id FROM reviews WHERE machine = ?1 AND session_id = ?2 AND subject = 'diff' AND author_kind = 'agent' AND status = 'open' AND (?3 IS NULL OR author = ?3)")?;
             stmt.query_map(params![LOCAL_MACHINE, session, author], |row| row.get(0))?.collect::<Result<_, _>>()?
         };
         for id in &ids {
@@ -438,7 +448,7 @@ fn not_in_draft(session: &str, id: &str) -> ReviewError {
 
 /// The id of the session's draft, if it has one.
 fn draft_of(tx: &rusqlite::Transaction<'_>, session: &str) -> Result<Option<String>, ReviewError> {
-    Ok(tx.query_row("SELECT id FROM reviews WHERE machine = ? AND session_id = ? AND status = 'draft'", params![LOCAL_MACHINE, session], |row| row.get(0)).optional()?)
+    Ok(tx.query_row("SELECT id FROM reviews WHERE machine = ? AND session_id = ? AND subject = 'diff' AND status = 'draft'", params![LOCAL_MACHINE, session], |row| row.get(0)).optional()?)
 }
 
 /// An agent comment a person replies to, with its review's target: it must be open in an open review of the session.
@@ -447,7 +457,7 @@ fn open_agent_comment(tx: &rusqlite::Transaction<'_>, session: &str, id: &str) -
         .query_row(
             &format!(
                 "SELECT {COMMENT_COLUMNS} FROM review_comments WHERE id = ?1
-                   AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND author_kind = 'agent')"
+                   AND review_id IN (SELECT id FROM reviews WHERE machine = ?2 AND session_id = ?3 AND subject = 'diff' AND author_kind = 'agent')"
             ),
             params![id, LOCAL_MACHINE, session],
             row_to_comment,
@@ -468,7 +478,7 @@ fn drop_replies(tx: &rusqlite::Transaction<'_>, parents: &str, param: &str) -> R
     drop_empty_drafts(tx)
 }
 
-fn drop_empty_drafts(tx: &rusqlite::Transaction<'_>) -> Result<(), ReviewError> {
+pub(crate) fn drop_empty_drafts(tx: &rusqlite::Transaction<'_>) -> Result<(), ReviewError> {
     tx.execute("DELETE FROM reviews WHERE status = 'draft' AND NOT EXISTS (SELECT 1 FROM review_comments WHERE review_id = reviews.id)", [])?;
     Ok(())
 }
@@ -499,7 +509,7 @@ fn end_review_without_open_comments(tx: &rusqlite::Transaction<'_>, review: &str
     Ok(())
 }
 
-fn side_text(side: Side) -> &'static str {
+pub(crate) fn side_text(side: Side) -> &'static str {
     match side {
         Side::Additions => "additions",
         Side::Deletions => "deletions",
@@ -518,10 +528,13 @@ fn bad(column: usize, what: String) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, what.into())
 }
 
-fn row_to_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<Review> {
+pub(crate) fn row_to_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<Review> {
     let author_kind: String = row.get(4)?;
     let target: String = row.get(9)?;
     let status: String = row.get(11)?;
+    let subject: String = row.get(14)?;
+    let project: Option<String> = row.get(15)?;
+    let doc_path: Option<String> = row.get(16)?;
     Ok(Review {
         id: row.get(0)?,
         machine: row.get(1)?,
@@ -538,10 +551,15 @@ fn row_to_review(row: &rusqlite::Row<'_>) -> rusqlite::Result<Review> {
         created_at: Timestamp(row.get(12)?),
         sent_at: row.get::<_, Option<i64>>(13)?.map(Timestamp),
         comments: Vec::new(),
+        subject: Subject::parse(&subject).ok_or_else(|| bad(14, format!("unknown subject {subject:?}")))?,
+        doc: match (project, doc_path) {
+            (Some(project), Some(path)) => Some(DocRef { project, path }),
+            _ => None,
+        },
     })
 }
 
-fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Comment> {
+pub(crate) fn row_to_comment(row: &rusqlite::Row<'_>) -> rusqlite::Result<Comment> {
     let kind: String = row.get(3)?;
     let start_side: Option<String> = row.get(5)?;
     let end_side: Option<String> = row.get(7)?;
@@ -616,6 +634,32 @@ mod tests {
             summary: "summary".into(),
             comments,
         }
+    }
+
+    #[test]
+    fn a_database_from_before_documents_upgrades_and_keeps_its_one_draft_per_session_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviews.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for sql in &MIGRATIONS[..2] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute(
+                &format!("INSERT INTO reviews (id, machine, session_id, repo, author_kind, author, agent, head, target, summary, status, created_at) VALUES ('rv-old', 'local', 's-1', 'hay-kot/ktrlr', 'human', 'me', '', 'abc', ?, '', 'draft', 1)"),
+                params![serde_json::to_string(&gitdiff::Target::default()).unwrap()],
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let old = store.get("rv-old").unwrap();
+        assert_eq!((old.subject, old.doc, old.status), (Subject::Diff, None, ReviewStatus::Draft));
+        assert_eq!(store.state("s-1").unwrap().draft.unwrap().id, "rv-old");
+        let second = store
+            .conn
+            .execute(&format!("INSERT INTO reviews ({REVIEW_COLUMNS}) VALUES ('rv-new', 'local', 's-1', '', 'human', 'me', '', NULL, '', '{{}}', '', 'draft', 2, NULL, 'diff', NULL, NULL)"), []);
+        assert!(second.is_err(), "a session still has one draft");
     }
 
     #[test]
