@@ -866,7 +866,7 @@ impl Render for TasksView {
         let progress = tree::progress(&items);
         let body = match self.mode {
             Mode::List => self.list(&items, &query, loaded, selected.as_ref(), &progress, cx).into_any_element(),
-            Mode::Board => self.board(&items, &query, &progress, cx).into_any_element(),
+            Mode::Board => self.board(&items, &query, selected.as_ref(), &progress, cx).into_any_element(),
         };
         let linked = linked_machines();
         let linked_names: Vec<String> = linked.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
@@ -875,7 +875,7 @@ impl Render for TasksView {
         let menu = self.render_menu(&items, cx);
         base.child(self.toolbar(counts, cx))
             .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(12.5)).text_color(ui::danger()).child(e)))
-            .child(div().relative().flex().flex_1().min_h_0().child(body).when_some(selected.filter(|_| self.mode == Mode::Board), |d, item| d.child(self.slide_over(&item, &items, &progress, cx))))
+            .child(div().relative().flex().flex_1().min_h_0().child(body))
             .children(menu)
             .child(self.resize_listener(cx))
             .into_any_element()

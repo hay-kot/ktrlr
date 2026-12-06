@@ -1,5 +1,5 @@
 //! The board: a column per status, cards most recently updated first, and
-//! the detail as a panel that slides over it.
+//! the detail as a panel beside it, as in the list.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -16,21 +16,24 @@ use crate::ui::{self, Icon, Tone};
 /// The hover group of a card, whose "more" button shows only while the card is hovered.
 const CARD: &str = "tasks-card";
 
+/// The narrowest a column gets: past this the board scrolls sideways, so the detail panel never hides a column.
+const COLUMN_MIN: f32 = 200.0;
+
 /// Done alone can hold thousands of cards; past this a column says how many more.
 const CARDS_PER_COLUMN: usize = 200;
 
 impl TasksView {
-    pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn board(&self, items: &BTreeMap<String, Value>, query: &Query, selected: Option<&Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
         let columns = tree::columns(items, query);
         let many = many_machines(items, &super::linked_machines());
-        div().id("tasks-board").flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).on_click(cx.listener(|this, _, _, cx| this.deselect(cx))).children(columns.into_iter().map(|column| {
+        let board = div().id("tasks-board").flex().flex_1().min_w_0().h_full().gap(z(12.0)).p(z(12.0)).overflow_x_scroll().on_click(cx.listener(|this, _, _, cx| this.deselect(cx))).children(columns.into_iter().map(|column| {
             let total = column.ids.len();
             let cards: Vec<_> = column.ids.iter().take(CARDS_PER_COLUMN).filter_map(|id| Some(self.card(items.get(id)?, items, progress, many, cx))).collect();
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w_0()
+                .min_w(z(COLUMN_MIN))
                 .h_full()
                 .rounded(z(10.0))
                 .bg(c("chrome"))
@@ -75,7 +78,10 @@ impl TasksView {
                         .children(cards)
                         .when(total > CARDS_PER_COLUMN, |d| d.child(div().py(z(8.0)).text_center().text_size(z(12.0)).text_color(c("dim")).child(format!("{} more; narrow the search to see them", total - CARDS_PER_COLUMN)))),
                 )
-        }))
+        }));
+        div().flex().flex_1().min_w_0().h_full().child(board).when_some(selected, |d, item| {
+            d.child(self.detail_panel(0.42, cx).child(self.detail(item, items, progress, cx)))
+        })
     }
 
     fn card(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, many: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -145,24 +151,5 @@ impl TasksView {
             )
             .when(!chips.is_empty() || !text(item, "session_id").is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips).children(super::session_chip(item, &self.sessions))))
             .when_some(offline, |d, why| d.opacity(0.55).tooltip(tip(why)))
-    }
-
-    /// The detail over the board, from the right, with the board dimmed
-    /// behind it. A click on the dimmed part closes it.
-    pub(super) fn slide_over(&self, item: &Value, items: &BTreeMap<String, Value>, progress: &HashMap<String, (usize, usize)>, cx: &mut Context<Self>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .child(
-                div()
-                    .id("tasks-slide-backdrop")
-                    .flex_1()
-                    .h_full()
-                    .bg(c("scrim"))
-                    .on_click(cx.listener(|this, _, _, cx| this.deselect(cx))),
-            )
-            .child(self.detail_panel(0.55, cx).shadow_lg().child(self.detail(item, items, progress, cx)))
     }
 }
