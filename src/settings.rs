@@ -129,7 +129,8 @@ const HIVE: Palette = Palette {
 
 /// Hive's light half. Its ANSI white and bright white stay pale, as in Hive;
 /// the status colors are Hive's dark ones because Hive keeps them the same
-/// in every theme.
+/// in every theme, except `working`: it is also text (run checks, diff counts,
+/// spinners), and Hive's #4ade80 reads at about 1.6:1 on white.
 const HIVE_LIGHT: Palette = Palette {
     background: 0xffffff,
     foreground: 0x121722,
@@ -158,7 +159,8 @@ const HIVE_LIGHT: Palette = Palette {
         ("accent", "#f5a524"),
         ("accent_foreground", "#14100a"),
         ("ring", "#b0b9c6"),
-        ("working", "#4ade80"),
+        // The palette's ansi10, about 4:1 on white.
+        ("working", "#3f8a36"),
         // The accent itself: dialog primaries (`ui::warm`) take `blocked`, and a lemon one beside the amber
         // focus ring and checkboxes read as two ambers.
         ("blocked", "#f5a524"),
