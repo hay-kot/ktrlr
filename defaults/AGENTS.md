@@ -2240,7 +2240,8 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   active. A session with no open tab shows an empty view in the app with Start
   agent, New terminal, Tasks and Recycle. `ktrl session risk <session>` lists what a recycle or delete
   would lose: `dirty` (uncommitted and untracked files), `unpushed` (commits
-  no remote has) and `branch`. `ktrl session recycle <session> [--force]`
+  no remote has) and `branch`; a chat has no checkout and answers empty lists
+  with a `reason`. `ktrl session recycle <session> [--force]`
   ends the terminals; resets a clone the daemon made to the default branch;
   removes a worktree session's worktree and branch. `ktrl session delete
   <session> [--force]` also removes the checkout the daemon made and forgets

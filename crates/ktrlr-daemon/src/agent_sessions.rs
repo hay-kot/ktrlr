@@ -585,7 +585,7 @@ pub(crate) fn kill_terminals(inner: &Arc<Inner>, session: &Session) -> Result<()
 }
 
 fn risk_out(session: &Session, risk: Risk) -> SessionRiskOut {
-    SessionRiskOut { session: session.id.clone(), owned: session.owned, risk }
+    SessionRiskOut { session: session.id.clone(), owned: session.owned, risk, reason: None }
 }
 
 /// Refuses to touch a checkout the daemon made while it holds work that would be
@@ -751,7 +751,10 @@ fn open(inner: &Arc<Inner>, input: &SessionOpenIn) -> Result<SessionOpenOut, Rpc
 
 fn risk(inner: &Arc<Inner>, reference: &str) -> Result<SessionRiskOut, RpcError> {
     let session = resolve(&inner.state(), reference)?;
-    refuse_for_kind(&session, "session.risk")?;
+    if session.kind == Kind::Chat {
+        let reason = "a chat has no checkout: a delete forgets the session and keeps its workspace folder".to_owned();
+        return Ok(SessionRiskOut { session: session.id, owned: false, risk: Risk::default(), reason: Some(reason) });
+    }
     let risk = git::risk(Path::new(&session.path));
     Ok(risk_out(&session, risk))
 }

@@ -11388,7 +11388,7 @@ mod tests {
         if !running_alone("chat_actions") { return; }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let chat_refuses = json!(["session.recycle", "session.risk", "session.tasks", "session.open:agent"]);
+        let chat_refuses = json!(["session.recycle", "session.tasks", "session.open:agent"]);
         crate::daemon::set_sessions_for_test(vec![
             json!({"id": "c-1", "name": "dns", "kind": "chat", "workspace": "local/workspace/homelab", "state": "active", "path": "/ws", "terminals": [], "refuses": chat_refuses}),
             json!({"id": "s-1", "name": "app", "kind": "code", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": [], "refuses": []}),

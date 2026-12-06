@@ -697,6 +697,9 @@ pub struct SessionRiskOut {
     pub owned: bool,
     #[serde(flatten)]
     pub risk: Risk,
+    /// Why nothing can be at risk, when the session has no checkout (a chat).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 pub struct SessionRisk;
@@ -707,9 +710,10 @@ impl Op for SessionRisk {
         effect: Effect::Read,
         layer: Layer::Agent,
         toolset: TOOLSET,
-        summary: "List the work a coding session's checkout would lose on recycle or delete",
+        summary: "List the work a session's checkout would lose on recycle or delete",
         guidance: "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has). \
-                   Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes.",
+                   Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes. \
+                   A chat has no checkout: it answers empty lists, owned false and a reason, so a delete can ask the same way for every kind.",
     };
     type In = SessionRef;
     type Out = SessionRiskOut;

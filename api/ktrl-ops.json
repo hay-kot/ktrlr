@@ -7316,7 +7316,7 @@
     },
     {
       "effect": "read",
-      "guidance": "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has). Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes.",
+      "guidance": "Answer with the checked-out branch, dirty (git status --porcelain lines, untracked files included) and unpushed (commits no remote has). Both lists empty means nothing is at risk. A folder that is not a git checkout has no risk. owned false marks a folder the daemon never resets or deletes. A chat has no checkout: it answers empty lists, owned false and a reason, so a delete can ask the same way for every kind.",
       "input_schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -7355,6 +7355,13 @@
             "description": "The daemon made the checkout, so recycle and delete act on it. When false the folder is the person's, nothing touches it, and the risk is only information.",
             "type": "boolean"
           },
+          "reason": {
+            "description": "Why nothing can be at risk, when the session has no checkout (a chat).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "session": {
             "type": "string"
           },
@@ -7375,7 +7382,7 @@
         "title": "SessionRiskOut",
         "type": "object"
       },
-      "summary": "List the work a coding session's checkout would lose on recycle or delete",
+      "summary": "List the work a session's checkout would lose on recycle or delete",
       "toolset": "sessions"
     },
     {

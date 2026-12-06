@@ -75,6 +75,8 @@ pub struct Risk {
     pub dirty: Vec<String>,
     /// `git log --oneline` lines.
     pub unpushed: Vec<String>,
+    /// Why nothing can be at risk: the session has no checkout.
+    pub reason: Option<String>,
 }
 
 /// One list in the dialog body.
@@ -92,6 +94,7 @@ impl Risk {
             branch: detail["branch"].as_str().filter(|b| !b.is_empty()).map(str::to_owned),
             dirty: lines("dirty"),
             unpushed: lines("unpushed"),
+            reason: detail["reason"].as_str().map(str::to_owned),
         }
     }
 
@@ -224,7 +227,10 @@ impl SessionRisk {
             .child("Checking for unsaved work\u{2026}")
     }
 
-    fn all_clear(&self) -> Div {
+    fn all_clear(&self, risk: &Risk) -> Div {
+        if risk.reason.is_some() {
+            return div().text_size(z(12.0)).text_color(c("muted")).child("A chat has no checkout. Its workspace folder is kept, only the session is forgotten.");
+        }
         let line = match (self.lifecycle, self.owned) {
             (Lifecycle::Delete, false) => "No uncommitted or unpushed work. Its folder is kept, only the session is forgotten.",
             (Lifecycle::Delete, true) => "No uncommitted or unpushed work. Its checkout is removed.",
@@ -292,7 +298,7 @@ impl Render for SessionRisk {
                         dialog = dialog.child(Self::list(section, i));
                     }
                 } else {
-                    dialog = dialog.child(self.all_clear());
+                    dialog = dialog.child(self.all_clear(risk));
                 }
             }
         }
@@ -335,6 +341,13 @@ mod tests {
         assert_eq!(key_answer("enter", false), Some(SessionRiskEvent::Confirm));
         assert_eq!(key_answer("enter", true), None);
         assert_eq!(key_answer("a", false), None);
+    }
+
+    #[test]
+    fn a_chats_answer_is_nothing_at_risk_with_its_reason() {
+        let risk = Risk::from_detail(&json!({ "session": "c-1", "owned": false, "branch": null, "dirty": [], "unpushed": [], "reason": "a chat has no checkout" }));
+        assert!(risk.is_empty());
+        assert_eq!((risk.owned, risk.reason.as_deref()), (Some(false), Some("a chat has no checkout")));
     }
 
     #[test]
