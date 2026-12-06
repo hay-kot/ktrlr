@@ -1,5 +1,14 @@
 # ktrlr changelog
 
+## [0.1.53] - 2026-12-06
+
+### Improvements
+- Drive's rendered HTML pages behave like the rest of the window on macOS: a click focuses their pane, dividers drag across them, and a page reloads when its document changes.
+- Scrolling a sidebar with many sessions is smooth.
+
+### Fixes
+- Drive and Runs show their own icons in the page menu instead of a blank square.
+
 ## [0.1.52] - 2026-12-06
 
 ### Features
