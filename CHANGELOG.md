@@ -1,5 +1,15 @@
 # ktrlr changelog
 
+## [0.1.58] - 2026-12-06
+
+### Features
+- Mermaid diagram cards in Drive zoom and pan. Drive is off by default: turn it on in features.json.
+- ktrlr has a Discord server: the README, the site and the last page of the welcome link to it.
+
+### Improvements
+- Agent alerts come from one history in the daemon, for every terminal on every machine, also when no pane shows the agent. An alert for the agent you are looking at only plays its sound.
+- The + page menu groups page kinds under Work, Docs, Activity and Mods.
+
 ## [0.1.57] - 2026-12-06
 
 ### Features
