@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.63] - 2026-12-06
+
+### Features
+- The welcome's third step picks the folders that hold your repositories on the chosen machine, with repo counts, and checks a typed path on that machine.
+- [CLI only] A task that an agent creates from its session files under the session's repo, on any machine, unless it names another. Try it: `ktrl task create "title"` from a session.
+
+### Improvements
+- An open Drive document follows a move or rename in every pane, and its tab closes when the file is deleted, also from a shell or an agent.
+- The hive dark theme takes Hive's amber accent, as hive-light does.
+
+### Fixes
+- The Drive sidebar is one surface, with machine notices inside its list.
+
 ## [0.1.62] - 2026-12-06
 
 ### Features
