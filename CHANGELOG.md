@@ -1,5 +1,18 @@
 # ktrlr changelog
 
+## [0.1.61] - 2026-12-06
+
+### Features
+- The welcome starts with your agents: it lists the ones found on the chosen machine, and you pick which to use, their permission level and the default. A second run keeps the profiles you already have.
+- [CLI only] Make folders, and move, rename and delete Drive documents, on any machine. Try it: `ktrl drive mkdir <project> <path>`, then `ktrl drive move <project> <path> <to>`.
+
+### Improvements
+- The notifications popup groups repeats of one alert into one row with a count, shows each agent's icon and machine, and lets you dismiss any alert. Its unread count matches the bell's badge.
+- Bars, tabs and sidebar sections share one spacing.
+
+### Fixes
+- A new terminal starts on the machine the sidebar picker names, not always on this computer.
+
 ## [0.1.60] - 2026-12-06
 
 ### Features
