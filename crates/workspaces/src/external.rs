@@ -165,17 +165,20 @@ mod tests {
         assert!(load_external(root.path()).unwrap().is_empty());
     }
 
+    /// An absolute path starts with a drive on Windows.
+    const ROOT: &str = if cfg!(windows) { "C:" } else { "" };
+
     #[test]
     fn haydens_file_loads() {
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join(EXTERNAL_FILE),
-            format!("{HEADER}workspaces:\n    - /Users/hayden/code/repos/recipinned/workspaces/gtm\n"),
+            format!("{HEADER}workspaces:\n    - {ROOT}/Users/hayden/code/repos/recipinned/workspaces/gtm\n"),
         )
         .unwrap();
         assert_eq!(
             load_external(root.path()).unwrap(),
-            [PathBuf::from("/Users/hayden/code/repos/recipinned/workspaces/gtm")]
+            [PathBuf::from(format!("{ROOT}/Users/hayden/code/repos/recipinned/workspaces/gtm"))]
         );
     }
 
@@ -184,10 +187,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join(EXTERNAL_FILE),
-            "workspaces:\n  - /a/b/\n  - /a/./b\n  - /a/c/../b\n",
+            format!("workspaces:\n  - {ROOT}/a/b/\n  - {ROOT}/a/./b\n  - {ROOT}/a/c/../b\n"),
         )
         .unwrap();
-        assert_eq!(load_external(root.path()).unwrap(), [PathBuf::from("/a/b")]);
+        assert_eq!(load_external(root.path()).unwrap(), [PathBuf::from(format!("{ROOT}/a/b"))]);
         fs::write(root.path().join(EXTERNAL_FILE), "workspaces:\n  - rel/path\n").unwrap();
         assert!(load_external(root.path()).is_err());
         fs::write(root.path().join(EXTERNAL_FILE), "workspaces:\nextra: 1\n").unwrap();

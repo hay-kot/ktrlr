@@ -333,7 +333,7 @@ mod tests {
         std::fs::create_dir(f.ktrlr.path().join("workspaces/homelab")).unwrap();
         std::fs::write(
             f.ktrlr.path().join("daemon.json"),
-            r#"{"workspaces": ["/srv/code/"], "agents": {"default": "pi", "profiles": {"claude": {"command": "claude-mine"}}}, "rules": [{"pattern": "acme/web"}], "drive": {"root": "/mine"}}"#,
+            r#"{"workspaces": ["/srv/code/"], "agents": {"default": "pi", "profiles": {"claude": {"command": "claude-mine"}}}, "rules": [{"pattern": "acme/web"}], "drive": {"root": "~/mine"}}"#,
         )
         .unwrap();
         let out = f.import(&ALL, false).unwrap();
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(result(&out, "drive_root").skipped[0].item, "~/context");
         assert_eq!(result(&out, "agent_workspaces").kept, ["homelab"]);
         let config = f.config();
-        assert_eq!((config.agents.profiles["claude"].command.as_str(), config.agents.default.as_deref(), config.drive.root.as_deref()), ("claude-mine", Some("pi"), Some("/mine")));
+        assert_eq!((config.agents.profiles["claude"].command.as_str(), config.agents.default.as_deref(), config.drive.root.as_deref()), ("claude-mine", Some("pi"), Some("~/mine")));
         assert!(std::fs::read_dir(f.ktrlr.path().join("workspaces/homelab")).unwrap().next().is_none(), "an existing workspace is not touched");
     }
 

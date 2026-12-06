@@ -679,7 +679,7 @@ mod tests {
         assert!(outside.join("AGENTS.gen.md").exists());
         assert!(!root.path().join("gtm/AGENTS.gen.md").exists());
         assert!(matches!(
-            store.open("/nowhere/at/all", &[]),
+            store.open(if cfg!(windows) { "C:/nowhere/at/all" } else { "/nowhere/at/all" }, &[]),
             Err(Error::NotFound(_))
         ));
     }
