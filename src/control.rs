@@ -194,6 +194,21 @@ pub fn save_shot<C: gpui::AppContext>(
     result
 }
 
+/// Whether a control call takes a person's path, which opens the dialogs and confirms a click opens. Recordings use it,
+/// so it is off unless the app starts with `KTRLR_CONTROL_AS_PERSON`. A call that asks for it in an app started
+/// without the variable is refused: running it as an agent's call would skip the confirm, and a delete would delete.
+pub fn person_call(cmd: &Value) -> Result<bool, String> {
+    person_call_when(cmd, std::env::var_os("KTRLR_CONTROL_AS_PERSON").is_some())
+}
+
+fn person_call_when(cmd: &Value, enabled: bool) -> Result<bool, String> {
+    match cmd.get("person").and_then(Value::as_bool) {
+        Some(true) if !enabled => Err("\"person\": true needs the app started with KTRLR_CONTROL_AS_PERSON=1; this one was not, so nothing ran".to_owned()),
+        Some(true) => Ok(true),
+        _ => Ok(false),
+    }
+}
+
 pub fn fail(message: &str) -> i32 {
     eprintln!("ktrlr: {message}");
     2
@@ -207,6 +222,16 @@ mod tests {
     fn flag_values_that_parse_as_json_are_json() {
         let args: Vec<String> = ["--name", "eng-123", "--focus", "false", "--argv", r#"["claude"]"#].map(String::from).into();
         assert_eq!(parse_args(&args).unwrap(), json!({ "name": "eng-123", "focus": false, "argv": ["claude"] }));
+    }
+
+    #[test]
+    fn a_person_call_is_refused_when_the_app_started_without_the_variable() {
+        let person = json!({ "do": "drive.delete", "args": { "path": "a.md" }, "person": true });
+        assert_eq!(person_call_when(&person, true), Ok(true));
+        assert!(person_call_when(&person, false).unwrap_err().contains("KTRLR_CONTROL_AS_PERSON=1"));
+        let agent = json!({ "do": "drive.delete", "args": { "path": "a.md" } });
+        assert_eq!(person_call_when(&agent, true), Ok(false));
+        assert_eq!(person_call_when(&agent, false), Ok(false));
     }
 
     #[test]

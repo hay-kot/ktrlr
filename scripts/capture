@@ -32,8 +32,18 @@ fi
 
 running() { "$bin" status >/dev/null 2>&1; }
 
+# The scratch app's pid. app.restart replaces the process, so the pid file goes
+# stale: ask who holds the home's socket first. A stale pid makes down leave the
+# app running and up reuse it with the old environment (KTRLR_CONTROL_AS_PERSON).
+app_pid() {
+  local pid
+  pid=$(lsof -t "$root/home/ktrlr.sock" 2>/dev/null | head -1) || true
+  [[ -n $pid ]] || pid=$(cat "$root/pid" 2>/dev/null) || true
+  [[ -n $pid ]] && ps -p "$pid" -o command= 2>/dev/null | grep -qi ktrlr && echo "$pid"
+}
+
 ours() {
-  [[ -f $root/pid ]] && ps -p "$(cat "$root/pid")" -o command= 2>/dev/null | grep -qi ktrlr
+  [[ -n $(app_pid) ]]
 }
 
 start_scratch() {
@@ -64,7 +74,9 @@ start_scratch() {
 
 down() {
   if ours; then
-    kill "$(cat "$root/pid")"
+    pid=$(app_pid)
+    kill "$pid"
+    for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
     echo "stopped the scratch Ktrlr" >&2
   fi
   rm -f "$root/pid"

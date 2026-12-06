@@ -445,7 +445,8 @@ with no dialog, and each answers the daemon's reply, or `{ "error": ... }` with 
 `drive.reveal` and `drive.copy_path`, and `ktrlr do drive.send '{"path":"plans/a.md","session":"box/s-1a2b"}'`
 (types `Read <absolute path>` into that session's agent; a session on another machine than the document's fails). `project` and `pane` default to the first Drive view on
 screen. With `KTRLR_CONTROL_AS_PERSON=1` and `"person": true`, a call without `name`, `to`, `path` or `session`
-opens the dialog and a delete asks first; `shot` shows them. Read the result with
+opens the dialog and a delete asks first; `shot` shows them. Without the variable a `"person": true` call
+fails and nothing runs. Read the result with
 `ktrl drive list <project>`.
 
 `ktrlr record <seconds> [file.mp4] [--fps n]` takes `shot` frames for that
