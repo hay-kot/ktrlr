@@ -2128,6 +2128,86 @@
       "toolset": "drive"
     },
     {
+      "effect": "read",
+      "guidance": "Answer with the file's text, as drive.read answers a document: a Markdown file's front matter comes apart from its body, and an HTML file's title is its <title>. The path is absolute on the machine that holds the file, and it may lead anywhere the daemon's user can read; symlinks are followed. A folder, a relative path, a file over 2 MiB and a file that is not UTF-8 text are invalid; a missing file is not_found. machine picks the machine (default local); the hub reads the file there. A ktrlr://file/<machine>/<path> link opens the same file in the app.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "default": "local",
+            "description": "The machine that holds the file: local, or a machine's name from machine.list. Default: local.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The file's absolute path on that machine.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "FileReadIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "file.read",
+      "output_schema": {
+        "$defs": {
+          "EntryKind": {
+            "enum": [
+              "dir",
+              "markdown",
+              "html",
+              "other"
+            ],
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "body": {
+            "description": "The text after the front matter, or the whole text when there is none.",
+            "type": "string"
+          },
+          "front_matter": {
+            "description": "The YAML block between a leading `---` line and the next `---` line, as JSON. None when the file has no valid block."
+          },
+          "kind": {
+            "$ref": "#/$defs/EntryKind",
+            "description": "markdown, html or other, from the file's extension."
+          },
+          "machine": {
+            "description": "The machine that holds the file.",
+            "type": "string"
+          },
+          "modified": {
+            "description": "RFC 3339, UTC.",
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "path",
+          "kind",
+          "body",
+          "modified"
+        ],
+        "title": "FileReadOut",
+        "type": "object"
+      },
+      "summary": "Read one text file of a machine by its absolute path",
+      "toolset": "drive"
+    },
+    {
       "effect": "write",
       "guidance": "Merges the asked groups of that machine's Hive config into its daemon.json in one write and copies Hive's agent workspaces into ktrlr's agent workspaces folder. Nothing existing changes: repo folders are appended, agent profiles and rules (by pattern) the machine already has are kept, the Drive root is set only when none is, and a workspace folder that exists is not copied. A second identical import adds nothing. Before it changes daemon.json it copies the file to daemon.json.bak-hive-<time> and answers that path as backup. dry_run reports the same results and writes nothing. Run hive.inventory first to see the groups. look is not importable here.",
       "input_schema": {

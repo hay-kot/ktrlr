@@ -2848,6 +2848,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   is saved: an app that is not running, or has no tab of that session, never
   shows it. The `drive` topic sends it as `drive.show` with `machine`,
   `session`, `project`, `path` and `title`.
+- `ktrl file read <path> [--machine box]` prints any text file of a machine by
+  its absolute path, outside Drive too, with the fields of `drive read` and its
+  `machine`; symlinks are followed. A relative path, a folder, a file over 2 MiB
+  or one that is not UTF-8 is refused.
 - `ktrl events [--topic sessions]` prints the event stream as JSON lines
   (topics `tasks`, `sessions`, `config`, `runs`, `machines`, `pins`, `workspaces`, `drive`, `tags`;
   `workspace.changed` carries `machine`, the changed `ids` and the whole list;

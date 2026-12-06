@@ -16,7 +16,7 @@ use ktrlr_proto::Topic;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use ktrlr_ops::agent::drive::{DriveShow, DriveShowOut};
-use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveSearch, DriveSearchOut, EntryKind, ProjectKind};
+use ktrlr_ops::core::drive::{DriveDelete, DriveHit, DriveDeleteOut, DriveEntry, DriveFile, DriveFileOut, FileRead, FileReadOut, DriveList, DriveListOut, DriveMkdir, DriveMkdirOut, DriveMove, DriveMoveOut, DriveProject, DriveProjects, DriveProjectsOut, DriveRead, DriveReadOut, DriveSearch, DriveSearchOut, EntryKind, ProjectKind};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 
@@ -265,6 +265,15 @@ fn error(error: DriveError) -> RpcError {
     }
 }
 
+/// The path is the caller's, so a file it cannot read is its error, not the daemon's.
+fn file_error(e: DriveError) -> RpcError {
+    match e {
+        DriveError::NotFound(message) => RpcError::new(ErrorKind::NotFound, message),
+        DriveError::Io { .. } => RpcError::new(ErrorKind::Invalid, e.to_string()),
+        other => error(other),
+    }
+}
+
 fn only_local(machine: &str) -> Result<(), RpcError> {
     if machine == LOCAL {
         return Ok(());
@@ -482,6 +491,11 @@ pub fn drive_handlers(router: &mut Router) {
     router.bind_free::<DriveRead>(|inner, _, input| {
         let doc = root(inner).read(local_project(&input.project)?, &input.path).map_err(error)?;
         Ok(DriveReadOut { project: input.project, path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified })
+    });
+
+    router.bind_free::<FileRead>(|_, _, input| {
+        let doc = ktrlr_drive::read_file(Path::new(&input.path)).map_err(file_error)?;
+        Ok(FileReadOut { machine: LOCAL.to_owned(), path: input.path, kind: entry_kind(doc.kind), title: doc.title, front_matter: doc.front_matter, body: doc.body, modified: doc.modified })
     });
 
     router.bind_free::<DriveFile>(|inner, _, input| {

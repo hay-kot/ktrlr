@@ -2544,6 +2544,21 @@ fn a_machine_going_offline_keeps_its_pins() {
 }
 
 /// Both machines hold `orc/lane` with different values; the hub is linked.
+#[test]
+fn two_machines_file_read() {
+    let machines = Machines::new();
+    machines.remote.write_file("plan.md", "---\ntitle: Box plan\n---\nthere\n");
+    let path = machines.remote.path("plan.md").to_string_lossy().into_owned();
+    machines.link(json!({}));
+    let read = machines.local.json(&["file", "read", &path, "--machine", REMOTE]);
+    assert_eq!((read["machine"].as_str(), read["kind"].as_str(), read["title"].as_str(), read["body"].as_str()), (Some(REMOTE), Some("markdown"), Some("Box plan"), Some("there\n")), "{read}");
+    assert_eq!(read["path"], path.as_str());
+    let missing = machines.local.run(&["file", "read", "/no/such/file.md", "--machine", REMOTE]);
+    assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
+    let unknown = machines.local.run(&["file", "read", &path, "--machine", "nowhere"]);
+    assert_ne!(unknown.status.code(), Some(0), "an unknown machine must not read here");
+}
+
 fn kv_machines() -> Machines {
     let machines = Machines::new();
     machines.local.json(&["kv", "set", "orc", "lane", r#""here""#]);

@@ -179,6 +179,70 @@ impl Op for DriveRead {
     type Out = DriveReadOut;
 }
 
+fn local_machine() -> String {
+    crate::core::machines::LOCAL.to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct FileReadIn {
+    /// The file's absolute path on that machine.
+    #[arg(index = 1)]
+    pub path: String,
+    /// The machine that holds the file: local, or a machine's name from machine.list. Default: local.
+    #[serde(default = "local_machine")]
+    #[arg(long, default_value = crate::core::machines::LOCAL)]
+    pub machine: String,
+}
+
+impl Validate for FileReadIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        if self.machine.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "machine is empty"));
+        }
+        if self.path.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "path is empty"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileReadOut {
+    /// The machine that holds the file.
+    pub machine: String,
+    pub path: String,
+    /// markdown, html or other, from the file's extension.
+    pub kind: EntryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The YAML block between a leading `---` line and the next `---` line, as JSON. None when the file has no valid block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_matter: Option<serde_json::Value>,
+    /// The text after the front matter, or the whole text when there is none.
+    pub body: String,
+    /// RFC 3339, UTC.
+    pub modified: String,
+}
+
+pub struct FileRead;
+
+impl Op for FileRead {
+    const SPEC: Spec = Spec {
+        name: "file.read",
+        effect: Effect::Read,
+        layer: Layer::Core,
+        toolset: TOOLSET,
+        summary: "Read one text file of a machine by its absolute path",
+        guidance: "Answer with the file's text, as drive.read answers a document: a Markdown file's front matter comes apart from its body, and an HTML file's title is its <title>. \
+                   The path is absolute on the machine that holds the file, and it may lead anywhere the daemon's user can read; symlinks are followed. \
+                   A folder, a relative path, a file over 2 MiB and a file that is not UTF-8 text are invalid; a missing file is not_found. \
+                   machine picks the machine (default local); the hub reads the file there. \
+                   A ktrlr://file/<machine>/<path> link opens the same file in the app.",
+    };
+    type In = FileReadIn;
+    type Out = FileReadOut;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
 pub struct DriveFileIn {
     /// The project's id from drive.projects: `<machine>/drive/<project>`.

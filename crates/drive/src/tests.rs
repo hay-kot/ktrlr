@@ -286,3 +286,27 @@ fn ensure_projects_refuses_a_file_or_link_in_a_project_place() {
     let root = Root::new(dir.path());
     assert!(matches!(root.ensure_projects(&["shared".to_owned()]), Err(DriveError::Invalid(_))));
 }
+
+#[test]
+fn read_file_reads_any_absolute_path_like_a_document() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "notes/plan.md", "---\ntitle: The plan\n---\n# Body\n");
+    write(dir.path(), "notes/page.html", "<title>Page</title><p>x</p>");
+    write(dir.path(), "notes/log.txt", "plain");
+    let plan = read_file(&dir.path().join("notes/plan.md")).unwrap();
+    assert_eq!((plan.kind, plan.title.as_deref(), plan.body.as_str()), (EntryKind::Markdown, Some("The plan"), "# Body\n"));
+    let page = read_file(&dir.path().join("notes/page.html")).unwrap();
+    assert_eq!((page.kind, page.title.as_deref()), (EntryKind::Html, Some("Page")));
+    let log = read_file(&dir.path().join("notes/log.txt")).unwrap();
+    assert_eq!((log.kind, log.body.as_str()), (EntryKind::Other, "plain"));
+}
+
+#[test]
+fn read_file_refuses_a_relative_path_a_folder_a_missing_file_and_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("blob.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    assert!(matches!(read_file(Path::new("notes/plan.md")), Err(DriveError::Invalid(_))));
+    assert!(matches!(read_file(dir.path()), Err(DriveError::Invalid(_))));
+    assert!(matches!(read_file(&dir.path().join("gone.md")), Err(DriveError::NotFound(_))));
+    assert!(matches!(read_file(&dir.path().join("blob.bin")), Err(DriveError::Invalid(_))));
+}

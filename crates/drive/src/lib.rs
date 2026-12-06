@@ -198,19 +198,7 @@ impl Root {
         if meta.is_dir() {
             return Err(DriveError::Invalid(format!("{path} is a folder")));
         }
-        if meta.len() > MAX_READ_BYTES {
-            return Err(DriveError::TooLarge { path: path.into(), size: meta.len(), limit: MAX_READ_BYTES });
-        }
-        let bytes = fs::read(&full).map_err(|e| io_error(&full, e))?;
-        let text = String::from_utf8(bytes).map_err(|_| DriveError::Invalid(format!("{path} is not UTF-8 text")))?;
-        let kind = kind_of(&full);
-        let (front_matter, body) = if kind == EntryKind::Markdown { split_front_matter(&text) } else { (None, text.as_str()) };
-        let title = match kind {
-            EntryKind::Markdown => title_of(front_matter.as_ref(), body, &full),
-            EntryKind::Html => Some(html_title(&text).unwrap_or_else(|| file_stem(&full))),
-            _ => None,
-        };
-        Ok(Document { kind, title, front_matter, body: body.to_owned(), modified: modified_of(&meta) })
+        document(&full, path, &meta)
     }
 
     /// The bytes of the file at `project/path`, under the same path rules as `read`.
@@ -276,6 +264,36 @@ impl Root {
         }
         Ok(meta)
     }
+}
+
+/// The file at `full`, an absolute path on this machine outside Drive, read as `Root::read` reads a document.
+/// Symlinks are followed: the path is the caller's own, not one under the Drive root.
+pub fn read_file(full: &Path) -> Result<Document, DriveError> {
+    if !full.is_absolute() {
+        return Err(DriveError::Invalid(format!("{} is not an absolute path", full.display())));
+    }
+    let meta = fs::metadata(full).map_err(|e| io_error(full, e))?;
+    if meta.is_dir() {
+        return Err(DriveError::Invalid(format!("{} is a folder", full.display())));
+    }
+    document(full, &full.display().to_string(), &meta)
+}
+
+/// `shown` names the file in errors: the path as the caller gave it.
+fn document(full: &Path, shown: &str, meta: &fs::Metadata) -> Result<Document, DriveError> {
+    if meta.len() > MAX_READ_BYTES {
+        return Err(DriveError::TooLarge { path: shown.into(), size: meta.len(), limit: MAX_READ_BYTES });
+    }
+    let bytes = fs::read(full).map_err(|e| io_error(full, e))?;
+    let text = String::from_utf8(bytes).map_err(|_| DriveError::Invalid(format!("{shown} is not UTF-8 text")))?;
+    let kind = kind_of(full);
+    let (front_matter, body) = if kind == EntryKind::Markdown { split_front_matter(&text) } else { (None, text.as_str()) };
+    let title = match kind {
+        EntryKind::Markdown => title_of(front_matter.as_ref(), body, full),
+        EntryKind::Html => Some(html_title(&text).unwrap_or_else(|| file_stem(full))),
+        _ => None,
+    };
+    Ok(Document { kind, title, front_matter, body: body.to_owned(), modified: modified_of(meta) })
 }
 
 /// Where a changed path, relative to the root, belongs.
