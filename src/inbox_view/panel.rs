@@ -1,5 +1,5 @@
-//! The inbox section of Code's sidebar: each machine as a group, under it the sheets as headings, the
-//! folders a sheet gives its inboxes, then the inboxes with their unread counts. The window draws the
+//! The inbox section of Code's sidebar: each machine as a label, under it a tree (`ui::tree::SIDEBAR`) of
+//! the sheets at depth 0, the folders a sheet gives its inboxes, then the inboxes with their unread counts. The window draws the
 //! section heading (so it looks like the others) and this draws the rows under it.
 
 use gpui::prelude::FluentBuilder as _;
@@ -15,8 +15,6 @@ use crate::settings::{color as c, z};
 use crate::ui;
 
 const TAG: &[u8] = include_bytes!("../../assets/sessions/tag.svg");
-const ROW_HEIGHT: f32 = 30.0;
-const INDENT: f32 = 14.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MachineEntry {
@@ -161,7 +159,7 @@ pub enum PanelRow {
     Inbox { id: String, title: String, unread: u64, depth: usize, tags: Vec<String> },
 }
 
-/// The rows top to bottom: per machine its heading, then per sheet its heading, the inboxes with no
+/// The rows top to bottom: per machine its label, then per sheet its row (depth 0), the inboxes with no
 /// folder, then each folder with its inboxes. A machine with rows that `machines` does not list still shows.
 ///
 /// With a filter, only the inboxes it matches show, and a heading with none of them left goes too. A problem
@@ -193,7 +191,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
             }
             out.push(PanelRow::Sheet { id: format!("{name}/{}", sheet.id), name: sheet.name.clone(), error: sheet.error.clone() });
             let inbox = |i: &InboxEntry, depth| PanelRow::Inbox { id: i.id.clone(), title: i.title.clone(), unread: i.unread, depth, tags: i.all_tags() };
-            out.extend(mine.iter().filter(|i| i.folder.is_none()).map(|i| inbox(i, 2)));
+            out.extend(mine.iter().filter(|i| i.folder.is_none()).map(|i| inbox(i, 1)));
             let mut folders: Vec<&str> = Vec::new();
             for folder in mine.iter().filter_map(|i| i.folder.as_deref()) {
                 if !folders.contains(&folder) {
@@ -203,7 +201,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
             for folder in folders {
                 let entry = listing.folders.iter().find(|f| f.machine == name && f.sheet == sheet.id && f.name == folder);
                 out.push(PanelRow::Folder { name: folder.to_owned(), id: entry.map(|f| f.id.clone()), tags: entry.map(|f| f.tags.clone()).unwrap_or_default() });
-                out.extend(mine.iter().filter(|i| i.folder.as_deref() == Some(folder)).map(|i| inbox(i, 3)));
+                out.extend(mine.iter().filter(|i| i.folder.as_deref() == Some(folder)).map(|i| inbox(i, 2)));
             }
         }
     }
@@ -348,43 +346,41 @@ impl InboxPanel {
 
     fn row(&self, row: PanelRow, cx: &mut Context<Self>) -> AnyElement {
         match row {
+            // The machine is a label over its tree, not a level of it (t-dalo9ohv).
             PanelRow::Machine { name, unreachable } => div()
-                .flex()
-                .flex_col()
                 .flex_none()
                 .px(z(16.0))
                 .pt(z(10.0))
-                .pb(z(2.0))
-                .child(div().text_size(z(12.5)).text_color(if unreachable { c("dim") } else { c("foreground") }).child(machine_label(&name).to_owned()))
+                .pb(z(4.0))
+                .when(unreachable, |d| d.opacity(0.6))
+                .child(ui::section_label(machine_label(&name).to_owned()))
                 .into_any_element(),
-            PanelRow::Sheet { id, name, error } => div()
-                .id(SharedString::from(format!("inbox-panel-sheet-{id}")))
-                .flex()
-                .flex_col()
-                .flex_none()
-                .pl(z(16.0 + INDENT))
-                .pr(z(16.0))
-                .pt(z(6.0))
-                .pb(z(2.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(c("row_step")))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenSheet { sheet: id.clone() })))
-                .child(ui::section_label(name))
-                .when_some(error, |d, e| d.child(div().text_size(z(11.5)).line_height(z(16.0)).text_color(c("dim")).opacity(0.8).whitespace_normal().child(e)))
-                .into_any_element(),
+            PanelRow::Sheet { id, name, error } => {
+                let row = ui::tree::SIDEBAR
+                    .row(0, None, ui::icon(ui::Icon::Layers, ui::sidebar_icons::ROW_ICON, c("dim")), name)
+                    .id(SharedString::from(format!("inbox-panel-sheet-{id}")))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c("row_step")))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenSheet { sheet: id.clone() })));
+                // The error sits where the sheet's inboxes would, so it takes their guide.
+                let error = error.map(|e| {
+                    div()
+                        .relative()
+                        .flex_none()
+                        .pl(z(ui::tree::SIDEBAR.indent(1)))
+                        .pr(z(12.0))
+                        .pb(z(4.0))
+                        .children(ui::tree::SIDEBAR.guides(1))
+                        .child(div().text_size(z(11.5)).line_height(z(16.0)).text_color(c("dim")).opacity(0.8).whitespace_normal().child(e))
+                });
+                div().flex().flex_col().flex_none().child(row).children(error).into_any_element()
+            }
             PanelRow::Folder { name, id, tags } => {
                 let selector = format!("inbox-panel-folder-{}", id.as_deref().unwrap_or(&name));
-                div()
+                ui::tree::SIDEBAR
+                    .row(1, None, ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")), name)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
-                    .flex_none()
-                    .h(z(ROW_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .gap(z(8.0))
-                    .pl(z(16.0 + INDENT * 2.0))
-                    .pr(z(14.0))
-                    .text_size(z(12.0))
                     .text_color(c("muted"))
                     .when_some(id, |d, id| {
                         d.on_mouse_down(MouseButton::Right, cx.listener(move |_, _, _, cx| {
@@ -392,25 +388,16 @@ impl InboxPanel {
                             cx.emit(PanelEvent::Menu { kind: "folder", id: id.clone() });
                         }))
                     })
-                    .child(ui::icon(ui::Icon::Folder, ui::sidebar_icons::ROW_ICON, c("dim")))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(tag_slot(&tags))
                     .into_any_element()
             }
             PanelRow::Inbox { id, title, unread, depth, tags } => {
                 let selected = self.selected.as_deref() == Some(id.as_str());
                 let selector = format!("inbox-panel-row-{id}");
-                let el = div()
+                let el = ui::tree::SIDEBAR
+                    .row(depth, None, ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")), title)
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector.clone())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(z(8.0))
-                    .h(z(ROW_HEIGHT))
-                    .pl(z(16.0 + INDENT * depth as f32))
-                    .pr(z(14.0))
-                    .text_size(z(13.0))
                     .cursor_pointer();
                 let el = if selected { ui::quiet_selection(el) } else { el.hover(|s| s.bg(c("hover"))) };
                 let open = id.clone();
@@ -424,8 +411,6 @@ impl InboxPanel {
                     cx.stop_propagation();
                     cx.emit(PanelEvent::Menu { kind: "inbox", id: menu.clone() });
                 }))
-                .child(ui::icon(ui::Icon::Inbox, ui::sidebar_icons::ROW_ICON, c("dim")))
-                .child(div().flex_1().min_w_0().truncate().child(title))
                 .child(tag_slot(&tags))
                 .child(div().flex_none().text_size(z(11.5)).text_color(c("dim")).child(unread_label(unread)))
                 .into_any_element()
@@ -533,7 +518,7 @@ mod tests {
         let shown: Vec<String> = rows.iter().map(at).collect();
         assert_eq!(
             shown,
-            ["machine local", "sheet Work", "2 local/work/mine", "folder Pull requests", "3 local/work/review", "3 local/work/team", "sheet bad", "machine box", "sheet Work", "2 box/work/mine", "machine gone"]
+            ["machine local", "sheet Work", "1 local/work/mine", "folder Pull requests", "2 local/work/review", "2 local/work/team", "sheet bad", "machine box", "sheet Work", "1 box/work/mine", "machine gone"]
         );
         assert!(matches!(&rows[6], PanelRow::Sheet { error: Some(e), .. } if e == "wire to nowhere"), "a sheet's error shows under its heading");
     }

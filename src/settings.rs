@@ -516,9 +516,10 @@ fn add_component_tokens(t: &mut Theme) {
         }
     }
     // A diff's added and removed rows, its hunk lines, search matches and the marks of a Drive document's comments: a tint of the change colors on the page, so code on them
-    // keeps its syntax colors in every theme.
+    // keeps its syntax colors in every theme. A tree's indent guides (`guide`) are half of `dim`: `border` vanishes on the sidebar's
+    // well, and full `dim` competes with the labels.
     let rgb = |key: &str| t.get(key).and_then(|v| u32::from_str_radix(v.trim_start_matches('#').get(..6)?, 16).ok());
-    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55)]
+    let tints: Vec<(&str, u32)> = [("diff_added_bg", "git_added", 0.16), ("diff_removed_bg", "git_removed", 0.16), ("diff_hunk", "info", 0.10), ("search_match", "accent", 0.35), ("search_match_current", "accent", 0.60), ("comment_mark", "info", 0.30), ("comment_mark_active", "info", 0.55), ("guide", "dim", 0.5)]
         .into_iter()
         .filter(|(token, ..)| !t.contains_key(*token))
         .filter_map(|(token, from, amount)| Some((token, mix(rgb("surface")?, rgb(from)?, amount))))

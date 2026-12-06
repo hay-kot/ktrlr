@@ -42,7 +42,7 @@ use dialogs::{DialogEvent, MoveDialog, NameDialog, SendToAgentDialog};
 pub const VIEW: &str = "drive";
 
 /// A tree row: the Code sidebar's (`session_row` in `window/session_tree.rs`, `rows.js` in sheet-side).
-const ROW_HEIGHT: f32 = file_tree::ROW_HEIGHT;
+const ROW_HEIGHT: f32 = ui::tree::ROW_HEIGHT;
 /// The tree folds away from the reader's top bar. Narrower than `min` and the project picker
 /// clips its name; the reader keeps at least 40% of the view.
 const TREE: Spec = Spec { key: "drive.tree", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
@@ -1446,7 +1446,7 @@ impl DriveView {
             move || format!("drive-row-slot-{path}")
         });
         let more = self.more_button_id(SharedString::from(format!("drive-row-more-{path}")), &format!("row-{path}"), target.clone(), ROW, cx);
-        let row = file_tree::row(entry.depth(), dir.then_some(open), file_tree::row_icon(icon), entry.label().to_owned())
+        let row = ui::tree::FILES.row(entry.depth(), dir.then_some(open), file_tree::row_icon(icon), entry.label().to_owned())
             .id(SharedString::from(format!("drive-row-{path}")))
             .group(ROW)
             .debug_selector({

@@ -123,6 +123,15 @@ Hayden (t-hz8h3ox3): icon sizes must not vary around the sidebar, and no `+` is 
 - The scope bar (Code tab filter) is a sidebar row, not a bordered field: search icon, a short placeholder ("Filter") with the grammar in its tooltip, the X, then Filter and Views as header icons, `SECTION_HEADER` tall with the section titles' 16 px inset (`QueryField::sidebar`).
 - `sidebar_icons_follow_one_spec` checks that both spec copies agree and that the sidebar files hold no literal icon size.
 
+## Trees: one row, indent guides, machines as labels
+
+Every tree that nests uses one row (Hayden, t-dalo9ohv, after Zed's project panel): `ui::tree` (`src/ui/tree.rs`). `tree::FILES` is Drive's and the diff pane's file trees (a fold chevron, files keep its place); `tree::SIDEBAR` is a sidebar section's tree (the 16 px row inset, no chevrons). A new tree takes one of them, or a new `Tree` const there, never its own padding.
+
+- Indent step: `tree::STEP` (16 px, about one icon and its gap) per level, icon and label aligned per level.
+- Indent guides: a 1 px line per level above the row, at the middle of the parent's first column (chevron or icon), the row's full height, in the `guide` token (half of `dim`: `border` vanishes on the sidebar's well). Each row draws its own guides, so a tree must list a parent's rows right after it with no gap; anything between them that is not a row (an error line) draws `guides(depth)` too.
+- A machine is a label (`ui::section_label`) over its tree, not a level of it: the first level under it is depth 0 (the Inbox's sheets, inboxes at 1). Drive has no machine level; its machines come through the project picker.
+- Selection stays `ui::quiet_selection`, not Zed's outline: a box cuts through the guides.
+
 ## Remote errors use the connection strip
 
 A machine or remote that can't be reached shows in one shared strip at the bottom of its list: an alert and "Couldn't connect to <machine>" (or "N machines unreachable"), the full error on hover. Never as wrapped text in the list, which shifts its rows (Hayden, t-nmb7fcyx). A machine that is down may keep its group row, dimmed, with no message on it.

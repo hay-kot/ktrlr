@@ -27,6 +27,8 @@
 
 ### Improvements
 
+- The file trees in Drive and the diff view, and the Inbox section, draw a thin indent guide for each level, as Zed's project panel does, so nesting reads at a glance. All three share one row: the same indent step and icon column.
+- The Inbox section has less indentation: the machine ("This computer") is a label over its tree, the sheet starts at the left edge and its inboxes sit one step in.
 - Session pull request status now uses one batched GitHub lookup per poll instead of one request per session, and it pauses with the inbox sources on a rate limit. A failed or paused lookup keeps the pull request a session already shows. A branch whose pull request goes from a fork into its parent repository no longer shows that pull request.
 
 ## [0.1.94] - 2026-12-06

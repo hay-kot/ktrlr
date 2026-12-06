@@ -18,6 +18,7 @@ pub mod side_width;
 pub mod sidebar_icons;
 pub mod tag_input;
 pub mod time;
+pub mod tree;
 
 use std::rc::Rc;
 

@@ -2579,7 +2579,7 @@ impl DiffView {
                 RailRow::Dir { key, label, depth, open } => {
                     // A folder chain the rail joins ("src/ui") takes the icon of its last folder.
                     let icon = file_tree::for_folder(label.rsplit('/').next().unwrap_or(&label), open);
-                    file_tree::row(depth, Some(open), file_tree::row_icon(icon), label)
+                    ui::tree::FILES.row(depth, Some(open), file_tree::row_icon(icon), label)
                     .id(("diff-dir", i))
                     .cursor_pointer()
                     .hover(|s| s.bg(c("row_step")))
@@ -2597,7 +2597,7 @@ impl DiffView {
                     let viewed = self.is_viewed(&f.path);
                     // A viewed file shows the check in its icon's place, so nothing moves.
                     let mark = if viewed { ui::icon(Icon::Check, sidebar_icons::ROW_ICON, c("accent")).into_any_element() } else { file_tree::row_icon(file_tree::for_file(f.path.rsplit('/').next().unwrap_or(&f.path))).into_any_element() };
-                    let row = file_tree::row(depth, None, mark, div().when(viewed, |d| d.text_color(c("dim"))).child(name))
+                    let row = ui::tree::FILES.row(depth, None, mark, div().when(viewed, |d| d.text_color(c("dim"))).child(name))
                         .id(("diff-rail", file))
                         .debug_selector(move || format!("diff-rail-{file}"))
                         .cursor_pointer()

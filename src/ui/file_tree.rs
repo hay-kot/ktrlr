@@ -1,5 +1,5 @@
-//! The file trees' rows and icons, one look for every tree (Drive's and the diff
-//! pane's). The icons are Material Icon Theme 5.40.0 (MIT,
+//! The file trees' icons, one look for every file tree (Drive's and the diff
+//! pane's); their rows are `ui::tree::FILES`. The icons are Material Icon Theme 5.40.0 (MIT,
 //! `assets/material-icons`), picked and mapped as Hive Drive picks them
 //! (`cmd/desktop/frontend/src/components/drive/driveIcon.ts` in colonyops/hive).
 //! Only the icons Drive's usual files and folders map to are shipped; anything
@@ -8,36 +8,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 
-use super::icons::{Icon, icon};
 use super::sidebar_icons;
-use crate::settings::{color as c, z};
-
-/// The height of a tree row.
-pub const ROW_HEIGHT: f32 = 30.0;
-
-/// A tree row: the depth's indent, a fold chevron, the icon (`row_icon`, or a state mark of the
-/// same size) and the label, which truncates. `fold` is the folder's open state; a file (`None`)
-/// keeps the chevron's place, so its icon lines up under its folder's. Callers add the row's id,
-/// hover, selection and trailing parts.
-pub fn row(depth: usize, fold: Option<bool>, row_icon: impl IntoElement, label: impl IntoElement) -> Div {
-    let chevron = div().flex_none().w(z(sidebar_icons::CHEVRON)).when_some(fold, |d, open| d.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }, sidebar_icons::CHEVRON, c("dim"))));
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(z(6.0))
-        .h(z(ROW_HEIGHT))
-        .pl(z(10.0 + 16.0 * depth as f32))
-        .pr(z(10.0))
-        .text_size(z(12.5))
-        .text_color(c("foreground"))
-        .child(chevron)
-        .child(row_icon)
-        .child(div().flex_1().min_w_0().truncate().child(label))
-}
+use crate::settings::z;
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
