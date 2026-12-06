@@ -29,7 +29,7 @@ agent() { printf '%q %q %q %q' "${DEMO_BIN:?}/$1" "$2" "$3" "$here/transcripts/$
 [
   {"name":"api-auth","path":"$repos/api","agent":"$(agent claude claude-code done api-auth)"},
   {"name":"web-pricing","path":"$repos/web","agent":"$(agent codex codex blocked web-pricing)"},
-  {"name":"infra-ci","path":"$repos/infra","agent":"$(agent pi pi working infra-ci)"}
+  {"name":"infra-ci","path":"$repos/infra","agent":"$(agent pi pi done infra-ci)"}
 ]
 JSON
 

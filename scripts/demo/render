@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Turns a recorded clip into the files the site and the README use:
+#   <name>.mp4  H.264 for <video autoplay muted loop playsinline> on the site
+#   <name>.gif  for the README, because GitHub does not autoplay video
+#   <name>.png  the last frame, as the video's poster and for no-motion users
+#
+#   scripts/demo/render <clip.mp4> <out-dir> <name>
+set -euo pipefail
+in=$1 dir=$2 name=$3
+mkdir -p "$dir"
+ffmpeg -v error -y -i "$in" -vf "scale=1600:-2:flags=lanczos" -c:v libx264 -preset slow -crf 24 \
+  -pix_fmt yuv420p -movflags +faststart -an "$dir/$name.mp4"
+ffmpeg -v error -y -i "$in" -vf "fps=12,scale=1000:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" \
+  -loop 0 "$dir/$name.gif"
+ffmpeg -v error -y -sseof -0.1 -i "$in" -frames:v 1 -vf "scale=1600:-2:flags=lanczos" "$dir/$name.png"
+ls -l "$dir/$name".{mp4,gif,png} | awk '{print $5, $NF}'

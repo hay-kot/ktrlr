@@ -9,7 +9,8 @@ Status: spike done 2026-12-05. `scripts/demo/` (run, seed, fake-agent) makes a c
 - The dev build (`scripts/capture`) fails today in the `libghostty-vt` zig build, so the spike runs the installed Ktrlr.app on a scratch home instead. That also makes it usable from this workspace with no Rust toolchain.
 - Noise to suppress, and how: the welcome dialog (`frame.welcomed` in `shared.json`), the "update ready" toast and the update download (an unreachable `KTRLR_RELEASES_URL`), the "Updated to" pill (`update-notes.json` with the running version), and status toasts (`shot` waits about 5 s until they close; `overlay.close` does not reach them).
 - The first spike run, before the release feed was blocked, downloaded 0.1.50, and the next launch installed it into the shared /Applications/Ktrlr.app. That was an early update, not damage, but it is why the feed block matters.
-- Next: `ktrlr record` for a clip, an ffmpeg step for MP4 and GIF, the Tasks view, and a fixed window size.
+- The first clip works (2026-12-05): `run clip` records 11 s of the Code page, and `render` makes a 140 KB MP4 for the site and a 375 KB GIF for the README. Zoom 1.35 keeps the text readable. Status toasts are part of the story, so the clip keeps them, and the transcript keeps Codex's question above them.
+- Next: the clip on the landing page in place of the HTML stand-in, a GIF in the README, then more scenes (the Tasks view, agents handing work on, a chat in the Ktrlr workspace).
 
 ## Goal
 

@@ -6,19 +6,33 @@
 #   fake-agent <app> <final-state> <transcript-file>
 #
 # app is the 7501 app name the app knows (claude-code, codex, pi, ...).
-# final-state is working, blocked, done or idle. Lines in the transcript
-# that start with "@sleep N" pause instead of printing.
+# final-state is working, blocked, done or idle. Transcript lines that
+# start with @ are directives, not text:
+#
+#   @sleep N      pause N seconds
+#   @state WORD   report a status now
+#   @pace N       seconds between printed lines from here on
+#   @go           wait until the demo starts ("run go" creates the go file),
+#                 so a recording can begin before the action does
+#
+# The go file is ../go beside the bin folder this script is linked from.
 set -euo pipefail
 app=$1 final=$2 transcript=$3
+go=$(dirname "$0")/../go
+pace=0.04
 
 status() { printf '\033]7501;state=%s:app=%s\033\\' "$1" "$app"; }
 
 printf '\033[2J\033[H'
 status working
 while IFS= read -r line || [[ -n $line ]]; do
-  if [[ $line == "@sleep "* ]]; then sleep "${line#@sleep }"; continue; fi
-  printf '%b\n' "$line"
-  sleep 0.04
+  case $line in
+    "@sleep "*) sleep "${line#@sleep }" ;;
+    "@state "*) status "${line#@state }" ;;
+    "@pace "*) pace=${line#@pace } ;;
+    "@go") until [[ -e $go ]]; do sleep 0.1; done ;;
+    *) printf '%b\n' "$line"; sleep "$pace" ;;
+  esac
 done <"$transcript"
 status "$final"
 exec sleep 2147483647
