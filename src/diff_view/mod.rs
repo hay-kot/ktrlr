@@ -34,6 +34,13 @@ pub const VIEW: &str = "diff";
 const RAIL: Spec = Spec { key: "diff.rail", side: side_width::Side::Left, default: Size::Px(260.0), min: 180.0, max_share: 0.5 };
 const HEADER: f32 = 32.0;
 
+#[derive(Clone, Copy)]
+struct Nudge {
+    ix: usize,
+    /// The list has laid out once with `ix` at its top, so it measured the items above it.
+    laid_out: bool,
+}
+
 /// What the view asks the window to do: the window owns the pane's props.
 pub enum DiffEvent {
     /// Keep this view state in the pane's props (`target`, `split`), so the tab reopens with it.
@@ -197,6 +204,8 @@ pub struct DiffView {
     walk: Option<usize>,
     /// The walk's card is not in the stream yet (its file is still being read): scroll to it when it is.
     walk_pending: bool,
+    /// The item a scroll put at the top, still to move down from under the sticky header.
+    nudge: Option<Nudge>,
     base_picker: Entity<Select>,
     /// The second pick: the ref a branch diff compares with, or the commit to show.
     ref_picker: Entity<Select>,
@@ -386,6 +395,7 @@ impl DiffView {
             anchors: ui::Anchors::default(),
             walk: None,
             walk_pending: false,
+            nudge: None,
             base_picker,
             ref_picker,
             refs: Vec::new(),
@@ -1019,7 +1029,23 @@ impl DiffView {
     fn scroll_to_item(&mut self, ix: usize) {
         self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
         // The sticky header covers the top of the stream: a hunk lands just below it.
-        if !matches!(self.items.get(ix), Some(Item::Header(_))) {
+        self.nudge = (!matches!(self.items.get(ix), Some(Item::Header(_)))).then_some(Nudge { ix, laid_out: false });
+    }
+
+    /// Moves the item a scroll put at the top down from under the sticky header. `scroll_by` counts an item the list has not
+    /// measured as no height, so it waits one layout: the list measures the items above its top (its overdraw) as it lays
+    /// out. Before that, a step back from a far item lands on the last measured one, hundreds of items away.
+    fn settle_nudge(&mut self, cx: &mut Context<Self>) {
+        let Some(nudge) = self.nudge.as_mut() else { return };
+        if !nudge.laid_out {
+            nudge.laid_out = true;
+            cx.notify();
+            return;
+        }
+        let ix = nudge.ix;
+        self.nudge = None;
+        // A scroll of the person's own since then wins.
+        if self.list.logical_scroll_top() == (ListOffset { item_ix: ix, offset_in_item: px(0.0) }) {
             self.list.scroll_by(-z(HEADER));
         }
     }
@@ -2831,6 +2857,7 @@ impl Focusable for DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_nudge(cx);
         for input in self.composer.iter().map(|c| &c.input).chain(self.note.iter().map(|n| &n.input)) {
             input.update(cx, |state, _| state.set_editor_style(ui::input_style()));
         }
@@ -3437,6 +3464,40 @@ mod tests {
         });
     }
 
+    /// One agent comment on L9 of a file far down the stream, with a long text and a thread of answers: a tall card
+    /// whose rows and neighbours a freshly opened pane has not measured yet.
+    fn a_tall_card_far_down(file: usize) -> ReviewState {
+        let path = format!("src/f{file:04}.rs");
+        let long = (0..40).map(|n| format!("line {n} of a long comment")).collect::<Vec<_>>().join("\n\n");
+        let reply = |id: &str, kind: &str| json!({ "id": id, "review": "rv-1", "parent": "rc-1", "kind": "lines", "path": path, "start_side": "additions", "start_line": 9, "end_side": "additions", "end_line": 9, "text": long, "status": "open", "author_kind": kind, "author": "claude", "agent": "claude" });
+        serde_json::from_value(json!({
+            "open": [{ "id": "rv-1", "author": "claude", "agent": "claude", "comments": [
+                { "id": "rc-1", "review": "rv-1", "kind": "lines", "path": path, "start_side": "additions", "start_line": 9, "end_side": "additions", "end_line": 9, "quote": "+fn a() {}", "text": long, "severity": "issue", "status": "open" },
+            ] }],
+            "replies": [reply("rc-2", "human"), reply("rc-3", "agent")],
+        }))
+        .unwrap()
+    }
+
+    /// The first walk in a fresh pane shows the card's rows and the card under the sticky header, as a later step does.
+    #[gpui::test]
+    fn the_first_walk_lands_on_a_tall_card_it_has_not_measured_yet(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(40), reviews: Arc::new(Mutex::new(a_tall_card_far_down(30))), ..Fake::default() };
+        let (view, cx) = open(cx, fake);
+        act(&view, cx, "diff.walk", json!({}));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let card = v.items.iter().position(|i| matches!(i, Item::Card(..))).expect("the card is in the stream");
+            let first = v.walk_view_start(card, 0);
+            let viewport = v.list.viewport_bounds();
+            let row = v.list.bounds_for_item(first).unwrap_or_else(|| panic!("the comment's rows are drawn: top is {:?}, rows start at {first}", v.list.logical_scroll_top()));
+            assert!(row.top() >= viewport.top() + gpui::px(super::HEADER) - gpui::px(1.0), "the rows sit below the sticky header: {row:?} in {viewport:?}");
+            assert!(row.top() < viewport.top() + gpui::px(super::HEADER) + gpui::px(40.0), "the rows start the view: {row:?} in {viewport:?}, top {:?}", v.list.logical_scroll_top());
+            assert!(v.list.bounds_for_item(card).is_some_and(|b| b.top() < viewport.bottom()), "the card shows");
+        });
+    }
+
     #[gpui::test]
     fn dismissing_a_whole_review_sends_its_id(cx: &mut TestAppContext) {
         let (view, cx, spare) = open_reviewed(cx, false);
@@ -3444,6 +3505,24 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*spare.dismissed.lock().unwrap(), [Dismiss::Review("rv-1".into())]);
         cx.read(|cx| assert!(view.read(cx).reviews.as_ref().unwrap().open.is_empty()));
+    }
+
+    /// A pane restored with the window opens before the daemon answers. The daemon's next news (its connect) reads the
+    /// reviews again, though no review changed.
+    #[gpui::test]
+    fn reviews_read_again_when_the_daemon_answers_after_the_pane_opened(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
+        *fake.no_daemon.lock().unwrap() = true;
+        let spare = fake.spare();
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| assert!(view.read(cx).cards.is_empty(), "no daemon, no cards"));
+        *spare.no_daemon.lock().unwrap() = false;
+        view.update(cx, |v, cx| v.on_daemon_news(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!((v.cards.len(), v.reviews_failed), (3, false), "the cards show once the daemon answers");
+        });
     }
 
     #[gpui::test]
@@ -3501,24 +3580,6 @@ mod tests {
             })
         });
         (seen, keep)
-    }
-
-    /// A pane restored with the window opens before the daemon answers. The daemon's next news (its connect) reads the
-    /// reviews again, though no review changed.
-    #[gpui::test]
-    fn reviews_read_again_when_the_daemon_answers_after_the_pane_opened(cx: &mut TestAppContext) {
-        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(false))), ..Fake::default() };
-        *fake.no_daemon.lock().unwrap() = true;
-        let spare = fake.spare();
-        let (view, cx) = open(cx, fake);
-        cx.read(|cx| assert!(view.read(cx).cards.is_empty(), "no daemon, no cards"));
-        *spare.no_daemon.lock().unwrap() = false;
-        view.update(cx, |v, cx| v.on_daemon_news(cx));
-        cx.run_until_parked();
-        cx.read(|cx| {
-            let v = view.read(cx);
-            assert_eq!((v.cards.len(), v.reviews_failed), (3, false), "the cards show once the daemon answers");
-        });
     }
 
     #[gpui::test]
