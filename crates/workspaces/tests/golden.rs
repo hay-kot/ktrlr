@@ -54,7 +54,10 @@ fn run_case(case: &str) {
         report.is_empty(),
         "{case}: the port's output differs from Hive's\n{report}"
     );
-    assert_eq!(tree::encode(&want), tree::encode(&got), "{case}");
+    // The encoding holds modes, which only Unix has; off Unix the diff above checked the rest.
+    if cfg!(unix) {
+        assert_eq!(tree::encode(&want), tree::encode(&got), "{case}");
+    }
 }
 
 macro_rules! cases {
