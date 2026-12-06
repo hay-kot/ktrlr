@@ -278,6 +278,18 @@ fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core()
         }
     }
     let _put_back = PutBack(&the_box, kept);
+    // What an earlier update left: an idle older ktrl, and an older one a process still runs.
+    let bin = "/home/can/.local/share/ktrlr/bin";
+    let (idle, running) = (format!("{bin}/ktrl-0.0.1"), format!("{bin}/ktrl-0.0.2"));
+    let script = format!("printf '#!/bin/sh\\nsleep \"$1\"\\n' > {running} && chmod 755 {running} && : > {idle} && ({running} 120 >/dev/null 2>&1 &)");
+    assert!(the_box.exec(&["sh", "-c", &script]).status.success());
+    struct StopOld<'a>(&'a TheBox, String, String);
+    impl Drop for StopOld<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.exec(&["sh", "-c", &format!("pkill -f '{1} ' ; rm -f {0} {1}", self.1, self.2)]);
+        }
+    }
+    let _stop_old = StopOld(&the_box, idle.clone(), running.clone());
 
     let mut hub = Hub::new(&the_box);
     hub.env.push(("KTRLR_RELEASES_URL".into(), releases.url.clone()));
@@ -291,6 +303,10 @@ fn machine_update_installs_the_release_ktrl_for_the_boxs_platform_through_core()
     assert!(String::from_utf8_lossy(&version.stdout).contains(VERSION));
     let leftovers = the_box.exec(&["sh", "-c", &format!("ls {}.part-* 2>/dev/null | wc -l", the_box.remote_ktrl())]);
     assert_eq!(String::from_utf8_lossy(&leftovers.stdout).trim(), "0", "no part file stays");
+
+    assert!(log.contains(&format!("removed {idle}")) && log.contains(&format!("kept {running}: a process runs it")), "{logs}");
+    let exists = |path: &str| the_box.exec(&["test", "-e", path]).status.success();
+    assert!(!exists(&idle) && exists(&running) && exists(&the_box.remote_ktrl()));
 }
 
 /// hc-r17pphiz, as on lab-agent-01: core already knows the box (an `hc machine

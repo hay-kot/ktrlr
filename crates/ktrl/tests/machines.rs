@@ -269,7 +269,7 @@ fn machine_add_adds_to_core_then_links_and_the_run_records_the_steps() {
     let run = machines.local.json(&["run", "show", added["run_id"].as_str().unwrap()]);
     assert_eq!((run["run"]["kind"].as_str(), run["run"]["status"].as_str()), (Some("machine.add"), Some("succeeded")), "{run}");
     let steps: Vec<&str> = run["steps"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
-    assert_eq!(steps, ["Add to herdr-core", "Check the core session", "Install ktrl", "Open the link"]);
+    assert_eq!(steps, ["Add to herdr-core", "Check the core session", "Install ktrl", "Open the link", "Remove older ktrl"]);
 }
 
 /// hc-r17pphiz: core knew the machine from an `hc machine add` in a terminal. Its

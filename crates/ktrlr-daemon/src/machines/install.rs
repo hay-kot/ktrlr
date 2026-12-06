@@ -26,6 +26,8 @@ const PIECE_SECS: u64 = 600;
 pub trait Installer: Send + Sync {
     /// Makes `ktrl` of this version runnable at the path `default_argv` names on `machine`, core's name for it. Each line of progress goes to `log`.
     fn install(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
+    /// Removes the `ktrl-<version>` binaries on `machine` that are older than this version and that no process runs. Each removal goes to `log`.
+    fn prune(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError>;
 }
 
 /// Where ktrl releases come from, laid out like GitHub Releases (`<base>/download/v<version>/<file>`).
@@ -138,6 +140,61 @@ impl Installer for CoreInstaller {
         self.install_ktrl(machine, log)?;
         self.link_core(machine, log)
     }
+
+    fn prune(&self, machine: &str, log: &dyn Fn(&str)) -> Result<(), RpcError> {
+        let lock = self.machine_lock(machine);
+        let _one_at_a_time = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = self.sh(machine, LIST_KTRL, None, PROBE_SECS)?;
+        if listed.code != Some(0) {
+            return Err(install_failed(format!("cannot list ktrl on {machine}: {}", listed.stderr.trim())));
+        }
+        let older: Vec<&str> = listed.stdout.lines().map(str::trim).filter(|path| is_older_ktrl(path)).collect();
+        if older.is_empty() {
+            log(&format!("no older ktrl on {machine}"));
+            return Ok(());
+        }
+        let input = older.iter().map(|p| format!("{p}\n")).collect::<String>();
+        let removed = self.sh(machine, REMOVE_IDLE, Some(input.as_bytes()), PROBE_SECS)?;
+        for line in removed.stdout.lines().filter(|l| !l.trim().is_empty()) {
+            log(line.trim());
+        }
+        if removed.code != Some(0) {
+            return Err(install_failed(format!("removing older ktrl on {machine} failed: {}", removed.stderr.trim())));
+        }
+        Ok(())
+    }
+}
+
+const LIST_KTRL: &str = r#"for f in "$HOME/.local/share/ktrlr/bin"/ktrl-*; do if test -f "$f"; then echo "$f"; fi; done"#;
+
+/// Removes each path read from stdin unless a process runs it. The paths come
+/// on stdin, not as arguments, so this script's own command line never
+/// matches one. A daemon runs as `<path> daemon run` or `<path> daemon
+/// stdio`, so a line of `ps` that holds the path followed by a space is that
+/// binary in use; every line gets a trailing space for a bare `<path>`.
+const REMOVE_IDLE: &str = r#"running=$( (ps -eo args= 2>/dev/null || ps -o args=) | sed 's/$/ /') || { echo "cannot list processes" >&2; exit 3; }
+test -n "$running" || { echo "ps listed no processes" >&2; exit 3; }
+while IFS= read -r f; do
+  test -n "$f" || continue
+  if printf '%s\n' "$running" | grep -qF -- "$f "; then echo "kept $f: a process runs it"; continue; fi
+  rm -f -- "$f" && echo "removed $f"
+done"#;
+
+/// Whether `path` names a `ktrl-<version>` older than this one. A newer one
+/// may serve a newer hub on the same machine, and anything else there (a part
+/// file, a name that is no version) is not ours to judge.
+fn is_older_ktrl(path: &str) -> bool {
+    let Some(version) = path.rsplit('/').next().and_then(|name| name.strip_prefix("ktrl-")) else { return false };
+    match (parse_version(version), parse_version(VERSION)) {
+        (Some(theirs), Some(ours)) => theirs < ours,
+        _ => false,
+    }
+}
+
+fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = text.split('.');
+    let version = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    parts.next().is_none().then_some(version)
 }
 
 /// Links `hc` and `herdr-core` beside ktrl, in `~/.local/share/ktrlr/bin`, the
@@ -504,5 +561,89 @@ mod tests {
         assert_eq!(platform_of("Darwin arm64"), Some("macos-aarch64"));
         assert_eq!(platform_of("FreeBSD amd64"), None);
         assert_eq!(platform_of(""), None);
+    }
+
+    /// A machine whose `hc exec` runs the script in a real `sh` on this computer, with `HOME` at `home`.
+    struct LocalSh {
+        home: std::path::PathBuf,
+    }
+
+    impl MachineCatalog for LocalSh {
+        fn hc(&self, args: &[&str], input: Option<&[u8]>, _timeout: Duration) -> std::io::Result<HcOutput> {
+            use std::io::Write;
+            let mut sh = std::process::Command::new("sh");
+            sh.args(["-c", args.last().unwrap()]).env("HOME", &self.home);
+            sh.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            let mut child = sh.spawn()?;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.unwrap_or_default())?;
+            drop(stdin);
+            let out = child.wait_with_output()?;
+            let json = serde_json::json!({"code": out.status.code(), "stdout": STANDARD.encode(&out.stdout), "stderr": STANDARD.encode(&out.stderr)});
+            Ok(HcOutput { code: 0, stdout: json.to_string(), stderr: String::new() })
+        }
+    }
+
+    #[test]
+    fn only_ktrl_versions_older_than_this_one_are_pruned() {
+        assert!(is_older_ktrl("/home/a/.local/share/ktrlr/bin/ktrl-0.0.1"));
+        assert!(!is_older_ktrl(&format!("/b/ktrl-{VERSION}")));
+        assert!(!is_older_ktrl("/b/ktrl-99.0.0"), "a newer ktrl may serve a newer hub");
+        assert!(!is_older_ktrl("/b/ktrl-0.0.1.part-00ff"));
+        assert!(!is_older_ktrl("/b/ktrl-latest"));
+        assert!(!is_older_ktrl("/b/ktrl"));
+        assert!(is_older_ktrl("/b/ktrl-0.9.99") == (parse_version(VERSION).unwrap() > (0, 9, 99)));
+    }
+
+    #[test]
+    fn prune_removes_older_idle_ktrl_and_keeps_the_running_current_newer_and_part_files() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join(".local/share/ktrlr/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let running = bin.join("ktrl-0.0.1");
+        // A script, not a copy of /bin/sleep: macOS kills a copied system binary at random. ps shows it as `/bin/sh <path> 30`.
+        std::fs::write(&running, "#!/bin/sh\nsleep \"$1\"\n").unwrap();
+        std::fs::set_permissions(&running, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut keep = vec![running.clone()];
+        for name in [format!("ktrl-{VERSION}"), "ktrl-99.0.0".into(), format!("ktrl-{VERSION}.part-00ff")] {
+            std::fs::write(bin.join(&name), b"").unwrap();
+            keep.push(bin.join(name));
+        }
+        let idle = bin.join("ktrl-0.0.2");
+        std::fs::write(&idle, b"").unwrap();
+        let mut sleeper = std::process::Command::new(&running).arg("30").spawn().unwrap();
+        // Until the child has exec'd, ps shows it with the test's own command line.
+        let shown = (0..200).any(|_| {
+            let ps = std::process::Command::new("ps").args(["-o", "args=", "-p", &sleeper.id().to_string()]).output().unwrap();
+            String::from_utf8_lossy(&ps.stdout).contains(&*running.to_string_lossy()) || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        });
+        assert!(shown, "ps never showed the sleeper");
+
+        let installer = CoreInstaller::new(Arc::new(LocalSh { home: home.path().into() }), Arc::new(FakeReleases::default()));
+        let log = Mutex::new(Vec::new());
+        let outcome = installer.prune("box", &|line| log.lock().unwrap().push(line.to_owned()));
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        outcome.unwrap();
+
+        let log = log.into_inner().unwrap();
+        assert!(!idle.exists(), "{log:?}");
+        for path in &keep {
+            assert!(path.exists(), "{} was removed: {log:?}", path.display());
+        }
+        assert!(log.contains(&format!("removed {}", idle.display())), "{log:?}");
+        assert!(log.contains(&format!("kept {}: a process runs it", running.display())), "{log:?}");
+    }
+
+    #[test]
+    fn prune_with_nothing_older_runs_no_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let installer = CoreInstaller::new(Arc::new(LocalSh { home: home.path().into() }), Arc::new(FakeReleases::default()));
+        let log = Mutex::new(Vec::new());
+        installer.prune("box", &|line| log.lock().unwrap().push(line.to_owned())).unwrap();
+        assert_eq!(log.into_inner().unwrap(), vec!["no older ktrl on box".to_owned()]);
     }
 }

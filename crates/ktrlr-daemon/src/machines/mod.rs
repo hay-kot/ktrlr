@@ -541,6 +541,20 @@ fn install_step(inner: &Arc<Inner>, run: &RunHandle, name: &str) -> Result<(), R
     })
 }
 
+/// Removes the ktrl binaries this install replaced, once the link runs the new
+/// one (that link has stopped an older daemon). A failure here leaves old files
+/// behind and nothing else, so the step shows it and the run still succeeds.
+fn prune_step(inner: &Arc<Inner>, run: &RunHandle, name: &str) {
+    let _ = in_step(run, "Remove older ktrl", |step| {
+        if has_argv_override(inner, name) {
+            step.log(&format!("skipped: machines.{name}.argv in daemon.json replaces the ssh transport"));
+            return Ok(());
+        }
+        let Some(installer) = inner.machines.installer.as_ref() else { return Ok(()) };
+        installer.prune(name, &|line| step.log(line)).inspect_err(|e| step.log(&e.message))
+    });
+}
+
 /// The link attempts started so far. The link step waits for one that starts
 /// after the install: an attempt from before it (the link starts as soon as core
 /// lists the machine) failed with ktrl not there yet.
@@ -612,7 +626,9 @@ fn add(inner: &Arc<Inner>, input: MachineAddIn) -> Result<MachineAddOut, RpcErro
         }
         session_step(inner, catalog.as_ref(), run, &name)?;
         install_step(inner, run, &name)?;
-        open_link_step(inner, run, &name, attempts_so_far(inner, &name), true)
+        open_link_step(inner, run, &name, attempts_so_far(inner, &name), true)?;
+        prune_step(inner, run, &name);
+        Ok(())
     })?;
     if input.wait {
         outcome.recv().map_err(|_| RpcError::new(ErrorKind::Internal, "internal error"))??;
@@ -634,7 +650,9 @@ fn update_machine(inner: &Arc<Inner>, input: MachineUpdateIn) -> Result<MachineU
             in_step(run, "Update herdr-core", |step| hc_step(catalog.as_ref(), step, &["machine", "update", &name, "--json"]).map(|_| ()))?;
             sync(inner)?;
             install_step(inner, run, &name)?;
-            open_link_step(inner, run, &name, attempts_so_far(inner, &name), true)
+            open_link_step(inner, run, &name, attempts_so_far(inner, &name), true)?;
+            prune_step(inner, run, &name);
+            Ok(())
         }
     })?;
     if input.wait {

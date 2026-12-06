@@ -2539,10 +2539,13 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 
 `ktrl machine add <ssh target> --wait` is several steps, and each can stop on
 its own. Its run shows which: `Add to herdr-core`, `Check the core session`,
-`Install ktrl`, `Open the link` (`ktrl run show <run_id>`).
+`Install ktrl`, `Open the link`, `Remove older ktrl` (`ktrl run show <run_id>`).
 
 - What lives on the remote: `~/.local/share/ktrlr/bin` holds `ktrl-<version>`
-  and the links `hc` and `herdr-core` to that machine's core. Its daemon
+  and the links `hc` and `herdr-core` to that machine's core. An add or
+  update removes the `ktrl-<version>` files older than the hub's once the
+  link runs the new one; it keeps newer ones and any a process still runs,
+  and a failure there leaves the run succeeded. Its daemon
   reads its own `~/.config/ktrlr/daemon.json` and logs to
   `~/.local/share/ktrlr/daemon.log`. Nothing carries over from this computer:
   `workspaces`, `repos`, `rules` and `agents` on the remote are set in the
