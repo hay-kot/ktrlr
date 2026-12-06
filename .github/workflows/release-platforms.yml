@@ -23,6 +23,8 @@
 #
 # workflow_dispatch builds any ref and publishes nothing, unless "publish" is
 # set: then ref must be the tag of a release that exists, as for a rerun.
+# It also builds and tests on Windows (the windows job), the only place the
+# native Windows work is checked (approval #34). That job never publishes.
 #
 # GitHub-owned actions only: rustup is on every runner, and Zig comes from
 # ziglang.org checked against a pinned sha256.
@@ -57,6 +59,7 @@ env:
 
 jobs:
   ktrl:
+    name: ktrl (linux-${{ matrix.arch }})
     # Only version releases. The demo-media prerelease holds the site's demo
     # clips (scripts/demo) and must not start this.
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
@@ -95,6 +98,7 @@ jobs:
           retention-days: 7
 
   app:
+    name: app (linux-${{ matrix.arch }})
     if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     strategy:
       fail-fast: true
@@ -144,6 +148,82 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  windows:
+    name: windows (build and test)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # As ci.yml off Linux: ktrlr-shell's tests predate the fork and fail there.
+      PKGS: -p ktrlr -p ktrlr-core-client -p ktrlr-workspaces -p ktrlr-proto -p ktrlr-tasks -p ktrlr-drive -p ktrlr-sessions -p ktrlr-ops -p ktrlr-client -p ktrlr-daemon -p ktrl
+      ZIG_SHA256: 68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          submodules: true
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Zig
+        run: |
+          name="zig-x86_64-windows-$ZIG_VERSION"
+          curl -fsSL --retry 3 "https://ziglang.org/download/$ZIG_VERSION/$name.zip" -o "$RUNNER_TEMP/zig.zip"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.zip" | sha256sum -c -
+          7z x -y -o"$RUNNER_TEMP" "$RUNNER_TEMP/zig.zip" >/dev/null
+          echo "$RUNNER_TEMP\\$name" >> "$GITHUB_PATH"
+      # Windows builds are slow and this job is how every Windows slice gets
+      # checked, so it keeps target/ between runs, keyed like ci.yml.
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: windows-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**') }}
+          restore-keys: windows-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+      - name: Keep unchanged sources fresh
+        run: scripts/ci-sources restore
+      - name: Build
+        run: cargo build --locked -p ktrlr -p ktrl
+      - name: Build tests
+        run: cargo test --locked $PKGS --config 'profile.dev.package."*".opt-level=0' --no-run
+      - name: Save build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-sources record
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Tests
+        # The app's shot_pixels test (harness = false) needs a desktop, which
+        # Windows runners lack, so the app runs its other targets by name.
+        run: |
+          opt=(--locked --no-fail-fast --config 'profile.dev.package."*".opt-level=0')
+          app=(--bins)
+          for t in tests/*.rs; do
+            name=$(basename "$t" .rs)
+            [ "$name" = shot_pixels ] || app+=(--test "$name")
+          done
+          status=0
+          cargo test "${opt[@]}" ${PKGS//-p ktrlr /} || status=1
+          cargo test "${opt[@]}" -p ktrlr "${app[@]}" || status=1
+          exit $status
 
   publish:
     needs: [ktrl, app]
