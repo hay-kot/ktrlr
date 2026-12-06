@@ -1,5 +1,17 @@
 # ktrlr changelog
 
+## [0.1.55] - 2026-12-06
+
+### Features
+- A scope bar at the top of the Code sidebar holds the tab's filter, and its play and stop buttons start or stop every session and chat the filter lists, after a confirm that names them.
+- [CLI only] Give session agents the ktrl tools and ktrlr skills when they start, per agent program and per machine, without touching your own agent config. Try it: `ktrl agent wire claude --mcp true --skills true`.
+- [CLI only] Check whether a machine's ktrlr pieces work: daemon, herdr-core, agents, their wiring, ktrl on PATH, repo folders and Drive. Try it: `ktrl doctor`, which checks every machine, or `ktrl setup check --machine <name>`.
+- [CLI only] Find and set the folders that hold your repositories on any machine. Try it: `ktrl repo folder suggest`, then `ktrl repo folder set ~/code`.
+
+### Fixes
+- Each page tab keeps its own sidebar folds, cursor, scroll and focus.
+- The Drive sidebar's Files tree sits in the same recessed well as Recent.
+
 ## [0.1.54] - 2026-12-06
 
 ### Features
