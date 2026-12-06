@@ -239,9 +239,23 @@ fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
 }
 
-#[cfg(not(unix))]
-fn copy_link(_from: &Path, _to: &Path) -> std::io::Result<()> {
-    Ok(())
+/// A symlink on Windows needs Developer Mode or admin. Without it, the link's
+/// target is copied instead, and a link to nothing is left out.
+#[cfg(windows)]
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    let target = std::fs::read_link(from)?;
+    let made = match std::fs::metadata(from) {
+        Ok(meta) if meta.is_dir() => std::os::windows::fs::symlink_dir(&target, to),
+        _ => std::os::windows::fs::symlink_file(&target, to),
+    };
+    match made {
+        Ok(()) => Ok(()),
+        Err(_) => match std::fs::metadata(from) {
+            Ok(meta) if meta.is_dir() => copy_tree(from, to),
+            Ok(_) => std::fs::copy(from, to).map(|_| ()),
+            Err(_) => Ok(()),
+        },
+    }
 }
 
 #[cfg(test)]

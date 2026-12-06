@@ -53,7 +53,8 @@ pub trait Terminals: Send + Sync {
 pub(crate) fn pinned_hc() -> PathBuf {
     std::env::var_os("KTRLR_HC").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| {
         let home = std::env::home_dir().unwrap_or_else(|| "/".into());
-        core_client::pin::pinned_dir(&home).join("hc")
+        // The app installs `hc.exe` on Windows (src/core_bin.rs), and a full path gets no `.exe` added there.
+        core_client::pin::pinned_dir(&home).join(format!("hc{}", std::env::consts::EXE_SUFFIX))
     })
 }
 

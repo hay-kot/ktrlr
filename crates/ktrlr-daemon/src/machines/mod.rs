@@ -796,8 +796,7 @@ esac"#;
 
 fn which(input: MachineWhichIn) -> Result<MachineWhichOut, RpcError> {
     let found = if cfg!(windows) {
-        // No POSIX shell to ask: the launcher's own error says what is missing.
-        Some(input.command.clone())
+        on_path(&input.command)
     } else {
         let mut command = std::process::Command::new("sh");
         command.args(["-c", WHICH, "sh", &input.command]);
@@ -824,8 +823,7 @@ esac"#;
 /// shell printed, or None for a program it cannot find.
 pub(crate) fn which_all(commands: &[String]) -> Result<Vec<Option<String>>, String> {
     if cfg!(windows) {
-        // No POSIX shell to ask: the program's own error says what is missing.
-        return Ok(commands.iter().cloned().map(Some).collect());
+        return Ok(commands.iter().map(|c| on_path(c)).collect());
     }
     let mut command = std::process::Command::new("sh");
     command.args(["-c", WHICH_ALL, "sh"]).args(commands);
@@ -836,6 +834,24 @@ pub(crate) fn which_all(commands: &[String]) -> Result<Vec<Option<String>>, Stri
     Ok(commands.iter().map(|c| found.iter().find(|(p, _)| p == c).map(|(_, path)| path.to_string())).collect())
 }
 
+/// Where Windows finds `command` from PATH, trying each PATHEXT ending (`claude` is `claude.cmd` there). Windows has no
+/// login shell whose profile changes PATH, so the daemon's own PATH is the one a launcher's command gets.
+fn on_path(command: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    find_on_path(command, std::env::split_paths(&path), &pathext).map(|p| p.to_string_lossy().into_owned())
+}
+
+fn find_on_path(command: &str, dirs: impl IntoIterator<Item = PathBuf>, pathext: &str) -> Option<PathBuf> {
+    let given = Path::new(command);
+    let endings: Vec<&str> = if given.extension().is_some() { vec![""] } else { pathext.split(';').filter(|e| !e.is_empty()).collect() };
+    let candidates = |dir: &Path| endings.iter().map(|ending| dir.join(format!("{command}{ending}"))).collect::<Vec<_>>();
+    if given.components().count() > 1 {
+        return candidates(Path::new("")).into_iter().find(|p| p.is_file());
+    }
+    dirs.into_iter().flat_map(|dir| candidates(&dir)).find(|p| p.is_file())
+}
+
 pub fn machine_handlers(router: &mut Router) {
     router.bind_free::<MachineList>(|inner, _, _| Ok(list(inner)));
     router.bind_free::<MachineAdd>(|inner, _, input| add(inner, input));
@@ -844,4 +860,25 @@ pub fn machine_handlers(router: &mut Router) {
     router.bind_free::<MachineConnect>(|inner, _, input| connect(inner, input));
     router.bind_free::<MachineRename>(|inner, _, input| rename(inner, input));
     router.bind_free::<MachineWhich>(|_, _, input| which(input));
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::find_on_path;
+
+    #[test]
+    fn a_command_is_found_with_a_pathext_ending_in_the_first_dir_that_has_it() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        std::fs::write(second.path().join("claude.CMD"), "").unwrap();
+        std::fs::write(second.path().join("git.EXE"), "").unwrap();
+        std::fs::write(first.path().join("git.EXE"), "").unwrap();
+        let dirs = || vec![first.path().to_path_buf(), second.path().to_path_buf()];
+        assert_eq!(find_on_path("claude", dirs(), ".EXE;.CMD"), Some(second.path().join("claude.CMD")));
+        assert_eq!(find_on_path("git", dirs(), ".EXE;.CMD"), Some(first.path().join("git.EXE")));
+        assert_eq!(find_on_path("git.EXE", dirs(), ".EXE;.CMD"), Some(first.path().join("git.EXE")), "a name with its ending is taken as is");
+        assert_eq!(find_on_path("codex", dirs(), ".EXE;.CMD"), None);
+        let full = second.path().join("claude");
+        assert_eq!(find_on_path(&full.to_string_lossy(), Vec::new(), ".CMD"), Some(second.path().join("claude.CMD")), "a path is not searched for");
+    }
 }

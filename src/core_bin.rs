@@ -367,18 +367,16 @@ fn releases() -> String {
     std::env::var("HERDR_RELEASES_URL").unwrap_or_else(|_| RELEASES.into())
 }
 
-/// Installs the pinned core release and returns the `hc` to run. On macOS
-/// and Linux ktrlr unpacks the release itself into `~/.local/share/ktrlr/core`:
-/// core's own installer always puts its macOS app bundle in the shared
+/// Installs the pinned core release and returns the `hc` to run. ktrlr
+/// unpacks the release itself into `~/.local/share/ktrlr/core`: core's own
+/// installer always puts its macOS app bundle in the shared
 /// `~/.local/share/herdr-core`, where another herdr-core client would get
-/// ktrlr's version. Windows and WSL still use core's installer.
+/// ktrlr's version, and on Windows it is a script from herdr's server that
+/// ktrlr would run. WSL still uses core's installer inside the distro.
 pub fn install() -> Result<PathBuf, String> {
     let releases = releases();
     if crate::wsl::active().is_some() {
         return crate::wsl::install_core(&releases);
-    }
-    if cfg!(windows) {
-        return install_with_core_installer(&releases);
     }
     install_pinned(&releases, &crate::mods::home().join(".local/share/ktrlr"), pinned_version())
 }
@@ -405,7 +403,7 @@ fn release_target() -> String {
 /// unpacked is reused. Returns `<root>/bin/hc`.
 fn install_pinned(releases: &str, root: &Path, version: &str) -> Result<PathBuf, String> {
     let dest = root.join("core").join(version);
-    let binary = if cfg!(target_os = "macos") { dest.join("Herdr Core.app/Contents/MacOS/herdr-core") } else { dest.join("herdr-core") };
+    let binary = if cfg!(target_os = "macos") { dest.join("Herdr Core.app/Contents/MacOS/herdr-core") } else { dest.join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX)) };
     if self::version(&binary).is_none() {
         let manifest = crate::update::curl_text(&format!("{releases}/core/{version}/manifest.json"))?;
         let manifest: CoreManifest = serde_json::from_str(&manifest).map_err(|e| format!("core {version} manifest: {e}"))?;
@@ -419,7 +417,10 @@ fn install_pinned(releases: &str, root: &Path, version: &str) -> Result<PathBuf,
     for name in ["herdr-core", "hc"] {
         replace_link(&binary, &bin.join(name))?;
     }
-    Ok(bin.join("hc"))
+    // The Windows core loads conpty/ from beside the exe that runs, and bin/ holds copies, not links.
+    #[cfg(windows)]
+    replace_tree(&dest.join("conpty"), &bin.join("conpty"))?;
+    Ok(bin.join(format!("hc{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: bool) -> Result<(), String> {
@@ -427,20 +428,30 @@ fn unpack_core(download: &CoreDownload, core_dir: &Path, dest: &Path, official: 
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let result = (|| {
-        let tarball = work.join("core.tar.gz");
-        crate::update::run(crate::spawn::command("curl").args(["-fsSL", "--max-time", "600", "-o"]).arg(&tarball).arg(&download.url))?;
-        let bytes = std::fs::read(&tarball).map_err(|e| e.to_string())?;
+        let archive = work.join(if cfg!(windows) { "core.zip" } else { "core.tar.gz" });
+        crate::update::run(crate::spawn::command("curl").args(["-fsSL", "--max-time", "600", "-o"]).arg(&archive).arg(&download.url))?;
+        let bytes = std::fs::read(&archive).map_err(|e| e.to_string())?;
         if crate::update::sha256(&bytes) != download.sha256.to_ascii_lowercase() {
             return Err("the core download is damaged (checksum mismatch)".to_owned());
         }
-        crate::update::run(crate::spawn::command("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&work))?;
         let unpacked = work.join("unpacked");
         std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
-        let part = if cfg!(target_os = "macos") { "Herdr Core.app" } else { "herdr-core" };
-        std::fs::rename(work.join(part), unpacked.join(part)).map_err(|e| format!("core release has no {part}: {e}"))?;
+        if cfg!(windows) {
+            // The Windows release is a flat zip: herdr-core.exe with the conpty/ it loads beside it. Windows' own
+            // bsdtar reads zip; a Git Bash tar earlier on PATH does not.
+            let tar = std::env::var_os("SystemRoot").map(|root| PathBuf::from(root).join("System32/tar.exe")).unwrap_or_else(|| "tar".into());
+            crate::update::run(crate::spawn::command(tar).arg("-xf").arg(&archive).arg("-C").arg(&unpacked))?;
+            if !unpacked.join("herdr-core.exe").is_file() {
+                return Err("core release has no herdr-core.exe".to_owned());
+            }
+        } else {
+            crate::update::run(crate::spawn::command("tar").arg("-xzf").arg(&archive).arg("-C").arg(&work))?;
+            let part = if cfg!(target_os = "macos") { "Herdr Core.app" } else { "herdr-core" };
+            std::fs::rename(work.join(part), unpacked.join(part)).map_err(|e| format!("core release has no {part}: {e}"))?;
+        }
         #[cfg(target_os = "macos")]
         if official {
-            crate::update::run(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "-R", CORE_SIGNATURE]).arg(unpacked.join(part)))
+            crate::update::run(Command::new("/usr/bin/codesign").args(["--verify", "--strict", "-R", CORE_SIGNATURE]).arg(unpacked.join("Herdr Core.app")))
                 .map_err(|e| format!("not a signed herdr-core release: {e}"))?;
         }
         #[cfg(not(target_os = "macos"))]
@@ -466,35 +477,45 @@ fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
     std::fs::rename(&staged, link).map_err(|e| format!("{}: {e}", link.display()))
 }
 
+/// Windows has no symlinks without Developer Mode, so `link.exe` is a copy. A running exe or a loaded DLL cannot be
+/// written but can be renamed: the old copy moves aside, and goes once nothing runs it.
 #[cfg(windows)]
 fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
-    std::fs::copy(target, link.with_extension("exe")).map(|_| ()).map_err(|e| format!("{}: {e}", link.display()))
+    replace_file(target, &link.with_extension("exe"))
 }
 
-/// Core's installer with HC_INSTALL_DIR and HC_VERSION, then `hc` beside it.
-fn install_with_core_installer(releases: &str) -> Result<PathBuf, String> {
-    let mut cmd = crate::spawn::command("powershell");
-    cmd.args(["-NoProfile", "-Command", &format!("irm {releases}/core/install.ps1 | iex")]);
-    let dir = pinned_dir(&crate::mods::home());
-    cmd.env("HC_INSTALL_DIR", &dir).env("HC_VERSION", pinned_version());
-    let out = cmd.stdin(Stdio::null()).output().map_err(|e| format!("cannot run the installer: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(if err.is_empty() { "the installer failed".into() } else { err });
+#[cfg(windows)]
+fn replace_file(from: &Path, to: &Path) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: {e}", to.display());
+    let staged = to.with_extension("new");
+    std::fs::copy(from, &staged).map_err(err)?;
+    if to.exists() {
+        let aside = to.with_extension(format!("old-{}", std::process::id()));
+        std::fs::rename(to, &aside).map_err(err)?;
+        let _ = std::fs::remove_file(&aside);
     }
-    let bin = dir.join(format!("herdr-core{}", std::env::consts::EXE_SUFFIX));
-    version(&bin).ok_or("installed, but herdr-core doesn't run")?;
-    let hc = dir.join(format!("hc{}", std::env::consts::EXE_SUFFIX));
-    if !hc.exists() {
-        std::fs::copy(&bin, &hc).map_err(|e| format!("cannot copy {}: {e}", hc.display()))?;
+    std::fs::rename(&staged, to).map_err(err)
+}
+
+#[cfg(windows)]
+fn replace_tree(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let target = to.join(entry.file_name());
+        if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            replace_tree(&entry.path(), &target)?;
+        } else {
+            replace_file(&entry.path(), &target)?;
+        }
     }
-    Ok(bin)
+    Ok(())
 }
 
 /// Brings the core to the pinned release (terminals kept). Ok: the version it
 /// runs now. Err: what went wrong.
 pub fn update() -> Result<String, String> {
-    if crate::wsl::active().is_some() || cfg!(windows) {
+    if crate::wsl::active().is_some() {
         return update_to(Some(pinned_version()));
     }
     install()?;
