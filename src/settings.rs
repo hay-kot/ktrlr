@@ -114,8 +114,9 @@ const HIVE: Palette = Palette {
         ("foreground", "#e6e7ea"),
         ("muted", "#8b9098"),
         ("dim", "#6b7078"),
-        ("accent", "#5b8def"),
-        ("accent_foreground", "#ffffff"),
+        // Hive's amber, as in hive-light (Hayden, t-j50c9dqd). The one place the accent is set: every surface takes it from here.
+        ("accent", "#f5b23f"),
+        ("accent_foreground", "#14100a"),
         ("ring", "#3a3e45"),
         ("working", "#4ec27a"),
         ("blocked", "#e5a33a"),
@@ -974,7 +975,7 @@ fn hive_presets_are_the_default_pair() {
     let dark = default_theme();
     assert_eq!(dark["background"], "#111318");
     assert_eq!(dark["chrome"], "#161922");
-    assert_eq!(dark["accent"], "#5b8def");
+    assert_eq!(dark["accent"], "#f5b23f");
     assert_eq!(dark["cursor"], "#e5a33a");
     let (p, o) = palette(DEFAULT_LIGHT).unwrap();
     let light = resolve(&p, &o);
