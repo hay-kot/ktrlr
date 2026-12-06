@@ -84,7 +84,7 @@ test("a folded section reads as folded, and folding is a layout click", async ()
 
 test("the Code page's quiet sections follow their rows and Sessions fills what is left", async () => {
   const root = await page("code");
-  const lists = root.children[1].children[0].children[0];
+  const lists = root.children[1].children[0].children.find((n: { id: string }) => n.id === "sidebar-lists");
   const byId = Object.fromEntries(lists.children.map((n: { id: string }) => [n.id, n]));
   expect(lists.children.map((n: { id: string }) => n.id)).toEqual(["pinned", "agents", "terminals", "sessions", "spaces", "chats"]);
   expect(["pinned", "agents", "terminals"].map(id => byId[id].auto)).toEqual([true, true, true]);
