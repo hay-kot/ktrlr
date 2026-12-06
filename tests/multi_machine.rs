@@ -74,6 +74,7 @@ const ADDRESSED: &[(&str, &str)] = &[
     ("diff.files", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("diff.context", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("diff.branches", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
+    ("diff.locate", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("review.put", "the session id carries the machine (`box/s-1a2b`), and a put without one is the caller's own on the daemon it called; the hub routes it"),
     ("review.state", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),
     ("review.clear", "the session id carries the machine (`box/s-1a2b`); the hub routes it"),

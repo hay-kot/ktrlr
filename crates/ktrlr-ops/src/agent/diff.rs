@@ -276,3 +276,49 @@ impl Op for DiffBranches {
     type In = DiffBranchesIn;
     type Out = DiffBranchesOut;
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Args)]
+pub struct DiffLocateIn {
+    /// The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.
+    #[arg(index = 1)]
+    pub session: String,
+    /// A path from diff.changes, relative to the checkout's top folder.
+    #[arg(index = 2)]
+    pub path: String,
+}
+
+impl Validate for DiffLocateIn {
+    fn validate(&self) -> Result<(), RpcError> {
+        need_session(&self.session)?;
+        if self.path.trim().is_empty() {
+            return Err(RpcError::new(ErrorKind::Invalid, "give the path"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DiffLocateOut {
+    pub machine: String,
+    pub session: String,
+    /// The session's checkout, a folder on `machine`.
+    pub folder: String,
+    /// The file's full path on `machine`.
+    pub file: String,
+}
+
+pub struct DiffLocate;
+
+impl Op for DiffLocate {
+    const SPEC: Spec = Spec {
+        name: "diff.locate",
+        effect: Effect::Read,
+        layer: Layer::Agent,
+        toolset: TOOLSET,
+        summary: "Find where a file of a session's diff is on the session's machine",
+        guidance: "Answers the session's checkout and the file's full path, both on the session's machine, so an editor there can open it. \
+                   The path must stay inside the checkout and name a file that exists now: a deleted file has nothing to open.",
+    };
+    type In = DiffLocateIn;
+    type Out = DiffLocateOut;
+}

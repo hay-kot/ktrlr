@@ -331,6 +331,19 @@ fn two_machines_diff_changes() {
     assert!(there["unavailable"].as_str().is_some_and(|why| why.contains("no git repository")), "the seeded folder is no repository: {there}");
 }
 
+#[test]
+fn two_machines_diff_locate() {
+    let f = Fixture::new(State::Active, State::Active);
+    std::fs::write(f.folder.path().join("a.txt"), "a\n").unwrap();
+    let there = f.machines.local.json(&["diff", "locate", &Fixture::qualified(), "a.txt"]);
+    let file = format!("{}/a.txt", f.path());
+    assert_eq!((there["machine"].as_str(), there["session"].as_str(), there["file"].as_str()), (Some(REMOTE), Some("box/s-same0001"), Some(file.as_str())), "{there}");
+    let here = f.machines.local.json(&["diff", "locate", &format!("local/{SAME_ID}"), "a.txt"]);
+    assert_eq!((here["machine"].as_str(), here["folder"].as_str()), (Some("local"), Some(f.path().as_str())), "{here}");
+    let outside = f.machines.local.run(&["diff", "locate", &Fixture::qualified(), "../a.txt"]);
+    assert!(!outside.status.success(), "a path outside the checkout is refused there");
+}
+
 /// A clone of a bare origin on a branch of its own, with `keep.txt` changed: the folder both daemons' seeded sessions point at.
 fn branch_checkout() -> (tempfile::TempDir, String) {
     let git = |dir: &std::path::Path, args: &[&str]| {

@@ -1153,6 +1153,60 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Answers the session's checkout and the file's full path, both on the session's machine, so an editor there can open it. The path must stay inside the checkout and name a file that exists now: a deleted file has nothing to open.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "path": {
+            "description": "A path from diff.changes, relative to the checkout's top folder.",
+            "type": "string"
+          },
+          "session": {
+            "description": "The session's id (`box/s-1a2b` for another machine's), or an active or stopped session's name or slug.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "path"
+        ],
+        "title": "DiffLocateIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "diff.locate",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "file": {
+            "description": "The file's full path on `machine`.",
+            "type": "string"
+          },
+          "folder": {
+            "description": "The session's checkout, a folder on `machine`.",
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "session",
+          "folder",
+          "file"
+        ],
+        "title": "DiffLocateOut",
+        "type": "object"
+      },
+      "summary": "Find where a file of a session's diff is on the session's machine",
+      "toolset": "sessions"
+    },
+    {
       "effect": "write",
       "guidance": "Destructive: the delete is permanent, with no trash and no undo. A document is removed. A folder must be empty, and a lone .DS_Store counts as empty; a folder that holds a file, a symlink or another hidden entry is invalid, so move or delete what is in it first. The project folder cannot be deleted. A missing item is not_found. project is the id drive.projects gave, which names the machine; the call runs on that machine. It sends drive.changed.",
       "input_schema": {

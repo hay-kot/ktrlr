@@ -181,6 +181,7 @@ impl Catalog {
                 info::<agent::diff::DiffFiles>(),
                 info::<agent::diff::DiffContext>(),
                 info::<agent::diff::DiffBranches>(),
+                info::<agent::diff::DiffLocate>(),
                 info::<agent::reviews::ReviewPut>(),
                 info::<agent::reviews::ReviewList>(),
                 info::<agent::reviews::ReviewStateOp>(),
