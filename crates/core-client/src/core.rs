@@ -54,6 +54,21 @@ impl std::fmt::Display for RpcError {
 }
 impl std::error::Error for RpcError {}
 
+/// The core did not answer a call in time. The request reached the connection,
+/// so the core may still act on it.
+#[derive(Debug)]
+pub struct NoReply {
+    pub method: String,
+    pub after: Duration,
+}
+
+impl std::fmt::Display for NoReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: no reply from core within {} s", self.method, self.after.as_secs())
+    }
+}
+impl std::error::Error for NoReply {}
+
 pub fn error_kind(error: &anyhow::Error) -> Option<&str> {
     error.downcast_ref::<RpcError>().and_then(RpcError::kind)
 }
@@ -254,6 +269,11 @@ impl Core {
         let _ = self.lost.recv().await;
     }
 
+    /// True once the connection to the core dropped: every call fails, so connect again.
+    pub fn is_closed(&self) -> bool {
+        self.routes.lock().unwrap().closed
+    }
+
     pub fn send(&self, channel: u32, kind: u8, payload: &[u8]) {
         let _ = self.writer.send(encode(channel, kind, payload));
     }
@@ -277,7 +297,7 @@ impl Core {
             Ok(Err(e)) => Err(anyhow::Error::new(RpcError(e)).context(method.to_owned())),
             Err(_) => {
                 self.routes.lock().unwrap().replies.remove(&id);
-                Err(anyhow!("{method}: no reply from core"))
+                Err(NoReply { method: method.to_owned(), after: timeout }.into())
             },
         }
     }
@@ -303,7 +323,10 @@ impl Core {
     }
 
     /// Pastes `text` and presses enter. With `options.wait` the call lasts as long as
-    /// the core waits for the turn (`options.timeout`, else 180 s) plus 10 s.
+    /// the core waits for the turn (`options.timeout`, else 180 s) plus 10 s. Without
+    /// it, 60 s: the core holds a send while a person's unsent draft is in the box.
+    /// The core answers one connection's calls in order, so a send that can be held
+    /// belongs on a connection of its own.
     pub fn send_text(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult> {
         let mut params = serde_json::to_value(options)?;
         params["terminal"] = terminal.into();
@@ -311,7 +334,7 @@ impl Core {
         let timeout = if options.wait {
             Duration::from_secs_f64(options.timeout.unwrap_or(180.0).clamp(0.0, 86_400.0)) + Duration::from_secs(10)
         } else {
-            Duration::from_secs(10)
+            Duration::from_secs(60)
         };
         typed("terminal.send", self.call_timeout("terminal.send", params, timeout)?)
     }
@@ -549,9 +572,19 @@ mod tests {
     }
 
     #[test]
+    fn a_call_with_no_reply_says_so_with_a_typed_error() {
+        let (core, _frames) = Core::for_test(Value::Null);
+        let error = core.call_timeout("terminal.send", json!({}), Duration::from_millis(10)).unwrap_err();
+        assert!(error.is::<NoReply>(), "{error:#}");
+        assert!(error.to_string().contains("no reply from core"), "{error:#}");
+        assert!(core.routes.lock().unwrap().replies.is_empty());
+    }
+
+    #[test]
     fn calls_after_disconnect_fail_without_waiting_for_a_reply() {
         let (core, _frames) = Core::for_test(Value::Null);
         core.routes.lock().unwrap().closed = true;
+        assert!(core.is_closed());
         let start = std::time::Instant::now();
         assert!(core.call("doc.get", json!({"name":"ktrlr"})).unwrap_err().to_string().contains("lost the core"));
         assert!(start.elapsed() < Duration::from_secs(1));

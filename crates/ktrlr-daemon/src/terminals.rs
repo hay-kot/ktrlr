@@ -52,35 +52,45 @@ pub(crate) fn pinned_hc() -> PathBuf {
     })
 }
 
+type Connect = Box<dyn Fn() -> Result<Arc<Core>, RpcError> + Send + Sync>;
+
 /// The pinned herdr-core, in the app's core session (`HC_SESSION`, from
 /// `KTRLR_HC_SESSION` or `ktrlr`), connected on first use and again after a loss.
+///
+/// The core answers one connection's calls in order, so a call it holds blocks
+/// every call behind it. Sends can be held (a turn to wait for, a person's unsent
+/// draft), so each send gets a connection of its own, as `hc send` does; the
+/// other calls share one.
 pub struct CoreLink {
-    hc: PathBuf,
+    connect: Connect,
     core: Mutex<Option<Arc<Core>>>,
 }
 
 impl CoreLink {
     /// `KTRLR_HC`, else the core the app installs under the home folder.
     pub fn pinned() -> Self {
-        CoreLink { hc: pinned_hc(), core: Mutex::new(None) }
+        let hc = pinned_hc();
+        CoreLink::connecting(move || {
+            let mut command = Command::new(&hc);
+            command.env("HC_SESSION", core_client::pin::session_name());
+            let options = ConnectOptions { hello_timeout: Some(Duration::from_secs(15)) };
+            Core::connect(command, options).map_err(|e| {
+                RpcError::new(ErrorKind::Unavailable, format!("cannot reach herdr-core at {}: {e:#}", hc.display()))
+                    .hint("start the ktrlr app once to install herdr-core, or set KTRLR_HC to an hc binary")
+            })
+        })
     }
 
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.hc);
-        command.env("HC_SESSION", core_client::pin::session_name());
-        command
+    fn connecting(connect: impl Fn() -> Result<Arc<Core>, RpcError> + Send + Sync + 'static) -> Self {
+        CoreLink { connect: Box::new(connect), core: Mutex::new(None) }
     }
 
     fn core(&self) -> Result<Arc<Core>, RpcError> {
         let mut slot = crate::lock(&self.core);
-        if let Some(core) = slot.as_ref() {
+        if let Some(core) = slot.as_ref().filter(|core| !core.is_closed()) {
             return Ok(core.clone());
         }
-        let options = ConnectOptions { hello_timeout: Some(Duration::from_secs(15)) };
-        let core = Core::connect(self.command(), options).map_err(|e| {
-            RpcError::new(ErrorKind::Unavailable, format!("cannot reach herdr-core at {}: {e:#}", self.hc.display()))
-                .hint("start the ktrlr app once to install herdr-core, or set KTRLR_HC to an hc binary")
-        })?;
+        let core = (self.connect)()?;
         *slot = Some(core.clone());
         Ok(core)
     }
@@ -97,6 +107,19 @@ impl CoreLink {
             error
         })
     }
+}
+
+/// A failed send. With no reply the text may still arrive, so the hint says to
+/// look before sending again rather than to retry.
+fn send_error(terminal: &str, e: &anyhow::Error) -> RpcError {
+    let error = core_error(e);
+    if !e.is::<core_client::NoReply>() {
+        return error;
+    }
+    error.hint(format!(
+        "the core held the send (a turn still running or an unsent draft in the box?); the text may still arrive, so read {terminal} before you send again: HC_SESSION={} hc read {terminal}",
+        core_client::pin::session_name().to_string_lossy()
+    ))
 }
 
 /// A core failure on the wire, keeping the core's kind where there is one.
@@ -125,7 +148,8 @@ impl Terminals for CoreLink {
     }
 
     fn send(&self, terminal: &str, text: &str, options: &SendOptions) -> Result<SendResult, RpcError> {
-        self.with(|core| core.send_text(terminal, text, options))
+        let core = (self.connect)()?;
+        core.send_text(terminal, text, options).map_err(|e| send_error(terminal, &e))
     }
 
     fn keys(&self, terminal: &str, keys: &[&str]) -> Result<KeysResult, RpcError> {
@@ -232,4 +256,76 @@ pub fn terminal_handlers(router: &mut Router) {
         let result = inner.terminals.keys(&input.terminal, &keys)?;
         Ok(sent(&input.terminal, result.turn, result.status))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    /// A link whose connections answer like a core: one call at a time per
+    /// connection, and a send with `wait` held until `release` gets a message.
+    fn link_with_a_held_send() -> (Arc<CoreLink>, Arc<AtomicUsize>, mpsc::Sender<()>) {
+        let (release, held) = mpsc::channel::<()>();
+        let held = Arc::new(Mutex::new(held));
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counted = connections.clone();
+        let link = CoreLink::connecting(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let held = held.clone();
+            Ok(Core::scripted(move |method, params| {
+                if method == "terminal.send" && params["wait"] == true {
+                    let _ = held.lock().unwrap().recv();
+                }
+                Ok(match method {
+                    "terminal.list" => json!({"terminals": []}),
+                    "terminal.send" => json!({"started": true, "status": "done", "turn": 1}),
+                    _ => Value::Null,
+                })
+            }))
+        });
+        (Arc::new(link), connections, release)
+    }
+
+    #[test]
+    fn a_send_the_core_holds_blocks_neither_other_calls_nor_other_sends() {
+        let (link, connections, release) = link_with_a_held_send();
+        link.list(&Labels::new(), false).unwrap();
+        let waiting = {
+            let link = link.clone();
+            std::thread::spawn(move || link.send("t1", "long task", &SendOptions { wait: true, ..Default::default() }))
+        };
+        while connections.load(Ordering::SeqCst) < 2 {
+            std::thread::yield_now();
+        }
+        let start = Instant::now();
+        link.list(&Labels::new(), false).unwrap();
+        assert_eq!(link.send("t2", "hello", &SendOptions::default()).unwrap().turn, 1);
+        assert!(start.elapsed() < Duration::from_secs(2), "calls waited behind the held send: {:?}", start.elapsed());
+        assert_eq!(connections.load(Ordering::SeqCst), 3, "one shared connection plus one per send");
+        release.send(()).unwrap();
+        waiting.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_cached_connection_the_core_closed_connects_again_before_the_call() {
+        let (link, connections, _release) = link_with_a_held_send();
+        *crate::lock(&link.core) = Some(Core::offline());
+        link.list(&Labels::new(), false).unwrap();
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_send_with_no_reply_says_the_text_may_still_arrive_and_how_to_look() {
+        let no_reply = anyhow::Error::new(core_client::NoReply { method: "terminal.send".into(), after: Duration::from_secs(60) });
+        let error = send_error("t9t", &no_reply);
+        assert_eq!(error.data.kind, ErrorKind::Unavailable);
+        assert!(error.message.contains("no reply from core"), "{}", error.message);
+        assert!(error.data.hint.contains("may still arrive") && error.data.hint.contains("hc read t9t"), "{}", error.data.hint);
+        let refused = send_error("t9t", &anyhow::anyhow!("lost the core"));
+        assert!(refused.data.hint.is_empty());
+    }
 }
