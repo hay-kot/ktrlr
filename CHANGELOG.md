@@ -5,7 +5,8 @@
 ### Features
 - Drive rows have a menu, from a right click, a hover button or the reader's More actions: New folder, Rename, Delete, Copy path and Reveal. An action that cannot run stays in the menu, faded, with the reason.
 - The workspace editor adds, edits and removes schedules, so you no longer edit agent-workspace.yaml by hand.
-- [CLI only] Archive finished tasks instead of deleting them: archived items leave the lists but stay in the store, and restore brings them back. Try it: `ktrl task archive <id>`, then `ktrl task list --archived`.
+- Archive finished tasks instead of deleting them: archived items leave the lists but stay in the store, and restore brings them back. The tasks view finds them with `is:archived`, and `ktrl task archive <id>` archives from the CLI.
+- The task menu opens from board cards and from the task detail.
 - [CLI only] Create an epic with its ordered children, refs and blockers in one call, all of it or none. Try it: `ktrl task create --input <file>`.
 
 ### Fixes
