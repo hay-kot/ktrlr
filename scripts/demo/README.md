@@ -18,3 +18,13 @@ Nothing touches your real home, daemon or core session. The scratch app gets its
 - `fake-agent` stands in for an agent. It prints a transcript from `transcripts/` and reports a status over OSC 7501, so the sidebar shows real states. `run up` links it as `claude`, `codex` and `pi`, so the sidebar shows those names.
 
 `scripts/notes-clips/` is the older Linux-only tool for release-note clips. It drives the pointer through a Weston sandbox.
+
+## Publish
+
+The files do not go in git. They live on the `demo-media` prerelease: the site workflow downloads the MP4 and the poster when it builds, and the README shows the GIF from there. After a new render, replace them and redeploy the site:
+
+```sh
+gh release upload demo-media site/docs/assets/demo/code-page.{mp4,webp,gif} --repo hay-kot/ktrlr --clobber
+gh workflow run site.yml --repo hay-kot/ktrlr --ref main
+```
+

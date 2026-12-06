@@ -10,7 +10,10 @@ Status: spike done 2026-12-05. `scripts/demo/` (run, seed, fake-agent) makes a c
 - Noise to suppress, and how: the welcome dialog (`frame.welcomed` in `shared.json`), the "update ready" toast and the update download (an unreachable `KTRLR_RELEASES_URL`), the "Updated to" pill (`update-notes.json` with the running version), and status toasts (`shot` waits about 5 s until they close; `overlay.close` does not reach them).
 - The first spike run, before the release feed was blocked, downloaded 0.1.50, and the next launch installed it into the shared /Applications/Ktrlr.app. That was an early update, not damage, but it is why the feed block matters.
 - The first clip works (2026-12-05): `run clip` records 11 s of the Code page, and `render` makes a 140 KB MP4 for the site and a 375 KB GIF for the README. Zoom 1.35 keeps the text readable. Status toasts are part of the story, so the clip keeps them, and the transcript keeps Codex's question above them.
-- Next: the clip on the landing page in place of the HTML stand-in, a GIF in the README, then more scenes (the Tasks view, agents handing work on, a chat in the Ktrlr workspace).
+- Hayden's notes on the first take, all done: a smaller font (zoom 1.1), a sharper encode (full 2560 px, CRF 18), macOS traffic lights and rounded corners, and only Sessions in the sidebar.
+- Decided 2026-12-05: no media in git. The MP4, the WebP poster and the GIF live on the `demo-media` prerelease. The site workflow downloads them at build time, and the README shows the GIF from there. Both release workflows run only for `v*` tags, so the prerelease starts neither.
+- The landing hero now shows the clip in place of the HTML stand-in. The poster paints first (61 KB); the video (183 KB) loads after the page, never with reduced motion, and pauses out of view.
+- Next: more scenes (the Tasks view, agents handing work on, a chat in the Ktrlr workspace).
 
 ## Goal
 

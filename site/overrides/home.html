@@ -47,58 +47,16 @@
       <p class="fine">The app runs on Apple Silicon Macs. Add a Linux machine (x86_64 or arm64) and ktrlr installs <code>ktrl</code> on it. Runs on <a href="https://github.com/herdrdev/herdr-core">herdr-core</a>.</p>
     </div>
 
-    {#- A mirror of the app's Code page, drawn from a real capture of it. Keep
-        it to parts the shipped app has; the names are made up. -#}
+    {#- Made with scripts/demo (run up, run clip, render). The poster (the
+        last frame, 61 KB) is what the hero paints first; the video loads
+        only after the page has, never with reduced motion, and pauses out
+        of view. -#}
     <div class="wrap shot-wrap">
-      <div class="app" aria-label="The ktrlr Code page, with sessions on two machines">
-        <div class="app-bar">
-          <span class="ico">▯</span><span class="ico">‹</span><span class="ico">›</span>
-          <span class="page on"><span class="pg-ico">&lt;&gt;</span>Code<span class="x">×</span></span>
-          <span class="page">Chats</span>
-          <span class="page">Runs</span>
-          <span class="page">Tasks</span>
-          <span class="page plus">+</span>
-        </div>
-        <div class="app-body">
-          <aside class="side">
-            <div class="sec">
-              <div class="sec-head"><span class="chev">⌄</span>Pinned<span class="count">2</span></div>
-              <div class="row"><span class="name">Release lead</span><span class="st st-done"></span></div>
-              <div class="row sel"><span class="name">Acme GTM</span><span class="st st-work"></span></div>
-            </div>
-            <div class="sec grow">
-              <div class="sec-head"><span class="chev">⌄</span>Sessions<span class="count">3</span></div>
-              <div class="repo">acme/web</div>
-              <div class="row sess"><span class="name">fix-login</span><span class="branch">ktrlr/fix-login-3f2a</span></div>
-              <div class="row term"><span class="tree">├</span><img class="ag" src="{{ 'assets/images/agents/claude.svg' | url }}" alt="">claude<span class="st st-work"></span></div>
-              <div class="row term"><span class="tree">├</span><span class="sh">&gt;_</span>shell</div>
-              <div class="row term"><span class="tree">└</span><span class="sh">&gt;_</span>api</div>
-              <div class="row sess"><span class="name">api-tests</span><span class="branch">ktrlr/api-tests-9c01</span></div>
-              <div class="row term"><span class="tree">└</span><img class="ag mono" src="{{ 'assets/images/agents/codex.svg' | url }}" alt="">codex<span class="st st-block"></span></div>
-              <div class="repo">acme/api <span class="mach">box</span></div>
-              <div class="row sess"><span class="name">flaky-ci</span><span class="branch">ktrlr/flaky-ci-71be</span></div>
-              <div class="row term"><span class="tree">└</span><img class="ag" src="{{ 'assets/images/agents/claude.svg' | url }}" alt="">claude<span class="st st-idle"></span></div>
-            </div>
-            <div class="side-foot"><span>All machines</span><span class="chev">⌄</span></div>
-          </aside>
-          <div class="pane">
-            <div class="tabs"><span class="tab on"><img class="ag" src="{{ 'assets/images/agents/claude.svg' | url }}" alt="">Fix the login redirect<span class="st st-work"></span><span class="x">×</span></span><span class="tab plus">+</span></div>
-            <div class="pane-head"><img class="ag" src="{{ 'assets/images/agents/claude.svg' | url }}" alt="">Claude</div>
-            <div class="term-out">
-              <p><span class="b">●</span> Read <span class="hl">src/auth/session.ts</span></p>
-              <p><span class="b">●</span> The redirect drops the return URL when the token refreshes. I'll carry it through the refresh request.</p>
-              <div class="diff">
-                <p><span class="ln">41</span><span class="del">-  return redirect("/login")</span></p>
-                <p><span class="ln">41</span><span class="add">+  return redirect(`/login?next=${encodeURIComponent(next)}`)</span></p>
-              </div>
-              <p><span class="b">●</span> Ran <span class="hl">pnpm test auth</span> · 38 passed</p>
-              <p class="spin"><span class="star">✻</span> Updating the session tests…</p>
-            </div>
-            <div class="prompt"><span class="caret">❯</span><span class="cursor"></span></div>
-          </div>
-        </div>
-      </div>
-      <p class="shot-note addr">A stand-in for the app until I record a demo. The names are made up.</p>
+      <video class="demo" muted loop playsinline preload="none" width="2560" height="1640"
+        poster="{{ 'assets/demo/code-page.webp' | url }}"
+        data-src="{{ 'assets/demo/code-page.mp4' | url }}"
+        aria-label="The ktrlr Code page: three agents work on three repos. pi and Claude finish, and Codex stops to ask a question."></video>
+      <p class="shot-note addr">The real app on a demo setup. The agents are scripted and the repos are made up.</p>
     </div>
   </section>
 
@@ -398,6 +356,16 @@ vps    <span class="ok">connected</span></pre>
 
   <script>
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    const demo = document.querySelector("video.demo");
+    if (demo && !reduce) {
+      const start = () => {
+        demo.src = demo.dataset.src;
+        new IntersectionObserver(([e]) => (e.isIntersecting ? demo.play().catch(() => {}) : demo.pause())).observe(demo);
+      };
+      const later = () => ("requestIdleCallback" in window ? requestIdleCallback(start, { timeout: 2000 }) : setTimeout(start, 200));
+      document.readyState === "complete" ? later() : addEventListener("load", later, { once: true });
+    }
 
     // Tasks: workers take open tasks and finish them, as `ktrl task next
     // --assign` would; the epic's icon, progress and the counts follow.

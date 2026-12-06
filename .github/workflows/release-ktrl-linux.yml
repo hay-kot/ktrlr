@@ -37,6 +37,9 @@ env:
 
 jobs:
   build:
+    # Only version releases. The demo-media prerelease holds the site's demo
+    # clips (scripts/demo) and must not start this.
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
     strategy:
       fail-fast: true
       matrix:
