@@ -53,16 +53,23 @@ impl Daemon {
 
     /// Ends `serve`: wakes `accept`, shuts down every connection and ends every
     /// subscription so no thread stays blocked.
+    /// Kills the forward ssh processes at once, for an exit that skips `stop` and `Drop`.
+    pub(crate) fn kill_forwards(&self) {
+        self.inner.forwards.kill_now();
+    }
+
     pub fn stop(&self) {
         let inner = &self.inner;
         inner.stopping.store(true, Ordering::SeqCst);
+        // First, before anything that can block: a stop stuck past the exit-with grace ends in
+        // `process::exit`, and forward ssh left running would outlive the daemon.
+        inner.forwards.close_all();
         crate::scheduler::wake(inner);
         crate::run_service::cancel_all(inner);
         if let Some(socket) = lock(&inner.socket).clone() {
             let _ = UnixStream::connect(socket);
         }
         crate::machines::stop(inner);
-        inner.forwards.close_all();
         inner.state().hub.close();
         for stream in lock(&inner.connections).streams.values() {
             let _ = stream.shutdown(Shutdown::Both);

@@ -71,7 +71,7 @@ while True:
     out.flush()
 "#;
 
-/// A stand-in for `ssh` in `port.forward`: it records its arguments in `ssh-calls.log`, then
+/// A stand-in for `ssh` in `port.forward`: it records its arguments in `ssh-calls.log` and its pid in `ssh-pids.log`, then
 /// listens where `-L 127.0.0.1:<local>:localhost:<port>` says and relays each connection to
 /// 127.0.0.1:<port> here, which plays the machine's localhost. A host with `refuse` in its name
 /// fails as ssh does on a refused login.
@@ -80,6 +80,8 @@ import os, socket, sys, threading
 here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "ssh-calls.log"), "a") as log:
     log.write(" ".join(sys.argv[1:]) + "\n")
+with open(os.path.join(here, "ssh-pids.log"), "a") as log:
+    log.write(str(os.getpid()) + "\n")
 if "refuse" in sys.argv[-1]:
     sys.stderr.write(sys.argv[-1] + ": Permission denied (publickey).\n")
     sys.exit(255)

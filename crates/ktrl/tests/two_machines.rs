@@ -2416,6 +2416,25 @@ fn a_forward_whose_ssh_cannot_log_in_says_why_and_leaves_nothing() {
     assert_eq!(local.json(&["port", "list"])["forwards"], json!([]));
 }
 
+/// The forward's ssh is the daemon's child: a stopped daemon must not leave it behind, listening, with ppid 1.
+#[test]
+fn a_stopped_daemon_leaves_no_forward_ssh() {
+    let m = Machines::new();
+    m.link(json!({}));
+    let local_port = forwarded(&m, echo_server())["local_port"].as_u64().unwrap();
+    let pids = std::fs::read_to_string(m.local.path("ssh-pids.log")).unwrap();
+    let pid: libc::pid_t = pids.trim().parse().unwrap();
+    let stopped = m.local.run(&["daemon", "stop"]);
+    assert_eq!(stopped.status.code(), Some(0), "{}", String::from_utf8_lossy(&stopped.stderr));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // SAFETY: signal 0 only checks that the process exists.
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(Instant::now() < deadline, "ssh {pid} outlived its daemon");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!echoes(local_port), "nothing listens here once the daemon stopped");
+}
+
 #[test]
 fn two_machines_port_list() {
     let m = Machines::new();

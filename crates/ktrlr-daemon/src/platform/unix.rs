@@ -55,8 +55,10 @@ fn stop_when_gone(daemon: &Daemon, socket: std::path::PathBuf) {
     };
     let daemon = daemon.clone();
     std::thread::spawn(move || {
+        let exiting = daemon.clone();
         let stop = move || daemon.stop();
         let exit = move || {
+            exiting.kill_forwards();
             let _ = fs::remove_file(&socket);
             std::process::exit(0);
         };
