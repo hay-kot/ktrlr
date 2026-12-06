@@ -126,7 +126,7 @@ mod tests {
         let ktrl = Path::new("/opt/ktrlr/ktrl");
         let line = wired("claude --dangerously-skip-permissions", &wiring("claude", true, true), dir.path(), ktrl, &skills()).unwrap();
         let plugin = dir.path().join("claude");
-        assert_eq!(line, format!("claude --dangerously-skip-permissions --plugin-dir {}", plugin.display()));
+        assert_eq!(line, format!("claude --dangerously-skip-permissions --plugin-dir {}", shell_word(&plugin.to_string_lossy())));
         let mcp: serde_json::Value = serde_json::from_str(&fs::read_to_string(plugin.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"]["ktrl"], json!({"command": "/opt/ktrlr/ktrl", "args": ["mcp"]}));
         let mut names: Vec<_> = fs::read_dir(plugin.join("skills")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
@@ -143,7 +143,7 @@ mod tests {
         let line = wired("codex --no-daemon", &wiring("codex", true, false), dir.path(), Path::new("/opt/k trl"), &skills()).unwrap();
         assert_eq!(line, r#"codex --no-daemon -c 'mcp_servers.ktrl.command="/opt/k trl"' -c 'mcp_servers.ktrl.args=["mcp"]' -c 'mcp_servers.ktrl.env_vars=["KTRLR_SESSION","KTRLR_TOKEN"]'"#);
         let line = wired("pi", &wiring("pi", false, true), dir.path(), Path::new("/k"), &skills()).unwrap();
-        assert_eq!(line, format!("pi --skill {}", dir.path().join("pi/skills/ktrl-tasks").display()));
+        assert_eq!(line, format!("pi --skill {}", shell_word(&dir.path().join("pi").join("skills").join("ktrl-tasks").to_string_lossy())));
     }
 
     #[test]
