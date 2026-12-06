@@ -1,6 +1,6 @@
 //! What the Drive view reads from the daemon (`drive.projects`, `drive.list`,
-//! `drive.read`). Every call blocks, so the view runs them on the background
-//! executor; tests supply their own `Backend`.
+//! `drive.read`, `drive.file`). Every call blocks, so the view runs them on the
+//! background executor; tests supply their own `Backend`.
 
 use std::collections::HashSet;
 
@@ -108,10 +108,30 @@ pub struct Projects {
     pub unreachable: Vec<(String, String)>,
 }
 
+/// One file of a project as bytes: what `drive.file` answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileBytes {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+    /// RFC 3339, UTC, as the daemon gives it.
+    pub modified: String,
+}
+
+/// Why `drive.file` gave no bytes. The kind decides the status a web view's request gets.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileError {
+    NotFound(String),
+    /// The path is refused: hidden, a symlink, a folder, too large.
+    Invalid(String),
+    /// Anything else: the machine is unreachable, the daemon is down.
+    Unavailable(String),
+}
+
 pub trait Backend: Send + Sync + 'static {
     fn projects(&self) -> Result<Projects, String>;
     fn list(&self, project: &str) -> Result<Vec<Entry>, String>;
     fn read(&self, project: &str, path: &str) -> Result<Document, String>;
+    fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError>;
 }
 
 pub struct DaemonBackend;
@@ -141,6 +161,25 @@ impl Backend for DaemonBackend {
     fn read(&self, project: &str, path: &str) -> Result<Document, String> {
         call("drive.read", json!({ "project": project, "path": path })).map(|v| Document::from_json(&v))
     }
+
+    fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
+        use ktrlr_proto::ErrorKind;
+        let reply = crate::daemon::call("drive.file", json!({ "project": project, "path": path })).map_err(|e| match e.data.kind {
+            ErrorKind::NotFound => FileError::NotFound(e.message),
+            ErrorKind::Invalid | ErrorKind::InvalidParams => FileError::Invalid(e.message),
+            _ => FileError::Unavailable(e.message),
+        })?;
+        FileBytes::from_json(&reply).map_err(FileError::Unavailable)
+    }
+}
+
+impl FileBytes {
+    fn from_json(v: &Value) -> Result<FileBytes, String> {
+        use base64::Engine as _;
+        let data = v["data"].as_str().ok_or("drive.file gave no data")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| format!("drive.file data is not base64: {e}"))?;
+        Ok(FileBytes { bytes, mime: v["mime"].as_str().unwrap_or("application/octet-stream").to_owned(), modified: v["modified"].as_str().unwrap_or_default().to_owned() })
+    }
 }
 
 /// For window tests, which have no daemon.
@@ -157,6 +196,10 @@ impl Backend for NoDaemon {
 
     fn read(&self, project: &str, path: &str) -> Result<Document, String> {
         Err(format!("no {path} in {project}"))
+    }
+
+    fn file(&self, project: &str, path: &str) -> Result<FileBytes, FileError> {
+        Err(FileError::NotFound(format!("no {path} in {project}")))
     }
 }
 
@@ -229,6 +272,14 @@ mod tests {
         doc.title = Some("Runs".into());
         assert_eq!(doc.label(), "Runs");
         assert_eq!(entry("plans", Kind::Dir).label(), "plans");
+    }
+
+    #[test]
+    fn a_file_reply_decodes_its_bytes_and_keeps_its_mime() {
+        let file = FileBytes::from_json(&json!({"data": "iVBORw0=", "mime": "image/png", "modified": "2026-12-05T12:00:00Z"})).unwrap();
+        assert_eq!((file.bytes.as_slice(), file.mime.as_str()), (&[0x89, b'P', b'N', b'G', 0x0d][..], "image/png"));
+        assert!(FileBytes::from_json(&json!({"mime": "image/png"})).is_err());
+        assert!(FileBytes::from_json(&json!({"data": "not base64!"})).is_err());
     }
 
     #[test]

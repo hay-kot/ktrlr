@@ -2,13 +2,15 @@
 //! every machine's projects, the project's folders and documents as a tree, and the open
 //! document in the reader. It is the Drive page and can open in any pane. Reads go through the
 //! `drive.*` ops on the background executor, and `drive.changed` (counted in `daemon.rs`) reads
-//! the open project and document again.
+//! the open project and document again. An HTML document shows in a web view where ktrlr can
+//! embed one (`web`), and as source elsewhere.
 
 pub mod data;
 pub mod fences;
 pub mod icons;
 pub mod reader;
 mod resize;
+pub mod web;
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -30,6 +32,8 @@ pub const VIEW: &str = "drive";
 const ROW_HEIGHT: f32 = 26.0;
 /// The reader's top bar; the tree's picker row is the same height, so the two lines up.
 const TOP_BAR_HEIGHT: f32 = 44.0;
+/// The note above an HTML document's source, a fixed row so the source never moves under it.
+const NOTE_ROW_HEIGHT: f32 = 30.0;
 /// How many files the tree's Recent section lists.
 const RECENT: usize = 8;
 
@@ -69,8 +73,20 @@ pub struct DriveView {
     recent_folded: bool,
     files_folded: bool,
     scroll: ScrollHandle,
+    /// The open HTML document's web view, where ktrlr can make one.
+    web: Option<WebSlot>,
+    web_factory: web::WebFactory,
     _subscriptions: Vec<Subscription>,
     _watch: Task<()>,
+}
+
+/// A web view and the document it shows, by project and path.
+struct WebSlot {
+    project: String,
+    path: String,
+    surface: Box<dyn web::WebSurface>,
+    /// Hands the pages' requests to open another document to the view.
+    _opens: Task<()>,
 }
 
 impl DriveView {
@@ -130,6 +146,8 @@ impl DriveView {
             recent_folded: false,
             files_folded: false,
             scroll: ScrollHandle::new(),
+            web: None,
+            web_factory: web::create,
             _subscriptions: subscriptions,
             _watch: watch,
         };
@@ -198,6 +216,7 @@ impl DriveView {
             self.document = None;
             self.markdown = None;
             self.code = None;
+            self.web = None;
             self.fill_picker(cx);
             self.load_entries(window, cx);
         }
@@ -241,7 +260,12 @@ impl DriveView {
                 return;
             }
             match result {
+                Ok(doc) if doc.kind == Kind::Html => {
+                    this.show_html(&doc, window, cx);
+                    this.document = Some(Load::Ready(doc));
+                }
                 Ok(doc) if doc.kind == Kind::Other => {
+                    this.web = None;
                     match &this.code {
                         Some((path, state)) if *path == asked_path => state.update(cx, |s, cx| s.set_value(doc.body.clone(), window, cx)),
                         _ => this.code = Some((asked_path.clone(), reader::code_state(&doc.body, &asked_path, window, cx))),
@@ -249,6 +273,7 @@ impl DriveView {
                     this.document = Some(Load::Ready(doc));
                 }
                 Ok(doc) => {
+                    this.web = None;
                     let text = reader::with_header(&header(&doc), &doc.body);
                     match &this.markdown {
                         Some(state) => state.update(cx, |s, cx| s.set_text(&text, cx)),
@@ -262,6 +287,55 @@ impl DriveView {
             cx.notify();
         });
         cx.notify();
+    }
+
+    /// Shows an HTML document in a web view, a new one when it is another document than the view's.
+    /// Without one (no embedding on this platform, or the view failed) its source shows in the code view.
+    fn show_html(&mut self, doc: &Document, window: &mut Window, cx: &mut Context<Self>) {
+        let same = self.web.as_ref().is_some_and(|web| web.project == doc.project && web.path == doc.path);
+        if !same {
+            self.web = self.make_surface(&doc.project, &doc.path, window, cx);
+        }
+        if self.web.is_some() {
+            self.markdown = None;
+            self.code = None;
+            return;
+        }
+        match &self.code {
+            Some((path, state)) if *path == doc.path => state.update(cx, |s, cx| s.set_value(doc.body.clone(), window, cx)),
+            _ => self.code = Some((doc.path.clone(), reader::code_state(&doc.body, &doc.path, window, cx))),
+        }
+    }
+
+    fn make_surface(&mut self, project: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<WebSlot> {
+        let (opens, requests) = async_channel::unbounded::<String>();
+        let events = web::WebEvents {
+            open_document: Box::new(move |path| {
+                opens.try_send(path).ok();
+            }),
+        };
+        let surface = (self.web_factory)(&self.backend, project, path, events, window, cx)?;
+        // The page asks from inside WebKit's delegate: the view reads on the next turn, never inside that call.
+        let opens = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(path) = requests.recv().await {
+                if this.update_in(cx, |this, window, cx| this.read(path, window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(WebSlot { project: project.to_owned(), path: path.to_owned(), surface, _opens: opens })
+    }
+
+    /// Writes a PNG of the open HTML document's page to `out`, then calls `done`.
+    pub fn snapshot(&self, out: std::path::PathBuf, cx: &mut App, done: Box<dyn FnOnce(Result<(), String>)>) {
+        match &self.web {
+            Some(web) => web.surface.snapshot(out, cx, done),
+            None => done(Err("no HTML document on screen".to_owned())),
+        }
+    }
+
+    pub fn shows_web_view(&self) -> bool {
+        self.web.is_some()
     }
 
     /// A `drive.changed` (or any daemon change) came in: read again what it touched.
@@ -418,7 +492,13 @@ impl DriveView {
             }
         };
         let body = match (&doc.kind, &self.markdown) {
-            (Kind::Html, _) => note("HTML documents show here once ktrlr has a web view.").into_any_element(),
+            (Kind::Html, _) => match &self.web {
+                Some(web) => {
+                    web.surface.sync_look(&web::Look { dark: crate::settings::get().dark, background: c("background"), zoom: crate::settings::zoom() }, cx);
+                    web.surface.element()
+                }
+                None => html_source(self.code.as_ref().map(|(_, state)| state)),
+            },
             (Kind::Other, _) => match &self.code {
                 Some((_, state)) => reader::code_view(state).into_any_element(),
                 None => div().into_any_element(),
@@ -467,6 +547,16 @@ fn header(doc: &Document) -> reader::Header {
         updated: Some(crate::ui::time::local_date_time(&doc.modified)).filter(|t| !t.is_empty()),
         rows: reader::front_matter_rows(doc.front_matter.as_ref()),
     }
+}
+
+/// An HTML document's source under a one-line note, where the page cannot render.
+fn html_source(code: Option<&Entity<gpui_base::input::EditorState>>) -> AnyElement {
+    let note = div().flex().flex_none().items_center().h(z(NOTE_ROW_HEIGHT)).px(z(16.0)).border_b_1().border_color(c("border")).text_size(z(12.0)).text_color(c("dim")).child("Rendered HTML needs ktrlr on macOS for now.");
+    let source = match code {
+        Some(state) => reader::code_view(state).into_any_element(),
+        None => div().into_any_element(),
+    };
+    div().flex().flex_col().size_full().child(note).child(div().flex_1().min_h_0().child(source)).into_any_element()
 }
 
 /// A tree section's header band, as the sidebar's: the title, then the fold chevron at the right.
@@ -540,9 +630,12 @@ impl Render for DriveView {
 mod tests {
     use std::sync::Mutex;
 
+    use std::rc::Rc;
+
     use serde_json::json;
 
-    use super::data::{Document, Project};
+    use super::data::{Document, FileBytes, FileError, Project};
+    use super::web::{Look, WebEvents, WebSurface};
     use super::{Arc, Backend, DriveView, Entry, Kind, Projects};
 
     struct Fake {
@@ -564,9 +657,51 @@ mod tests {
         }
 
         fn read(&self, project: &str, path: &str) -> Result<Document, String> {
-            let kind = if path.ends_with(".md") { Kind::Markdown } else { Kind::Other };
+            let kind = if path.ends_with(".md") {
+                Kind::Markdown
+            } else if path.ends_with(".html") {
+                Kind::Html
+            } else {
+                Kind::Other
+            };
             Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: "2026-12-05T12:00:00Z".into() })
         }
+
+        fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+            Err(FileError::NotFound(path.into()))
+        }
+    }
+
+    thread_local! {
+        /// The surfaces the recording factory made, by project and path, and the `open_document` of each.
+        static MADE: std::cell::RefCell<Vec<(String, String, Rc<dyn Fn(String)>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    struct Recorded;
+
+    impl WebSurface for Recorded {
+        fn sync_look(&self, _: &Look, _: &mut gpui::App) {}
+
+        fn element(&self) -> gpui::AnyElement {
+            gpui::IntoElement::into_any_element(gpui::div())
+        }
+
+        fn snapshot(&self, _: std::path::PathBuf, _: &mut gpui::App, done: Box<dyn FnOnce(Result<(), String>)>) {
+            done(Ok(()));
+        }
+    }
+
+    fn recording_factory(_: &Arc<dyn Backend>, project: &str, path: &str, events: WebEvents, _: &mut gpui::Window, _: &mut gpui::App) -> Option<Box<dyn WebSurface>> {
+        MADE.with(|made| made.borrow_mut().push((project.into(), path.into(), Rc::from(events.open_document))));
+        Some(Box::new(Recorded))
+    }
+
+    fn no_web_view(_: &Arc<dyn Backend>, _: &str, _: &str, _: WebEvents, _: &mut gpui::Window, _: &mut gpui::App) -> Option<Box<dyn WebSurface>> {
+        None
+    }
+
+    fn made() -> Vec<(String, String)> {
+        MADE.with(|made| made.borrow().iter().map(|(project, path, _)| (project.clone(), path.clone())).collect())
     }
 
     #[test]
@@ -627,6 +762,97 @@ mod tests {
 
     fn entry(path: &str, kind: Kind) -> Entry {
         Entry { path: path.into(), kind, title: None, modified: String::new() }
+    }
+
+    #[gpui::test]
+    fn an_html_document_gets_one_web_view_until_another_document_replaces_it(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        MADE.with(|made| made.borrow_mut().clear());
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.html", Kind::Html), entry("c.md", Kind::Markdown)]), body: Mutex::new("<p>hi</p>".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &json!({}), window, cx);
+            view.web_factory = recording_factory;
+            view
+        });
+        cx.run_until_parked();
+        let local = "local/drive/hay-kot/ktrlr";
+
+        view.update_in(cx, |v, window, cx| v.read("a.html".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(made(), [(local.to_owned(), "a.html".to_owned())]);
+        view.update(cx, |v, _| assert!(v.shows_web_view() && v.body().is_none(), "the page is not also shown as source"));
+
+        view.update_in(cx, |v, window, cx| v.read("a.html".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(made().len(), 1, "the same document keeps its view");
+
+        view.update_in(cx, |v, window, cx| v.read("b.html".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(made().len(), 2, "another document, another view");
+
+        view.update_in(cx, |v, window, cx| v.read("c.md".into(), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert!(!v.shows_web_view(), "a Markdown document drops the view"));
+
+        view.update_in(cx, |v, window, cx| v.read("a.html".into(), window, cx));
+        cx.run_until_parked();
+        assert_eq!(made().len(), 3);
+        view.update_in(cx, |v, window, cx| v.open(Some("box/drive/shared".into()), None, window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert!(!v.shows_web_view(), "another project drops the view"));
+    }
+
+    #[gpui::test]
+    fn a_page_that_asks_for_another_document_opens_it_in_the_pane(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        MADE.with(|made| made.borrow_mut().clear());
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.md", Kind::Markdown)]), body: Mutex::new("<a href=b.md>b</a>".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &json!({}), window, cx);
+            view.web_factory = recording_factory;
+            view
+        });
+        cx.run_until_parked();
+        let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = opened.clone();
+        cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::DriveEvent, _| log.borrow_mut().push(event.clone())).detach());
+        view.update_in(cx, |v, window, cx| v.read("a.html".into(), window, cx));
+        cx.run_until_parked();
+        opened.borrow_mut().clear();
+
+        let open_document = MADE.with(|made| made.borrow()[0].2.clone());
+        open_document("b.md".into());
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert_eq!((v.shown().1, v.shows_web_view()), (Some("b.md"), false)));
+        assert!(matches!(opened.borrow().last(), Some(super::DriveEvent::Opened { path: Some(path), .. }) if path == "b.md"), "the pane learns of the new document");
+    }
+
+    #[gpui::test]
+    fn without_a_web_view_the_source_shows_in_the_code_view(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html)]), body: Mutex::new("<p>hi</p>\n".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &json!({}), window, cx);
+            view.web_factory = no_web_view;
+            view
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| v.read("a.html".into(), window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert!(!v.shows_web_view());
+            assert_eq!(v.body(), Some("<p>hi</p>\n"), "the source is the document");
+            assert_eq!(v.code.as_ref().map(|(path, _)| path.as_str()), Some("a.html"));
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let answers = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = answers.clone();
+        view.update(cx, |v, cx| v.snapshot("none.png".into(), cx, Box::new(move |result| log.borrow_mut().push(result))));
+        assert_eq!(*answers.borrow(), [Err("no HTML document on screen".to_owned())]);
     }
 
     #[gpui::test]

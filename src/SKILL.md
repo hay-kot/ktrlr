@@ -391,6 +391,11 @@ floats included, even when the window is covered or minimized. No screen
 capture or permissions. It needs a running window that has drawn a frame;
 `KTRLR_APP_HOME` selects the window, as for `status`.
 
+A web view (an HTML document in a Drive pane, on macOS) is a hole in `shot`'s
+frame. `ktrlr do drive.snapshot --out /abs/page.png [--pane <id>]` writes a PNG of
+the page alone and prints `{ "snapshot": ... }`, or fails with "no HTML document
+on screen". The pane's chrome and overlays are not in that picture.
+
 `ktrlr record <seconds> [file.mp4] [--fps n]` takes `shot` frames for that
 long (default 10 fps) and encodes them with ffmpeg, which must be installed.
 It prints the video's path and a poster PNG's path beside it. When a frame

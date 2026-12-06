@@ -1033,6 +1033,17 @@ impl AppWindow {
                             let _ = reply.send(body);
                             continue;
                         }
+                        // The PNG is written after WebKit finishes the snapshot, so the reply waits for it.
+                        if cmd.get("do").and_then(Value::as_str) == Some("drive.snapshot") {
+                            let args = cmd.get("args").cloned().unwrap_or(Value::Null);
+                            let done: DriveSnapshotDone = Box::new(move |result| {
+                                let _ = reply.send(result.unwrap_or_else(|e| json!({ "error": e })));
+                            });
+                            if this.update_in(cx, |this, _, cx| this.drive_snapshot(&args, cx, done)).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         Request::Control { cmd, reply }
                     }
                     other => other,
@@ -1760,6 +1771,31 @@ impl AppWindow {
         let subscription = cx.subscribe(&view, |_, _, _: &crate::drive_view::DriveEvent, _| {});
         self.drive_page = Some((view.clone(), subscription));
         view
+    }
+
+    /// The Drive views that are on screen: the open tab's Drive panes, then the Drive page when its block is shown.
+    fn drive_views_on_screen(&self) -> Vec<Entity<crate::drive_view::DriveView>> {
+        let panes = self.model.active_tab().into_iter().flat_map(|t| t.root.panes()).filter_map(|n| self.drive_views.get(&n.id).map(|(view, _)| view.clone()));
+        let page = self.drive_page.iter().filter(|_| self.shown_chrome().visible_blocks().iter().any(|n| matches!(n.content(), Some(Content::View { view, .. }) if view == crate::drive_view::VIEW))).map(|(view, _)| view.clone());
+        panes.chain(page).collect()
+    }
+
+    /// `drive.snapshot`: a PNG of an HTML document's page in a Drive pane. `done` runs once the file is written, or at once with why not.
+    fn drive_snapshot(&mut self, args: &Value, cx: &mut Context<Self>, done: DriveSnapshotDone) {
+        let out = match Self::arg(args, "out").map(std::path::PathBuf::from) {
+            Some(out) if out.is_absolute() && out.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) => out,
+            _ => return done(Err("drive.snapshot needs out: an absolute path ending in .png".to_owned())),
+        };
+        let view = match Self::arg(args, "pane") {
+            Some(pane) => match self.drive_views.get(pane) {
+                Some((view, _)) => Some(view.clone()),
+                None => return done(Err(format!("no Drive pane {pane:?}"))),
+            },
+            None => self.drive_views_on_screen().into_iter().find(|view| view.read(cx).shows_web_view()),
+        };
+        let Some(view) = view else { return done(Err("no HTML document on screen".to_owned())) };
+        let written = out.display().to_string();
+        view.update(cx, |view, cx| view.snapshot(out, cx, Box::new(move |result| done(result.map(|()| json!({ "snapshot": written }))))));
     }
 
     /// A Drive pane opened a document: the pane names it, so a restart reopens it, and its tab takes the document's title.
@@ -5151,6 +5187,14 @@ impl AppWindow {
                 }
                 let page = self.ensure_drive_page(window, cx);
                 page.update(cx, |view, cx| view.open(project, path, window, cx));
+            }
+            "drive.snapshot" => {
+                // A key or a mod has no one to read the reply: `ktrlr do` takes the asynchronous path in the request loop.
+                self.drive_snapshot(a, cx, Box::new(|result| {
+                    if let Err(error) = result {
+                        tracing::warn!("drive.snapshot: {error}");
+                    }
+                }));
             }
             "runs.open" => {
                 let (id, session) = (Self::owned(a, "id"), Self::owned(a, "session"));
@@ -8805,6 +8849,9 @@ fn running_argv(rec: &serde_json::Map<String, Value>) -> Option<&Value> {
 
 type Adoption = (String, String, Option<String>);
 
+/// What `drive.snapshot` answers when its PNG is written, or why it was not.
+type DriveSnapshotDone = Box<dyn FnOnce(Result<Value, String>)>;
+
 #[derive(Debug, PartialEq)]
 enum Pending {
     Show,
@@ -10764,6 +10811,30 @@ mod tests {
             this.sync(window, cx);
             assert!(!this.model.tab(&tab).unwrap().unseen, "the tab clears once it is shown");
         });
+    }
+
+    #[test]
+    fn drive_snapshot_says_why_it_has_no_picture() {
+        in_own_process("drive_snapshot_errors");
+    }
+
+    #[gpui::test]
+    fn drive_snapshot_errors(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("drive_snapshot_errors") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        let answers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        view.update(cx, |this, cx| {
+            for args in [json!({}), json!({ "out": "page.png" }), json!({ "out": "/abs/page.txt" }), json!({ "out": "/abs/page.png" }), json!({ "out": "/abs/page.png", "pane": "nope" })] {
+                let log = answers.clone();
+                this.drive_snapshot(&args, cx, Box::new(move |result| log.borrow_mut().push(result)));
+            }
+        });
+        let errors: Vec<String> = answers.borrow().iter().map(|r| r.clone().unwrap_err()).collect();
+        assert!(errors[..3].iter().all(|e| e.starts_with("drive.snapshot needs out")), "{errors:?}");
+        assert_eq!(errors[3], "no HTML document on screen");
+        assert_eq!(errors[4], "no Drive pane \"nope\"");
     }
 
     #[test]

@@ -907,8 +907,21 @@ The main ones:
   project the page opens the first one, this machine's first. The page and the
   open document read again when `drive.changed` names them. Drive also opens
   in a pane from the + menu (`{ "view": "drive", "props": { "project", "path" } }`),
-  which keeps its document across restarts and titles its tab after it. HTML
-  documents don't show yet.
+  which keeps its document across restarts and titles its tab after it. On
+  macOS an HTML document renders as a page in a sandboxed web view: its scripts
+  run, but it has no local files, no storage that outlives it, and a policy that
+  allows https and the files of its own project only (images, styles and
+  scripts next to it, up to 8 MiB each, read through `drive.file` from the
+  document's machine, so a document on another machine renders the same way).
+  A click on an https, http or mailto link opens the system browser; a link to
+  another Markdown or HTML document of the project opens it in the same pane;
+  every other navigation is refused. On Linux and Windows an HTML document shows
+  as source with a note. A web view is a hole in the window's own frame, so
+  `ktrlr shot` shows nothing where the page is: `drive.snapshot {pane?, out}`
+  writes a PNG of the page alone (`out`: an absolute path ending in `.png`;
+  `pane`: a Drive pane id, default the first Drive pane on screen with an HTML
+  document) and answers `{snapshot: out}`, or fails with "no HTML document on
+  screen". Overlays and the pane's chrome are not in it.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
