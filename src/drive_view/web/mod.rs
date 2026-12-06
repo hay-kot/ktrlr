@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, Hsla, Window};
+use gpui::{AnyElement, App, FocusHandle, Hsla, Window};
 
 use super::data::Backend;
 
@@ -28,8 +28,16 @@ pub trait WebSurface {
     /// when `look` changed.
     fn sync_look(&self, look: &Look, cx: &mut App);
 
-    /// What the pane paints for the page.
-    fn element(&self) -> AnyElement;
+    /// Loads the document again. WebKit keeps the scroll position.
+    fn reload(&self);
+
+    /// Takes GPUI focus while the page has the keyboard. The pane learns of a click in the page
+    /// from it, and keeps it only while it paints `element`.
+    fn focus_handle(&self) -> FocusHandle;
+
+    /// What the pane paints for the page. While `covered`, an occluding layer sits over it: a web
+    /// view takes every mouse move under it, so a GPUI drag across the pane needs the cover.
+    fn element(&self, covered: bool) -> AnyElement;
 
     /// Writes a PNG of the page to `out`, then calls `done`. A web view is a hole in GPUI's frame,
     /// so this is how anything sees what a page shows.
@@ -43,6 +51,8 @@ pub struct Look {
     pub dark: bool,
     pub background: Hsla,
     pub zoom: f32,
+    /// The window is translucent (`window_blur`), so `background` would paint over its backdrop.
+    pub blurred: bool,
 }
 
 /// What the page asks of the Drive view.
@@ -63,5 +73,89 @@ pub fn create(backend: &Arc<dyn Backend>, project: &str, path: &str, events: Web
     {
         let _ = (backend, project, path, events, window, cx);
         None
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! A recording surface and factory for tests, which cannot make a `WKWebView`.
+
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use gpui::{AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, Window, div};
+
+    use super::{Look, WebEvents, WebSurface};
+    use crate::drive_view::data::Backend;
+
+    /// What a test sees of one surface the factory made.
+    pub struct Made {
+        pub project: String,
+        pub path: String,
+        pub open_document: Rc<dyn Fn(String)>,
+        pub focus: FocusHandle,
+        pub reloads: Rc<Cell<usize>>,
+        pub covered: Rc<Cell<Option<bool>>>,
+    }
+
+    thread_local! {
+        static MADE: RefCell<Vec<Made>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn forget() {
+        MADE.with(|made| made.borrow_mut().clear());
+    }
+
+    pub fn made<T>(read: impl FnOnce(&[Made]) -> T) -> T {
+        MADE.with(|made| read(&made.borrow()))
+    }
+
+    pub struct Page {
+        pub focus: FocusHandle,
+        pub reloads: Rc<Cell<usize>>,
+        pub covered: Rc<Cell<Option<bool>>>,
+    }
+
+    impl Page {
+        pub fn new(cx: &mut App) -> Self {
+            Page { focus: cx.focus_handle(), reloads: Rc::default(), covered: Rc::default() }
+        }
+    }
+
+    impl WebSurface for Page {
+        fn reload(&self) {
+            self.reloads.set(self.reloads.get() + 1);
+        }
+
+        fn sync_look(&self, _: &Look, _: &mut App) {}
+
+        fn focus_handle(&self) -> FocusHandle {
+            self.focus.clone()
+        }
+
+        fn element(&self, covered: bool) -> AnyElement {
+            self.covered.set(Some(covered));
+            div().size_full().track_focus(&self.focus).into_any_element()
+        }
+
+        fn snapshot(&self, _: std::path::PathBuf, _: &mut App, done: Box<dyn FnOnce(Result<(), String>)>) {
+            done(Ok(()));
+        }
+    }
+
+    pub fn factory(_: &Arc<dyn Backend>, project: &str, path: &str, events: WebEvents, _: &mut Window, cx: &mut App) -> Option<Box<dyn WebSurface>> {
+        let page = Page::new(cx);
+        MADE.with(|made| {
+            made.borrow_mut().push(Made {
+                project: project.into(),
+                path: path.into(),
+                open_document: Rc::from(events.open_document),
+                focus: page.focus.clone(),
+                reloads: page.reloads.clone(),
+                covered: page.covered.clone(),
+            })
+        });
+        Some(Box::new(page))
     }
 }

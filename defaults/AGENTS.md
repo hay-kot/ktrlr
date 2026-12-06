@@ -916,8 +916,11 @@ The main ones:
   document's machine, so a document on another machine renders the same way).
   A click on an https, http or mailto link opens the system browser; a link to
   another Markdown or HTML document of the project opens it in the same pane;
-  every other navigation is refused. On Linux and Windows an HTML document shows
-  as source with a note. A web view is a hole in the window's own frame, so
+  every other navigation is refused. The page reloads when its own document
+  changes, not when a file beside it does. A key the window binds (the palette,
+  closing a tab) works while the page has the keyboard; every other key goes to
+  the page first. On Linux and Windows an HTML document shows as source with a
+  note. A web view is a hole in the window's own frame, so
   `ktrlr shot` shows nothing where the page is: `drive.snapshot {pane?, out}`
   writes a PNG of the page alone (`out`: an absolute path ending in `.png`;
   `pane`: a Drive pane id, default the first Drive pane on screen with an HTML

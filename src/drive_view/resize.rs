@@ -42,6 +42,11 @@ impl TreeWidth {
         TreeWidth { width, hidden: kept["hidden"].as_bool().unwrap_or(false), ..Default::default() }
     }
 
+    #[cfg(test)]
+    pub(super) fn hold_edge_for_test(&mut self) {
+        self.resizing = Some(Resizing { from_x: px(0.0), from_width: px(DEFAULT) });
+    }
+
     fn save(&self) {
         crate::mods::set_shared(KEY.to_owned(), json!({ "width": self.width.map(f32::round), "hidden": self.hidden }));
     }

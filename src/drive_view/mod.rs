@@ -41,6 +41,9 @@ const RECENT: usize = 8;
 #[derive(Clone, Debug, PartialEq)]
 pub enum DriveEvent {
     Opened { project: String, path: Option<String>, title: Option<String> },
+    /// The page took the keyboard (a click in it). AppKit delivers that click to the web view, so
+    /// the pane's own mouse listener never sees it.
+    Focused,
 }
 
 impl EventEmitter<DriveEvent> for DriveView {}
@@ -76,6 +79,8 @@ pub struct DriveView {
     /// The open HTML document's web view, where ktrlr can make one.
     web: Option<WebSlot>,
     web_factory: web::WebFactory,
+    /// The root's `window_blur`: with it the window shows its own backdrop behind the page's frame.
+    window_blur: bool,
     _subscriptions: Vec<Subscription>,
     _watch: Task<()>,
 }
@@ -85,8 +90,11 @@ struct WebSlot {
     project: String,
     path: String,
     surface: Box<dyn web::WebSurface>,
+    /// The document's `modified` when the page last loaded it: a read that finds another one reloads.
+    modified: String,
     /// Hands the pages' requests to open another document to the view.
     _opens: Task<()>,
+    _focus: Subscription,
 }
 
 impl DriveView {
@@ -148,6 +156,7 @@ impl DriveView {
             scroll: ScrollHandle::new(),
             web: None,
             web_factory: web::create,
+            window_blur: false,
             _subscriptions: subscriptions,
             _watch: watch,
         };
@@ -292,9 +301,14 @@ impl DriveView {
     /// Shows an HTML document in a web view, a new one when it is another document than the view's.
     /// Without one (no embedding on this platform, or the view failed) its source shows in the code view.
     fn show_html(&mut self, doc: &Document, window: &mut Window, cx: &mut Context<Self>) {
-        let same = self.web.as_ref().is_some_and(|web| web.project == doc.project && web.path == doc.path);
-        if !same {
-            self.web = self.make_surface(&doc.project, &doc.path, window, cx);
+        match self.web.as_mut().filter(|web| web.project == doc.project && web.path == doc.path) {
+            // Only the document's own change reloads it: this read also runs for an asset's change.
+            Some(web) if web.modified != doc.modified => {
+                web.modified.clone_from(&doc.modified);
+                web.surface.reload();
+            }
+            Some(_) => {}
+            None => self.web = self.make_surface(&doc.project, &doc.path, window, cx, &doc.modified),
         }
         if self.web.is_some() {
             self.markdown = None;
@@ -307,7 +321,7 @@ impl DriveView {
         }
     }
 
-    fn make_surface(&mut self, project: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<WebSlot> {
+    fn make_surface(&mut self, project: &str, path: &str, window: &mut Window, cx: &mut Context<Self>, modified: &str) -> Option<WebSlot> {
         let (opens, requests) = async_channel::unbounded::<String>();
         let events = web::WebEvents {
             open_document: Box::new(move |path| {
@@ -323,7 +337,8 @@ impl DriveView {
                 }
             }
         });
-        Some(WebSlot { project: project.to_owned(), path: path.to_owned(), surface, _opens: opens })
+        let focus = cx.on_focus(&surface.focus_handle(), window, |_, _, cx| cx.emit(DriveEvent::Focused));
+        Some(WebSlot { project: project.to_owned(), path: path.to_owned(), surface, modified: modified.to_owned(), _opens: opens, _focus: focus })
     }
 
     /// Writes a PNG of the open HTML document's page to `out`, then calls `done`.
@@ -336,6 +351,24 @@ impl DriveView {
 
     pub fn shows_web_view(&self) -> bool {
         self.web.is_some()
+    }
+
+    /// Shows `page` as the open HTML document, as if a read had made it (window tests have no daemon to read from).
+    #[cfg(test)]
+    pub(crate) fn show_page_for_test(&mut self, page: Box<dyn web::WebSurface>, window: &mut Window, cx: &mut Context<Self>) {
+        let (project, path) = ("local/drive/a/app".to_owned(), "page.html".to_owned());
+        let focus = cx.on_focus(&page.focus_handle(), window, |_, _, cx| cx.emit(DriveEvent::Focused));
+        self.web = Some(WebSlot { project: project.clone(), path: path.clone(), surface: page, modified: String::new(), _opens: Task::ready(()), _focus: focus });
+        let doc = Document { project, path, kind: Kind::Html, title: None, front_matter: None, body: String::new(), modified: String::new() };
+        self.document = Some(Load::Ready(doc));
+        cx.notify();
+    }
+
+    /// Follows the root's `window_blur`, which decides what shows where a resize uncovers the page's frame.
+    pub fn set_window_blur(&mut self, blur: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.window_blur, blur) != blur {
+            cx.notify();
+        }
     }
 
     /// A `drive.changed` (or any daemon change) came in: read again what it touched.
@@ -494,8 +527,10 @@ impl DriveView {
         let body = match (&doc.kind, &self.markdown) {
             (Kind::Html, _) => match &self.web {
                 Some(web) => {
-                    web.surface.sync_look(&web::Look { dark: crate::settings::get().dark, background: c("background"), zoom: crate::settings::zoom() }, cx);
-                    web.surface.element()
+                    web.surface.sync_look(&web::Look { dark: crate::settings::get().dark, background: c("background"), zoom: crate::settings::zoom(), blurred: self.window_blur }, cx);
+                    // A page under the pointer swallows its mouse moves, which a GPUI drag (a tree row, a mod's
+                    // panel) and the tree's own resize need to follow it across the pane.
+                    web.surface.element(cx.has_active_drag() || self.tree.resizing.is_some())
                 }
                 None => html_source(self.code.as_ref().map(|(_, state)| state)),
             },
@@ -635,12 +670,14 @@ mod tests {
     use serde_json::json;
 
     use super::data::{Document, FileBytes, FileError, Project};
-    use super::web::{Look, WebEvents, WebSurface};
+    use super::web::testing;
+    use super::web::{WebEvents, WebSurface};
     use super::{Arc, Backend, DriveView, Entry, Kind, Projects};
 
     struct Fake {
         entries: Mutex<Vec<Entry>>,
         body: Mutex<String>,
+        modified: Mutex<String>,
     }
 
     impl Backend for Fake {
@@ -664,7 +701,7 @@ mod tests {
             } else {
                 Kind::Other
             };
-            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: "2026-12-05T12:00:00Z".into() })
+            Ok(Document { project: project.into(), path: path.into(), kind, title: Some("Runs".into()), front_matter: None, body: self.body.lock().unwrap().clone(), modified: self.modified.lock().unwrap().clone() })
         }
 
         fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
@@ -672,36 +709,12 @@ mod tests {
         }
     }
 
-    thread_local! {
-        /// The surfaces the recording factory made, by project and path, and the `open_document` of each.
-        static MADE: std::cell::RefCell<Vec<(String, String, Rc<dyn Fn(String)>)>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    struct Recorded;
-
-    impl WebSurface for Recorded {
-        fn sync_look(&self, _: &Look, _: &mut gpui::App) {}
-
-        fn element(&self) -> gpui::AnyElement {
-            gpui::IntoElement::into_any_element(gpui::div())
-        }
-
-        fn snapshot(&self, _: std::path::PathBuf, _: &mut gpui::App, done: Box<dyn FnOnce(Result<(), String>)>) {
-            done(Ok(()));
-        }
-    }
-
-    fn recording_factory(_: &Arc<dyn Backend>, project: &str, path: &str, events: WebEvents, _: &mut gpui::Window, _: &mut gpui::App) -> Option<Box<dyn WebSurface>> {
-        MADE.with(|made| made.borrow_mut().push((project.into(), path.into(), Rc::from(events.open_document))));
-        Some(Box::new(Recorded))
+    fn made() -> Vec<(String, String)> {
+        testing::made(|made| made.iter().map(|m| (m.project.clone(), m.path.clone())).collect())
     }
 
     fn no_web_view(_: &Arc<dyn Backend>, _: &str, _: &str, _: WebEvents, _: &mut gpui::Window, _: &mut gpui::App) -> Option<Box<dyn WebSurface>> {
         None
-    }
-
-    fn made() -> Vec<(String, String)> {
-        MADE.with(|made| made.borrow().iter().map(|(project, path, _)| (project.clone(), path.clone())).collect())
     }
 
     #[test]
@@ -733,7 +746,7 @@ mod tests {
     #[gpui::test]
     fn a_code_file_opens_read_only_in_an_editor(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("src/main.rs", Kind::Other)]), body: Mutex::new("fn main() {}\n".into()) });
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("src/main.rs", Kind::Other)]), body: Mutex::new("fn main() {}\n".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
         cx.run_until_parked();
@@ -767,12 +780,12 @@ mod tests {
     #[gpui::test]
     fn an_html_document_gets_one_web_view_until_another_document_replaces_it(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        MADE.with(|made| made.borrow_mut().clear());
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.html", Kind::Html), entry("c.md", Kind::Markdown)]), body: Mutex::new("<p>hi</p>".into()) });
+        testing::forget();
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.html", Kind::Html), entry("c.md", Kind::Markdown)]), body: Mutex::new("<p>hi</p>".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = DriveView::new(backend, &json!({}), window, cx);
-            view.web_factory = recording_factory;
+            view.web_factory = testing::factory;
             view
         });
         cx.run_until_parked();
@@ -806,12 +819,12 @@ mod tests {
     #[gpui::test]
     fn a_page_that_asks_for_another_document_opens_it_in_the_pane(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        MADE.with(|made| made.borrow_mut().clear());
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.md", Kind::Markdown)]), body: Mutex::new("<a href=b.md>b</a>".into()) });
+        testing::forget();
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html), entry("b.md", Kind::Markdown)]), body: Mutex::new("<a href=b.md>b</a>".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = DriveView::new(backend, &json!({}), window, cx);
-            view.web_factory = recording_factory;
+            view.web_factory = testing::factory;
             view
         });
         cx.run_until_parked();
@@ -822,7 +835,7 @@ mod tests {
         cx.run_until_parked();
         opened.borrow_mut().clear();
 
-        let open_document = MADE.with(|made| made.borrow()[0].2.clone());
+        let open_document = testing::made(|made| made[0].open_document.clone());
         open_document("b.md".into());
         cx.run_until_parked();
         view.update(cx, |v, _| assert_eq!((v.shown().1, v.shows_web_view()), (Some("b.md"), false)));
@@ -830,9 +843,80 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_page_reloads_once_per_change_of_its_document(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        testing::forget();
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html)]), body: Mutex::new("<p>hi</p>".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &json!({}), window, cx);
+            view.web_factory = testing::factory;
+            view
+        });
+        cx.run_until_parked();
+        let read = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |v, window, cx| v.read("a.html".into(), window, cx));
+            cx.run_until_parked();
+        };
+        let reloads = || testing::made(|made| made[0].reloads.get());
+
+        read(cx);
+        assert_eq!(reloads(), 0, "the first load is the surface's own");
+        read(cx);
+        assert_eq!(reloads(), 0, "a read that finds the same modified leaves the page alone (an asset changed)");
+
+        *fake.modified.lock().unwrap() = "2026-12-05T12:05:00Z".into();
+        read(cx);
+        assert_eq!(reloads(), 1, "the document changed");
+        read(cx);
+        assert_eq!(reloads(), 1, "and one change reloads once");
+        assert_eq!(made().len(), 1, "the surface stays");
+
+        *fake.modified.lock().unwrap() = "2026-12-05T12:06:00Z".into();
+        read(cx);
+        assert_eq!(reloads(), 2);
+    }
+
+    #[gpui::test]
+    fn the_page_taking_the_keyboard_tells_the_window_and_a_drag_covers_the_page(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        testing::forget();
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html)]), body: Mutex::new("<p>hi</p>".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
+        let backend: Arc<dyn Backend> = fake.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = DriveView::new(backend, &json!({}), window, cx);
+            view.web_factory = testing::factory;
+            view
+        });
+        cx.run_until_parked();
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = events.clone();
+        cx.update(|_, cx| cx.subscribe(&view, move |_, event: &super::DriveEvent, _| log.borrow_mut().push(event.clone())).detach());
+        view.update_in(cx, |v, window, cx| v.read("a.html".into(), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(testing::made(|made| made[0].covered.get()), Some(false), "the page is not covered while nothing drags");
+        events.borrow_mut().clear();
+
+        let focus = testing::made(|made| made[0].focus.clone());
+        // GPUI sends focus events only to an active window.
+        cx.update(|window, cx| {
+            window.activate_window();
+            focus.focus(window, cx);
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [super::DriveEvent::Focused]);
+
+        view.update(cx, |v, _| v.tree.hold_edge_for_test());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(testing::made(|made| made[0].covered.get()), Some(true), "the tree's resize keeps its mouse moves over the page");
+    }
+
+    #[gpui::test]
     fn without_a_web_view_the_source_shows_in_the_code_view(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html)]), body: Mutex::new("<p>hi</p>\n".into()) });
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("a.html", Kind::Html)]), body: Mutex::new("<p>hi</p>\n".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut view = DriveView::new(backend, &json!({}), window, cx);
@@ -858,7 +942,7 @@ mod tests {
     #[gpui::test]
     fn the_view_opens_the_first_local_project_reads_a_document_and_follows_drive_changed(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("plans", Kind::Dir), entry("plans/runs.md", Kind::Markdown)]), body: Mutex::new("# Runs\n".into()) });
+        let fake = Arc::new(Fake { entries: Mutex::new(vec![entry("plans", Kind::Dir), entry("plans/runs.md", Kind::Markdown)]), body: Mutex::new("# Runs\n".into()), modified: Mutex::new("2026-12-05T12:00:00Z".into()) });
         let backend: Arc<dyn Backend> = fake.clone();
         let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &json!({}), window, cx));
         cx.run_until_parked();

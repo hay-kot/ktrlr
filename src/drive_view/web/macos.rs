@@ -11,7 +11,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use block2::RcBlock;
-use gpui::{AnyElement, App, IntoElement as _, NativeView, Window};
+use gpui::prelude::FluentBuilder as _;
+use gpui::{AnyElement, App, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement as _, NativeView, ParentElement as _, Styled as _, Window, div};
 use ktrlr_shell::action::ShellAction;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -82,7 +83,7 @@ pub fn create(backend: Arc<dyn Backend>, project: &str, path: &str, events: WebE
     })
     .detach();
 
-    Some(Box::new(Surface { web_view, native, look: Cell::new(None), _delegate: delegate, _handler: handler }))
+    Some(Box::new(Surface { web_view, focus: native.focus_handle(cx), native, look: Cell::new(None), _delegate: delegate, _handler: handler }))
 }
 
 /// A page cannot swallow a key ktrlr binds for the whole window (the palette, closing a tab).
@@ -105,6 +106,7 @@ fn scrollbar_script() -> String {
 struct Surface {
     web_view: Retained<WKWebView>,
     native: NativeView,
+    focus: FocusHandle,
     /// The last look pushed to AppKit, so a frame that changed nothing touches nothing.
     look: Cell<Option<Look>>,
     // WebKit keeps its delegate weakly and the handler through the configuration; these keep both alive with the view.
@@ -126,11 +128,21 @@ impl WebSurface for Surface {
             let color = NSColor::colorWithSRGBRed_green_blue_alpha(f64::from(background.r), f64::from(background.g), f64::from(background.b), f64::from(background.a));
             self.web_view.setUnderPageBackgroundColor(Some(&color));
         }
-        self.native.set_background(look.background, cx);
+        // With `window_blur` the window's backdrop shows through where the page has not caught up, so
+        // an opaque theme color would flash over it.
+        self.native.set_background(if look.blurred { gpui::Hsla::transparent_black() } else { look.background }, cx);
     }
 
-    fn element(&self) -> AnyElement {
-        self.native.clone().into_any_element()
+    fn reload(&self) {
+        unsafe { self.web_view.reload() };
+    }
+
+    fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    fn element(&self, covered: bool) -> AnyElement {
+        div().relative().size_full().child(self.native.clone()).when(covered, |d| d.child(div().absolute().inset_0().occlude())).into_any_element()
     }
 
     fn snapshot(&self, out: PathBuf, cx: &mut App, done: Box<dyn FnOnce(Result<(), String>)>) {

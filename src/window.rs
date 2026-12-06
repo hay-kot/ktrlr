@@ -1747,8 +1747,10 @@ impl AppWindow {
             let view = cx.new(|cx| crate::drive_view::DriveView::new(Self::drive_backend(), &props, window, cx));
             let subscription = cx.subscribe_in(&view, window, |this, view, event: &crate::drive_view::DriveEvent, window, cx| {
                 let Some(pane) = this.drive_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
-                let crate::drive_view::DriveEvent::Opened { project, path, title } = event;
-                this.drive_pane_opened(&pane, project, path.as_deref(), title.as_deref(), window, cx);
+                match event {
+                    crate::drive_view::DriveEvent::Opened { project, path, title } => this.drive_pane_opened(&pane, project, path.as_deref(), title.as_deref(), window, cx),
+                    crate::drive_view::DriveEvent::Focused => this.take_pane_focus(&pane, cx),
+                }
             });
             self.drive_views.insert(pane, (view, subscription));
         }
@@ -7739,6 +7741,19 @@ impl AppWindow {
         })
     }
 
+    /// A view pane in a tab becomes the focused pane, from a click on it or from its web view taking the keyboard.
+    fn take_pane_focus(&mut self, pane: &str, cx: &mut Context<Self>) {
+        if self.focused_pane.as_deref() == Some(pane) || self.model.tab_of(pane).is_none() {
+            return;
+        }
+        self.model.focus_pane(pane);
+        self.focused_pane = Some(pane.to_owned());
+        self.synced_model_pane = self.model.focused_pane();
+        self.publish(cx);
+        self.save();
+        cx.notify();
+    }
+
     fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
@@ -7772,16 +7787,7 @@ impl AppWindow {
                 // A view pane in a tab takes the pane focus on a click, as a terminal does.
                 div()
                     .size_full()
-                    .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                        if this.focused_pane.as_deref() != Some(id.as_str()) && this.model.tab_of(&id).is_some() {
-                            this.model.focus_pane(&id);
-                            this.focused_pane = Some(id.clone());
-                            this.synced_model_pane = this.model.focused_pane();
-                            this.publish(cx);
-                            this.save();
-                            cx.notify();
-                        }
-                    }))
+                    .on_any_mouse_down(cx.listener(move |this, _, _, cx| this.take_pane_focus(&id, cx)))
                     .on_mouse_down(MouseButton::Right, self.pane_context_menu(&n.id, cx))
                     .child(self.render_view(&n.id, view, cx))
                     .into_any_element()
@@ -7979,6 +7985,44 @@ impl AppWindow {
             }
         }
         sep.into_any_element()
+    }
+
+    /// Follows a divider drag from the window's capture phase, under a full-window occluding layer
+    /// while it runs. A native view (a Drive page) takes every mouse move under it, so a drag that
+    /// crosses one only keeps following the pointer when this layer is in front. The occluded root
+    /// no longer sees the moves either, so the drag cannot live in its bubble-phase listener.
+    fn divider_drag_layer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let cursor_axis = self.drag.as_ref().map(|d| d.axis);
+        let this = cx.entity().downgrade();
+        div().id("divider-drag-layer").absolute().inset_0()
+            .when_some(cursor_axis, |d, axis| d.occlude().when(axis == Axis::Row, |d| d.cursor_col_resize()).when(axis == Axis::Column, |d| d.cursor_row_resize()))
+            .child(canvas(|_, _, _| {}, move |_, _, window, _| {
+                let t = this.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = t.update(cx, |this, cx| this.divider_move(ev, window, cx));
+                    }
+                });
+                let t = this.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                        let _ = t.update(cx, |this, cx| this.finish_divider_drag(window, cx));
+                    }
+                });
+            }).absolute().size_full())
+            .into_any_element()
+    }
+
+    fn divider_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_none() {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_divider_drag(window, cx);
+            return;
+        }
+        self.drag_to(ev.position);
+        cx.notify();
     }
 
     fn finish_divider_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9079,6 +9123,10 @@ impl Render for AppWindow {
         self.tick_floats(window);
         self.apply_titlebar(window);
         self.apply_blur(window);
+        let blur = self.chrome.window_blur;
+        for (view, _) in self.drive_views.values().chain(&self.drive_page) {
+            view.update(cx, |view, cx| view.set_window_blur(blur, cx));
+        }
         if mods::publish_window(self.window_json(window)) {
             self.refresh_snapshot_mods(cx);
         }
@@ -9101,6 +9149,7 @@ impl Render for AppWindow {
         self.divider_hover.retain(|key| rendered_dividers.contains(key));
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
+        let divider_drag = self.divider_drag_layer(cx);
         let pane_drag = self.pane_drag_layer(cx);
         let section_drag = self.section_drag_layer(cx);
         div()
@@ -9167,22 +9216,8 @@ impl Render for AppWindow {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                this.drag_window(ev, window);
-                if this.drag.is_none() {
-                    return;
-                }
-                if ev.pressed_button != Some(MouseButton::Left) {
-                    this.finish_divider_drag(window, cx);
-                    return;
-                }
-                this.drag_to(ev.position);
-                cx.notify();
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.drag_from = None;
-                this.finish_divider_drag(window, cx);
-            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| this.drag_window(ev, window)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.drag_from = None))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 this.finish_divider_drag(window, cx);
             }))
@@ -9194,6 +9229,7 @@ impl Render for AppWindow {
             .children(self.question.as_ref().map(|(dialog, _)| dialog.clone()))
             .children(tracker)
             .children(win_tracker)
+            .child(divider_drag)
             .child(pane_drag)
             .child(section_drag)
             .child(crate::bench::frame_end())
@@ -10930,6 +10966,63 @@ mod tests {
             this.sync(window, cx);
             assert!(!this.model.tab(&tab).unwrap().unseen, "the tab clears once it is shown");
         });
+    }
+
+    #[test]
+    fn a_page_taking_the_keyboard_focuses_its_pane_and_the_keyboard_moves_on_when_it_leaves() {
+        in_own_process("drive_page_focus");
+    }
+
+    #[gpui::test]
+    fn drive_page_focus(cx: &mut gpui::TestAppContext) {
+        use crate::drive_view::{DriveEvent, web::testing::Page};
+        use serde_json::json;
+        if !running_alone("drive_page_focus") { return; }
+        let home = crate::mods::app_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "repo": "a/app", "terminals": []})]);
+        let pane = view.update_in(cx, |this, window, cx| {
+            this.window_active = true;
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            let added = this.new_view_tab(Some("s-1".into()), "Doc", crate::drive_view::VIEW, json!({ "project": "local/drive/a/app" }), false).unwrap();
+            this.sync(window, cx);
+            assert_eq!(this.model.active_tab().unwrap().id, "a", "the page's tab is in the background");
+            added["pane"].as_str().unwrap().to_owned()
+        });
+        let drive = view.read_with(cx, |this, _| this.drive_views[&pane].0.clone());
+
+        // The keyboard is nowhere in a pane yet, as when a page has it that the window knows nothing of.
+        view.update_in(cx, |this, window, cx| this.focus.clone().focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        drive.update(cx, |_, cx| cx.emit(DriveEvent::Focused));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        view.read_with(cx, |this, _| {
+            assert_eq!(this.focused_pane.as_deref(), Some(pane.as_str()), "the page's pane is the focused pane, as after a click on it");
+            assert_eq!(this.model.focused_pane().as_deref(), Some(pane.as_str()));
+            assert_ne!(this.model.active_tab().unwrap().id, "a", "and its tab is shown");
+        });
+
+        let page = cx.update(|window, cx| {
+            let page = Page::new(cx);
+            let focus = page.focus.clone();
+            drive.update(cx, |drive, cx| drive.show_page_for_test(Box::new(page), window, cx));
+            focus
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| page.focus(window, cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.update(|window, _| page.is_focused(window)), "the page holds the keyboard while it shows");
+
+        view.update_in(cx, |this, _, _| assert!(this.model.select_tab("a")));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let moved = cx.update(|window, cx| !page.is_focused(window) && window.focused(cx).is_some());
+        assert!(moved, "a page that leaves the screen hands the keyboard on instead of keeping it");
     }
 
     #[test]

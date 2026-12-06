@@ -77,6 +77,49 @@ fn divider_interaction(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
+fn the_divider_layer_covers_the_window_only_while_a_divider_drags() {
+    in_own_process("divider_layer_covers");
+}
+
+/// A native view (a Drive page) takes the pointer under it, so a drag across one follows only
+/// through a front-most occluding layer, which must not block clicks when nothing drags.
+#[gpui::test]
+fn divider_layer_covers(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px, size};
+    use serde_json::json;
+    if !running_alone("divider_layer_covers") { return; }
+    let home = crate::mods::app_dir();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("features.json"), r#"{ "drive": true }"#).unwrap();
+    let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
+    let (view, cx) = open_window(cx, "drag-probe", "export default () => null;", layout);
+    cx.simulate_resize(size(px(400.0), px(240.0)));
+    let pane = view.update_in(cx, |this, window, cx| {
+        this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+        this.documents.entry(String::new()).or_default().available = true;
+        let added = this.new_view_tab(Some("s-1".into()), "Doc", crate::drive_view::VIEW, json!({}), true).unwrap();
+        this.sync(window, cx);
+        added["pane"].as_str().unwrap().to_owned()
+    });
+    let click = |cx: &mut gpui::VisualTestContext| {
+        view.update(cx, |this, _| this.focused_pane = Some("pa".into()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let at = point(px(200.0), px(120.0));
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        view.read_with(cx, |this, _| this.focused_pane.clone())
+    };
+
+    assert_eq!(click(cx).as_deref(), Some(pane.as_str()), "with no drag the pane takes the click");
+
+    view.update(cx, |this, _| this.drag = Some(super::Drag { container: "root".into(), index: 0, axis: super::Axis::Row }));
+    assert_eq!(click(cx).as_deref(), Some("pa"), "while a divider drags the layer is in front of the pane");
+
+    view.update(cx, |this, _| this.drag = None);
+    assert_eq!(click(cx).as_deref(), Some(pane.as_str()), "and it lets go with the drag");
+}
+
+#[test]
 fn dragging_squeezed_layout_blocks_never_crashes() {
     in_own_process("squeezed_layout_drag");
 }
