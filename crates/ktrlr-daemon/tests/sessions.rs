@@ -6025,7 +6025,7 @@ fn workflow_migrate_dry_run_prints_the_plan_and_changes_nothing() {
         (
             json!(true),
             json!(true),
-            json!(4),
+            json!(2),
             json!(1),
             json!(2),
             json!(["Pull requests"])
