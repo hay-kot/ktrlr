@@ -235,7 +235,10 @@ pub fn load_skill_library(path: &Path) -> Result<SkillLibrary, Error> {
 pub fn load_shared_skills(dir: &Path) -> Result<Vec<SharedSkill>, Error> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        // Windows reports a path through a file as not found, where Unix says ENOTDIR.
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !dir.parent().is_some_and(Path::is_file) => {
+            return Ok(Vec::new())
+        }
         Err(e) => return Err(Error::io("read shared skills", e)),
     };
     let mut out = Vec::new();
