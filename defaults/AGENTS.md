@@ -3216,6 +3216,18 @@ sheet the daemon refused shows its error under its heading, not as a toast
   back after a restart.
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
+- `flow.open {sheet}` opens a sheet as a tab: the flow view, a read-only graph
+  of its nodes and wires. `sheet` is `<machine>/<sheet>` as the section lists
+  it, or a bare `<sheet>` for this machine; a click on a sheet's heading in the
+  section does the same, and a tab that shows the sheet already is shown
+  instead. Each node is a card with its id, its type and a tinted left edge
+  (sources, scripts and inboxes each have a tint), input ports on its left edge
+  and output ports on its right. A node with no saved place goes in a column
+  by its longest path from a source. The canvas pans by dragging it and zooms
+  with Cmd (Ctrl off macOS) and the scroll wheel or the +/- buttons; Fit shows
+  the whole graph. A sheet the daemon refused shows its error in a band under
+  the top bar, over the last good graph. It reads again when the sheet changes
+  (`inbox_sheet.get`). It has no editing yet.
 - `inbox.tags {id, kind?}` opens Edit for the tags of an inbox (`kind` `inbox`,
   `id` `<machine>/<sheet>/<node>`) or of a folder (`kind` `folder`, `id`
   `<machine>/<sheet>/<folder>` as `inbox.list` shows it). A right-click on an

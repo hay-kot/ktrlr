@@ -186,6 +186,8 @@ on an inbox's or its folder's tags, `machine:`, title words): a Code view `kind:
 (`author: repo: kind:pr|issue state: is:unread`, words match title or `repo#num`), `inbox.sort {order?}` (newest,
 oldest, unread) and keys `j k o enter e r shift-a / esc` (`inbox.next|prev|open_url|seen|escape`). An inbox counts as read
 after its tab has been open for about two seconds (`ktrlr do inbox.open --inbox local/work/mine`).
+`flow.open {sheet}` opens a sheet (`<machine>/<sheet>`, or `<sheet>` for this machine) as a read-only graph of its nodes
+and wires; a click on a sheet heading in the section does the same. Drag to pan, Cmd/Ctrl and scroll or +/- to zoom.
 
 `diff.open {session?}` shows a coding session's diff as a tab in its space
 (default: the shown space's session): what it compares, a changed-files rail,

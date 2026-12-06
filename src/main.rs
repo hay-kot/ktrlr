@@ -58,6 +58,7 @@ mod workspace_view;
 mod drive_view;
 mod runs_view;
 mod inbox_view;
+mod flow_view;
 mod tasks_view;
 mod ui;
 mod telemetry;

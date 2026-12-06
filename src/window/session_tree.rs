@@ -181,6 +181,10 @@ impl AppWindow {
                 Some((inbox, _)) => inbox.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            crate::flow_view::VIEW => match self.flow_views.get(block) {
+                Some(flow) => flow.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             "scope" => self.render_scope_bar(block, cx),
             crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),

@@ -784,6 +784,8 @@ pub struct AppWindow {
     inbox_panel: Option<(Entity<crate::inbox_view::panel::InboxPanel>, Vec<Subscription>)>,
     /// The inbox view of each inbox pane in a tab, by pane id, with the subscription that carries its Refresh.
     inbox_views: HashMap<String, (Entity<crate::inbox_view::InboxView>, Subscription)>,
+    /// The flow view of each flow pane in a tab, by pane id.
+    flow_views: HashMap<String, Entity<crate::flow_view::FlowView>>,
     /// The sidebar sections a Code tab showed before the inbox panel took its place, by tab id (in memory: a restart falls back to every section).
     sections_before_inbox: HashMap<String, Vec<String>>,
     /// Sessions whose create failed, waiting for their run to say why before the toast opens.
@@ -1008,6 +1010,7 @@ impl AppWindow {
             runs_view: Self::new_runs_view(window, cx),
             inbox_panel: None,
             inbox_views: HashMap::new(),
+            flow_views: HashMap::new(),
             sections_before_inbox: HashMap::new(),
             failed_creates: Vec::new(),
             new_session: None,
@@ -1894,6 +1897,19 @@ impl AppWindow {
         self.sync_drive_views(window, cx);
         self.sync_diagram_views(window, cx);
         self.sync_inbox(window, cx);
+        self.sync_flow(window, cx);
+    }
+
+    /// Each flow pane in a tab gets its own view of its sheet.
+    fn sync_flow(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let panes = self.view_blocks(crate::flow_view::VIEW);
+        self.flow_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
+        for (pane, props) in panes {
+            if !self.flow_views.contains_key(&pane) {
+                let view = cx.new(|cx| crate::flow_view::FlowView::from_props(&props, cx));
+                self.flow_views.insert(pane, view);
+            }
+        }
     }
 
     /// The inbox panel exists while the feature is on, and each inbox pane in a tab gets its own view.
@@ -1906,6 +1922,7 @@ impl AppWindow {
             let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
                 match event {
                     PanelEvent::Open { inbox } => this.run("inbox.open", json!({ "inbox": inbox }), window, cx),
+                    PanelEvent::OpenSheet { sheet } => this.run("flow.open", json!({ "sheet": sheet }), window, cx),
                     PanelEvent::Menu { kind, id } => this.open_inbox_menu(kind, id, window, cx),
                 }
             });
@@ -1981,6 +1998,33 @@ impl AppWindow {
         let folder = self.folder_for(&space);
         if !self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true) {
             return Err(format!("cannot open the inbox in {space:?}"));
+        }
+        self.sync_pane_views(window, cx);
+        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
+    /// The sheet's flow tab: the one that shows it already, else a new tab in the shown space. Like `open_inbox`, it goes around
+    /// `view_content`, because the kind is for its own command and fits no space.
+    fn open_flow(&mut self, sheet: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let kind = crate::flow_view::VIEW;
+        let sheet = crate::flow_view::normalize_sheet(sheet)?;
+        let shown = self.model.tabs().find_map(|t| {
+            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props["sheet"] == sheet.as_str()))?;
+            Some((t.id.clone(), pane.id.clone()))
+        });
+        if let Some((tab, pane)) = shown {
+            self.model.select_tab(&tab);
+            return Ok(json!({ "tab": tab, "pane": pane }));
+        }
+        let name = sheet.rsplit('/').next().unwrap_or(&sheet).to_owned();
+        let space = self.tab_target(None)?;
+        let space_machine = self.machine_of(&space);
+        self.require_document(space_machine.as_deref())?;
+        let (tab, pane) = (self.model.fresh_id_on("tb", space_machine.as_deref()), self.model.fresh_id_on("p", space_machine.as_deref()));
+        let content = Content::View { view: kind.to_owned(), props: json!({ "sheet": sheet }) };
+        let folder = self.folder_for(&space);
+        if !self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true) {
+            return Err(format!("cannot open the sheet in {space:?}"));
         }
         self.sync_pane_views(window, cx);
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
@@ -6385,6 +6429,11 @@ impl AppWindow {
                     Some(other) => return self.fail(format!("inbox.panel show is inbox or sessions, not {other:?}")),
                 };
                 let r = self.swap_inbox_panel(want, window, cx);
+                self.answer(r);
+            }
+            "flow.open" => {
+                let Some(sheet) = Self::owned(a, "sheet") else { return self.fail("flow.open needs sheet") };
+                let r = self.open_flow(&sheet, window, cx);
                 self.answer(r);
             }
             "inbox.refresh" => {
@@ -14550,6 +14599,16 @@ mod tests {
             assert!(this.run_as("inbox.open", json!({ "inbox": "work/mine" }), false, window, cx)["error"].is_string());
             assert_eq!(this.inbox_views.len(), 2);
             assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
+
+            let flow = this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx);
+            let flow_tab = flow["tab"].as_str().unwrap_or_else(|| panic!("a tab: {flow}")).to_owned();
+            assert_eq!(this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx)["tab"], json!(flow_tab), "the same sheet is one tab");
+            let bare = this.run_as("flow.open", json!({ "sheet": "work" }), false, window, cx);
+            assert_ne!(bare["tab"], json!(flow_tab), "a bare sheet is the local one");
+            assert_eq!(this.run_as("flow.open", json!({ "sheet": "local/work" }), false, window, cx)["tab"], bare["tab"]);
+            assert!(this.run_as("flow.open", json!({ "sheet": "a/b/c" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("flow.open", json!({}), false, window, cx)["error"].is_string());
+            assert_eq!(this.flow_views.len(), 2);
         });
     }
 

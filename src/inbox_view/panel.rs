@@ -150,7 +150,8 @@ impl Listing {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelRow {
     Machine { name: String, problem: Option<String> },
-    Sheet { name: String, error: Option<String> },
+    /// `id` is `<machine>/<sheet>`, which `flow.open` takes.
+    Sheet { id: String, name: String, error: Option<String> },
     Folder { name: String, id: Option<String>, tags: Vec<String> },
     Inbox { id: String, title: String, unread: u64, depth: usize, tags: Vec<String> },
 }
@@ -184,7 +185,7 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
             if filtering && mine.is_empty() && !(sheet.error.is_some() && problems_show(name)) {
                 continue;
             }
-            out.push(PanelRow::Sheet { name: sheet.name.clone(), error: sheet.error.clone() });
+            out.push(PanelRow::Sheet { id: format!("{name}/{}", sheet.id), name: sheet.name.clone(), error: sheet.error.clone() });
             let inbox = |i: &InboxEntry, depth| PanelRow::Inbox { id: i.id.clone(), title: i.title.clone(), unread: i.unread, depth, tags: i.all_tags() };
             out.extend(mine.iter().filter(|i| i.folder.is_none()).map(|i| inbox(i, 2)));
             let mut folders: Vec<&str> = Vec::new();
@@ -205,6 +206,8 @@ pub fn rows(listing: &Listing, filter: &Filter) -> Vec<PanelRow> {
 
 pub enum PanelEvent {
     Open { inbox: String },
+    /// A click on a sheet's heading: its flow, by `<machine>/<sheet>`.
+    OpenSheet { sheet: String },
     /// A right-click on an inbox (`kind` "inbox") or a folder heading ("folder"), by the id `tag.edit` takes.
     Menu { kind: &'static str, id: String },
 }
@@ -337,7 +340,8 @@ impl InboxPanel {
                 .child(div().text_size(z(12.5)).text_color(c("foreground")).child(machine_label(&name).to_owned()))
                 .when_some(problem, |d, p| d.child(div().text_size(z(11.5)).line_height(z(16.0)).text_color(c("dim")).opacity(0.8).whitespace_normal().child(p)))
                 .into_any_element(),
-            PanelRow::Sheet { name, error } => div()
+            PanelRow::Sheet { id, name, error } => div()
+                .id(SharedString::from(format!("inbox-panel-sheet-{id}")))
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -345,6 +349,9 @@ impl InboxPanel {
                 .pr(z(16.0))
                 .pt(z(6.0))
                 .pb(z(2.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(c("row_step")))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenSheet { sheet: id.clone() })))
                 .child(ui::section_label(name))
                 .when_some(error, |d, e| d.child(div().text_size(z(11.5)).line_height(z(16.0)).text_color(c("dim")).opacity(0.8).whitespace_normal().child(e)))
                 .into_any_element(),
