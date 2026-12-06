@@ -64,13 +64,13 @@ fn session_prune_deletes_old_recycled_sessions_and_never_active_ones() {
     s.seed_session("s-live0001", "live", &path, sessions::State::Active);
 
     let planned = s.json(&["session", "prune", "--older-than", "0s", "--dry-run"]);
-    assert_eq!(ids(&planned), ["s-recy0001"], "{planned}");
+    assert_eq!(ids(&planned), ["local/s-recy0001"], "{planned}");
     let pruned = s.json(&["session", "prune", "--older-than", "0s", "--state", "recycled", "--state", "failed"]);
     let mut gone = ids(&pruned);
     gone.sort();
-    assert_eq!(gone, ["s-fail0001", "s-recy0001"], "{pruned}");
+    assert_eq!(gone, ["local/s-fail0001", "local/s-recy0001"], "{pruned}");
     let left = s.json(&["session", "list", "--state", "all"]);
     let ids_left: Vec<&str> = left["sessions"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
-    assert_eq!(ids_left, ["s-live0001"]);
+    assert_eq!(ids_left, ["local/s-live0001"]);
     assert!(folder.path().is_dir(), "a folder the daemon did not make is never removed");
 }

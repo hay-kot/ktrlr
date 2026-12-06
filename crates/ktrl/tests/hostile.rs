@@ -226,7 +226,7 @@ fn a_write_whose_reply_is_lost_is_safe_to_repeat_and_leaves_one_record() {
     let retried = f.machines.local.json(&["task", "comment", TASK, "only once", "--op-id", &op_id]);
     assert_eq!(f.comments_on_remote(), 1, "the retry did not write again");
     let kept = f.machines.remote.json(&["task", "show", "t-same0001"])["comments"][0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(retried["id"], format!("box/{kept}"), "the retry returns the first result: {retried}");
+    assert_eq!(retried["id"], format!("box/{}", kept.strip_prefix("local/").unwrap_or(&kept)), "the retry returns the first result: {retried}");
 
     let other = f.machines.local.run(&["task", "comment", TASK, "a different comment", "--op-id", &op_id]);
     assert_eq!(other.status.code(), Some(4), "a key names one call: {}", String::from_utf8_lossy(&other.stderr));

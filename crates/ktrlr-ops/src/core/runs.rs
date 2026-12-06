@@ -85,7 +85,7 @@ fn check_limit(limit: Option<usize>, max: usize) -> Result<(), RpcError> {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RunListOut {
-    /// Newest first, across machines. Runs of another machine have qualified ids (`box/r-77aa`).
+    /// Newest first, across machines. Every id names its machine: `local/r-77aa` here, `box/r-77aa` on another machine.
     pub runs: Vec<Run>,
     /// Every machine the list asked, so a machine that is missing never looks like no rows.
     #[serde(default)]

@@ -195,7 +195,11 @@ fn attempt(weak: &Weak<Inner>, name: &str, settings: &Settings, accept: bool, wa
     }
     events.send(&request(json!(2), "events.subscribe", json!({ "topics": remote::TOPICS })), link.write()).map_err(offline)?;
     let initial = match reply_to(&inbox, Stream::Events, 2, link.read(), &stop) {
-        Ok((Ok(reply), _)) => serde_json::from_value::<SubscribeResult>(reply).map_err(|e| offline(format!("events.subscribe answered with something else: {e}")))?,
+        Ok((Ok(reply), _)) => {
+            let mut initial = serde_json::from_value::<SubscribeResult>(reply).map_err(|e| offline(format!("events.subscribe answered with something else: {e}")))?;
+            super::qualify::snapshot_from_remote(&mut initial.snapshot);
+            initial
+        }
         // An older ktrl rejects a topic it does not know; its whole link would stay offline, so offer the update instead.
         Ok((Err(e), _)) if e.message.contains("unknown variant") => {
             return Err(Failed { state: LinkState::Incompatible, error: format!("ktrl {} on the machine does not know every events topic: it is older than this daemon ({})", greeting.result.version, e.message) });

@@ -110,7 +110,10 @@ impl Conn {
             return Err(self.unreachable());
         }
         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            Ok(Answer::Reply(result)) => result,
+            Ok(Answer::Reply(result)) => result.map(|mut reply| {
+                super::qualify::from_remote(&mut reply);
+                reply
+            }),
             Ok(Answer::Dropped) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(unanswered(format!("the link to {} dropped during the call", self.machine), deadline)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 lock(&self.pending).take();

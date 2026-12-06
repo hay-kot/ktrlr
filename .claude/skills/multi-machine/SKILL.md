@@ -16,7 +16,8 @@ The app is a view over its local daemon. The daemon owns the data and reaches th
 ### 1. Every record carries its machine
 
 - A table or stored record has a `machine` column. A table whose rows belong to a parent row (`steps`, `log_lines`, comments) takes the parent's machine.
-- Ids that leave the daemon are machine-qualified: `box/session/s-1a2b`, `box/t-9f3e`, `box/r-77aa`. A bare id never means "here". A missing machine is an error, not an implicit `local` (Hive mistake 1: empty results and the wrong session, with no error).
+- Ids that leave the daemon are machine-qualified: `box/s-1a2b`, `box/t-9f3e`, `box/r-77aa`, and the hub's own records as `local/s-1a2b` (Hayden, approval #15). `qualify::reply` and `qualify::own_event` do it at the socket edge, and `every_op_that_answers_ids_is_qualified` fails when a new op answers ids without a branch there. Inside the daemon (stores, caches, pins, core labels) the hub's own ids stay bare.
+- An id that comes in may be bare or `local/<id>`: both mean this machine (`machines::inputs::normalize`). A linked machine's answers lose their `local/` when the hub takes them in (`qualify::from_remote`), so the hub never builds `box/local/...` (Hive mistake 1 was a missing machine that silently read as here; a bare id is now a defined form, not a missing one).
 - Links between records (a run's `session_id`, a task's `parent_id`, a blocker) carry the machine of the record they point at, which may differ from their own.
 - Example to follow: `runs` has `machine TEXT NOT NULL` (`crates/runs/src/store.rs`). Example to avoid: `sessions` and `task_items` have none yet (hc-aceg60lv).
 

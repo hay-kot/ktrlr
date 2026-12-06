@@ -2276,6 +2276,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   `ktrl machine connect <machine> [--accept]` reconnects now. `--accept` takes
   a new machine id after a machine was rebuilt; without it the link stays in
   `identity_changed`. A link retries after 1 s, 2 s, 5 s, then every 30 s.
+  Every id ktrl answers names its machine: `local/s-1a2b` for this machine's
+  records, `box/s-1a2b` for another's, in ids and in links (`session_id`,
+  `parent_id`, `blocker_ids`, a run's `links`). A bare id (`s-1a2b`) given to
+  ktrl still means this machine, so compare ids in one form.
   Sessions work on every machine. `ktrl session list` merges them: each row
   names its `machine`, and a session on another machine has an id that starts
   with the machine's name (`box/s-1a2b`). Give that id to `session show`,

@@ -387,7 +387,7 @@ impl Validate for SessionListIn {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionListOut {
-    /// Local sessions first, oldest first, then each linked machine's. Each carries its machine; ids of another machine are qualified (`box/s-1a2b`).
+    /// Local sessions first, oldest first, then each linked machine's. Each carries its machine, and every id names it: `local/s-1a2b` here, `box/s-1a2b` on another machine.
     pub sessions: Vec<SessionView>,
     /// Every machine the list asked, so a machine that is missing never looks like no rows.
     #[serde(default)]
@@ -408,7 +408,7 @@ impl Op for SessionList {
                    blocked (needs a person), working, done (finished a turn nobody has looked at) or idle, \
                    and the session's status is the most urgent of them. \
                    Each session carries its tags. With tags, only sessions that have every given tag are listed. \
-                   The list merges every linked machine: each session names its machine, and the id of a session on another machine starts with its name (box/s-1a2b); give that id to the other session ops. \
+                   The list merges every linked machine: each session names its machine, and its id starts with the machine's name (local/s-1a2b here, box/s-1a2b on another machine); give that id to the other session ops, where a bare id also means this machine. \
                    machines says how each machine answered. A machine that is offline answers from the hub's last copy of its sessions with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
     };
     type In = SessionListIn;

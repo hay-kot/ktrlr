@@ -185,7 +185,10 @@ fn dispatch(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, params: V
         "events.subscribe" => subscribe(inner, params),
         "daemon.status" => Outcome::Reply(Ok(status(inner))),
         "daemon.stop" => Outcome::Stop,
-        _ => Outcome::Reply(crate::call(inner, caller, method, params)),
+        _ => Outcome::Reply(crate::call(inner, caller, method, params).map(|mut reply| {
+            crate::machines::qualify::reply(ktrlr_ops::core::machines::LOCAL, method, &mut reply);
+            reply
+        })),
     }
 }
 

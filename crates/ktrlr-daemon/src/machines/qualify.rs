@@ -2,11 +2,34 @@
 //! Decision 5). A remote daemon answers with bare ids and `machine: "local"`;
 //! the hub rewrites both to the machine's name before anything leaves it.
 
+use ktrlr_ops::core::machines::LOCAL;
 use serde_json::Value;
 
-/// `box` and `s-1a2b` as `box/s-1a2b`.
+/// `box` and `s-1a2b` as `box/s-1a2b`. A remote's own `local/s-1a2b` becomes `box/s-1a2b` too.
+/// For `local`, the hub's own records on their way out (Hayden, approval #15): a plain id gets `local/`, and one that already
+/// names a machine (a merged row of `box`) or is empty stays.
 pub(crate) fn qualify(machine: &str, id: &str) -> String {
-    format!("{machine}/{id}")
+    if machine == LOCAL {
+        return if id.is_empty() || id.contains('/') { id.to_owned() } else { format!("{LOCAL}/{id}") };
+    }
+    format!("{machine}/{}", id.strip_prefix("local/").unwrap_or(id))
+}
+
+/// A workspace or Drive id (`local/workspace/<key>`, `local/drive/<project>`) under `machine`. The hub's own handlers already
+/// name them `local/...`, and a merged row of another machine is already `box/...`, so `local` changes nothing.
+fn requalify(machine: &str, id: &str) -> String {
+    if machine == LOCAL {
+        return id.to_owned();
+    }
+    format!("{machine}/{}", id.strip_prefix("local/").unwrap_or(id))
+}
+
+/// A record's `machine` field as the hub shows it. The hub's own records already say `local`, and a merged list holds rows
+/// of other machines whose field must stay, so `local` changes nothing.
+fn set_machine(slot: &mut Value, machine: &str) {
+    if machine != LOCAL {
+        *slot = Value::String(machine.to_owned());
+    }
 }
 
 fn qualify_field(machine: &str, object: &mut Value, key: &str) {
@@ -32,8 +55,9 @@ fn qualify_ids(machine: &str, object: &mut Value, key: &str) {
 }
 
 /// A core address (`t7`) as the hub's own core routes it (`box/t7`). One that already names a machine stays.
+/// The hub's own addresses stay bare: core routes `t7` as its own.
 fn qualify_address(machine: &str, address: &mut String) {
-    if !address.contains('/') {
+    if machine != LOCAL && !address.contains('/') {
         *address = qualify(machine, address);
     }
 }
@@ -43,11 +67,11 @@ pub(crate) fn session_view(machine: &str, view: &mut Value) {
     qualify_field(machine, view, "id");
     qualify_field(machine, view, "run_id");
     if let Some(Value::String(id)) = view.get_mut("workspace") {
-        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
-        *id = qualify(machine, &rest);
+        let moved = requalify(machine, id);
+        *id = moved;
     }
     if let Some(slot) = view.get_mut("machine") {
-        *slot = Value::String(machine.to_owned());
+        set_machine(slot, machine);
     }
     if let Some(Value::Array(terminals)) = view.get_mut("terminals") {
         for terminal in terminals {
@@ -55,7 +79,7 @@ pub(crate) fn session_view(machine: &str, view: &mut Value) {
                 qualify_address(machine, address);
             }
             if let Some(slot) = terminal.get_mut("machine") {
-                *slot = Value::String(machine.to_owned());
+                set_machine(slot, machine);
             }
         }
     }
@@ -74,7 +98,7 @@ pub(crate) fn task_item(machine: &str, item: &mut Value) {
         }
     }
     if let Some(slot) = item.get_mut("machine") {
-        *slot = Value::String(machine.to_owned());
+        set_machine(slot, machine);
     }
 }
 
@@ -88,7 +112,7 @@ pub(crate) fn task_comment(machine: &str, comment: &mut Value) {
 pub(crate) fn run_row(machine: &str, run: &mut Value) {
     qualify_field(machine, run, "id");
     if let Some(slot) = run.get_mut("machine") {
-        *slot = Value::String(machine.to_owned());
+        set_machine(slot, machine);
     }
     if let Some(links) = run.get_mut("links") {
         for key in ["session_id", "retry_of", "batch_id"] {
@@ -112,19 +136,19 @@ pub(crate) fn run_detail(machine: &str, detail: &mut Value) {
 /// A workspace row as `workspace.list` has it: the remote's `local/workspace/<key>` becomes `<machine>/workspace/<key>`.
 pub(crate) fn workspace_row(machine: &str, row: &mut Value) {
     if let Some(Value::String(id)) = row.get_mut("id") {
-        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
-        *id = qualify(machine, &rest);
+        let moved = requalify(machine, id);
+        *id = moved;
     }
     if let Some(slot) = row.get_mut("machine") {
-        *slot = Value::String(machine.to_owned());
+        set_machine(slot, machine);
     }
 }
 
 /// A Drive project id (`local/drive/<project>`, or a bare `<project>`) as `<machine>/drive/<project>`.
 fn drive_project_id(machine: &str, object: &mut Value, key: &str) {
     if let Some(Value::String(id)) = object.get_mut(key) {
-        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
-        *id = qualify(machine, &rest);
+        let moved = requalify(machine, id);
+        *id = moved;
     }
 }
 
@@ -132,18 +156,18 @@ fn drive_project_id(machine: &str, object: &mut Value, key: &str) {
 pub(crate) fn drive_project(machine: &str, row: &mut Value) {
     drive_project_id(machine, row, "id");
     if let Some(slot) = row.get_mut("machine") {
-        *slot = Value::String(machine.to_owned());
+        set_machine(slot, machine);
     }
 }
 
 /// A schedule row: its workspace id and machine, as a workspace row has them, and the chat and run of its last fire.
 pub(crate) fn schedule_row(machine: &str, row: &mut Value) {
     if let Some(Value::String(id)) = row.get_mut("workspace") {
-        let rest = id.strip_prefix("local/").unwrap_or(id).to_owned();
-        *id = qualify(machine, &rest);
+        let moved = requalify(machine, id);
+        *id = moved;
     }
     if let Some(slot) = row.get_mut("machine") {
-        *slot = Value::String(machine.to_owned());
+        set_machine(slot, machine);
     }
     if let Some(last) = row.get_mut("last") {
         qualify_id_field(machine, last, "session");
@@ -180,7 +204,7 @@ fn log_lines(machine: &str, lines: &mut Value) {
 /// A repository row. A remote names its own machine `local`.
 pub(crate) fn repo_row(machine: &str, repo: &mut Value) {
     if let Some(slot) = repo.get_mut("machine") {
-        *slot = Value::String(machine.to_owned());
+        set_machine(slot, machine);
     }
 }
 
@@ -195,7 +219,7 @@ fn workspace_reply(machine: &str, method: &str, reply: &mut Value) {
         }
         "workspace.library" => {
             if let Some(slot) = reply.get_mut("machine") {
-                *slot = Value::String(machine.to_owned());
+                set_machine(slot, machine);
             }
         }
         _ => {}
@@ -214,7 +238,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
         "workspace.changed" => {
             if let Some(Value::Array(ids)) = data.get_mut("ids") {
                 for id in ids {
-                    if let Some(qualified) = id.as_str().map(|id| qualify(machine, id.strip_prefix("local/").unwrap_or(id))) {
+                    if let Some(qualified) = id.as_str().map(|id| requalify(machine, id)) {
                         *id = Value::String(qualified);
                     }
                 }
@@ -223,7 +247,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
                 rows.iter_mut().for_each(|row| workspace_row(machine, row));
             }
             if let Some(slot) = data.get_mut("machine") {
-                *slot = Value::String(machine.to_owned());
+                set_machine(slot, machine);
             }
         }
         "schedule.changed" => {
@@ -232,14 +256,14 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
         "drive.changed" => {
             drive_project_id(machine, data, "project");
             if let Some(slot) = data.get_mut("machine") {
-                *slot = Value::String(machine.to_owned());
+                set_machine(slot, machine);
             }
         }
         "drive.show" => {
             qualify_field(machine, data, "session");
             drive_project_id(machine, data, "project");
             if let Some(slot) = data.get_mut("machine") {
-                *slot = Value::String(machine.to_owned());
+                set_machine(slot, machine);
             }
         }
         "task.deleted" => qualify_id_field(machine, data, "id"),
@@ -250,6 +274,74 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
     }
 }
 
+/// Fields of a machine's answers that hold a record id, or lists of them.
+const REMOTE_ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted"];
+
+/// What a linked machine sends, in the form the hub keeps: that machine's own ids bare, as an older ktrl sends them. Its daemon
+/// names them `local/<id>`; the hub's caches, pins and filters compare the bare id, and `qualify` adds the machine's name on
+/// the way out. Only plain ids lose `local/`: workspace and Drive ids keep theirs for `requalify`.
+pub(crate) fn from_remote(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object.iter_mut() {
+                if REMOTE_ID_FIELDS.contains(&key.as_str()) {
+                    strip_own(field);
+                }
+                from_remote(field);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(from_remote),
+        _ => {}
+    }
+}
+
+fn strip_own(field: &mut Value) {
+    match field {
+        Value::String(id) => {
+            if let Some(rest) = id.strip_prefix("local/").filter(|rest| !rest.is_empty() && !rest.contains('/')) {
+                *id = rest.to_owned();
+            }
+        }
+        Value::Array(ids) => ids.iter_mut().for_each(strip_own),
+        _ => {}
+    }
+}
+
+/// A linked machine's snapshot in the form the hub keeps, as `from_remote`.
+pub(crate) fn snapshot_from_remote(snapshot: &mut ktrlr_proto::Snapshot) {
+    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces].into_iter().flatten() {
+        rows.iter_mut().for_each(from_remote);
+    }
+}
+
+/// The hub's own snapshot on its way to a client: its records as `local/<id>`.
+pub(crate) fn own_snapshot(snapshot: &mut ktrlr_proto::Snapshot) {
+    snapshot.sessions.iter_mut().flatten().for_each(|row| session_view(LOCAL, row));
+    snapshot.tasks.iter_mut().flatten().for_each(|row| task_item(LOCAL, row));
+    snapshot.runs.iter_mut().flatten().for_each(|row| run_detail(LOCAL, row));
+    snapshot.workspaces.iter_mut().flatten().for_each(|row| workspace_row(LOCAL, row));
+}
+
+/// An event line on its way to a client. Events of another machine were qualified when the hub took them in.
+pub(crate) fn own_event(line: &mut Value) {
+    if line["method"] != "event" || line["params"]["machine"] != LOCAL {
+        return;
+    }
+    let params = &mut line["params"];
+    let kind = params["type"].as_str().unwrap_or_default().to_owned();
+    event_data(LOCAL, &kind, &mut params["data"]);
+}
+
+/// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
+pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    "drive.projects", "drive.show", "machine.add", "machine.update", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
+    "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
+    "session.list", "session.open", "session.prune", "session.read", "session.recycle", "session.risk", "session.show", "session.start",
+    "session.stop", "session.update", "session.wait", "task.comment", "task.create", "task.delete", "task.list", "task.next", "task.prune",
+    "task.show", "task.update", "workspace.add", "workspace.create", "workspace.delete", "workspace.library", "workspace.list", "workspace.show",
+    "workspace.update",
+];
+
 /// What an op of a machine answered, with ids and addresses qualified.
 pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
     if method.starts_with("task.") {
@@ -258,11 +350,11 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         workspace_reply(machine, method, reply);
     } else if matches!(method, "rules.resolve" | "machine.which" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete") {
         if let Some(slot) = reply.get_mut("machine") {
-            *slot = Value::String(machine.to_owned());
+            set_machine(slot, machine);
         }
     } else if method == "kv.list" {
         for entry in reply.get_mut("entries").and_then(Value::as_array_mut).into_iter().flatten() {
-            entry["machine"] = Value::String(machine.to_owned());
+            set_machine(&mut entry["machine"], machine);
         }
     } else if method.starts_with("schedule.") {
         schedule_reply(machine, method, reply);
@@ -343,11 +435,18 @@ pub(crate) fn session_reply(machine: &str, method: &str, reply: &mut Value) {
                 qualify_address(machine, address);
             }
         }
-        "session.list" => {
+        "session.list" | "session.wait" => {
             if let Some(Value::Array(rows)) = reply.get_mut("sessions") {
                 rows.iter_mut().for_each(|row| session_view(machine, row));
             }
         }
+        "session.end" => qualify_field(machine, reply, "session"),
+        "run.list" => {
+            if let Some(Value::Array(rows)) = reply.get_mut("runs") {
+                rows.iter_mut().for_each(|row| run_row(machine, row));
+            }
+        }
+        "machine.add" | "machine.update" => qualify_field(machine, reply, "run_id"),
         "run.show" | "run.cancel" | "run.retry" | "run.exec" => run_detail(machine, reply),
         "run.logs" => log_lines(machine, reply),
         "session.create" => {
@@ -374,6 +473,83 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Output fields that hold a record id.
+    const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted"];
+
+    fn has_id_field(schema: &Value, defs: &Value, seen: &mut Vec<String>) -> bool {
+        let Some(object) = schema.as_object() else { return false };
+        if let Some(name) = object.get("$ref").and_then(Value::as_str).and_then(|r| r.rsplit('/').next())
+            && !seen.contains(&name.to_owned())
+        {
+            seen.push(name.to_owned());
+            if has_id_field(&defs[name], defs, seen) {
+                return true;
+            }
+        }
+        let properties = object.get("properties").and_then(Value::as_object).into_iter().flatten();
+        let nested = ["items", "additionalProperties"].iter().filter_map(|k| object.get(*k)).chain(["anyOf", "oneOf", "allOf"].iter().filter_map(|k| object.get(*k)).filter_map(Value::as_array).flatten());
+        let mut found = false;
+        for (key, value) in properties {
+            found |= ID_FIELDS.contains(&key.as_str()) || has_id_field(value, defs, seen);
+        }
+        for value in nested {
+            found |= has_id_field(value, defs, seen);
+        }
+        found
+    }
+
+    #[test]
+    fn every_op_that_answers_ids_is_qualified() {
+        let catalog: Value = serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../api/ktrl-ops.json")).unwrap()).unwrap();
+        let mut missing = Vec::new();
+        for op in catalog["ops"].as_array().unwrap() {
+            let schema = &op["output_schema"];
+            let defs = if schema["$defs"].is_object() { &schema["$defs"] } else { &schema["definitions"] };
+            let name = op["name"].as_str().unwrap();
+            if has_id_field(schema, defs, &mut Vec::new()) && !QUALIFIED_OPS.contains(&name) {
+                missing.push(name.to_owned());
+            }
+        }
+        assert!(missing.is_empty(), "these ops answer record ids that the hub does not qualify: add them to reply() and QUALIFIED_OPS: {missing:?}");
+    }
+
+    #[test]
+    fn the_hubs_own_records_go_out_as_local_and_merged_rows_of_other_machines_stay() {
+        let mut listed = json!({"sessions": [
+            {"id": "s-1", "machine": "local", "run_id": "r-1", "workspace": "local/workspace/w", "terminals": [{"address": "t7", "machine": "local"}]},
+            {"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}]},
+        ]});
+        reply(LOCAL, "session.list", &mut listed);
+        assert_eq!(listed, json!({"sessions": [
+            {"id": "local/s-1", "machine": "local", "run_id": "local/r-1", "workspace": "local/workspace/w", "terminals": [{"address": "t7", "machine": "local"}]},
+            {"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}]},
+        ]}));
+        let mut task = json!({"id": "t-1", "epic_id": "", "session_id": "s-1", "blocker_ids": ["t-2"], "machine": "local"});
+        task_item(LOCAL, &mut task);
+        assert_eq!(task, json!({"id": "local/t-1", "epic_id": "", "session_id": "local/s-1", "blocker_ids": ["local/t-2"], "machine": "local"}));
+        let mut runs = json!({"runs": [{"id": "r-1", "machine": "local", "links": {"session_id": "s-1", "retry_of": null}}]});
+        reply(LOCAL, "run.list", &mut runs);
+        assert_eq!(runs["runs"][0]["id"], "local/r-1");
+        assert_eq!(runs["runs"][0]["links"], json!({"session_id": "local/s-1", "retry_of": null}));
+    }
+
+    #[test]
+    fn a_remote_that_names_its_records_local_still_reaches_the_hubs_clients_as_its_own() {
+        let mut view = json!({"id": "local/s-1", "machine": "local", "run_id": "local/r-1", "terminals": [{"address": "t7", "machine": "local"}]});
+        session_view("box", &mut view);
+        assert_eq!(view, json!({"id": "box/s-1", "machine": "box", "run_id": "box/r-1", "terminals": [{"address": "box/t7", "machine": "box"}]}));
+    }
+
+    #[test]
+    fn own_events_are_qualified_and_relayed_ones_are_left() {
+        let mut own = json!({"method": "event", "params": {"seq": 1, "machine": "local", "type": "session.deleted", "data": {"id": "s-1"}}});
+        own_event(&mut own);
+        assert_eq!(own["params"]["data"]["id"], "local/s-1");
+        let mut relayed = json!({"method": "event", "params": {"seq": 1, "machine": "box", "type": "session.deleted", "data": {"id": "box/s-1"}}});
+        own_event(&mut relayed);
+        assert_eq!(relayed["params"]["data"]["id"], "box/s-1");
+    }
 
     #[test]
     fn a_session_view_names_its_machine_in_every_id_and_address() {

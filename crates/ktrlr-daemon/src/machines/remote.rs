@@ -170,11 +170,13 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
 pub(super) fn apply_line(inner: &Inner, machine: &str, text: &str) {
     match Message::parse(text) {
         Ok(Message::Notification { method, params }) if method == "event" => {
-            let Ok(event) = serde_json::from_value::<Event>(params) else { return };
+            let Ok(mut event) = serde_json::from_value::<Event>(params) else { return };
+            qualify::from_remote(&mut event.data);
             apply_event(inner, machine, event);
         }
         Ok(Message::Notification { method, params }) if method == "missed" => {
-            if let Ok(missed) = serde_json::from_value::<Missed>(params) {
+            if let Ok(mut missed) = serde_json::from_value::<Missed>(params) {
+                qualify::snapshot_from_remote(&mut missed.snapshot);
                 apply_snapshot(inner, machine, missed.seq, missed.snapshot, "missed");
             }
         }

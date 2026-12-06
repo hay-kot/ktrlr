@@ -135,7 +135,7 @@ impl Validate for TaskListIn {}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TaskListOut {
-    /// Local items first, then each linked machine's. Each carries its machine; ids of another machine are qualified (`box/t-1a2b`).
+    /// Local items first, then each linked machine's. Each carries its machine, and every id names it: `local/t-1a2b` here, `box/t-1a2b` on another machine.
     pub tasks: Vec<Item>,
     /// Every machine the list asked, so a machine that is missing never looks like no rows.
     #[serde(default)]
@@ -154,7 +154,7 @@ impl Op for TaskList {
         guidance: "List items, open ones by default. \
                    repo, session_id, epic_id, status and tag narrow the list together. \
                    An empty list means nothing matched. \
-                   The list merges every linked machine: each item names its machine, and the id of an item on another machine starts with its name (box/t-1a2b); give that id to the other task ops. \
+                   The list merges every linked machine: each item names its machine, and its id starts with the machine's name (local/t-1a2b here, box/t-1a2b on another machine); give that id to the other task ops, where a bare id also means this machine. \
                    machines says how each machine answered. A machine that is offline answers from the hub's last copy of its tasks with stale true and as_of; a machine that cannot answer has an error. machine narrows the list to one machine.",
     };
     type In = TaskListIn;

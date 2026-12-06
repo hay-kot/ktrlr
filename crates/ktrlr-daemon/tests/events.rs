@@ -320,7 +320,7 @@ fn the_hello_caller_is_the_assignee() {
     let h = Harness::start();
     let mut conn = h.greeted(Some("sess-1"));
     let epic = conn.call("task.create", json!({"title": "e", "type": "epic", "assign": true})).unwrap();
-    assert_eq!(epic["session_id"], "sess-1");
+    assert_eq!(epic["session_id"], "local/sess-1");
     let mut anonymous = h.greeted(None);
     let error = anonymous.call("task.update", json!({"id": id_of(&epic), "assign": true})).unwrap_err();
     assert_eq!(error["data"]["kind"], "invalid");

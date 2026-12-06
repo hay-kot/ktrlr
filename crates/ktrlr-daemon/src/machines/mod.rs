@@ -15,7 +15,7 @@ pub(crate) mod inputs;
 mod conn;
 mod install;
 mod link;
-mod qualify;
+pub(crate) mod qualify;
 mod relay;
 mod remote;
 mod route;

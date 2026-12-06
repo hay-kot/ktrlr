@@ -99,7 +99,7 @@ fn tools_round_trip_through_the_daemon() {
     let result = &created["result"];
     assert_eq!(result["isError"], json!(false), "{created}");
     let id = result["structuredContent"]["id"].as_str().unwrap();
-    assert!(id.starts_with("t-"), "{id}");
+    assert!(id.starts_with("local/t-"), "{id}");
     assert_eq!(result["structuredContent"]["props"]["acme.k"], json!(1));
     let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text, result["structuredContent"]);

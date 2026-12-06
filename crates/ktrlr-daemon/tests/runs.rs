@@ -140,7 +140,7 @@ fn a_failing_command_keeps_both_streams_in_order_and_sends_log_events_while_it_r
     let script = "echo out1; sleep 0.2; echo err1 >&2; sleep 0.2; echo out2; sleep 1; echo last; exit 3";
     let run = conn.exec(&["sh", "-c", script]);
     let id = run["id"].as_str().unwrap().to_owned();
-    assert!(id.starts_with("r-"), "{id}");
+    assert!(id.starts_with("local/r-"), "{id}");
     assert_eq!((run["kind"].as_str(), run["machine"].as_str(), run["status"].as_str()), (Some("command"), Some("local"), Some("running")));
     assert_eq!(run["title"], format!("sh -c {script}"));
 
@@ -267,7 +267,7 @@ fn stopping_the_daemon_cancels_its_runs_and_ends_their_processes() {
     h.daemon.stop();
     assert!(!alive(child_pid), "stop ends the run's processes before it returns");
     let store = RunStore::open(&h.paths.data_home.join("runs.db")).unwrap();
-    assert_eq!(store.get_run(&id).unwrap().status, Status::Cancelled);
+    assert_eq!(store.get_run(id.strip_prefix("local/").unwrap_or(&id)).unwrap().status, Status::Cancelled);
 }
 
 #[test]
@@ -364,8 +364,8 @@ fn run_list_filters_by_session_kind_status_and_machine() {
 
     let ids = |conn: &mut Conn, filter: Value| -> Vec<String> { conn.call("run.list", filter).unwrap()["runs"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect() };
     assert_eq!(ids(&mut conn, json!({})).len(), 5);
-    assert_eq!(ids(&mut conn, json!({"session": "s-1"})), ["r-b", "r-a"]);
-    assert_eq!(ids(&mut conn, json!({"kind": "session.create"})), ["r-c", "r-a"]);
+    assert_eq!(ids(&mut conn, json!({"session": "s-1"})), ["local/r-b", "local/r-a"]);
+    assert_eq!(ids(&mut conn, json!({"kind": "session.create"})), ["local/r-c", "local/r-a"]);
     assert_eq!(ids(&mut conn, json!({"status": "failed"})).len(), 2);
     assert_eq!(ids(&mut conn, json!({"status": "succeeded", "kind": "command"})), [ok["id"].as_str().unwrap()]);
     assert_eq!(conn.call("run.list", json!({"machine": "box"})).unwrap_err()["data"]["kind"], "not_found", "a machine core does not list is not an empty list");

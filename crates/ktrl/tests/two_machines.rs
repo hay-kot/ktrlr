@@ -216,7 +216,7 @@ fn two_machines_session_show() {
     assert_eq!((shown["id"].as_str(), shown["machine"].as_str(), shown["state"].as_str()), (Some("box/s-same0001"), Some(REMOTE), Some("stopped")), "{shown}");
     assert_eq!(shown["path"], f.path().as_str());
     assert_eq!(f.there()["state"], "stopped");
-    assert_eq!((f.here()["state"].as_str(), f.here()["id"].as_str()), (Some("active"), Some(SAME_ID)), "the local session is not the remote's");
+    assert_eq!((f.here()["state"].as_str(), f.here()["id"].as_str()), (Some("active"), Some("local/s-same0001")), "the local session is not the remote's");
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn two_machines_session_wait() {
     let f = Fixture::new(State::Active, State::Active);
     let both = f.machines.local.json(&["session", "wait", &format!("local/{SAME_ID}"), &Fixture::qualified(), "--timeout", "0"]);
     let ids: Vec<&str> = both["sessions"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
-    assert_eq!((ids, both["timed_out"].as_bool()), (vec![SAME_ID, "box/s-same0001"], Some(true)), "{both}");
+    assert_eq!((ids, both["timed_out"].as_bool()), (vec!["local/s-same0001", "box/s-same0001"], Some(true)), "{both}");
 
     // The hub waits on its copy of box's sessions, fed by box's events: stopping the session on box itself ends the wait.
     let waited = std::thread::scope(|scope| {
@@ -339,7 +339,7 @@ fn two_machines_session_create() {
     let on_remote = machines.remote.json(&["session", "list"]);
     let rows = on_remote["sessions"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{on_remote}");
-    assert_eq!((rows[0]["id"].as_str(), rows[0]["name"].as_str(), rows[0]["path"].as_str()), (Some(id.as_str()), Some(SAME_NAME), Some(path.as_str())), "{on_remote}");
+    assert_eq!((rows[0]["id"].as_str(), rows[0]["name"].as_str(), rows[0]["path"].as_str()), (Some(format!("local/{id}").as_str()), Some(SAME_NAME), Some(path.as_str())), "{on_remote}");
     assert_eq!(rows[0]["machine"], "local", "the remote names itself local");
 
     let on_local = machines.local.json(&["session", "list", "--machine", "local"]);
@@ -371,7 +371,7 @@ fn two_machines_session_list() {
     let f = Fixture::new(State::Active, State::Stopped);
     let listed = f.machines.local.json(&["session", "list"]);
     let rows: Vec<(&str, &str, &str)> = listed["sessions"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap(), r["state"].as_str().unwrap())).collect();
-    assert_eq!(rows, [("s-same0001", "local", "active"), ("box/s-same0001", REMOTE, "stopped")], "{listed}");
+    assert_eq!(rows, [("local/s-same0001", "local", "active"), ("box/s-same0001", REMOTE, "stopped")], "{listed}");
     let machines: Vec<(&str, &str, bool)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap(), m["stale"].as_bool().unwrap_or(false))).collect();
     assert_eq!(machines, [("local", "connected", false), (REMOTE, "connected", false)], "{listed}");
 
@@ -484,7 +484,7 @@ fn two_machines_run_show() {
     assert_eq!(shown["steps"][0]["run_id"], "box/r-same0001", "{shown}");
     assert_eq!(shown["steps"][0]["cwd"], f.path().as_str());
     assert_eq!(f.there()["run"]["status"], "succeeded");
-    assert_eq!((f.here()["run"]["id"].as_str(), f.here()["run"]["status"].as_str()), (Some(SAME_RUN), Some("failed")), "the local run is not the remote's");
+    assert_eq!((f.here()["run"]["id"].as_str(), f.here()["run"]["status"].as_str()), (Some("local/r-same0001"), Some("failed")), "the local run is not the remote's");
 
     let missing = f.machines.local.run(&["run", "show", "box/r-nothere"]);
     assert_eq!(missing.status.code(), Some(3), "{}", String::from_utf8_lossy(&missing.stderr));
@@ -520,7 +520,7 @@ fn two_machines_run_exec() {
     let on_remote = machines.remote.json(&["run", "list"]);
     let rows = on_remote["runs"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "the local run must not be on the remote: {on_remote}");
-    assert_eq!((rows[0]["id"].as_str(), rows[0]["title"].as_str(), rows[0]["machine"].as_str()), (Some(id.as_str()), Some(SAME_TITLE), Some("local")), "{on_remote}");
+    assert_eq!((rows[0]["id"].as_str(), rows[0]["title"].as_str(), rows[0]["machine"].as_str()), (Some(format!("local/{id}").as_str()), Some(SAME_TITLE), Some("local")), "{on_remote}");
     let steps = machines.remote.json(&["run", "show", &id]);
     assert_eq!(steps["steps"][0]["cwd"], path.as_str(), "{steps}");
     let own = machines.local.json(&["run", "list", "--machine", "local"]);
@@ -561,7 +561,7 @@ fn two_machines_run_retry() {
 
     let bare = new_id.strip_prefix("box/").unwrap();
     wait_for_run(&f.machines.remote, bare, "succeeded");
-    assert_eq!(f.machines.remote.json(&["run", "show", bare])["run"]["links"]["retry_of"], SAME_RUN);
+    assert_eq!(f.machines.remote.json(&["run", "show", bare])["run"]["links"]["retry_of"], "local/r-same0001");
     assert_eq!(f.machines.remote.json(&["run", "list"])["runs"].as_array().unwrap().len(), 2);
     assert_eq!(f.machines.local.json(&["run", "list", "--machine", "local"])["runs"].as_array().unwrap().len(), 1, "the local run was not retried");
     assert_eq!(f.here()["run"]["status"], "failed");
@@ -572,7 +572,7 @@ fn two_machines_run_list() {
     let f = RunFixture::new(runs::Status::Failed, runs::Status::Succeeded);
     let listed = f.machines.local.json(&["run", "list"]);
     let rows: Vec<(&str, &str, &str)> = listed["runs"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap(), r["status"].as_str().unwrap())).collect();
-    assert_eq!(rows, [("box/r-same0001", REMOTE, "succeeded"), ("r-same0001", "local", "failed")], "newest first, across machines: {listed}");
+    assert_eq!(rows, [("box/r-same0001", REMOTE, "succeeded"), ("local/r-same0001", "local", "failed")], "newest first, across machines: {listed}");
     let machines: Vec<(&str, &str, bool)> = listed["machines"].as_array().unwrap().iter().map(|m| (m["name"].as_str().unwrap(), m["state"].as_str().unwrap(), m["stale"].as_bool().unwrap_or(false))).collect();
     assert_eq!(machines, [("local", "connected", false), (REMOTE, "connected", false)], "{listed}");
 
@@ -585,7 +585,7 @@ fn two_machines_run_list() {
     // The filters reach every machine, and the limit applies to the merged list.
     let failed = f.machines.local.json(&["run", "list", "--status", "failed"]);
     assert_eq!(failed["runs"].as_array().unwrap().len(), 1, "{failed}");
-    assert_eq!(failed["runs"][0]["id"], SAME_RUN);
+    assert_eq!(failed["runs"][0]["id"], "local/r-same0001");
     let limited = f.machines.local.json(&["run", "list", "--limit", "1"]);
     assert_eq!(limited["runs"].as_array().unwrap().len(), 1, "{limited}");
     assert_eq!(limited["runs"][0]["id"], "box/r-same0001");
@@ -820,7 +820,7 @@ fn an_offline_run_list_is_stale_within_the_deadline() {
     let listed = f.machines.local.json(&["run", "list"]);
     assert!(started.elapsed() < Duration::from_secs(3), "an offline machine must not hold the list: {:?}", started.elapsed());
     let ids: Vec<(&str, &str)> = listed["runs"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap())).collect();
-    assert_eq!(ids, [("box/r-same0001", REMOTE), ("r-same0001", "local")], "{listed}");
+    assert_eq!(ids, [("box/r-same0001", REMOTE), ("local/r-same0001", "local")], "{listed}");
     let status = listed["machines"].as_array().unwrap().iter().find(|m| m["name"] == REMOTE).unwrap();
     assert_eq!((status["state"].as_str(), status["stale"].as_bool()), (Some("offline"), Some(true)), "{status}");
     assert!(status["as_of"].is_string() && status["error"].is_string(), "{status}");
@@ -1024,7 +1024,7 @@ fn a_hub_sees_the_machines_it_links_and_not_the_machines_they_link() {
 
     let from_b = b.json(&["session", "list"]);
     let ids = |list: &Value| -> Vec<String> { list["sessions"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect() };
-    assert_eq!(ids(&from_b), ["s-onlyb001", "cee/s-onlyc001"], "b is a hub for c");
+    assert_eq!(ids(&from_b), ["local/s-onlyb001", "cee/s-onlyc001"], "b is a hub for c");
 
     let listed = a.json(&["session", "list"]);
     assert_eq!(ids(&listed), ["bee/s-onlyb001"], "{listed}");
@@ -1095,7 +1095,7 @@ fn two_machines_task_show() {
     assert_eq!((task["id"].as_str(), task["machine"].as_str(), task["status"].as_str(), task["epic_id"].as_str(), task["parent_id"].as_str()), (Some("box/t-same0001"), Some(REMOTE), Some("in_progress"), Some("box/t-epic0001"), Some("box/t-epic0001")), "{shown}");
     assert_eq!(f.there()["task"]["status"], "in_progress");
     let here = f.here();
-    assert_eq!((here["task"]["id"].as_str(), here["task"]["machine"].as_str(), here["task"]["status"].as_str()), (Some(SAME_TASK), Some("local"), Some("open")), "the local task is not the remote's");
+    assert_eq!((here["task"]["id"].as_str(), here["task"]["machine"].as_str(), here["task"]["status"].as_str()), (Some("local/t-same0001"), Some("local"), Some("open")), "the local task is not the remote's");
 }
 
 #[test]
@@ -1126,7 +1126,7 @@ fn two_machines_task_comment() {
     assert_eq!((comment["item_id"].as_str(), comment["message"].as_str()), (Some("box/t-same0001"), Some("from the hub")), "{comment}");
     assert!(comment["id"].as_str().is_some_and(|id| id.starts_with("box/tc-")), "{comment}");
     let there = f.there();
-    assert_eq!((there["comments"].as_array().unwrap().len(), there["comments"][0]["item_id"].as_str()), (1, Some(SAME_TASK)), "{there}");
+    assert_eq!((there["comments"].as_array().unwrap().len(), there["comments"][0]["item_id"].as_str()), (1, Some("local/t-same0001")), "{there}");
     assert!(f.here()["comments"].as_array().unwrap().is_empty(), "the local task must not change");
 
     let shown = f.machines.local.json(&["task", "show", &Tasks::qualified(SAME_TASK)]);
@@ -1142,13 +1142,13 @@ fn two_machines_task_create() {
     assert_eq!((by_parent["machine"].as_str(), by_parent["parent_id"].as_str(), by_parent["epic_id"].as_str()), (Some(REMOTE), Some("box/t-epic0001"), Some("box/t-epic0001")), "{by_parent}");
     assert!(by_parent["id"].as_str().is_some_and(|id| id.starts_with("box/t-")), "{by_parent}");
     let own_id = by_parent["id"].as_str().unwrap().strip_prefix("box/").unwrap();
-    assert_eq!(f.machines.remote.json(&["task", "show", own_id])["task"]["parent_id"], SAME_EPIC);
+    assert_eq!(f.machines.remote.json(&["task", "show", own_id])["task"]["parent_id"], "local/t-epic0001");
 
     let by_machine = local.json(&["task", "create", "Epic on box", "--type", "epic", "--machine", REMOTE]);
     assert_eq!((by_machine["machine"].as_str(), by_machine["type"].as_str()), (Some(REMOTE), Some("epic")), "{by_machine}");
 
     let here = local.json(&["task", "create", "Made on box", "--parent-id", SAME_EPIC]);
-    assert_eq!((here["machine"].as_str(), here["parent_id"].as_str()), (Some("local"), Some(SAME_EPIC)), "{here}");
+    assert_eq!((here["machine"].as_str(), here["parent_id"].as_str()), (Some("local"), Some("local/t-epic0001")), "{here}");
 
     let on_remote = f.machines.remote.json(&["task", "list", "--status", "all"]);
     assert_eq!(titles(&on_remote).iter().filter(|title| **title == "Made on box").count(), 1, "{on_remote}");
@@ -1178,7 +1178,7 @@ fn two_machines_task_list() {
     let local = &f.machines.local;
     let listed = local.json(&["task", "list", "--status", "all"]);
     let rows: Vec<(&str, &str)> = listed["tasks"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["machine"].as_str().unwrap())).collect();
-    for expected in [(SAME_TASK, "local"), (SAME_EPIC, "local"), ("box/t-same0001", REMOTE), ("box/t-epic0001", REMOTE)] {
+    for expected in [("local/t-same0001", "local"), ("local/t-epic0001", "local"), ("box/t-same0001", REMOTE), ("box/t-epic0001", REMOTE)] {
         assert!(rows.contains(&expected), "{expected:?} in {listed}");
     }
     assert_eq!(rows.len(), 4, "{listed}");
@@ -1199,7 +1199,7 @@ fn two_machines_task_list() {
     assert_eq!(under_remote_epic["tasks"][0]["id"], "box/t-same0001");
     assert_eq!(under_remote_epic["machines"].as_array().unwrap().len(), 1, "an epic of one machine narrows the list to it");
     let under_local_epic = local.json(&["task", "list", SAME_EPIC]);
-    assert_eq!(under_local_epic["tasks"][0]["id"], SAME_TASK, "{under_local_epic}");
+    assert_eq!(under_local_epic["tasks"][0]["id"], "local/t-same0001", "{under_local_epic}");
     assert_eq!(under_local_epic["tasks"].as_array().unwrap().len(), 1, "a bare epic id is the local one: {under_local_epic}");
     let disagree = local.run(&["task", "list", "box/t-epic0001", "--machine", "local"]);
     assert_eq!(disagree.status.code(), Some(2), "{}", stderr(&disagree));
@@ -1214,7 +1214,7 @@ fn two_machines_task_next() {
     let by_machine = local.json(&["task", "next", "--machine", REMOTE]);
     assert_eq!(by_machine["id"], "box/t-same0001", "{by_machine}");
     let own = local.json(&["task", "next"]);
-    assert_eq!((own["id"].as_str(), own["machine"].as_str()), (Some(SAME_TASK), Some("local")), "{own}");
+    assert_eq!((own["id"].as_str(), own["machine"].as_str()), (Some("local/t-same0001"), Some("local")), "{own}");
 
     let claim = local.run_as("s-caller", &["task", "next", "box/t-epic0001", "--assign"]);
     assert_eq!(claim.status.code(), Some(2), "a caller of this machine cannot claim on another: {}", stderr(&claim));
@@ -1242,13 +1242,13 @@ fn a_link_across_machines_is_invalid_and_changes_nothing_while_a_link_on_one_mac
     assert_eq!((there["blocker_ids"].clone(), there["session_id"].as_str()), (json!([]), Some("")), "the remote holds no change");
     assert_eq!(f.here()["task"]["blocker_ids"], json!([]));
 
-    let blocked = local.json(&["task", "update", "box/t-same0001", "--add-blocker", &format!("box/{other}")]);
-    assert_eq!(blocked["blocker_ids"], json!([format!("box/{other}")]), "{blocked}");
+    let blocked = local.json(&["task", "update", "box/t-same0001", "--add-blocker", &format!("box/{}", other.strip_prefix("local/").unwrap_or(&other))]);
+    assert_eq!(blocked["blocker_ids"], json!([format!("box/{}", other.strip_prefix("local/").unwrap_or(&other))]), "{blocked}");
     assert_eq!(f.there()["task"]["blocker_ids"], json!([other]));
 
     let assigned = local.json(&["task", "update", "box/t-same0001", "--assign-session", "box/s-remote01"]);
     assert_eq!(assigned["session_id"], "box/s-remote01", "{assigned}");
-    assert_eq!(f.there()["task"]["session_id"], "s-remote01");
+    assert_eq!(f.there()["task"]["session_id"], "local/s-remote01");
 }
 
 #[test]
@@ -1772,7 +1772,7 @@ fn two_machines_schedule_run() {
     let again = local.run(&["schedule", "run", "--workspace", "box/workspace/same", "--schedule", "daily"]);
     assert_eq!(again.status.code(), Some(4), "a second run in the minute is a conflict: {}", stderr(&again));
     let here = local.json(&["schedule", "run", "--workspace", "local/workspace/same", "--schedule", "daily"]);
-    assert!(here["session"].as_str().is_some_and(|id| !id.contains('/')), "{here}");
+    assert!(here["session"].as_str().is_some_and(|id| id.starts_with("local/s-") && id.matches('/').count() == 1), "{here}");
     assert_eq!(remote.json(&["session", "list"])["sessions"].as_array().unwrap().len(), 1, "the remote still has only its own chat");
     let missing = local.run(&["schedule", "run", "--workspace", "box/workspace/nope", "--schedule", "daily"]);
     assert_eq!(missing.status.code(), Some(3), "{}", stderr(&missing));
@@ -1889,5 +1889,5 @@ fn a_wait_on_a_machine_that_is_already_offline_answers_at_once_with_the_other_se
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
     assert_eq!((waited["offline"].clone(), waited["timed_out"].as_bool()), (json!([REMOTE]), Some(false)), "{waited}");
     let ids: Vec<&str> = waited["sessions"].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, [SAME_ID], "the local session is still answered");
+    assert_eq!(ids, ["local/s-same0001"], "the local session is still answered");
 }

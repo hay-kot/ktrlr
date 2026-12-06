@@ -6902,7 +6902,9 @@ impl AppWindow {
 
     fn control(&mut self, cmd: Value, window: &mut Window, cx: &mut Context<Self>) -> Value {
         if let Some(name) = cmd.get("do").and_then(Value::as_str) {
-            let args = cmd.get("args").cloned().unwrap_or(Value::Null);
+            let mut args = cmd.get("args").cloned().unwrap_or(Value::Null);
+            // An id copied from ktrl output names this machine's records `local/<id>`; the app keys them bare.
+            crate::daemon::own_ids(&mut args);
             // Lets a recording drive the dialogs a click opens; off unless the app starts with the variable.
             let person = cmd.get("person").and_then(Value::as_bool).unwrap_or(false) && std::env::var_os("KTRLR_CONTROL_AS_PERSON").is_some();
             return self.run_as(name, args, person, window, cx);

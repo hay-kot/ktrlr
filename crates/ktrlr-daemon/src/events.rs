@@ -115,6 +115,7 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Workspaces) {
         snapshot.workspaces = Some(crate::agent_workspaces::snapshot(state));
     }
+    crate::machines::qualify::own_snapshot(&mut snapshot);
     Ok(snapshot)
 }
 
@@ -164,10 +165,11 @@ pub(crate) fn write_events(
             continue;
         }
         match sub.rx.recv_timeout(heartbeat) {
-            Ok(line) => {
+            Ok(mut line) => {
                 if let Some(seq) = own_seq(&line) {
                     last_seq = seq;
                 }
+                crate::machines::qualify::own_event(&mut line);
                 write_line(out, &line)?;
             }
             Err(RecvTimeoutError::Timeout) => write_line(out, &notification("heartbeat", serde_json::json!({"seq": last_seq})))?,

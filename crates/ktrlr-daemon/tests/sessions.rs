@@ -262,6 +262,7 @@ impl Harness {
 
     /// What a session's terminals get as `KTRLR_SESSION`: `<machine_id>/<session id>`.
     fn caller_token(&self, session: &str) -> String {
+        let session = bare(session);
         let machine = self.conn().call("daemon.status", json!({})).unwrap()["machine_id"].as_str().unwrap().to_owned();
         format!("{machine}/{session}")
     }
@@ -333,6 +334,11 @@ impl Conn {
 }
 
 /// `session.create` that answers when the create has ended, as it did before it was async.
+/// Replies qualify this machine's ids as `local/<id>`. Core labels, `KTRLR_SESSION` and stores keep the bare id.
+fn bare(id: &str) -> &str {
+    id.strip_prefix("local/").unwrap_or(id)
+}
+
 fn create(conn: &mut Conn, mut params: Value) -> Result<Value, Value> {
     params["wait"] = json!(true);
     conn.call("session.create", params)
@@ -388,6 +394,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     let folder = h.folder("work");
     let view = create(&mut conn, json!({"name": "Fix menu", "path": folder, "agent": "codex --yolo", "prompt": "it's broken", "terminal": ["api", "ui"]})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
+    let id = bare(&id).to_owned();
     assert_eq!((view["slug"].as_str(), view["path"].as_str(), view["owned"].as_bool(), view["branch"].as_str()), (Some("fix-menu"), Some(folder.as_str()), Some(false), Some("main")));
     assert_eq!(names(&view), [("codex".into(), "agent".into()), ("api".into(), "shell".into()), ("ui".into(), "shell".into())]);
 
@@ -407,7 +414,7 @@ fn a_session_on_a_folder_starts_an_agent_and_shells_labeled_for_the_app() {
     assert_eq!(kind(&error), "conflict");
     let listed = conn.call("session.list", json!({})).unwrap();
     assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
-    assert_eq!(conn.call("session.show", json!({"session": "fix-menu"})).unwrap()["id"], id);
+    assert_eq!(conn.call("session.show", json!({"session": "fix-menu"})).unwrap()["id"], format!("local/{id}"));
 }
 
 #[test]
@@ -807,6 +814,7 @@ fn starting_a_stopped_session_runs_what_it_was_created_with() {
     let folder = h.folder("work");
     let created = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex --yolo", "prompt": "first message", "terminal": ["api", "ui"]})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
+    let id = bare(&id).to_owned();
     assert_eq!(kind(&conn.call("session.start", json!({"session": id})).unwrap_err()), "conflict", "an active session is not started");
 
     conn.call("session.stop", json!({"session": id})).unwrap();
@@ -870,6 +878,7 @@ fn opening_a_terminal_in_a_stopped_session_makes_it_active_with_that_terminal_an
     let folder = h.folder("work");
     let created = create(&mut conn, json!({"name": "s", "path": folder, "agent": "codex", "terminal": ["api"]})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
+    let id = bare(&id).to_owned();
     h.changes.send(vec![Change::Snapshot(h.fake.terminals())]).unwrap();
     end_all_terminals(&h);
     wait_for_state(&mut conn, &id, "stopped");
@@ -913,6 +922,7 @@ fn opening_with_argv_runs_that_command_with_the_role_tab_and_size_given() {
     let folder = h.folder("work");
     let created = create(&mut conn, json!({"name": "s", "path": folder, "no_agent": true, "terminal": ["api"]})).unwrap();
     let id = created["id"].as_str().unwrap().to_owned();
+    let id = bare(&id).to_owned();
 
     let out = conn.call("session.open", json!({"session": id, "terminal": "shell", "argv": ["htop", "-d", "5"]})).unwrap();
     let started = h.fake.terminals().into_iter().find(|t| t.address == out["terminal"].as_str().unwrap()).expect("the answer is the core address");
@@ -1227,7 +1237,7 @@ fn a_creating_session_keeps_its_name_refuses_lifecycle_ops_and_a_cancel_fails_it
     assert_eq!(kind(&conn.call("session.open", json!({"session": "slow", "terminal": "shell"})).unwrap_err()), "conflict", "session.open");
     let refused = conn.call("session.delete", json!({"session": id})).unwrap_err();
     assert_eq!(kind(&refused), "conflict");
-    assert!(refused["data"]["hint"].as_str().unwrap().contains(&run_id), "{refused}");
+    assert!(refused["data"]["hint"].as_str().unwrap().contains(bare(&run_id)), "{refused}");
     let listed = conn.call("session.list", json!({})).unwrap();
     assert_eq!(listed["sessions"][0]["state"], "creating");
     assert_eq!(conn.call("session.list", json!({"state": "creating"})).unwrap()["sessions"].as_array().unwrap().len(), 1);
@@ -1308,7 +1318,7 @@ fn a_session_left_creating_by_an_earlier_daemon_is_failed_and_a_failed_one_is_de
     assert_eq!(snapshot["snapshot"]["sessions"].as_array().unwrap().len(), 2, "creating and failed sessions are in the snapshot");
 
     let out = conn.call("session.delete", json!({"session": "Broken"})).unwrap();
-    assert_eq!(out, json!({"id": "s-bad", "removed": true}));
+    assert_eq!(out, json!({"id": "local/s-bad", "removed": true}));
     assert!(!partial.borrow().exists());
     assert_eq!(kind(&conn.call("session.show", json!({"session": "s-bad"})).unwrap_err()), "not_found");
     create(&mut conn, json!({"name": "Broken", "path": h.folder("w"), "no_agent": true})).expect("the name is free");
@@ -1393,7 +1403,7 @@ fn a_list_create_answers_once_accepted_and_runs_as_one_batch_with_a_step_per_ses
     assert_eq!(step_titles(&detail), ["Create a", "Create b", "Create c"]);
     assert!(detail["steps"].as_array().unwrap().iter().all(|s| s["status"] == "succeeded"));
     let log = log_lines(&mut conn, &batch_id);
-    assert!(log.iter().any(|l| l.contains(results[1]["session"]["id"].as_str().unwrap()) && l.contains(results[1]["run_id"].as_str().unwrap())), "{log:?}");
+    assert!(log.iter().any(|l| l.contains(bare(results[1]["session"]["id"].as_str().unwrap())) && l.contains(bare(results[1]["run_id"].as_str().unwrap()))), "{log:?}");
 
     for name in ["a", "b", "c"] {
         assert_eq!(wait_for_state(&mut conn, name, "active")["state"], "active");
@@ -1786,7 +1796,7 @@ fn deleting_or_recycling_a_session_drops_its_pin() {
     let h = Harness::start();
     let mut conn = h.conn();
     let mut sub = h.conn();
-    let ids: Vec<String> = ["alpha", "beta", "gamma"].iter().map(|name| create(&mut conn, json!({"name": name, "path": h.folder(name), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned()).collect();
+    let ids: Vec<String> = ["alpha", "beta", "gamma"].iter().map(|name| create(&mut conn, json!({"name": name, "path": h.folder(name), "no_agent": true})).unwrap()["id"].as_str().map(|id| bare(id).to_owned()).unwrap()).collect();
     for id in &ids {
         conn.call("pin.add", json!({"kind": "session", "target": id})).unwrap();
     }
@@ -2164,6 +2174,7 @@ fn a_chat_starts_one_agent_terminal_in_the_workspace_folder() {
     let folder = chat_folder(&h);
     let view = conn.call("session.create", json!({"name": "Plan it", "workspace": "local/workspace/home", "prompt": "it's \"hot\""})).unwrap();
     let id = view["id"].as_str().unwrap().to_owned();
+    let id = bare(&id).to_owned();
     assert_eq!((view["kind"].as_str(), view["state"].as_str(), view["owned"].as_bool(), view["path"].as_str(), view["remote"].as_str()), (Some("chat"), Some("active"), Some(false), Some(folder.as_str()), Some("")), "{view}");
     assert_eq!(view["workspace"], "local/workspace/home", "clients see the workspace id");
     assert_eq!(names(&view), [("claude".into(), "agent".into())]);
@@ -2508,7 +2519,7 @@ fn conn_as(h: &Harness, session: Option<&str>, token: Option<&str>) -> Conn {
     let mut conn = Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 };
     let mut params = json!({});
     if let Some(session) = session {
-        params["caller"] = json!(session);
+        params["caller"] = json!(bare(session));
     }
     if let Some(token) = token {
         params["token"] = json!(token);
@@ -2519,12 +2530,14 @@ fn conn_as(h: &Harness, session: Option<&str>, token: Option<&str>) -> Conn {
 
 /// The `KTRLR_TOKEN` of the session's newest agent terminal.
 fn token_of(h: &Harness, session: &str) -> String {
+    let session = bare(session);
     let core = h.fake.core.lock().unwrap();
     let newest = core.terminals.values().filter(|t| t.labels["ktrlr.session"] == session).max_by_key(|t| t.address[1..].parse::<u32>().unwrap()).unwrap();
     core.env[&newest.address]["KTRLR_TOKEN"].clone()
 }
 
 fn stored_hash(h: &Harness, session: &str) -> Option<String> {
+    let session = bare(session);
     sessions::SessionStore::open(&h.paths.data_home.join("sessions.db")).unwrap().get(session).unwrap().token_hash
 }
 
@@ -2809,7 +2822,7 @@ fn the_agent_starts_only_after_the_setup_terminal_ends() {
     assert_eq!(setup.cwd, created["path"].as_str().unwrap(), "setup runs in the session's checkout");
     let line = setup.argv.last().unwrap();
     assert!(line.find("mise trust").unwrap() < line.find("bun install").unwrap(), "the commands run in order: {line}");
-    assert_eq!(setup.labels["ktrlr.space"], created["id"].as_str().unwrap(), "it opens in the session's space");
+    assert_eq!(setup.labels["ktrlr.space"], bare(created["id"].as_str().unwrap()), "it opens in the session's space");
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(h.fake.terminals().len(), 1, "the agent and the shells wait for setup");
     assert_eq!(conn.call("session.show", json!({"session": "s"})).unwrap()["state"], "creating");
@@ -3462,7 +3475,7 @@ fn shown_terminals(conn: &mut Conn, session: &str) -> Vec<(String, String)> {
 
 fn live_names(conn: &mut Conn, session: &str) -> Vec<String> {
     let listed = conn.call("session.list", json!({})).unwrap();
-    let view = listed["sessions"].as_array().unwrap().iter().find(|s| s["id"] == session).unwrap();
+    let view = listed["sessions"].as_array().unwrap().iter().find(|s| bare(s["id"].as_str().unwrap()) == bare(session)).unwrap();
     let mut names: Vec<String> = view["terminals"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).filter(|name| name != "shell").collect();
     names.sort();
     names
@@ -3474,6 +3487,7 @@ fn terminals_started_in_a_sessions_space_by_external_tools_belong_to_it() {
     let mut conn = h.conn();
     let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
     let other = create(&mut conn, json!({"name": "o", "path": h.folder("o"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let (id, other) = (bare(&id).to_owned(), bare(&other).to_owned());
     let tab = format!("{id}:svx.web");
     let web = add_terminal(&h, &["svx", "run"], &[("ktrlr.space", &id), ("ktrlr.tab", &tab), ("ktrlr.keep", "0")]);
     let bare = add_terminal(&h, &["/usr/bin/tail", "-f"], &[("ktrlr.space", &id)]);
@@ -3502,6 +3516,7 @@ fn recycling_a_session_ends_its_space_only_terminals() {
     let h = Harness::start();
     let mut conn = h.conn();
     let id = create(&mut conn, json!({"name": "s", "path": h.folder("w"), "no_agent": true})).unwrap()["id"].as_str().unwrap().to_owned();
+    let id = bare(&id).to_owned();
     let tab = format!("{id}:svx.web");
     add_terminal(&h, &["svx"], &[("ktrlr.space", &id), ("ktrlr.tab", &tab)]);
     let unrelated = add_terminal(&h, &["z"], &[("ktrlr.space", "nope")]);

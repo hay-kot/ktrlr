@@ -74,7 +74,7 @@ shows what applies to a repo).
 Sessions of the machines the daemon links to (`ktrl machine list`) show in the
 same tree under a heading for their machine. Their ids carry the machine,
 `box/s-k3j9x0ab`, and every `session.*` command takes that id as shown; a bare
-id means this computer. A machine whose link is down keeps its rows, dimmed,
+id means this computer, and so does `local/s-k3j9x0ab` as ktrl prints it. A machine whose link is down keeps its rows, dimmed,
 with the last-seen time in the tooltip, and what needs the machine is faded
 until the link is back (the daemon also refuses it: "box is offline; nothing
 changed"). `machine:box` in the sidebar filter narrows the tree to one machine.
