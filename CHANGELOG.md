@@ -6,7 +6,7 @@
 
 - Diff comments are threads: the agent's comment, your replies and the agent's answers, in time order, with a reply box on every thread. An agent answers with `ktrl review reply`, which opens the thread again and marks the session as having a new review.
 - In the Drive reader, a Comment button appears at the end of any text you select. New comments and edits open in place in the comments column, and Esc cancels. Feedback on the whole document goes in the Send dialog's note.
-- [UI coming] Inboxes and inbox folders take tags, with the same tag commands as sessions and terminals. Try it: `ktrl tag edit <machine>/<sheet>/<node> --add urgent`
+- [UI coming] Inboxes and inbox folders take tags, with the same tag commands as sessions and terminals. Try it: `ktrl tag edit inbox <machine>/<sheet>/<node> --add urgent`
 
 ### Fixes
 
