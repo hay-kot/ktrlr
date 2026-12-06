@@ -1,5 +1,16 @@
 # ktrlr changelog
 
+## [0.1.97] - 2026-12-06
+
+### Fixes
+
+- The app applies a settings, keys, programs or features edit even when two writes come within one clock tick, as an agent that writes settings twice in a row can do.
+- A workspace whose shared skills folder is a file fails to open with an error on Windows, as on macOS and Linux, instead of opening without its shared skills.
+
+### Improvements
+
+- The Drive tree, the diff file tree and the Inbox section draw thin indent guides with one indent step per level, and the Inbox section shows the machine as a label instead of a tree level.
+
 ## [0.1.96] - 2026-12-06
 
 ### Features
