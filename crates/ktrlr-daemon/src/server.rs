@@ -65,6 +65,7 @@ impl Daemon {
         // `process::exit`, and forward ssh left running would outlive the daemon.
         inner.forwards.close_all();
         crate::scheduler::wake(inner);
+        crate::inbox::wake(inner);
         crate::run_service::cancel_all(inner);
         if let Some(socket) = lock(&inner.socket).clone() {
             let _ = UnixStream::connect(socket);
@@ -207,7 +208,7 @@ fn hello(inner: &Inner, params: Value) -> Result<(Value, HelloParams), RpcError>
     }
     let mut methods: Vec<String> = DAEMON_METHODS.iter().copied().chain(inner.router.methods()).map(str::to_string).collect();
     methods.sort_unstable();
-    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), machine_id: inner.machines.machine_id.clone(), methods, features: vec!["events".into(), "reviews".into(), "runs".into(), "sessions".into(), "tags".into(), "tasks".into(), "terminals".into()] };
+    let result = HelloResult { generation: GENERATION, version: env!("CARGO_PKG_VERSION").to_string(), machine_id: inner.machines.machine_id.clone(), methods, features: vec!["events".into(), "inbox".into(), "reviews".into(), "runs".into(), "sessions".into(), "tags".into(), "tasks".into(), "terminals".into()] };
     let result = serde_json::to_value(result).map_err(|e| RpcError::new(ErrorKind::Internal, e.to_string()))?;
     Ok((result, params))
 }

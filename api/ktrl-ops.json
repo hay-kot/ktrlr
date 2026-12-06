@@ -2600,6 +2600,530 @@
       "toolset": "sessions"
     },
     {
+      "effect": "read",
+      "guidance": "Sheets are the YAML files in the inbox folder of the home machine's config home. Each inbox node of a sheet is an inbox, shown with its unread and open counts. Each source node is shown with its last poll and the error of that poll. A sheet whose newest edit was refused shows its error and keeps running as before.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "description": "The machine whose inbox to read. Default: the hub's `inbox.home` in daemon.json, which is `local` unless set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "InboxListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.list",
+      "output_schema": {
+        "$defs": {
+          "InboxRow": {
+            "properties": {
+              "folder": {
+                "description": "The group the sheet gives the inbox, if any.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<sheet>/<node>`. It names no machine: the row's `machine` does.",
+                "type": "string"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "node": {
+                "type": "string"
+              },
+              "open": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sheet": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "unread": {
+                "description": "Items newer than the inbox's seen mark.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "sheet",
+              "node",
+              "title",
+              "unread",
+              "open"
+            ],
+            "type": "object"
+          },
+          "SheetRow": {
+            "properties": {
+              "error": {
+                "description": "Why the newest edit of the file was refused; the last good version keeps running. Null when the file is fine.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "The sheet file's name without `.yaml`.",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          "SourceRow": {
+            "properties": {
+              "error": {
+                "description": "Why the last poll failed; null when it worked. A failed poll leaves the inboxes as they were.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "description": "`<sheet>/<node>`.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "The node type: `github`.",
+                "type": "string"
+              },
+              "last_poll_at": {
+                "description": "When the source was last polled, in milliseconds since the Unix epoch. Null before the first poll.",
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "machine": {
+                "type": "string"
+              },
+              "node": {
+                "type": "string"
+              },
+              "sheet": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "sheet",
+              "node",
+              "kind"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inboxes": {
+            "items": {
+              "$ref": "#/$defs/InboxRow"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "sheets": {
+            "items": {
+              "$ref": "#/$defs/SheetRow"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/$defs/SourceRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "sheets",
+          "inboxes",
+          "sources"
+        ],
+        "title": "InboxListOut",
+        "type": "object"
+      },
+      "summary": "List the inbox sheets, inboxes and sources with unread counts",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "Wakes the poller for every source of a sheet or every source that feeds an inbox, whatever their interval. Without either, it wakes every source.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inbox": {
+            "description": "Poll the sources that feed this inbox (`<sheet>/<node>`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose sources to poll. Default: the hub's `inbox.home` in daemon.json.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sheet": {
+            "description": "Poll the sources of this sheet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "InboxRefreshIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.refresh",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "machine": {
+            "type": "string"
+          },
+          "sources": {
+            "description": "The sources the poller was told to read now, as `<sheet>/<node>`. The poll runs after the answer: read the items again, or wait for `inbox.changed`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "sources"
+        ],
+        "title": "InboxRefreshOut",
+        "type": "object"
+      },
+      "summary": "Poll inbox sources now",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "write",
+      "guidance": "An item is unread in an inbox when it changed after the inbox's mark. Without up_to the mark is now, which reads everything. An earlier up_to moves the mark back, so newer items show as unread again.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inbox": {
+            "description": "The inbox, as `<sheet>/<node>`.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine whose inbox to mark. Default: the hub's `inbox.home` in daemon.json.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "up_to": {
+            "description": "Mark everything up to this time as seen, in milliseconds since the Unix epoch. Default: now.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "inbox"
+        ],
+        "title": "InboxSeenIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox.seen",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inbox": {
+            "type": "string"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "open": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "seen_up_to": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "unread": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "machine",
+          "inbox",
+          "seen_up_to",
+          "unread",
+          "open"
+        ],
+        "title": "InboxSeenOut",
+        "type": "object"
+      },
+      "summary": "Mark an inbox seen up to a time",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "read",
+      "guidance": "Each item says whether it is unread: newer than the inbox's seen mark (inbox.seen). Page with limit and the next cursor of the answer.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "before": {
+            "description": "Items older than this cursor: the `next` of the last call. Default: from the newest.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "inbox": {
+            "description": "The inbox, as `<sheet>/<node>`.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "The most items to return. Default: 100. At most 500.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "machine": {
+            "description": "The machine whose inbox to read. Default: the hub's `inbox.home` in daemon.json.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "inbox"
+        ],
+        "title": "InboxItemListIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_item.list",
+      "output_schema": {
+        "$defs": {
+          "InboxItemRow": {
+            "properties": {
+              "id": {
+                "description": "The item's id: `local/i-1a2b3c4d` for the hub's own, `box/i-1a2b3c4d` for another machine's.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "`pr` or `issue`.",
+                "type": "string"
+              },
+              "last_event_at": {
+                "description": "When the item last changed at its source, in milliseconds since the Unix epoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "machine": {
+                "type": "string"
+              },
+              "payload": {
+                "description": "The source's fields. For GitHub: id, kind, repo, num, title, author, state, updatedAt, labels, branch, ci, review, additions, deletions, url."
+              },
+              "state": {
+                "description": "The state at the source, lowercase: `open`, `closed` or `merged`.",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "unread": {
+                "description": "Newer than the inbox's seen mark.",
+                "type": "boolean"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "machine",
+              "title",
+              "url",
+              "kind",
+              "state",
+              "last_event_at",
+              "unread",
+              "payload"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "inbox": {
+            "type": "string"
+          },
+          "items": {
+            "description": "Newest first by `last_event_at`.",
+            "items": {
+              "$ref": "#/$defs/InboxItemRow"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "next": {
+            "description": "Pass it as `before` for the next page. Null when this page is the last.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "machine",
+          "inbox",
+          "items"
+        ],
+        "title": "InboxItemListOut",
+        "type": "object"
+      },
+      "summary": "List the items of one inbox, newest first",
+      "toolset": "inbox"
+    },
+    {
+      "effect": "read",
+      "guidance": "",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "item": {
+            "description": "The item's id. One of another machine has a machine part: `box/i-1a2b3c4d`, which also picks the machine.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The machine that holds the item. Default: the machine part of the id, else the hub's `inbox.home`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "item"
+        ],
+        "title": "InboxItemShowIn",
+        "type": "object"
+      },
+      "layer": "core",
+      "name": "inbox_item.show",
+      "output_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "first_seen_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "inboxes": {
+            "description": "The inboxes the item is in, as `<sheet>/<node>`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "key_kind": {
+            "description": "What names the thing at its source: the source's kind, its scope (the GitHub host) and its id (`owner/repo#7`).",
+            "type": "string"
+          },
+          "key_scope": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_event_at": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "payload": true,
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "machine",
+          "title",
+          "url",
+          "kind",
+          "state",
+          "key_kind",
+          "key_scope",
+          "key_id",
+          "first_seen_at",
+          "last_event_at",
+          "payload",
+          "inboxes"
+        ],
+        "title": "InboxItemShowOut",
+        "type": "object"
+      },
+      "summary": "Show one inbox item with its payload and the inboxes it is in",
+      "toolset": "inbox"
+    },
+    {
       "effect": "write",
       "guidance": "Remove the value under ns and key and answer the record, now null, with its new version. With version, it applies only when the record is at that version now, else it is a conflict. Deleting a key with no value changes nothing.",
       "input_schema": {

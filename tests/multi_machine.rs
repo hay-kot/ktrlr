@@ -152,6 +152,7 @@ fn every_op_takes_a_machine_or_a_machine_qualified_target() {
 /// Tables whose rows belong to a parent row and so to its machine.
 const CHILD_TABLES: &[(&str, &str)] = &[
     ("log_lines", "lines of a run"),
+    ("memberships", "the inboxes an inbox item is in"),
     ("review_comments", "comments of a review"),
     ("steps", "steps of a run"),
     ("task_blockers", "links between two task items"),
@@ -222,7 +223,7 @@ fn every_persisted_record_has_a_machine() {
 // ---- 3. The app reaches domain data only through the daemon ------------------
 
 /// Crates that open a domain store. The app talks to the daemon instead.
-const STORE_CRATES: &[&str] = &["ktrlr-daemon", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces", "rusqlite"];
+const STORE_CRATES: &[&str] = &["ktrlr-daemon", "ktrlr-inbox", "ktrlr-reviews", "ktrlr-runs", "ktrlr-sessions", "ktrlr-tasks", "ktrlr-workspaces", "rusqlite"];
 
 #[test]
 fn the_app_links_no_domain_store() {

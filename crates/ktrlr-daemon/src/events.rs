@@ -118,6 +118,9 @@ pub fn snapshot(state: &State, topics: &[Topic]) -> Result<Snapshot, RpcError> {
     if topics.is_empty() || topics.contains(&Topic::Reviews) {
         snapshot.reviews = Some(crate::reviews::snapshot(state)?);
     }
+    if topics.is_empty() || topics.contains(&Topic::Inbox) {
+        snapshot.inbox = Some(crate::inbox::snapshot(state));
+    }
     if topics.is_empty() || topics.contains(&Topic::Tags) {
         snapshot.tags = Some(crate::item_tags::snapshot(state)?);
     }

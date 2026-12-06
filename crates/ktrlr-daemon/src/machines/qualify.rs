@@ -305,6 +305,17 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
             qualify_field(machine, data, "session");
             qualify_id_field(machine, data, "review");
         }
+        "inbox.changed" | "inbox.sheet" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+        }
+        "inbox.item" => {
+            if let Some(slot) = data.get_mut("machine") {
+                set_machine(slot, machine);
+            }
+            qualify_field(machine, data, "item");
+        }
         "task.deleted" => qualify_id_field(machine, data, "id"),
         "task.comment.created" => task_comment(machine, data),
         k if k.starts_with("task.") => task_item(machine, data),
@@ -314,7 +325,7 @@ pub(crate) fn event_data(machine: &str, kind: &str, data: &mut Value) {
 }
 
 /// Fields of a machine's answers that hold a record id, or lists of them.
-const REMOTE_ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "review", "parent"];
+const REMOTE_ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "review", "parent", "item"];
 
 /// What a linked machine sends, in the form the hub keeps: that machine's own ids bare, as an older ktrl sends them. Its daemon
 /// names them `local/<id>`; the hub's caches, pins and filters compare the bare id, and `qualify` adds the machine's name on
@@ -348,7 +359,7 @@ fn strip_own(field: &mut Value) {
 
 /// A linked machine's snapshot in the form the hub keeps, as `from_remote`.
 pub(crate) fn snapshot_from_remote(snapshot: &mut ktrlr_proto::Snapshot) {
-    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags, &mut snapshot.reviews].into_iter().flatten() {
+    for rows in [&mut snapshot.sessions, &mut snapshot.tasks, &mut snapshot.runs, &mut snapshot.workspaces, &mut snapshot.tags, &mut snapshot.reviews, &mut snapshot.inbox].into_iter().flatten() {
         rows.iter_mut().for_each(from_remote);
     }
 }
@@ -374,6 +385,8 @@ pub(crate) fn own_event(line: &mut Value) {
 
 /// Ops whose answers name records, so `reply` qualifies them. `every_op_that_answers_ids_is_qualified` checks it against the catalog.
 pub(crate) const QUALIFIED_OPS: &[&str] = &[
+    // An inbox is addressed `<sheet>/<node>` beside its row's `machine`, so only an item's id gets the machine in front.
+    "inbox.list", "inbox.refresh", "inbox.seen", "inbox_item.list", "inbox_item.show",
     "review.clear", "review.comment", "review.dismiss", "review.list", "review.put", "review.seen", "review.send", "review.state", "review.uncomment", "review.viewed",
     "diff.branches", "diff.changes", "diff.context", "diff.files", "diff.locate", "drive.projects", "drive.search", "drive.show", "machine.add", "machine.update", "notification.list", "notification.raise", "run.cancel", "run.exec", "run.list", "run.logs", "run.retry", "run.show",
     "schedule.list", "schedule.own", "schedule.pause", "schedule.resume", "schedule.run", "session.create", "session.delete", "session.end",
@@ -399,6 +412,8 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         }
     } else if method.starts_with("review.") {
         review_reply(machine, method, reply);
+    } else if method.starts_with("inbox.") || method.starts_with("inbox_item.") {
+        inbox_reply(machine, method, reply);
     } else if method.starts_with("diff.") {
         if let Some(slot) = reply.get_mut("machine") {
             set_machine(slot, machine);
@@ -414,6 +429,30 @@ pub(crate) fn reply(machine: &str, method: &str, reply: &mut Value) {
         // A row's id is a number of the hub's history, and its target ids are bare on the row's own `machine`.
     } else {
         session_reply(machine, method, reply);
+    }
+}
+
+/// An inbox op's answer: the machine on the answer and on each row, and the ids of items.
+fn inbox_reply(machine: &str, method: &str, reply: &mut Value) {
+    if let Some(slot) = reply.get_mut("machine") {
+        set_machine(slot, machine);
+    }
+    match method {
+        "inbox.list" => {
+            for key in ["inboxes", "sources"] {
+                for row in reply.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                    set_machine(&mut row["machine"], machine);
+                }
+            }
+        }
+        "inbox_item.list" => {
+            for row in reply.get_mut("items").and_then(Value::as_array_mut).into_iter().flatten() {
+                set_machine(&mut row["machine"], machine);
+                qualify_field(machine, row, "id");
+            }
+        }
+        "inbox_item.show" => qualify_field(machine, reply, "id"),
+        _ => {}
     }
 }
 
@@ -464,6 +503,13 @@ fn review_state(machine: &str, state: &mut Value) {
     }
     for review in state.get_mut("open").and_then(Value::as_array_mut).into_iter().flatten() {
         review_view(machine, review);
+    }
+}
+
+/// A row of the `inbox` snapshot. The inbox's address names no machine; the row's `machine` does.
+pub(crate) fn inbox_summary(machine: &str, row: &mut Value) {
+    if let Some(slot) = row.get_mut("machine") {
+        set_machine(slot, machine);
     }
 }
 

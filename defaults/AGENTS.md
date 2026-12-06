@@ -2909,7 +2909,10 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   pull request of each session; `github.com` is github without an entry, a
   host with no entry gets no lookup, and the values are `github` and `gitea`, which
   covers Forgejo; Gitea uses the token of the `tea` login for that host in
-  `~/.config/tea/config.yml` on the session's machine) and `rules`
+  `~/.config/tea/config.yml` on the session's machine), `inbox`
+  (`{ "home": "box" }`: the machine that holds the inbox sheets and polls their
+  sources, default `local`; an `inbox` op with no `machine` goes there, so only
+  the hub's own value counts) and `rules`
   (a list of `{ "pattern": "grafana/*", "agent": "claude", "branch_template": "me/{slug}", "clone_strategy": "worktree", "setup": ["mise trust"], "copy": [".env"], "terminals": [{ "name": "dev", "command": "make dev" }] }`).
   A `pattern` is a glob on the remote's `owner/repo` (`*` stays inside one
   segment; `""` or `*/*` matches every repo). Every matching rule applies in
@@ -2929,6 +2932,63 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   event (a good one sends `config.changed`).
 - The wire protocol for your own client: `docs/ktrl-protocol.md` in the
   ktrlr repo.
+
+### The inbox
+
+The inbox collects items from sources, today GitHub searches, into inboxes
+you read. One machine, the home (`inbox.home` in the hub's `daemon.json`),
+keeps the sheets, polls and stores the items; other machines' daemons do
+nothing unless their own config home has sheets. A sheet is one YAML file,
+`inbox/<sheet>.yaml` in this folder on the home machine, and the file name
+without `.yaml` is the sheet's id (`local` is reserved). A `github` node polls
+a search through `gh`, so it uses the login `gh` has on that machine; wires
+send its items to `inbox` nodes:
+
+```yaml
+name: Work
+nodes:
+  - id: my-prs
+    type: github
+    query: "is:open is:pr author:@me archived:false"
+    limit: 50          # 1 to 100, default 50
+    interval: 1m       # 60s or more, default 1m
+    account: ghe.example.com   # optional: the gh host, default github.com
+    pos: [80, 120]     # optional, for the graph editor
+  - id: mine
+    type: inbox
+    title: My PRs
+    folder: Pull requests   # optional group in the sidebar
+wires:
+  - { from: my-prs, to: mine }
+```
+
+Only a wire from a `github` node to an `inbox` node is valid in this version,
+and an unknown key or node type is an error. The daemon reads edits live. A
+file it refuses leaves the last good sheet running, writes the reason to
+`inbox/<sheet>.error` and sends `config.invalid` with `file` set to
+`inbox/<sheet>.yaml`; a good file removes the `.error` file and sends
+`inbox.sheet`.
+
+An item is unread in an inbox when it changed after the inbox's seen mark.
+Each source's poll replaces what it put in its inboxes: an item that leaves
+the search leaves the inbox. A failed poll shows its error on the source and
+changes nothing. Item ids look like `local/i-1a2b3c4d` or `box/i-1a2b3c4d`;
+an id with a machine part picks that machine. Inboxes are addressed
+`<sheet>/<node>`.
+
+- `ktrl inbox list` shows sheets (with their errors), inboxes with `unread`
+  and `open` counts, and sources with the time and error of their last poll.
+- `ktrl inbox item list <sheet>/<node> [--limit 100] [--before <cursor>]`
+  lists items newest first, each with `unread` and the source's `payload`;
+  `next` in the answer is the cursor for the next page.
+- `ktrl inbox item show <item>` shows one item and the inboxes it is in.
+- `ktrl inbox seen <sheet>/<node> [--up-to <ms>]` marks an inbox seen up to a
+  time (default now).
+- `ktrl inbox refresh [--sheet <sheet> | --inbox <sheet>/<node>]` polls
+  sources now, whatever their interval.
+- Every one takes `--machine`; without it the hub's `inbox.home` decides.
+  `ktrl events --topic inbox` follows `inbox.changed`, `inbox.item` and
+  `inbox.sheet`.
 
 ### A remote machine: set up and troubleshoot
 

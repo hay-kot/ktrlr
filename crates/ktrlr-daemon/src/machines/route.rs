@@ -34,7 +34,7 @@ use crate::{Caller, Inner, State, op_ids};
 const BY_SESSION: &[&str] = &["session.show", "session.read", "session.send", "session.stop", "session.start", "session.open", "session.risk", "session.recycle", "session.delete", "drive.show", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate"];
 /// Ops that only read: a failed call cannot have changed anything.
 /// `task.next` is a write only with `assign`, and the hub refuses that for another machine, so a forwarded one reads.
-const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "review.list", "review.state", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "drive.search", "file.read", "file.bytes", "kv.get", "kv.list"];
+const READS: &[&str] = &["tag.list", "session.show", "session.read", "session.risk", "session.list", "task.show", "task.list", "task.next", "run.show", "run.logs", "run.list", "repo.list", "workspace.list", "workspace.show", "workspace.library", "rules.resolve", "repo.info", "repo.status", "repo.diff", "review.list", "review.state", "diff.changes", "diff.files", "diff.context", "diff.branches", "diff.locate", "schedule.list", "drive.projects", "drive.list", "drive.read", "drive.file", "drive.search", "file.read", "file.bytes", "kv.get", "kv.list", "inbox.list", "inbox_item.list", "inbox_item.show"];
 /// Ops whose target is a run id under `run`.
 const BY_RUN: &[&str] = &["run.show", "run.logs", "run.cancel", "run.retry"];
 /// How long `session.send` with `wait` may take when it gives no timeout.
@@ -60,6 +60,7 @@ pub(crate) fn route(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, p
         "run.exec" => exec(inner, params),
         "rules.resolve" | "machine.which" | "agent.detect" | "agent.set" | "agent.wire" | "setup.check" | "hive.inventory" | "hive.import" | "repo_folder.suggest" | "repo_folder.set" | "repo.info" | "repo.status" | "repo.diff" | "repo.commit" | "kv.get" | "kv.set" | "kv.delete" | "kv.list" | "session.prune" | "task.prune" | "file.read" | "file.bytes" | "file.watch" => by_machine(inner, method, params),
         _ if method.starts_with("review.") => reviews(inner, caller, method, params),
+        _ if method.starts_with("inbox.") || method.starts_with("inbox_item.") => inbox(inner, method, params),
         _ if BY_RUN.contains(&method) => by_reference(inner, method, "run", params),
         _ if BY_SESSION.contains(&method) => by_reference(inner, method, "session", params),
         _ if method.starts_with("task.") => tasks::route(inner, caller, method, params),
@@ -314,6 +315,38 @@ fn list_runs(inner: &Arc<Inner>, caller: Option<&Caller>, params: Value) -> Rout
 fn run_wanted(row: &Value, session: Option<&str>, batch: Option<&str>, input: &RunListIn) -> bool {
     let Ok(run) = serde_json::from_value::<Run>(row.clone()) else { return true };
     session.is_none_or(|id| run.links.session_id.as_deref() == Some(id)) && batch.is_none_or(|id| run.links.batch_id.as_deref() == Some(id)) && input.kind.as_ref().is_none_or(|kind| run.kind == *kind) && input.status.is_none_or(|status| run.status == status.status())
+}
+
+/// `inbox.*`: the inbox lives on one home machine. A `machine` input names it, so does the machine part of an item id (`box/i-1a2b3c4d`),
+/// and without either the hub's `inbox.home` decides. The remote runs the op as its own (`machine: local`), so a hub never relays one.
+fn inbox(inner: &Arc<Inner>, method: &str, mut params: Value) -> Routed {
+    let named = params["machine"].as_str().map(str::to_owned);
+    let mut of_item = None;
+    if let Some(item) = params["item"].as_str().map(str::to_owned)
+        && let (Target::There(machine), rest) = split(inner, &item)
+    {
+        params["item"] = json!(rest);
+        of_item = Some(machine);
+    }
+    let machine = match (named, of_item) {
+        (Some(named), Some(of_item)) if named != of_item => {
+            return Routed::Done(Err(RpcError::new(ErrorKind::Invalid, format!("machine is {named}, but the item is of {of_item}")).hint("drop machine: the item's id names it")));
+        }
+        (Some(machine), _) | (None, Some(machine)) => machine,
+        (None, None) => crate::lock(&inner.config).inbox.home.clone(),
+    };
+    if machine == LOCAL {
+        params["machine"] = json!(LOCAL);
+        return Routed::Here(params);
+    }
+    if !linked(inner, &machine) {
+        return Routed::Done(Err(not_linked(&machine)));
+    }
+    params["machine"] = json!(LOCAL);
+    if let Some(rest) = params["item"].as_str().map(str::to_owned) {
+        params["item"] = json!(format!("{LOCAL}/{rest}"));
+    }
+    Routed::Done(forward(inner, &machine, method, params, Duration::ZERO))
 }
 
 /// `review.*`: a session's reviews live on the session's machine, so the hub routes by `session`. `review.put` without a session is the caller's own,

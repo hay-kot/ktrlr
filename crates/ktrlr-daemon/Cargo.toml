@@ -12,6 +12,7 @@ base64 = "0.22"
 getrandom = "0.3"
 jiff = "1.0"
 ktrlr-gitdiff = { path = "../gitdiff" }
+ktrlr-inbox = { path = "../inbox" }
 ktrlr-ops = { path = "../ktrlr-ops" }
 ktrlr-proto = { path = "../ktrlr-proto" }
 ktrlr-reviews = { path = "../reviews" }

@@ -17,6 +17,7 @@ mod file_watch;
 mod forge;
 mod forwards;
 mod herdr_labels;
+mod inbox;
 mod item_tags;
 mod kv;
 pub mod hive_import;
@@ -82,6 +83,7 @@ pub fn all_handlers(router: &mut Router) {
     session_handlers(router);
     diff::diff_handlers(router);
     reviews::review_handlers(router);
+    inbox::inbox_handlers(router);
     run_handlers(router);
     machine_handlers(router);
     forwards::port_handlers(router);
@@ -164,11 +166,13 @@ pub struct State {
     pub(crate) pins_changed: Arc<herdr_labels::Wake>,
     /// This machine's key/value records. In memory until the daemon opens `kv.db`.
     pub(crate) kv: kv::KvStore,
+    /// The inbox sheets, their sources and the items. In memory until the daemon opens `inbox.db`.
+    pub(crate) inbox: inbox::InboxState,
 }
 
 impl State {
     pub fn new(tasks: TaskStore, sessions: SessionStore, runs: RunStore) -> Self {
-        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens") }
+        State { tasks, hub: EventHub::default(), sessions, runs, reviews: ::reviews::Store::open_in_memory().expect("an in-memory database opens"), live: Default::default(), links: Default::default(), config_error: None, workspace_rows: Vec::new(), pins_changed: Default::default(), kv: kv::KvStore::open_in_memory().expect("an in-memory database opens"), inbox: inbox::InboxState::in_memory() }
     }
 }
 
@@ -199,6 +203,7 @@ struct Inner {
     /// The session watcher runs.
     watching: AtomicBool,
     herdr_labels: herdr_labels::HerdrLabels,
+    inbox: inbox::Runtime,
     started_at: Timestamp,
     stopping: AtomicBool,
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
@@ -241,6 +246,7 @@ impl Daemon {
         let mut state = State::new(tasks, sessions, runs);
         state.kv = kv::KvStore::open(&options.paths.data_home.join("kv.db"))?;
         state.reviews = ::reviews::Store::open(&options.paths.data_home.join("reviews.db"))?;
+        state.inbox = inbox::InboxState::new(::inbox::InboxStore::open(&options.paths.data_home.join("inbox.db"))?);
         state.config_error = initial_error.clone();
         let inner = Inner {
             state: Mutex::new(state),
@@ -258,6 +264,7 @@ impl Daemon {
             repos_dir: options.paths.data_home.join("repos"),
             watching: AtomicBool::new(false),
             herdr_labels: Default::default(),
+            inbox: Default::default(),
             options,
             started_at: Timestamp::now(),
             stopping: AtomicBool::new(false),
@@ -292,6 +299,7 @@ impl Daemon {
         drive::start_indexer(&inner);
         drive::rewatch(&inner);
         scheduler::start(&inner);
+        inbox::start(&inner);
         // Sessions from before a restart keep their status current without waiting for a call, and the herdr labels
         // follow a phone's change with no session open.
         agent_sessions::ensure_watching(&inner);

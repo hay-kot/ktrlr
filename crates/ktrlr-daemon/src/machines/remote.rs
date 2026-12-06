@@ -25,14 +25,15 @@ const RUNS: &str = "runs";
 const REPOS: &str = "repos";
 const TAGS: &str = "tags";
 const REVIEWS: &str = "reviews";
+const INBOX: &str = "inbox";
 
 /// The topics the hub asks every machine for.
 const TOPICS: [&str; 5] = ["sessions", "runs", "tasks", "workspaces", "drive"];
 
-/// The topics to ask a machine for: `tags` and `reviews` only from a ktrl that says it has them, since an older one refuses a topic it does not know.
+/// The topics to ask a machine for: `tags`, `reviews` and `inbox` only from a ktrl that says it has them, since an older one refuses a topic it does not know.
 pub(super) fn topics(features: &[String]) -> Vec<&'static str> {
     let mut topics = TOPICS.to_vec();
-    for topic in [TAGS, REVIEWS] {
+    for topic in [TAGS, REVIEWS, INBOX] {
         if features.iter().any(|f| f == topic) {
             topics.push(topic);
         }
@@ -161,6 +162,15 @@ fn apply_reviews_to_cache(state: &mut State, machine: &str, data: &Value) {
     save_rows(state, machine, REVIEWS, &rows);
 }
 
+/// An `inbox.changed` of the machine, in the cache of its inbox counts: the inbox's row is replaced.
+fn apply_inbox_to_cache(state: &mut State, machine: &str, data: &Value) {
+    let Some(inbox) = data["inbox"].as_str() else { return };
+    let mut rows = cached_rows(state, machine, INBOX).map(|(_, rows)| rows).unwrap_or_default();
+    rows.retain(|row| row["inbox"].as_str() != Some(inbox));
+    rows.push(json!({ "machine": LOCAL_MACHINE, "inbox": inbox, "unread": data["unread"], "open": data["open"] }));
+    save_rows(state, machine, INBOX, &rows);
+}
+
 /// The snapshot as this hub's subscribers see it: the machine's name, qualified ids, and only the topics the hub asked for.
 fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.sessions.iter_mut().flatten() {
@@ -181,7 +191,10 @@ fn qualified(machine: &str, mut snapshot: Snapshot) -> Snapshot {
     for row in snapshot.reviews.iter_mut().flatten() {
         qualify::review_summary(machine, row);
     }
-    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces, tags: snapshot.tags, reviews: snapshot.reviews }
+    for row in snapshot.inbox.iter_mut().flatten() {
+        qualify::inbox_summary(machine, row);
+    }
+    Snapshot { machine: machine.to_owned(), tasks: snapshot.tasks, sessions: snapshot.sessions, config: None, runs: snapshot.runs, machines: None, pins: None, workspaces: snapshot.workspaces, tags: snapshot.tags, reviews: snapshot.reviews, inbox: snapshot.inbox }
 }
 
 /// `method` is `snapshot` for the one a link sends when it comes up, `missed` for one the remote sent after it fell behind.
@@ -206,11 +219,14 @@ pub(super) fn apply_snapshot(inner: &Inner, machine: &str, seq: u64, snapshot: S
     if let Some(rows) = &snapshot.reviews {
         save_rows(&mut state, machine, REVIEWS, rows);
     }
+    if let Some(rows) = &snapshot.inbox {
+        save_rows(&mut state, machine, INBOX, rows);
+    }
     if let Some(details) = &snapshot.runs {
         upsert_runs(&mut state, machine, details.iter().map(|detail| detail["run"].clone()).collect(), true);
     }
     let line = notification(method, serde_json::to_value(Missed { seq, snapshot: qualified(machine, snapshot) }).expect("a snapshot is JSON"));
-    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces, Topic::Tags, Topic::Reviews], line);
+    state.hub.relay(&[Topic::Sessions, Topic::Runs, Topic::Tasks, Topic::Workspaces, Topic::Tags, Topic::Reviews, Topic::Inbox], line);
 }
 
 /// One line of a machine's events stream.
@@ -249,6 +265,8 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Tags
     } else if event.kind.starts_with("review.") {
         Topic::Reviews
+    } else if event.kind.starts_with("inbox.") {
+        Topic::Inbox
     } else {
         return;
     };
@@ -267,6 +285,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
         Topic::Runs if event.kind != "run.log" => upsert_runs(&mut state, machine, vec![event.data["run"].clone()], false),
         Topic::Tags => apply_tags_to_cache(&mut state, machine, &event.data),
         Topic::Reviews => apply_reviews_to_cache(&mut state, machine, &event.data),
+        Topic::Inbox if event.kind == "inbox.changed" => apply_inbox_to_cache(&mut state, machine, &event.data),
         _ => {}
     }
     qualify::event_data(machine, &event.kind, &mut event.data);
@@ -278,7 +297,7 @@ fn apply_event(inner: &Inner, machine: &str, mut event: Event) {
 /// An offline machine has none: its rows are only in `session.list` and `task.list`, marked stale.
 pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Snapshot)> {
     let wants = |topic: Topic| topics.is_empty() || topics.contains(&topic);
-    if !(wants(Topic::Sessions) || wants(Topic::Tasks) || wants(Topic::Workspaces) || wants(Topic::Tags) || wants(Topic::Reviews)) {
+    if !(wants(Topic::Sessions) || wants(Topic::Tasks) || wants(Topic::Workspaces) || wants(Topic::Tags) || wants(Topic::Reviews) || wants(Topic::Inbox)) {
         return Vec::new();
     }
     state
@@ -292,11 +311,12 @@ pub(crate) fn remote_snapshots(state: &State, topics: &[Topic]) -> Vec<(u64, Sna
             let workspaces = wants(Topic::Workspaces).then(|| cached_workspaces(state, name)).flatten().map(|(_, rows)| rows);
             let tags = wants(Topic::Tags).then(|| cached_rows(state, name, TAGS)).flatten().map(|(_, rows)| rows);
             let reviews = wants(Topic::Reviews).then(|| cached_rows(state, name, REVIEWS)).flatten().map(|(_, rows)| rows);
-            if sessions.is_none() && tasks.is_none() && workspaces.is_none() && tags.is_none() && reviews.is_none() {
+            let inbox = wants(Topic::Inbox).then(|| cached_rows(state, name, INBOX)).flatten().map(|(_, rows)| rows);
+            if sessions.is_none() && tasks.is_none() && workspaces.is_none() && tags.is_none() && reviews.is_none() && inbox.is_none() {
                 return None;
             }
             let seq = state.links.seqs.get(name).copied().unwrap_or(0);
-            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, workspaces, tags, reviews, ..Snapshot::default() })))
+            Some((seq, qualified(name, Snapshot { machine: LOCAL_MACHINE.to_owned(), sessions, tasks, workspaces, tags, reviews, inbox, ..Snapshot::default() })))
         })
         .collect()
 }

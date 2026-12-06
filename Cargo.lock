@@ -4418,12 +4418,14 @@ dependencies = [
  "ktrlr-client",
  "ktrlr-core-client",
  "ktrlr-daemon",
+ "ktrlr-inbox",
  "ktrlr-ops",
  "ktrlr-proto",
  "ktrlr-runs",
  "ktrlr-sessions",
  "ktrlr-tasks",
  "libc",
+ "rusqlite",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -4510,6 +4512,7 @@ dependencies = [
  "ktrlr-core-client",
  "ktrlr-drive",
  "ktrlr-gitdiff",
+ "ktrlr-inbox",
  "ktrlr-ops",
  "ktrlr-proto",
  "ktrlr-reviews",
@@ -4553,6 +4556,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ktrlr-inbox"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "jiff",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yaml",
  "tempfile",
  "thiserror 2.0.21",
 ]

@@ -152,6 +152,30 @@ impl Scratch {
         self.write_file("config/daemon.json", &json.to_string());
     }
 
+    /// `PATH` with this scratch home's `bin` folder first, where `install_gh` puts a `gh` the daemon finds instead of the real one.
+    fn path_with_bin(&self) -> std::ffi::OsString {
+        let mut paths = vec![self.path("bin")];
+        paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        std::env::join_paths(paths).unwrap()
+    }
+
+    /// A `gh` that logs each call's arguments to `bin/gh-args.log` and prints `answer`, so a daemon of this home polls no real GitHub.
+    /// `set_gh_answer` changes what it prints.
+    pub fn install_gh(&self, answer: &str) {
+        std::fs::create_dir_all(self.path("bin")).unwrap();
+        self.write_executable("bin/gh", "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$*\" >> \"$d/gh-args.log\"\ncat \"$d/gh-answer.json\"\n");
+        self.set_gh_answer(answer);
+    }
+
+    pub fn set_gh_answer(&self, answer: &str) {
+        self.write_file("bin/gh-answer.json", answer);
+    }
+
+    /// How many times the daemon of this home ran `gh`.
+    pub fn gh_calls(&self) -> usize {
+        std::fs::read_to_string(self.path("bin/gh-args.log")).map_or(0, |log| log.matches("api graphql").count())
+    }
+
     pub fn hc_calls(&self) -> String {
         std::fs::read_to_string(self.path("hc-calls.log")).unwrap_or_default()
     }
@@ -166,6 +190,7 @@ impl Scratch {
             .env("KTRLR_SOCKET", root.join("s.sock"))
             .env("KTRLR_HC", root.join("hc"))
             .env("KTRLR_SSH", root.join("ssh"))
+            .env("PATH", self.path_with_bin())
             .env("KTRLR_HC_SESSION", "ktrl-test")
             // The daemon marks a claude chat's folder trusted in Claude Code's config; keep that off the real ~/.claude.json.
             .env("CLAUDE_CONFIG_DIR", root.join("claude"))
@@ -219,6 +244,7 @@ impl Scratch {
             var("KTRLR_HC", &root.join("hc")),
             var("CLAUDE_CONFIG_DIR", &root.join("claude")),
             "KTRLR_HC_SESSION=ktrl-test".into(),
+            format!("PATH={}", self.path_with_bin().to_string_lossy()),
             format!("KTRLR_DAEMON_EXIT_WITH={}", std::process::id()),
             KTRL.into(),
             "daemon".into(),

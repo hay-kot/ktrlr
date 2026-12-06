@@ -247,10 +247,13 @@ pub enum Topic {
     Notifications,
     /// Reviews of sessions' diffs: `review.changed {machine, session, review, open, unseen}` after any review write, with the counts the session tree shows.
     Reviews,
+    /// The inbox of the home machine: `inbox.changed {machine, inbox, unread, open}` after an inbox's items or seen mark change,
+    /// `inbox.item {machine, item, inboxes}` after an item is made or changes, and `inbox.sheet {machine, sheet, error}` after a sheet file is read.
+    Inbox,
 }
 
 impl Topic {
-    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews];
+    pub const ALL: &'static [Topic] = &[Topic::Tasks, Topic::Sessions, Topic::Config, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Notifications, Topic::Reviews, Topic::Inbox];
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -300,6 +303,9 @@ pub struct Snapshot {
     /// The sessions with something waiting in their reviews, each as `{machine, session, open, unseen}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviews: Option<Vec<Value>>,
+    /// The counts of each inbox, as an `inbox.changed` event carries them: `{machine, inbox, unread, open}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
