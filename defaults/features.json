@@ -9,7 +9,7 @@
         "mods": ["files", "changes"],
         "nodes": ["sessions", "pinned"],
         "views": [{ "kind": "diff", "title": "Diff", "icon": "diff", "view": "diff", "where": ["sessions"] }],
-        "commands": ["sessions.focus", "diff.open", "diff.target", "diff.next_file", "diff.prev_file", "diff.next_hunk", "diff.prev_hunk", "diff.prev_commit", "diff.next_commit", "diff.isolate", "diff.fold", "diff.rail", "diff.split", "diff.search", "diff.viewed", "diff.hide_viewed"],
+        "commands": ["sessions.focus", "diff.open", "diff.target", "diff.next_file", "diff.prev_file", "diff.next_hunk", "diff.prev_hunk", "diff.prev_commit", "diff.next_commit", "diff.isolate", "diff.fold", "diff.rail", "diff.split", "diff.search", "diff.overview", "diff.walk", "diff.dismiss", "diff.next_comment", "diff.prev_comment", "diff.stop_walk", "diff.viewed", "diff.hide_viewed"],
         "pages": [{ "layout": "code", "title": "Code", "icon": "code" }]
       },
       "hides": { "nodes": ["spaces"] }

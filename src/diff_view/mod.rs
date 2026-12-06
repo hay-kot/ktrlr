@@ -4,6 +4,7 @@
 //! (Hayden, #26). It reads through the daemon's `diff.*` ops on the session's machine and reads
 //! again on that session's `diff.changed` event, never on a timer.
 
+pub mod card;
 pub mod data;
 pub mod search;
 pub mod stream;
@@ -14,13 +15,15 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_base::input::{InputEvent, InputState};
+use gpui_base::{TextView, TextViewState};
 use serde_json::{Value, json};
 
 use crate::settings::{self, color as c, z};
 use crate::ui::select::{Select, SelectEvent, SelectItem};
 use crate::ui::{self, Icon, shell};
-use data::{Base, ChangedFile, Changes, DiffSource, FileDiff, RowKind, Target, ViewedMarks};
-use stream::{Expanded, Item, Note, Opened, RailRow, Spans};
+use card::CardHead;
+use data::{Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, DiffSource, Dismiss, FileDiff, ReviewState, RowKind, Severity, Target, ViewedMarks};
+use stream::{At, Expanded, Extras, Item, Note, Opened, Placed, RailRow, Spans};
 
 pub const VIEW: &str = "diff";
 
@@ -34,6 +37,16 @@ pub enum DiffEvent {
 }
 
 impl EventEmitter<DiffEvent> for DiffView {}
+
+/// An open agent comment as the stream and the walk see it.
+#[derive(Clone, Debug)]
+struct CardInfo {
+    comment: Comment,
+    author: String,
+    agent: String,
+    /// The rows it points at no longer read as the agent quoted them, or left the diff.
+    outdated: bool,
+}
 
 pub struct DiffView {
     session: String,
@@ -81,6 +94,22 @@ pub struct DiffView {
     cursor: Option<usize>,
     /// `daemon::diff_changes` when this view last read.
     seen: u64,
+    /// The session's open agent reviews as the daemon last said.
+    reviews: Option<ReviewState>,
+    /// `daemon::review_changes` when this view last read the reviews.
+    reviews_seen: u64,
+    /// Each read of the reviews gets a number, and answers for an older one are dropped.
+    review_read: u64,
+    /// Why the last review call failed; shown until the next one works.
+    review_error: Option<String>,
+    /// Open agent comments of the files in the diff, in the order a walk takes them. Empty outside the Branch comparison, where cards are not drawn.
+    cards: Vec<CardInfo>,
+    /// The Markdown of review summaries (`rv:<id>`) and comments (their id).
+    markdown: HashMap<String, Entity<TextViewState>>,
+    /// The card the walk is on, by its place in `cards`.
+    walk: Option<usize>,
+    /// The walk's card is not in the stream yet (its file is still being read): scroll to it when it is.
+    walk_pending: bool,
     base_picker: Entity<Select>,
     /// The second pick: the ref a branch diff compares with, or the commit to show.
     ref_picker: Entity<Select>,
@@ -247,6 +276,14 @@ impl DiffView {
             shown_match: None,
             cursor: None,
             seen: 0,
+            reviews: None,
+            reviews_seen: 0,
+            review_read: 0,
+            review_error: None,
+            cards: Vec::new(),
+            markdown: HashMap::new(),
+            walk: None,
+            walk_pending: false,
             base_picker,
             ref_picker,
             refs: Vec::new(),
@@ -255,6 +292,7 @@ impl DiffView {
             _subscriptions: subscriptions,
         };
         view.refresh(cx);
+        view.read_reviews(cx);
         view.read_branches(cx);
         view.sync_pickers(cx);
         view
@@ -345,6 +383,9 @@ impl DiffView {
                     // A pane restored with the window reads before the daemon is up: a failed read tries again on its next news.
                     if crate::daemon::diff_changes(&this.session) != this.seen || this.error.is_some() {
                         this.refresh(cx);
+                    }
+                    if crate::daemon::review_changes(&this.session) != this.reviews_seen {
+                        this.on_review_changed(cx);
                     }
                 });
                 if alive.is_err() {
@@ -574,18 +615,20 @@ impl DiffView {
         let top = self.list.logical_scroll_top();
         let anchor = self.items.get(top.item_ix).map(|item| (item.clone(), self.path_of(item.file()).map(str::to_owned)));
         let empty = HashMap::new();
-        let changes = self.changes.as_ref();
-        let files = changes.map_or(&[][..], |c| c.files.as_slice());
         // A file viewed at its current version folds once, when the stream first sees it so (a mark read from the daemon).
-        let newly: Vec<(String, String)> = files.iter().filter(|f| self.is_viewed(&f.path)).filter_map(|f| Some((f.path.clone(), self.viewed.get(&f.path)?.clone()))).filter(|key| !self.folded_for.contains(key)).collect();
+        let newly: Vec<(String, String)> = self.files().iter().filter(|f| self.is_viewed(&f.path)).filter_map(|f| Some((f.path.clone(), self.viewed.get(&f.path)?.clone()))).filter(|key| !self.folded_for.contains(key)).collect();
         for (path, version) in newly {
             self.folded.insert(path.clone());
             self.folded_for.insert((path, version));
         }
+        let order = stream::file_order(self.files(), self.tree, &self.hidden());
+        let (cards, placed) = self.arrange_cards(&order);
+        self.cards = cards;
+        self.sync_markdown(cx);
+        let extras = Extras { overview: self.reviews.as_ref().map_or(0, |r| r.open.len()), cards: placed };
         let changes = self.changes.as_ref();
         let files = changes.map_or(&[][..], |c| c.files.as_slice());
-        let order = stream::file_order(files, self.tree, &self.hidden());
-        let items = stream::items(files, &order, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split);
+        let items = stream::items_with(files, &order, if changes.is_some() { &self.loaded } else { &empty }, &self.expanded, &self.folded, self.isolate.as_deref(), self.split, &extras);
         let place = anchor.and_then(|(item, path)| {
             let file = files.iter().position(|f| Some(&f.path) == path.as_ref())?;
             match items.iter().position(|i| i.file() == file && i.same_line(&item)) {
@@ -599,7 +642,69 @@ impl DiffView {
             self.list.scroll_to(place);
         }
         self.find_matches();
+        self.keep_walk();
+        if self.walk_pending {
+            self.scroll_to_walk();
+        }
         cx.notify();
+    }
+
+    /// Whether the comparison on screen is the branch's, the one agents review.
+    fn shows_branch(&self) -> bool {
+        self.changes.as_ref().is_some_and(|c| c.resolved.base == Base::Branch)
+    }
+
+    /// The open agent comments of files in the diff in walk order (the rail's file order, a file's own comment before its rows, then by line), and where each is drawn. A comment is drawn once its file is read: under the row it ends on, or under the file's header when it is for the file or its rows left the diff.
+    fn arrange_cards(&self, order: &[usize]) -> (Vec<CardInfo>, Vec<Placed>) {
+        let (Some(state), true) = (&self.reviews, self.shows_branch()) else { return (Vec::new(), Vec::new()) };
+        let files = self.files();
+        let rank = |file: usize| order.iter().position(|&o| o == file).unwrap_or(order.len());
+        let mut found: Vec<(usize, &data::Review, &Comment)> = state
+            .open
+            .iter()
+            .flat_map(|review| review.open_comments().map(move |comment| (review, comment)))
+            .filter(|(_, comment)| comment.kind != CommentKind::Review)
+            .filter_map(|(review, comment)| Some((files.iter().position(|f| Some(&f.path) == comment.path.as_ref())?, review, comment)))
+            .filter(|(file, ..)| order.contains(file))
+            .collect();
+        found.sort_by_key(|(file, _, c)| (rank(*file), c.kind != CommentKind::File, c.start_line, c.end_line));
+        let mut cards = Vec::new();
+        let mut placed = Vec::new();
+        for (file, review, comment) in found {
+            let rows: Option<Vec<&data::Row>> = self.loaded.get(&files[file].path).filter(|d| d.state == "text").map(|d| d.hunks.iter().flat_map(|h| h.rows.iter()).collect());
+            let (at, outdated) = match (comment.kind, &rows) {
+                (CommentKind::File, _) => (Some(At::Header), false),
+                (_, None) => (None, false),
+                (_, Some(rows)) => {
+                    let (side, line) = comment.end();
+                    let fresh = data::span_quote(rows, comment.start(), comment.end()).is_some_and(|quote| quote == comment.quote);
+                    let anchored = rows.iter().any(|row| match side {
+                        data::Side::Additions => row.new_line == line,
+                        data::Side::Deletions => row.old_line == line,
+                    });
+                    (Some(if anchored { At::Line(side, line) } else { At::Header }), !fresh)
+                }
+            };
+            if let Some(at) = at {
+                placed.push(Placed { file, at, card: cards.len() });
+            }
+            let author = if review.author.is_empty() { review.agent.clone() } else { review.author.clone() };
+            cards.push(CardInfo { comment: comment.clone(), author, agent: review.agent.clone(), outdated });
+        }
+        (cards, placed)
+    }
+
+    /// Keeps a Markdown state for each summary and comment on screen and drops the ones that left.
+    fn sync_markdown(&mut self, cx: &mut Context<Self>) {
+        let mut wanted: Vec<(String, String)> = Vec::new();
+        for review in self.reviews.iter().flat_map(|r| &r.open) {
+            wanted.push((format!("rv:{}", review.id), review.summary.clone()));
+        }
+        wanted.extend(self.cards.iter().map(|card| (card.comment.id.clone(), card.comment.text.clone())));
+        self.markdown.retain(|key, _| wanted.iter().any(|(k, _)| k == key));
+        for (key, text) in wanted {
+            self.markdown.entry(key).or_insert_with(|| crate::drive_view::reader::state(&text, cx));
+        }
     }
 
     /// The texts search looks in, by item and side. A row on both sides of a split row is one text.
@@ -678,9 +783,9 @@ impl DiffView {
         self.files().get(file).map(|f| f.path.as_str())
     }
 
-    /// The file at the top of the stream: the sticky header's.
+    /// The file at the top of the stream: the sticky header's. The Overview above the files has none.
     fn current_file(&self) -> Option<usize> {
-        self.items.get(self.list.logical_scroll_top().item_ix).map(Item::file)
+        self.items.get(self.list.logical_scroll_top().item_ix).filter(|item| !matches!(item, Item::Overview(_))).map(Item::file)
     }
 
     /// The file the keys act on and the rail marks: where they last went, else the one at the top.
@@ -812,16 +917,166 @@ impl DiffView {
         }
     }
 
+    /// The daemon says this session's reviews changed. The viewed marks come from the same state and no event of their own, so another pane's mark shows here too.
+    fn on_review_changed(&mut self, cx: &mut Context<Self>) {
+        self.read_reviews(cx);
+        self.read_viewed(cx);
+    }
+
+    /// Reads the session's open agent reviews. A failed read keeps what the view had: reviews are an extra, and the diff shows without them.
+    fn read_reviews(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_empty() {
+            return;
+        }
+        self.reviews_seen = crate::daemon::review_changes(&self.session);
+        self.review_read += 1;
+        let read = self.review_read;
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.state(&session) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if read == this.review_read
+                    && let Ok(state) = result
+                {
+                    this.apply_state(state, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes the daemon's word on the reviews. A review the person has not looked at is marked seen: the pane is open on it.
+    fn apply_state(&mut self, state: ReviewState, cx: &mut Context<Self>) {
+        let unseen = state.unseen;
+        self.reviews = Some(state);
+        self.rebuild(cx);
+        if unseen {
+            let (source, session) = (self.source.clone(), self.session.clone());
+            cx.background_executor().spawn(async move { source.seen(&session) }).detach();
+        }
+    }
+
+    /// Dismisses a comment or a review. It leaves the stream at once; the daemon's answer, or a read again after a failure, settles it.
+    fn dismiss(&mut self, target: Dismiss, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.reviews {
+            match &target {
+                Dismiss::Comment(id) => state.open.iter_mut().flat_map(|r| r.comments.iter_mut()).filter(|c| &c.id == id).for_each(|c| c.status = CommentStatus::Dismissed),
+                Dismiss::Review(id) => state.open.retain(|r| &r.id != id),
+            }
+            state.open.retain(|r| r.comments.is_empty() || r.open_comments().next().is_some());
+        }
+        self.rebuild(cx);
+        let (source, session) = (self.source.clone(), self.session.clone());
+        let task = cx.background_executor().spawn(async move { source.dismiss(&session, target) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(state) => {
+                    this.review_error = None;
+                    this.apply_state(state, cx);
+                }
+                Err(e) => {
+                    this.review_error = Some(e);
+                    this.read_reviews(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Starts a walk at the first open comment of the branch comparison.
+    fn start_walk(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.shows_branch() {
+            return Err("agent comments are drawn in place only against the branch: switch to it with diff.target".into());
+        }
+        if self.cards.is_empty() {
+            return Err("no agent comment is waiting".into());
+        }
+        self.walk = Some(0);
+        self.focus_walk(cx);
+        Ok(())
+    }
+
+    fn stop_walk(&mut self, cx: &mut Context<Self>) {
+        self.walk = None;
+        self.walk_pending = false;
+        cx.notify();
+    }
+
+    fn step_walk(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(at) = self.walk else { return };
+        self.walk = Some((at as isize + by).clamp(0, self.cards.len() as isize - 1) as usize);
+        self.focus_walk(cx);
+    }
+
+    /// Brings the walk's card into view, reading its file first when it is not read yet.
+    fn focus_walk(&mut self, cx: &mut Context<Self>) {
+        self.walk_pending = true;
+        if let Some(file) = self.walk.and_then(|at| self.cards.get(at)).and_then(|c| self.files().iter().position(|f| Some(&f.path) == c.comment.path.as_ref())) {
+            self.read_window(file / stream::WINDOW, cx);
+            if self.isolate.as_ref().is_some_and(|only| self.path_of(file) != Some(only.as_str())) {
+                self.isolate = self.path_of(file).map(str::to_owned);
+                self.rebuild(cx);
+            }
+        }
+        self.scroll_to_walk();
+        cx.notify();
+    }
+
+    fn scroll_to_walk(&mut self) {
+        let Some(at) = self.walk else { return };
+        if let Some(ix) = self.items.iter().position(|i| matches!(i, Item::Card(_, card) if *card == at)) {
+            self.scroll_to_item(ix);
+            self.walk_pending = false;
+        }
+    }
+
+    /// A walk follows the comments that are left: it ends with the last one and never points past the end.
+    fn keep_walk(&mut self) {
+        self.walk = match self.walk {
+            Some(at) if !self.cards.is_empty() => Some(at.min(self.cards.len() - 1)),
+            _ => None,
+        };
+        if self.walk.is_none() {
+            self.walk_pending = false;
+        }
+    }
+
+    fn show_overview(&mut self, cx: &mut Context<Self>) {
+        self.cursor = None;
+        self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
+        cx.notify();
+    }
+
     /// Runs a `diff.*` command on this view, as a key or `ktrlr do` asked.
     pub fn act(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         match name {
             "diff.next_file" => self.step_file(1, cx),
             "diff.prev_file" => self.step_file(-1, cx),
+            // While a walk is on, n goes to the next comment, as in Hive.
+            "diff.next_hunk" if self.walk.is_some() => self.step_walk(1, cx),
             "diff.next_hunk" => self.step_hunk(1, cx),
             "diff.prev_hunk" => self.step_hunk(-1, cx),
             "diff.prev_commit" => self.step_commit(1, cx),
             "diff.next_commit" => self.step_commit(-1, cx),
             "diff.isolate" => self.toggle_isolate(cx),
+            "diff.overview" => self.show_overview(cx),
+            "diff.walk" => self.start_walk(cx)?,
+            "diff.next_comment" => self.step_walk(1, cx),
+            "diff.prev_comment" => self.step_walk(-1, cx),
+            "diff.stop_walk" => self.stop_walk(cx),
+            "diff.dismiss" => {
+                let Some(card) = self.walk.and_then(|at| self.cards.get(at)) else { return Err("diff.dismiss acts on the walk's comment: start one with diff.walk".into()) };
+                let id = card.comment.id.clone();
+                self.dismiss(Dismiss::Comment(id), cx);
+                if self.walk.is_some() {
+                    self.focus_walk(cx);
+                }
+            }
             "diff.fold" => {
                 if let Some(file) = self.key_file() {
                     self.toggle_fold(file, cx);
@@ -861,17 +1116,169 @@ impl DiffView {
             }
             other => return Err(format!("no diff command {other:?}")),
         }
-        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed }))
+        Ok(json!({ "target": self.target, "isolate": self.isolate, "split": self.split, "file": self.key_file().and_then(|f| self.path_of(f)), "matches": self.matches.len(), "match": self.current.map(|i| i + 1), "viewed": self.viewed_paths().len(), "hide_viewed": self.hide_viewed, "walk": self.walk.map(|at| at + 1), "comments": self.cards.len() }))
+    }
+
+    fn markdown(&self, key: &str) -> AnyElement {
+        match self.markdown.get(key) {
+            Some(state) => TextView::new(state).text_size(z(13.0)).into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// One open review above the files; the first also has the Overview's heading.
+    fn overview(&self, i: usize, cx: &mut Context<Self>) -> Div {
+        let Some(review) = self.reviews.as_ref().and_then(|r| r.open.get(i)) else { return div() };
+        let branch = self.shows_branch();
+        let files = self.files();
+        let comments: Vec<&Comment> = review.open_comments().collect();
+        let by_severity = |severity: Severity| comments.iter().filter(|c| c.severity.unwrap_or_default() == severity).count();
+        let mut touched: Vec<(&str, usize)> = Vec::new();
+        for path in comments.iter().filter_map(|c| c.path.as_deref()) {
+            match touched.iter_mut().find(|(p, _)| *p == path) {
+                Some((_, n)) => *n += 1,
+                None => touched.push((path, 1)),
+            }
+        }
+        let review_id = review.id.clone();
+        let heading = (i == 0).then(|| {
+            let (added, removed) = files.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
+            let changes = self.changes.as_ref();
+            let against = changes.map(|c| c.resolved.against.as_deref().map(short_ref).filter(|a| !a.is_empty()).unwrap_or_else(|| c.default_branch.clone())).unwrap_or_default();
+            let can_walk = branch && !self.cards.is_empty();
+            div()
+                .flex()
+                .flex_col()
+                .gap(z(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(z(10.0))
+                        .child(div().text_size(z(15.0)).font_weight(FontWeight::SEMIBOLD).child("Overview"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(z(12.0))
+                                .text_color(c("dim"))
+                                .child(format!("{} into {against} \u{b7} {} \u{b7} +{added} -{removed}", changes.map_or("", |c| c.branch.as_str()), if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) })),
+                        )
+                        .child(
+                            div()
+                                .id("diff-walk-start")
+                                .flex_none()
+                                .when(!can_walk, |d| d.opacity(0.5).tooltip(|_, cx| cx.new(|_| ui::Tip("Comments are walked in place, against the branch".into())).into()))
+                                .child(ui::Button::new("diff-walk", "Walk", ui::ButtonKind::Secondary).kbd("w").disabled(!can_walk).on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_walk(cx).ok();
+                                }))),
+                        ),
+                )
+                .when(!branch, |d| d.child(div().text_size(z(12.5)).text_color(c("muted")).child("Agents reviewed the branch against its base. Switch to the Branch comparison to see their comments in place.")))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(z(10.0))
+            .px(z(16.0))
+            .pt(z(if i == 0 { 14.0 } else { 4.0 }))
+            .pb(z(12.0))
+            .border_b_1()
+            .border_color(c("border"))
+            .children(heading)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(z(8.0))
+                    .child(card::agent_mark(&review.agent))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_size(z(13.0)).child(if review.author.is_empty() { review.agent.clone() } else { review.author.clone() }))
+                    .child(div().flex_1().min_w_0().truncate().text_size(z(12.0)).text_color(c("dim")).child(format!("reviewed {} \u{b7} {}", ui::ago_long(&review.created_at), short_id(&review.head))))
+                    .children(Severity::ALL.into_iter().filter(|s| by_severity(*s) > 0).map(|s| div().flex_none().child(card::severity_chip(s)).child(div().text_size(z(11.0)).text_color(c("dim")).child(s.count_label(by_severity(s))))).map(|chip| chip.flex().items_center().gap(z(4.0))))
+                    .child(card::dismiss_button(("diff-review-dismiss", i), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Review(review_id.clone()), cx)))),
+            )
+            .when(!review.summary.is_empty(), |d| d.child(self.markdown(&format!("rv:{}", review.id))))
+            .when(!touched.is_empty(), |d| {
+                d.child(div().flex().flex_wrap().gap_x(z(12.0)).gap_y(z(4.0)).font_family(mono()).text_size(z(11.5)).children(touched.into_iter().map(|(path, n)| {
+                    let file = files.iter().position(|f| f.path == path);
+                    div()
+                        .id(SharedString::from(format!("diff-touched-{i}-{path}")))
+                        .text_color(c("muted"))
+                        .when_some(file, |d, file| d.cursor_pointer().hover(|s| s.text_color(c("foreground"))).on_click(cx.listener(move |this, _, _, cx| this.reveal(file, cx))))
+                        .child(format!("{path} ({n})"))
+                })))
+            })
+    }
+
+    /// An agent comment's card, under the row it ends on.
+    fn agent_card(&self, ix: usize, cx: &mut Context<Self>) -> Div {
+        let Some(info) = self.cards.get(ix) else { return div() };
+        let id = info.comment.id.clone();
+        let head = CardHead {
+            id: SharedString::from(id.clone()),
+            author: info.author.clone().into(),
+            mark: card::agent_mark(&info.agent),
+            severity: Some(info.comment.severity.unwrap_or_default()),
+            lines: info.comment.lines_label().into(),
+            outdated: info.outdated,
+            focused: self.walk == Some(ix),
+        };
+        let dismiss = card::dismiss_button(SharedString::from(format!("{id}-dismiss")), cx.listener(move |this, _, _, cx| this.dismiss(Dismiss::Comment(id.clone()), cx)));
+        div().w_full().child(card::card(head, self.markdown(&info.comment.id), vec![dismiss]))
+    }
+
+    /// The walk's bar: where it is, what the comment is, and its keys. It floats over the stream's bottom edge, so it moves nothing.
+    fn walk_bar(&self, at: usize, cx: &mut Context<Self>) -> Div {
+        let Some(info) = self.cards.get(at) else { return div() };
+        let file = info.comment.path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p)).unwrap_or_default();
+        let key = |keys: &'static str| crate::ui::button::kbd(keys, c("muted"), c("chip"));
+        let text_button = |id: &'static str, label: &'static str, keys: &'static str| div().id(id).flex().flex_none().items_center().gap(z(5.0)).h(z(24.0)).px(z(8.0)).rounded(z(6.0)).cursor_pointer().text_size(z(12.0)).hover(|s| s.bg(c("hover"))).child(label).child(key(keys));
+        div().absolute().bottom(z(14.0)).left_0().right_0().flex().justify_center().child(
+            div()
+                .id("diff-walk-bar")
+                .debug_selector(|| "diff-walk-bar".to_owned())
+                .flex()
+                .items_center()
+                .gap(z(10.0))
+                .max_w_full()
+                .py(z(5.0))
+                .pl(z(12.0))
+                .pr(z(6.0))
+                .rounded(z(8.0))
+                .border_1()
+                .border_color(c("border"))
+                .bg(c("raised"))
+                .text_size(z(12.0))
+                .child(div().flex_none().text_color(c("dim")).child(format!("Comment {} of {}", at + 1, self.cards.len())))
+                .child(div().flex().flex_none().items_center().gap(z(5.0)).font_weight(FontWeight::MEDIUM).child(card::agent_mark(&info.agent)).child(info.author.clone()))
+                .child(div().min_w_0().truncate().font_family(mono()).text_size(z(11.5)).text_color(c("dim")).child(format!("{file} {}", info.comment.lines_label())))
+                .child(ui::icon_button("diff-walk-prev", Icon::ChevronLeft, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Previous comment (p)".into())).into()).on_click(cx.listener(|this, _, _, cx| this.step_walk(-1, cx))))
+                .child(ui::icon_button("diff-walk-next", Icon::ChevronRight, false).tooltip(|_, cx| cx.new(|_| ui::Tip("Next comment (n)".into())).into()).on_click(cx.listener(|this, _, _, cx| this.step_walk(1, cx))))
+                .child(text_button("diff-walk-dismiss", "Dismiss", "d").on_click(cx.listener(|this, _, _, cx| {
+                    let Some(id) = this.walk.and_then(|at| this.cards.get(at)).map(|c| c.comment.id.clone()) else { return };
+                    this.dismiss(Dismiss::Comment(id), cx);
+                    if this.walk.is_some() {
+                        this.focus_walk(cx);
+                    }
+                })))
+                .child(text_button("diff-walk-stop", "Stop", "esc").on_click(cx.listener(|this, _, _, cx| this.stop_walk(cx)))),
+        )
     }
 
     fn render_item(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
+        if let Item::Overview(i) = item {
+            return div().w_full().child(self.overview(i, cx)).into_any_element();
+        }
         let Some(file) = self.files().get(item.file()).cloned() else { return div().into_any_element() };
         // A list item is as wide as its content unless told otherwise, and row tints must reach the edge.
         div().w_full().child(match item {
             Item::Header(f) => self.file_header("diff-file", f, &file, cx).into_any_element(),
             Item::Gap(_) => div().h(z(12.0)).into_any_element(),
             Item::Note(_, note) => note_row(&note).into_any_element(),
+            Item::Card(_, card) => self.agent_card(card, cx).into_any_element(),
+            Item::Overview(_) => div().into_any_element(),
             Item::Hunk(_, h) => {
                 let header = self.loaded.get(&file.path).and_then(|d| d.hunks.get(h)).map(|h| h.header.clone()).unwrap_or_default();
                 div()
@@ -1175,13 +1582,15 @@ impl DiffView {
             .flex()
             .flex_col()
             .when_some(error, |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(e)))
+            .when_some(self.review_error.clone(), |d, e| d.child(div().flex_none().px(z(12.0)).py(z(6.0)).text_size(z(12.0)).text_color(ui::danger()).child(format!("Couldn't dismiss: {e}"))))
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .child(list(self.list.clone(), cx.processor(|this, ix, window, cx| this.render_item(ix, window, cx))).size_full())
-                    .when_some(sticky, |d, header| d.child(div().absolute().top_0().left_0().right_0().child(header))),
+                    .when_some(sticky, |d, header| d.child(div().absolute().top_0().left_0().right_0().child(header)))
+                    .children(self.walk.map(|at| self.walk_bar(at, cx))),
             )
             .into_any_element()
     }
@@ -1309,7 +1718,7 @@ mod tests {
     use gpui::{AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div};
     use serde_json::json;
 
-    use super::data::{Base, ChangedFile, Changes, CommitInfo, DiffSource, FileDiff, Hunk, Row, RowKind, Target};
+    use super::data::{Base, ChangedFile, Changes, CommitInfo, CommentStatus, Dismiss, DiffSource, FileDiff, Hunk, ReviewState, Row, RowKind, Target};
     use super::stream::{self, Item};
     use super::{DiffView, target_label};
 
@@ -1325,6 +1734,10 @@ mod tests {
         /// The session's viewed marks, as review.state answers them.
         marks: Arc<Mutex<super::data::ViewedMarks>>,
         refuse_marks: bool,
+        /// The open reviews, as review.state answers them.
+        reviews: Arc<Mutex<ReviewState>>,
+        dismissed: Arc<Mutex<Vec<Dismiss>>>,
+        seen_calls: Arc<Mutex<u32>>,
     }
 
     impl DiffSource for Fake {
@@ -1354,6 +1767,25 @@ mod tests {
             let mut marks = self.marks.lock().unwrap();
             if viewed { marks.insert(path.into(), version.into()) } else { marks.remove(path) };
             Ok(marks.clone())
+        }
+        fn state(&self, _: &str) -> Result<ReviewState, String> {
+            Ok(self.reviews.lock().unwrap().clone())
+        }
+        fn dismiss(&self, _: &str, target: Dismiss) -> Result<ReviewState, String> {
+            self.dismissed.lock().unwrap().push(target.clone());
+            let mut state = self.reviews.lock().unwrap();
+            match &target {
+                Dismiss::Comment(id) => state.open.iter_mut().flat_map(|r| r.comments.iter_mut()).filter(|c| &c.id == id).for_each(|c| c.status = CommentStatus::Dismissed),
+                Dismiss::Review(id) => state.open.retain(|r| &r.id != id),
+            }
+            state.open.retain(|r| r.open_comments().next().is_some());
+            Ok(state.clone())
+        }
+        fn seen(&self, _: &str) -> Result<ReviewState, String> {
+            *self.seen_calls.lock().unwrap() += 1;
+            let mut state = self.reviews.lock().unwrap();
+            state.unseen = false;
+            Ok(state.clone())
         }
     }
 
@@ -1616,6 +2048,134 @@ mod tests {
         cx.read(|cx| {
             let v = view.read(cx);
             assert_eq!((v.viewed_paths().len(), v.viewed_error.as_deref()), (0, Some("the store is busy")), "and goes back when the daemon refuses it");
+        });
+    }
+
+    /// One open review by claude on src/f0000.rs: a fresh comment on L5, a stale one on L9 (its quote is not what the rows read) and a file comment.
+    fn reviewed(unseen: bool) -> ReviewState {
+        let comment = |id: &str, kind: &str, line: u32, quote: &str, severity: &str| json!({ "id": id, "review": "rv-1", "kind": kind, "path": "src/f0000.rs", "start_side": "additions", "start_line": line, "end_side": "additions", "end_line": line, "quote": quote, "text": format!("text of {id}"), "severity": severity, "status": "open" });
+        serde_json::from_value(json!({
+            "unseen": unseen,
+            "open": [{ "id": "rv-1", "author": "claude", "agent": "claude", "head": "abc1234", "summary": "Looks **mostly** fine.", "created_at": "2026-12-05T02:21:49.170000000Z", "comments": [
+                comment("rc-9", "lines", 9, "+something else", "note"),
+                comment("rc-5", "lines", 5, "+fn a() {}", "issue"),
+                comment("rc-f", "file", 0, "", "suggestion"),
+            ] }]
+        }))
+        .unwrap()
+    }
+
+    fn open_reviewed(cx: &mut TestAppContext, unseen: bool) -> (Entity<DiffView>, &mut VisualTestContext, Fake) {
+        let fake = Fake { changes: changed(2), reviews: Arc::new(Mutex::new(reviewed(unseen))), ..Fake::default() };
+        let spare = Fake { changes: fake.changes.clone(), reviews: fake.reviews.clone(), dismissed: fake.dismissed.clone(), seen_calls: fake.seen_calls.clone(), ..Fake::default() };
+        let (view, cx) = open(cx, fake);
+        (view, cx, spare)
+    }
+
+    fn card_after(view: &Entity<DiffView>, cx: &mut VisualTestContext, anchor: Item) -> Option<String> {
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let at = v.items.iter().position(|i| *i == anchor)?;
+            match v.items.get(at + 1) {
+                Some(Item::Card(_, card)) => Some(v.cards[*card].comment.id.clone()),
+                _ => None,
+            }
+        })
+    }
+
+    #[gpui::test]
+    fn cards_sit_under_their_rows_and_a_card_whose_rows_changed_says_outdated(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_reviewed(cx, false);
+        assert_eq!(card_after(&view, cx, Item::Header(0)).as_deref(), Some("rc-f"), "a file comment sits under the file header");
+        assert_eq!(card_after(&view, cx, Item::Row(0, 0, 0)).as_deref(), Some("rc-5"));
+        assert_eq!(card_after(&view, cx, Item::Row(0, 1, 0)).as_deref(), Some("rc-9"));
+        assert_eq!(card_after(&view, cx, Item::Row(1, 0, 0)), None, "the other file has no comment");
+        cx.read(|cx| {
+            let v = view.read(cx);
+            let outdated: Vec<(&str, bool)> = v.cards.iter().map(|c| (c.comment.id.as_str(), c.outdated)).collect();
+            assert_eq!(outdated, [("rc-f", false), ("rc-5", false), ("rc-9", true)], "walk order: the file comment first, then by line");
+            assert!(matches!(v.items.first(), Some(Item::Overview(0))));
+        });
+    }
+
+    #[gpui::test]
+    fn a_split_stream_puts_the_card_under_the_pair_with_its_row(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_reviewed(cx, false);
+        act(&view, cx, "diff.split", json!({}));
+        assert_eq!(card_after(&view, cx, Item::Pair(0, 0, None, Some(0))).as_deref(), Some("rc-5"));
+    }
+
+    #[gpui::test]
+    fn another_comparison_draws_no_agent_cards_and_walk_says_why(cx: &mut TestAppContext) {
+        let (view, cx, _) = open_reviewed(cx, false);
+        act(&view, cx, "diff.target", json!({ "base": "staged" }));
+        // The fake answers with the branch it was given; the pane asks for the staged one.
+        view.update(cx, |v, cx| {
+            v.changes.as_mut().unwrap().resolved.base = Base::Staged;
+            v.rebuild(cx);
+        });
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert!(v.cards.is_empty() && !v.items.iter().any(|i| matches!(i, Item::Card(..))));
+            assert!(matches!(v.items.first(), Some(Item::Overview(0))), "the Overview still lists the review");
+        });
+        let err = view.update_in(cx, |v, window, cx| v.act("diff.walk", &json!({}), window, cx)).unwrap_err();
+        assert!(err.contains("branch"), "{err}");
+    }
+
+    #[gpui::test]
+    fn a_walk_goes_in_rail_order_dismisses_and_stops(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        assert_eq!(act(&view, cx, "diff.walk", json!({}))["walk"], 1);
+        assert_eq!(act(&view, cx, "diff.next_hunk", json!({}))["walk"], 2, "n is the next comment while walking");
+        assert_eq!(act(&view, cx, "diff.next_comment", json!({}))["walk"], 3);
+        assert_eq!(act(&view, cx, "diff.next_comment", json!({}))["walk"], 3, "the last stays");
+        assert_eq!(act(&view, cx, "diff.prev_comment", json!({}))["walk"], 2);
+        assert_eq!(act(&view, cx, "diff.stop_walk", json!({}))["walk"], serde_json::Value::Null);
+        assert_eq!(act(&view, cx, "diff.next_hunk", json!({}))["walk"], serde_json::Value::Null, "n steps hunks again once the walk stopped");
+        act(&view, cx, "diff.walk", json!({}));
+        assert_eq!(act(&view, cx, "diff.next_comment", json!({}))["walk"], 2);
+        let after = act(&view, cx, "diff.dismiss", json!({}));
+        assert_eq!((after["walk"].clone(), after["comments"].clone()), (json!(2), json!(2)), "the next comment takes its place");
+        assert_eq!(*spare.dismissed.lock().unwrap(), [Dismiss::Comment("rc-5".into())]);
+        assert_eq!(act(&view, cx, "diff.dismiss", json!({}))["comments"], 1);
+        assert_eq!(act(&view, cx, "diff.dismiss", json!({}))["walk"], serde_json::Value::Null, "the last dismiss ends the walk");
+        assert!(view.update_in(cx, |v, window, cx| v.act("diff.dismiss", &json!({}), window, cx)).is_err(), "no walk, nothing to dismiss");
+        cx.read(|cx| assert!(view.read(cx).items.iter().all(|i| !matches!(i, Item::Overview(_) | Item::Card(..))), "everything dismissed leaves no Overview"));
+    }
+
+    #[gpui::test]
+    fn dismissing_a_whole_review_sends_its_id(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, false);
+        view.update(cx, |v, cx| v.dismiss(Dismiss::Review("rv-1".into()), cx));
+        cx.run_until_parked();
+        assert_eq!(*spare.dismissed.lock().unwrap(), [Dismiss::Review("rv-1".into())]);
+        cx.read(|cx| assert!(view.read(cx).reviews.as_ref().unwrap().open.is_empty()));
+    }
+
+    #[gpui::test]
+    fn opening_on_an_unseen_review_marks_it_seen_once(cx: &mut TestAppContext) {
+        let (view, cx, spare) = open_reviewed(cx, true);
+        assert_eq!(*spare.seen_calls.lock().unwrap(), 1);
+        view.update(cx, |v, cx| v.on_review_changed(cx));
+        cx.run_until_parked();
+        assert_eq!(*spare.seen_calls.lock().unwrap(), 1, "the next read finds it seen");
+    }
+
+    #[gpui::test]
+    fn a_review_event_reads_the_reviews_and_the_viewed_marks_again(cx: &mut TestAppContext) {
+        let fake = Fake { changes: changed(1), ..Fake::default() };
+        let (marks, reviews) = (fake.marks.clone(), fake.reviews.clone());
+        let (view, cx) = open(cx, fake);
+        cx.read(|cx| assert!(view.read(cx).viewed.is_empty() && view.read(cx).reviews.as_ref().is_some_and(|r| r.open.is_empty())));
+        marks.lock().unwrap().insert("src/f0000.rs".into(), "v1".into());
+        *reviews.lock().unwrap() = reviewed(false);
+        view.update(cx, |v, cx| v.on_review_changed(cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let v = view.read(cx);
+            assert_eq!(v.viewed.get("src/f0000.rs").map(String::as_str), Some("v1"), "another pane's viewed mark shows here");
+            assert_eq!(v.cards.len(), 3);
         });
     }
 }

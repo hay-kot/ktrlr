@@ -34,7 +34,7 @@ pub const DEFAULTS: &str = include_str!("../defaults/keys.json");
 pub const DEFAULTS: &str = include_str!("../defaults/keys.macos.json");
 
 // Exact originals from release tags, deduplicated across herdr v0.1.4–v0.1.15
-// and ktrlr v0.1.1 and v0.1.2 (the `-ktrlr-` files), v0.1.3, v0.1.19, v0.1.21, v0.1.54 and v0.1.68.
+// and ktrlr v0.1.1 and v0.1.2 (the `-ktrlr-` files), v0.1.3, v0.1.19, v0.1.21, v0.1.54, v0.1.68 and v0.1.71.
 // Keep these when defaults change: only untouched shipped files may migrate.
 #[cfg(any(not(target_os = "macos"), test))]
 const SHIPPED_KEYS: &[&str] = &[
@@ -48,6 +48,7 @@ const SHIPPED_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.21-keys.json"),
     include_str!("keys/shipped/v0.1.54-keys.json"),
     include_str!("keys/shipped/v0.1.68-keys.json"),
+    include_str!("keys/shipped/v0.1.71-keys.json"),
 ];
 #[cfg(any(target_os = "macos", test))]
 const SHIPPED_MACOS_KEYS: &[&str] = &[
@@ -61,6 +62,7 @@ const SHIPPED_MACOS_KEYS: &[&str] = &[
     include_str!("keys/shipped/v0.1.21-keys.macos.json"),
     include_str!("keys/shipped/v0.1.54-keys.macos.json"),
     include_str!("keys/shipped/v0.1.68-keys.macos.json"),
+    include_str!("keys/shipped/v0.1.71-keys.macos.json"),
 ];
 
 #[derive(serde::Deserialize)]

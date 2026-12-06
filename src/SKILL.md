@@ -194,7 +194,10 @@ ktrlr do file.edit --session box/s-2 --path src/main.rs --line 12
 
 An agent puts a review of the session's branch with `ktrl review put` (the review's
 comments sit on rows of the same diff); `ktrl review state <session>` and `ktrl review
-list --repo owner/repo` read them. The pane does not draw them yet.
+list --repo owner/repo` read them. The diff pane shows them: the Overview above the files, and each
+comment as a card under its rows in the Branch comparison. `diff.walk` steps through the comments
+(`diff.next_comment`, `diff.prev_comment`, `diff.dismiss`, `diff.stop_walk`) and `diff.overview` goes to the top.
+A session with a review the person has not seen has a dot on its row.
 
 A recycle or delete a person confirms takes the session out of the tree at once,
 terminals included. A stop dims the row ("stopping..."). If the daemon fails the

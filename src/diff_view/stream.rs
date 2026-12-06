@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use gpui::HighlightStyle;
 
-use super::data::{ChangedFile, FileDiff, Hunk, Row, RowKind};
+use super::data::{ChangedFile, FileDiff, Hunk, Row, RowKind, Side};
 
 /// Files `diff.files` reads at once, as Hive's `READ_WINDOW` (the op's own limit).
 pub const WINDOW: usize = 200;
@@ -20,6 +20,10 @@ pub const MORE_LINES: u32 = 20;
 /// One line of the stream. Files are indexes into `Changes.files`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
+    /// One open agent review above the files, by its place in the review state. The first one carries the Overview's heading.
+    Overview(usize),
+    /// An agent comment's card: file, and its place in the view's cards.
+    Card(usize, usize),
     Header(usize),
     Hunk(usize, usize),
     /// File, hunk, row in hunk.
@@ -38,7 +42,9 @@ pub enum Item {
 impl Item {
     pub fn file(&self) -> usize {
         match self {
-            Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Pair(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
+            // The Overview is above every file: window 0 is read anyway.
+            Item::Overview(_) => 0,
+            Item::Card(f, _) | Item::Header(f) | Item::Hunk(f, _) | Item::Row(f, ..) | Item::Pair(f, ..) | Item::Note(f, _) | Item::Expand(f, _) | Item::Opened(f, ..) | Item::Gap(f) => *f,
         }
     }
 
@@ -161,16 +167,55 @@ pub fn file_order(files: &[ChangedFile], tree: bool, hidden: &HashSet<String>) -
     rail_rows(files, tree, &HashSet::new(), hidden).into_iter().filter_map(|row| if let RailRow::File { file, .. } = row { Some(file) } else { None }).collect()
 }
 
+/// Where a card sits in its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum At {
+    /// Under the file's header: a file comment, or one whose rows left the diff.
+    Header,
+    /// Under the row at this line of this side.
+    Line(Side, u32),
+}
+
+/// A card and where it is drawn: `card` is its place in the view's cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub file: usize,
+    pub at: At,
+    pub card: usize,
+}
+
+/// What the stream holds besides the diff itself.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    /// How many Overview items open the stream.
+    pub overview: usize,
+    pub cards: Vec<Placed>,
+}
+
+fn on_line(row: &Row, side: Side, line: u32) -> bool {
+    match side {
+        Side::Additions => row.new_line == line,
+        Side::Deletions => row.old_line == line,
+    }
+}
+
 /// The stream: each shown file's header in `order`, then its hunks' rows unless it is folded.
 /// `isolate` shows one file alone; `split` pairs the old and new sides' rows.
 pub fn items(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool) -> Vec<Item> {
-    let mut items = Vec::new();
+    items_with(files, order, loaded, expanded, folded, isolate, split, &Extras::default())
+}
+
+/// `items` with the Overview and the agent cards.
+#[allow(clippy::too_many_arguments)]
+pub fn items_with(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, FileDiff>, expanded: &Expanded, folded: &HashSet<String>, isolate: Option<&str>, split: bool, extras: &Extras) -> Vec<Item> {
+    let mut items: Vec<Item> = (0..extras.overview).map(Item::Overview).collect();
     for (f, file) in order.iter().filter_map(|&f| Some((f, files.get(f)?))) {
         if isolate.is_some_and(|only| only != file.path) {
             continue;
         }
         items.push(Item::Header(f));
         if !folded.contains(&file.path) {
+            items.extend(extras.cards.iter().filter(|p| p.file == f && p.at == At::Header).map(|p| Item::Card(f, p.card)));
             match loaded.get(&file.path) {
                 None => items.push(Item::Note(f, Note::Loading)),
                 Some(diff) => match note_of(diff) {
@@ -193,10 +238,18 @@ pub fn items(files: &[ChangedFile], order: &[usize], loaded: &HashMap<String, Fi
                             }
                             if let Some(hunk) = diff.hunks.get(gap) {
                                 items.push(Item::Hunk(f, gap));
+                                // A card sits under the row it ends on; a split row holds two, and a card goes under the pair that has its row.
+                                let cards_under = |rows: &[usize]| extras.cards.iter().filter(move |p| p.file == f && matches!(p.at, At::Line(side, line) if rows.iter().any(|&r| hunk.rows.get(r).is_some_and(|row| on_line(row, side, line))))).map(|p| Item::Card(f, p.card)).collect::<Vec<_>>();
                                 if split {
-                                    items.extend(pairs(&hunk.rows).into_iter().map(|(old, new)| Item::Pair(f, gap, old, new)));
+                                    for (old, new) in pairs(&hunk.rows) {
+                                        items.push(Item::Pair(f, gap, old, new));
+                                        items.extend(cards_under(&[old, new].into_iter().flatten().collect::<Vec<_>>()));
+                                    }
                                 } else {
-                                    items.extend((0..hunk.rows.len()).map(|r| Item::Row(f, gap, r)));
+                                    for r in 0..hunk.rows.len() {
+                                        items.push(Item::Row(f, gap, r));
+                                        items.extend(cards_under(&[r]));
+                                    }
                                 }
                             }
                         }

@@ -944,7 +944,13 @@ The main ones:
   then show the next file alone), `o` `diff.fold`, `b` `diff.rail` (hide the
   rail), `s` `diff.split` and `/` (and Cmd+F on macOS) `diff.search` (the
   keyboard to the search field; `{query?, step?}` searches and steps from a
-  script, and answers `matches` and `match`). Each takes `pane`; without it, the focused diff pane, else the only one.
+  script, and answers `matches` and `match`), `r` `diff.overview`, `w` `diff.walk`, `d` `diff.dismiss`,
+  `p` `diff.prev_comment` and `escape` `diff.stop_walk`. An agent's review (`ktrl review put`) shows in the
+  pane: the Overview above the files holds each open review's summary, counts and files with Walk and
+  Dismiss all, and each comment is a card under its rows in the Branch comparison (outdated when the rows
+  changed since it was written; other comparisons only say so on the Overview). A walk steps the comments in
+  rail order: `n`/`diff.next_comment` and `p` move, `d` dismisses, `escape` stops. Opening the pane marks the
+  reviews seen, which clears the dot on the session's row. Each takes `pane`; without it, the focused diff pane, else the only one.
   `file.edit {session, path, line?, pane?}` opens a file of a session's checkout
   (path as `ktrl diff changes` names it) at `line` in the person's editor, chosen
   by settings.json `editor`. The terminal editor (the default) runs `$VISUAL` or
