@@ -1,0 +1,13 @@
+\033[1;35mπ pi\033[0m
+
+\033[2m> Cache the Rust build in CI.\033[0m
+
+@sleep 0.4
+read .github/workflows/ci.yml
+edit .github/workflows/ci.yml  +12 -2
+  cache target/ and ~/.cargo keyed on Cargo.lock
+
+bash: act -j build
+  \033[32mbuild: cache hit, 1m42s (was 6m10s)\033[0m
+
+working on the release job next...

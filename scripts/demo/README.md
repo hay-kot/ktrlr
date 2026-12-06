@@ -1,0 +1,16 @@
+# Demo captures
+
+Screenshots of the real app on a made-up world, for the site and the README. Runs on macOS against the installed Ktrlr.app (or `KTRLR_APP_BIN`).
+
+```sh
+scripts/demo/run up            # scratch app + demo world under /var/tmp/ktrlr-demo
+scripts/demo/run shot out.png  # the window, once status toasts have closed
+scripts/demo/run down          # stop it and delete the scratch home
+```
+
+Nothing touches your real home, daemon or core session. The scratch app gets its own `KTRLR_APP_HOME`, `HC_SESSION` and `XDG_STATE_HOME`, and an unreachable release feed so it never downloads an update.
+
+- `seed` makes three repos (`acme/api`, `acme/web`, `acme/infra`), a session on each and an epic with three tasks.
+- `fake-agent` stands in for an agent. It prints a transcript from `transcripts/` and reports a status over OSC 7501, so the sidebar shows real states. `run up` links it as `claude`, `codex` and `pi`, so the sidebar shows those names.
+
+`scripts/notes-clips/` is the older Linux-only tool for release-note clips. It drives the pointer through a Weston sandbox.

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Fills a scratch Ktrlr home with a made-up demo world: three small repos,
+# a session on each running scripts/demo/fake-agent, and an epic with tasks.
+# Needs KTRLR_APP_HOME set to the scratch home (never your real one).
+set -euo pipefail
+: "${KTRLR_APP_HOME:?set KTRLR_APP_HOME to a scratch home}"
+[[ $KTRLR_APP_HOME != "$HOME/.config/ktrlr" ]] || { echo "refusing the real home" >&2; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+ktrl=${KTRL_BIN:-ktrl}
+repos=$(dirname "$KTRLR_APP_HOME")/repos
+
+repo() {
+  local name=$1 dir=$repos/$1
+  [[ -d $dir/.git ]] && return
+  mkdir -p "$dir/src"
+  printf '# acme/%s\n' "$name" >"$dir/README.md"
+  printf 'export const name = "%s";\n' "$name" >"$dir/src/index.ts"
+  git -C "$dir" init -q -b main
+  git -C "$dir" remote add origin "git@github.com:acme/$name.git"
+  git -C "$dir" add -A
+  git -C "$dir" -c user.name=Demo -c user.email=demo@example.com -c commit.gpgsign=false commit -qm "Start $name"
+}
+for r in api web infra; do repo "$r"; done
+
+# DEMO_BIN holds fake-agent under each agent's name (claude, codex, pi).
+agent() { printf '%q %q %q %q' "${DEMO_BIN:?}/$1" "$2" "$3" "$here/transcripts/$4.txt"; }
+
+"$ktrl" session create --input - --wait >/dev/null <<JSON
+[
+  {"name":"api-auth","path":"$repos/api","agent":"$(agent claude claude-code done api-auth)"},
+  {"name":"web-pricing","path":"$repos/web","agent":"$(agent codex codex blocked web-pricing)"},
+  {"name":"infra-ci","path":"$repos/infra","agent":"$(agent pi pi working infra-ci)"}
+]
+JSON
+
+epic=$("$ktrl" task create --type epic "Launch the new login" | jq -r .id)
+"$ktrl" task create --parent-id "$epic" "Rate limit the login endpoint" --repo acme/api >/dev/null
+"$ktrl" task create --parent-id "$epic" "Pricing page on the card layout" --repo acme/web >/dev/null
+"$ktrl" task create --parent-id "$epic" "Cache the Rust build in CI" --repo acme/infra >/dev/null
+echo "seeded $repos and 3 sessions"
