@@ -25,11 +25,6 @@ pub const NODE_FIELDS: &str = "__typename
         labels(first: 20) { nodes { name } }
       }";
 
-/// Whether `answer` is a GraphQL answer with a `data` object, whatever errors come with it.
-pub fn has_data(answer: &str) -> bool {
-    serde_json::from_str::<Value>(answer).is_ok_and(|root| root.get("data").is_some_and(Value::is_object))
-}
-
 /// The items among a search's `nodes`. A node of another type (a search can return others), a null node (one the token may not
 /// read, such as a pull request in an organization that enforces SAML SSO) and a node missing its number or repository are skipped.
 pub fn parse_nodes(nodes: &[Value], scope: &str) -> Vec<Observation> {
@@ -156,14 +151,7 @@ mod tests {
     #[test]
     fn a_node_forbidden_by_saml_is_skipped_and_the_rest_of_the_answer_counts() {
         let pr = json!({"__typename": "PullRequest", "number": 7, "title": "Open", "url": "u", "state": "OPEN", "updatedAt": "2026-12-05T10:00:00Z", "repository": {"nameWithOwner": "acme/app"}});
-        let answer = json!({"data": {"search": {"nodes": [pr.clone(), null]}},
-            "errors": [{"type": "FORBIDDEN", "path": ["search", "nodes", 1], "extensions": {"saml_failure": true}, "message": "Resource protected by organization SAML enforcement."}]})
-        .to_string();
-        assert!(has_data(&answer));
         let nodes = [pr, Value::Null];
         assert_eq!(parse_nodes(&nodes, "github.com").iter().map(|item| item.key_id.as_str()).collect::<Vec<_>>(), ["acme/app#7"]);
-        assert!(!has_data(&json!({"errors": [{"message": "Bad credentials"}]}).to_string()));
-        assert!(!has_data(&json!({"data": null, "errors": []}).to_string()));
-        assert!(!has_data("gh: not json"));
     }
 }

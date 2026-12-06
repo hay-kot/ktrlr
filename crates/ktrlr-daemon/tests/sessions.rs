@@ -4726,10 +4726,11 @@ fn search_data(nodes: Vec<Value>) -> String {
 }
 
 /// A `gh` that logs its arguments to `gh-args.log` and one line per call to `gh-calls.log` (`search` or `lookup`), and prints
-/// `gh-answer.json` of the data home, or fails while `gh-fail` exists there. A search exits with the code in `gh-exit`, if any.
+/// `gh-answer.json` of the data home, after `gh-head` (a status line and headers) if there is one, or fails while `gh-fail` exists
+/// there. A search exits with the code in `gh-exit`, if any.
 fn fake_search_gh(h: &Harness, answer: &str) {
     let path = h.paths.data_home.join("fake-gh");
-    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *issueOrPullRequest*) echo lookup >> \"$d/gh-calls.log\"; if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\necho search >> \"$d/gh-calls.log\"\ncat \"$d/gh-answer.json\"\nexit $(cat \"$d/gh-exit\" 2>/dev/null || echo 0)\n";
+    let script = "#!/bin/sh\nd=$(dirname \"$0\")\n[ \"$GH_PROMPT_DISABLED\" = 1 ] || exit 9\necho \"$*\" >> \"$d/gh-args.log\"\nif [ -f \"$d/gh-fail\" ]; then echo 'HTTP 401: Bad credentials' >&2; exit 1; fi\ncase \"$*\" in *issueOrPullRequest*) echo lookup >> \"$d/gh-calls.log\"; if [ -f \"$d/gh-lookup.json\" ]; then cat \"$d/gh-lookup.json\"; else echo '{\"data\":{}}'; fi; exit 0;; esac\necho search >> \"$d/gh-calls.log\"\n[ -f \"$d/gh-head\" ] && cat \"$d/gh-head\"\ncat \"$d/gh-answer.json\"\nexit $(cat \"$d/gh-exit\" 2>/dev/null || echo 0)\n";
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     set_search_answer(h, answer);
@@ -4792,7 +4793,7 @@ fn an_inbox_sheet_file_fills_its_inbox_from_a_gh_search_and_a_bad_edit_keeps_the
     assert!(source["last_poll_at"].as_i64().unwrap() > 0);
 
     let args = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
-    assert!(args.starts_with("api graphql -f query=") && args.contains("q0=is:open is:pr author:@me sort:updated-desc") && args.contains("first: 25"), "{args}");
+    assert!(args.starts_with("api -i graphql -f query=") && args.contains("q0=is:open is:pr author:@me sort:updated-desc") && args.contains("first: 25"), "{args}");
 
     let items = conn.call("inbox_item.list", json!({"inbox": "work/mine"})).unwrap();
     let rows = items["items"].as_array().unwrap();
@@ -4881,7 +4882,7 @@ fn a_sheet_that_never_read_lists_with_its_error_and_an_unchanged_poll_publishes_
     write_sheet(&h, "work", INBOX_SHEET);
     sub.event_until(|kind, data| kind == "inbox.item" && data["inboxes"] == json!(["local/work/mine"]));
     conn.call("inbox.refresh", json!({})).unwrap();
-    wait_until("a second poll", || std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api graphql").count() >= 2);
+    wait_until("a second poll", || std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count() >= 2);
     sub.set_read_timeout(Duration::from_millis(600));
     let quiet = std::iter::from_fn(|| sub.try_event()).any(|(kind, _)| kind == "inbox.item");
     assert!(!quiet, "a poll that finds nothing new writes and publishes nothing");
@@ -4924,10 +4925,10 @@ fn archived_titles(conn: &mut Conn, inbox: &str) -> Vec<String> {
 }
 
 fn refresh_and_wait(h: &Harness, conn: &mut Conn) {
-    let before = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api graphql").count();
+    let before = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count();
     conn.call("inbox.refresh", json!({"inbox": "work/mine"})).unwrap();
     wait_until("the poll to finish", || {
-        std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api graphql").count() > before && conn.call("inbox.list", json!({})).unwrap()["sources"][0]["last_poll_at"].is_i64()
+        std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap().matches("api -i graphql").count() > before && conn.call("inbox.list", json!({})).unwrap()["sources"][0]["last_poll_at"].is_i64()
     });
 }
 
@@ -5161,7 +5162,7 @@ fn inbox_count(conn: &mut Conn, inbox: &str) -> usize {
 }
 
 fn gh_polls(h: &Harness) -> usize {
-    std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).map_or(0, |log| log.matches("api graphql").count())
+    std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).map_or(0, |log| log.matches("api -i graphql").count())
 }
 
 fn start_split(h: &Harness, conn: &mut Conn, code: &str) {
@@ -5521,7 +5522,7 @@ fn identical_github_searches_share_one_request_and_their_dropped_items_one_looku
     // Before the shared client every source looked its dropped items up on its own: 3 lookups.
     assert_eq!(take_gh_calls(&h), (1, 1), "one search request, and one lookup for the item all three sources dropped");
     let args = std::fs::read_to_string(h.paths.data_home.join("gh-args.log")).unwrap();
-    let lookup = args.split("api graphql").find(|call| call.contains("issueOrPullRequest")).unwrap();
+    let lookup = args.split("api -i graphql").find(|call| call.contains("issueOrPullRequest")).unwrap();
     assert!(lookup.contains("o0=acme") && lookup.contains("n0=app") && lookup.contains("i0=8") && !lookup.contains("a1:"), "the item is asked once: {lookup}");
 }
 
@@ -5539,4 +5540,30 @@ fn a_search_answer_with_a_saml_forbidden_node_still_fills_the_inbox() {
     wait_until("the inbox to fill", || inbox_count(&mut conn, "work/mine") == 1);
     let listed = conn.call("inbox.list", json!({})).unwrap();
     assert_eq!(listed["sources"][0]["error"], Value::Null, "{listed}");
+}
+
+#[test]
+fn a_github_rate_limit_pauses_the_sources_keeps_their_items_and_says_until_when() {
+    let h = Harness::start();
+    fake_search_gh(&h, &search_answer(&[(7, "Add inbox", "2026-12-05T10:00:00Z")]));
+    let mut conn = h.conn();
+    write_sheet(&h, "work", INBOX_SHEET);
+    wait_until("the inbox to fill", || inbox_count(&mut conn, "work/mine") == 1);
+    take_gh_calls(&h);
+
+    std::fs::write(h.paths.data_home.join("gh-head"), "HTTP/2.0 403 Forbidden\r\nRetry-After: 600\r\n\r\n").unwrap();
+    set_search_answer(&h, &json!({"message": "You have exceeded a secondary rate limit."}).to_string());
+    std::fs::write(h.paths.data_home.join("gh-exit"), "1").unwrap();
+    refresh_all(&mut conn);
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let error = listed["sources"][0]["error"].as_str().unwrap_or_default().to_owned();
+    assert!(error.starts_with("GitHub rate limit: paused until ") && error.contains("secondary rate limit"), "{listed}");
+    assert_eq!(inbox_count(&mut conn, "work/mine"), 1, "the items stay");
+    assert_eq!(take_gh_calls(&h), (1, 0));
+
+    refresh_all(&mut conn);
+    assert_eq!(take_gh_calls(&h), (0, 0), "nothing goes to GitHub while it is paused");
+    let preview = conn.call("inbox.preview", json!({"sheet": "other", "text": sheet_into("Other", "is:open assignee:@me")})).unwrap();
+    assert!(preview["nodes"][0]["error"].as_str().unwrap_or_default().starts_with("GitHub rate limit"), "{preview}");
+    assert_eq!(take_gh_calls(&h), (0, 0));
 }

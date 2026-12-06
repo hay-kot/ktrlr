@@ -29,36 +29,43 @@ impl Github {
         if wanted.is_empty() {
             return;
         }
-        lock(&self.client).prefetch(wanted, now, &mut |request: &Request| graphql(gh, request.gh_args()));
+        let mut client = lock(&self.client);
+        client.prefetch(wanted, now, &mut |request: &Request| graphql(gh, request.gh_args()));
+        log_pauses(&mut client);
     }
 
     /// One search's answer, asked again when it is older than `max_age` at `now`.
     pub(crate) fn search(&self, gh: &Path, key: &SearchKey, max_age: Duration, now: Instant) -> Result<Vec<Observation>, String> {
         let mut client = lock(&self.client);
         client.prefetch(&[(key.clone(), max_age)], now, &mut |request: &Request| graphql(gh, request.gh_args()));
-        client.search(key).unwrap_or_else(|| Err("the search was not asked".to_owned()))
+        log_pauses(&mut client);
+        client.answer(key, max_age, now)
     }
-}
 
-impl Github {
     /// The state of each item on one host (`Client::lookup`).
     pub(crate) fn lookup(&self, gh: &Path, host: Option<&str>, refs: &[ItemRef]) -> Lookup {
-        lock(&self.client).lookup(host, refs, &mut |request: &Request| graphql(gh, request.gh_args()))
+        let mut client = lock(&self.client);
+        let lookup = client.lookup(host, refs, &mut |request: &Request| graphql(gh, request.gh_args()));
+        log_pauses(&mut client);
+        lookup
     }
 }
 
-/// Runs one `gh api graphql` call and returns the answer it printed.
-///
-/// `gh` exits 1 whenever the answer carries `errors`, even next to full `data`: a search that matches a pull request in an
-/// organization that enforces SAML SSO gets a FORBIDDEN error for that one node, and a lookup of a deleted repository a NOT_FOUND
-/// for its alias. An answer with `data` is still an answer, and the parsers skip the parts the errors name.
+fn log_pauses(client: &mut Client) {
+    for pause in client.take_new_pauses() {
+        tracing::warn!(%pause, "github requests paused");
+    }
+}
+
+/// Runs one `gh api -i graphql` call and returns what it printed: the status line, the headers and the body. `gh` exits 1 for
+/// any answer that carries errors, even next to full `data`, so the exit code says nothing the answer does not; an error is a call
+/// that printed nothing.
 pub(crate) fn graphql(gh: &Path, args: Vec<String>) -> Result<String, String> {
     let mut command = Command::new(gh);
     command.args(args).env("GH_PROMPT_DISABLED", "1");
     let answer = capture_command_capped(command, None, CALL_TIMEOUT, MAX_ANSWER).map_err(|e| format!("gh did not run: {e}"))?;
-    let stdout = String::from_utf8_lossy(&answer.stdout).into_owned();
-    if answer.code == 0 || ::inbox::github::has_data(&stdout) {
-        return Ok(stdout);
+    if !answer.stdout.is_empty() {
+        return Ok(String::from_utf8_lossy(&answer.stdout).into_owned());
     }
     let stderr = String::from_utf8_lossy(&answer.stderr);
     let reason = stderr.trim().lines().next().unwrap_or_default();

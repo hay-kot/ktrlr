@@ -190,7 +190,7 @@ impl Scratch {
 
     /// How many times the daemon of this home ran `gh`.
     pub fn gh_calls(&self) -> usize {
-        std::fs::read_to_string(self.path("bin/gh-args.log")).map_or(0, |log| log.matches("api graphql").count())
+        std::fs::read_to_string(self.path("bin/gh-args.log")).map_or(0, |log| log.matches("api -i graphql").count())
     }
 
     pub fn hc_calls(&self) -> String {

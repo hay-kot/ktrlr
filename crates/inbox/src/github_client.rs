@@ -5,7 +5,11 @@
 //! `statusCheckRollup` for larger batches. An answer stays fresh for as long as the caller says, so a source whose turn comes
 //! shortly after another's with the same search costs no request.
 //!
-//! Nothing here starts a process: the caller passes a transport that sends a `Request` (the daemon runs `gh api graphql`).
+//! A host that answers with a rate limit pauses: no request goes to it until GitHub's `Retry-After`, else its `X-RateLimit-Reset`
+//! when the budget is spent, else a wait that doubles for each limit in a row. A host whose budget falls under a twentieth pauses
+//! until its reset too, so the sources never spend the last of a budget that `gh` in terminals and agents also need.
+//!
+//! Nothing here starts a process: the caller passes a transport that sends a `Request` (the daemon runs `gh api -i graphql`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -24,6 +28,11 @@ pub const LOOKUPS_PER_REQUEST: usize = 100;
 pub const SEARCHES_PER_REQUEST: usize = 2;
 /// An answer no source asked for in this long is dropped.
 const FORGET_AFTER: Duration = Duration::from_secs(2 * 24 * 60 * 60);
+/// The pause after a rate limit that names no time: doubled for each limit in a row, up to `LONGEST_PAUSE`.
+const FIRST_PAUSE: Duration = Duration::from_secs(60);
+const LONGEST_PAUSE: Duration = Duration::from_secs(15 * 60);
+/// A host pauses until its reset once less than 1/`BUDGET_FLOOR` of its budget is left.
+const BUDGET_FLOOR: u64 = 20;
 
 /// One search as GitHub sees it. Two sources with the same key get the same answer.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -95,9 +104,10 @@ pub struct Request {
 }
 
 impl Request {
-    /// The `gh` arguments that send it: `-f` passes a string variable, `-F` a typed one.
+    /// The `gh` arguments that send it: `-i` prints the status line and the headers before the body, `-f` passes a string
+    /// variable and `-F` a typed one.
     pub fn gh_args(&self) -> Vec<String> {
-        let mut args = vec!["api".to_owned(), "graphql".to_owned()];
+        let mut args = vec!["api".to_owned(), "-i".to_owned(), "graphql".to_owned()];
         if let Some(host) = &self.host {
             args.extend(["--hostname".to_owned(), host.clone()]);
         }
@@ -112,7 +122,8 @@ impl Request {
     }
 }
 
-/// Sends a request and returns the answer's text: an answer with `data` counts even when it also carries errors.
+/// Sends a request and returns what came back: the status line and headers, then a blank line and the body, or the body alone.
+/// An error is a request that got no answer at all.
 pub type Transport<'a> = dyn FnMut(&Request) -> Result<String, String> + 'a;
 
 struct Cached {
@@ -120,9 +131,32 @@ struct Cached {
     answer: Result<Vec<Observation>, String>,
 }
 
+struct Pause {
+    until: Instant,
+    /// `until` on the wall clock, for people.
+    at: jiff::Timestamp,
+    reason: String,
+}
+
+impl Pause {
+    fn message(&self) -> String {
+        format!("GitHub rate limit: paused until {} ({})", self.at.round(jiff::Unit::Second).unwrap_or(self.at), self.reason)
+    }
+}
+
+#[derive(Default)]
+struct HostState {
+    pause: Option<Pause>,
+    /// Rate limits in a row with no time of their own.
+    strikes: u32,
+}
+
 #[derive(Default)]
 pub struct Client {
     searches: HashMap<SearchKey, Cached>,
+    hosts: HashMap<Option<String>, HostState>,
+    /// The pauses that began since `take_new_pauses`, as messages.
+    new_pauses: Vec<String>,
 }
 
 impl Client {
@@ -147,12 +181,41 @@ impl Client {
         }
         for host in hosts {
             let keys: Vec<SearchKey> = stale.iter().filter(|key| key.host == host).cloned().collect();
-            let answers = search_batch(&keys, transport);
+            let answers = {
+                let (state, new_pauses) = (self.hosts.entry(host.clone()).or_default(), &mut self.new_pauses);
+                search_batch(&keys, &mut |request: &Request| send(state, new_pauses, request, now, transport))
+            };
             let at = Instant::now();
+            let paused = self.paused(&host, now).is_some();
             for (key, answer) in keys.into_iter().zip(answers) {
-                self.searches.insert(key, Cached { at, answer });
+                // A search the pause stopped keeps its last answer: the pause is not GitHub's answer to it.
+                if answer.is_ok() || !paused {
+                    self.searches.insert(key, Cached { at, answer });
+                }
             }
         }
+    }
+
+    /// The answer to a search as of `now`: the last one if it is no older than `max_age`, else the pause that keeps the host from
+    /// asking, else the last answer, if the search was ever asked.
+    pub fn answer(&self, key: &SearchKey, max_age: Duration, now: Instant) -> Result<Vec<Observation>, String> {
+        let cached = self.searches.get(key);
+        if let Some(cached) = cached.filter(|cached| now.saturating_duration_since(cached.at) <= max_age) {
+            return cached.answer.clone();
+        }
+        if let Some(pause) = self.paused(&key.host, now) {
+            return Err(pause.message());
+        }
+        cached.map_or_else(|| Err("the search was not asked".to_owned()), |cached| cached.answer.clone())
+    }
+
+    /// The pauses that began since the last call, as messages, each once.
+    pub fn take_new_pauses(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.new_pauses)
+    }
+
+    fn paused(&self, host: &Option<String>, now: Instant) -> Option<&Pause> {
+        self.hosts.get(host)?.pause.as_ref().filter(|pause| now < pause.until)
     }
 
     /// The state of each item on one host, asked once per item, `LOOKUPS_PER_REQUEST` to a request.
@@ -164,8 +227,10 @@ impl Client {
             }
         }
         let mut lookup = Lookup::default();
+        let now = Instant::now();
+        let state = self.hosts.entry(host.map(str::to_owned)).or_default();
         for chunk in unique.chunks(LOOKUPS_PER_REQUEST) {
-            let answer = transport(&lookup_request(host, chunk)).and_then(|text| parse_lookup(&text, chunk.len()));
+            let answer = send(state, &mut self.new_pauses, &lookup_request(host, chunk), now, transport).map(|root| parse_lookup(&root, chunk.len()));
             match answer {
                 Ok(states) => lookup.states.extend(chunk.iter().map(|item| (*item).clone()).zip(states)),
                 Err(error) => lookup.error = Some(error),
@@ -174,9 +239,112 @@ impl Client {
         lookup
     }
 
-    /// The last answer to a search, if it was ever asked.
-    pub fn search(&self, key: &SearchKey) -> Option<Result<Vec<Observation>, String>> {
-        self.searches.get(key).map(|cached| cached.answer.clone())
+}
+
+/// Sends one request to a host unless it is paused, and reads the answer: the parsed body when it has `data`, whatever errors come
+/// with it (a search that matches an item in an organization that enforces SAML SSO gets an error for that one node). A rate limit
+/// pauses the host; a budget under the floor pauses it until its reset, after this answer.
+fn send(state: &mut HostState, new_pauses: &mut Vec<String>, request: &Request, now: Instant, transport: &mut Transport) -> Result<Value, String> {
+    if let Some(pause) = state.pause.as_ref().filter(|pause| now < pause.until) {
+        return Err(pause.message());
+    }
+    state.pause = None;
+    let text = transport(request)?;
+    let response = Response::parse(&text);
+    let root: Option<Value> = serde_json::from_str(response.body).ok();
+    if let Some(reason) = rate_limited(&response, root.as_ref()) {
+        let backoff = FIRST_PAUSE.saturating_mul(1 << state.strikes.min(4)).min(LONGEST_PAUSE);
+        let wait = response.retry_after().or_else(|| (response.header("x-ratelimit-remaining") == Some("0")).then(|| response.until_reset()).flatten());
+        if wait.is_none() {
+            state.strikes += 1;
+        }
+        let pause = pause_for(wait.unwrap_or(backoff), reason);
+        let message = pause.message();
+        new_pauses.push(message.clone());
+        state.pause = Some(pause);
+        return Err(message);
+    }
+    let root = match root {
+        Some(root) if root.get("data").is_some_and(Value::is_object) => root,
+        other => return Err(error_message(&response, other.as_ref())),
+    };
+    state.strikes = 0;
+    let budget = response.header("x-ratelimit-remaining").zip(response.header("x-ratelimit-limit")).and_then(|(remaining, limit)| Some((remaining.parse::<u64>().ok()?, limit.parse::<u64>().ok()?)));
+    if let Some((remaining, limit)) = budget
+        && remaining.saturating_mul(BUDGET_FLOOR) < limit
+        && let Some(wait) = response.until_reset()
+    {
+        let pause = pause_for(wait, format!("{remaining} of {limit} points left"));
+        new_pauses.push(pause.message());
+        state.pause = Some(pause);
+    }
+    Ok(root)
+}
+
+fn pause_for(wait: Duration, reason: String) -> Pause {
+    let at = jiff::Timestamp::now().checked_add(wait).unwrap_or(jiff::Timestamp::MAX);
+    Pause { until: Instant::now() + wait, at, reason }
+}
+
+/// Why GitHub refused a request for its rate, if it did: a 429, a 403 that names the rate (a spent budget, a `Retry-After`, or the
+/// words in its message: the secondary limits), or a GraphQL `RATE_LIMITED` error.
+fn rate_limited(response: &Response, root: Option<&Value>) -> Option<String> {
+    let graphql = root.and_then(|root| root.get("errors")?.as_array()?.iter().find(|error| error["type"] == "RATE_LIMITED")).map(|error| error["message"].as_str().unwrap_or("rate limited").to_owned());
+    if graphql.is_some() {
+        return graphql;
+    }
+    let refused = match response.status {
+        Some(429) => true,
+        Some(403) => response.header("x-ratelimit-remaining") == Some("0") || response.header("retry-after").is_some() || response.body.to_lowercase().contains("rate limit"),
+        _ => false,
+    };
+    refused.then(|| error_message(response, root))
+}
+
+/// What an answer without data says went wrong.
+fn error_message(response: &Response, root: Option<&Value>) -> String {
+    let message = root.and_then(|root| root.pointer("/errors/0/message").or_else(|| root.get("message"))).and_then(Value::as_str);
+    match (message, response.status) {
+        (Some(message), _) => message.to_owned(),
+        (None, Some(status)) => format!("HTTP {status}"),
+        (None, None) if response.body.trim().is_empty() => "the answer is empty".to_owned(),
+        (None, None) => "the answer is not JSON".to_owned(),
+    }
+}
+
+/// What `gh api -i` printed: the status and headers, when it printed them, and the body.
+struct Response<'a> {
+    status: Option<u16>,
+    /// Lowercase names.
+    headers: Vec<(String, &'a str)>,
+    body: &'a str,
+}
+
+impl<'a> Response<'a> {
+    fn parse(text: &'a str) -> Response<'a> {
+        if !text.starts_with("HTTP/") {
+            return Response { status: None, headers: Vec::new(), body: text };
+        }
+        let (head, body) = text.split_once("\r\n\r\n").or_else(|| text.split_once("\n\n")).unwrap_or((text, ""));
+        let mut lines = head.lines();
+        let status = lines.next().and_then(|line| line.split_whitespace().nth(1)).and_then(|code| code.parse().ok());
+        let headers = lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim().to_lowercase(), value.trim())).collect();
+        Response { status, headers, body }
+    }
+
+    fn header(&self, name: &str) -> Option<&'a str> {
+        self.headers.iter().find(|(known, _)| known == name).map(|(_, value)| *value)
+    }
+
+    fn retry_after(&self) -> Option<Duration> {
+        self.header("retry-after")?.parse().ok().map(Duration::from_secs)
+    }
+
+    /// The time until `X-RateLimit-Reset`, if it is still to come.
+    fn until_reset(&self) -> Option<Duration> {
+        let reset: i64 = self.header("x-ratelimit-reset")?.parse().ok()?;
+        let left = reset - jiff::Timestamp::now().as_second();
+        (left > 0).then(|| Duration::from_secs(left.unsigned_abs()))
     }
 }
 
@@ -191,7 +359,7 @@ struct Paging {
 /// Runs searches on one host: up to `SEARCHES_PER_REQUEST` aliases per request, each page `PAGE_SIZE` items, and the next pages of
 /// the searches that have more in further rounds until each reaches its limit. A failed request fails the searches it carried; an
 /// error on one alias fails that search only.
-fn search_batch(keys: &[SearchKey], transport: &mut Transport) -> Vec<Result<Vec<Observation>, String>> {
+fn search_batch(keys: &[SearchKey], send: &mut dyn FnMut(&Request) -> Result<Value, String>) -> Vec<Result<Vec<Observation>, String>> {
     let mut paging: Vec<Paging> = keys.iter().map(|_| Paging { items: Vec::new(), after: None, done: false, error: None }).collect();
     loop {
         let pending: Vec<usize> = (0..keys.len()).filter(|&index| !paging[index].done).collect();
@@ -201,7 +369,7 @@ fn search_batch(keys: &[SearchKey], transport: &mut Transport) -> Vec<Result<Vec
         for chunk in pending.chunks(SEARCHES_PER_REQUEST) {
             let pages: Vec<(usize, usize)> = chunk.iter().map(|&index| (index, PAGE_SIZE.min(keys[index].limit - paging[index].items.len()))).collect();
             let request = search_request(keys, &paging, &pages);
-            let answer = transport(&request).and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| format!("the answer is not JSON: {e}")));
+            let answer = send(&request);
             for (alias, &(index, first)) in pages.iter().enumerate() {
                 let state = &mut paging[index];
                 let page = answer.as_ref().map_err(Clone::clone).and_then(|root| alias_page(root, alias));
@@ -286,13 +454,9 @@ fn lookup_request(host: Option<&str>, refs: &[&ItemRef]) -> Request {
     Request { host: host.map(str::to_owned), document: format!("query({}) {{\n{fields}}}", declarations.join(", ")), variables }
 }
 
-/// The lowercase state of each of `count` looked-up items, by alias. An answer with no `data` at all is an error: nothing is known.
-fn parse_lookup(answer: &str, count: usize) -> Result<Vec<Option<String>>, String> {
-    let root: Value = serde_json::from_str(answer).map_err(|e| format!("the answer is not JSON: {e}"))?;
-    let Some(data) = root.get("data").filter(|data| data.is_object()) else {
-        return Err(root.pointer("/errors/0/message").and_then(Value::as_str).unwrap_or("the answer has no data").to_owned());
-    };
-    Ok((0..count).map(|alias| data.pointer(&format!("/a{alias}/issueOrPullRequest/state")).and_then(Value::as_str).map(str::to_lowercase)).collect())
+/// The lowercase state of each of `count` looked-up items, by alias, from an answer with `data`.
+fn parse_lookup(root: &Value, count: usize) -> Vec<Option<String>> {
+    (0..count).map(|alias| root["data"].pointer(&format!("/a{alias}/issueOrPullRequest/state")).and_then(Value::as_str).map(str::to_lowercase)).collect()
 }
 
 #[cfg(test)]
@@ -354,9 +518,9 @@ mod tests {
         assert_eq!(sent[0].variables[0], ("q0".to_owned(), Variable::String("is:pr total:3 sort:updated-desc".to_owned())));
         assert_eq!(sent[0].variables[1], ("q1".to_owned(), Variable::String("is:issue total:2 sort:updated-desc".to_owned())), "whitespace collapses");
         assert!(sent[0].document.contains("s1: search(query: $q1, type: ISSUE, first: 25, after: $after1)"), "{}", sent[0].document);
-        assert_eq!(client.search(&a).unwrap().unwrap().len(), 3);
-        assert_eq!(client.search(&b).unwrap().unwrap().len(), 2);
-        assert_eq!(client.search(&c).unwrap().unwrap().len(), 1);
+        assert_eq!(client.answer(&a, Duration::MAX, Instant::now()).unwrap().len(), 3);
+        assert_eq!(client.answer(&b, Duration::MAX, Instant::now()).unwrap().len(), 2);
+        assert_eq!(client.answer(&c, Duration::MAX, Instant::now()).unwrap().len(), 1);
     }
 
     #[test]
@@ -384,9 +548,9 @@ mod tests {
         // Round 1: 25 + 25 in one request; round 2: 25 + the last 5 of `small`; round 3: the last 10 of `big`.
         assert_eq!(requests.borrow().len(), 3);
         assert!(requests.borrow()[2].document.contains("first: 10"), "the last page asks only for what the limit leaves");
-        let items = client.search(&big).unwrap().unwrap();
+        let items = client.answer(&big, Duration::MAX, Instant::now()).unwrap();
         assert_eq!((items.len(), items[0].key_id.as_str(), items[59].key_id.as_str()), (60, "acme/app#1", "acme/app#60"));
-        assert_eq!(client.search(&small).unwrap().unwrap().len(), 30);
+        assert_eq!(client.answer(&small, Duration::MAX, Instant::now()).unwrap().len(), 30);
     }
 
     #[test]
@@ -396,14 +560,14 @@ mod tests {
         let good = key("total:1", 50);
         let bad = key("broken", 50);
         client.prefetch(&[(good.clone(), Duration::ZERO), (bad.clone(), Duration::ZERO)], Instant::now(), &mut github(&requests));
-        assert_eq!(client.search(&good).unwrap().unwrap().len(), 1);
-        assert_eq!(client.search(&bad).unwrap().unwrap_err(), "Something went wrong");
+        assert_eq!(client.answer(&good, Duration::MAX, Instant::now()).unwrap().len(), 1);
+        assert_eq!(client.answer(&bad, Duration::MAX, Instant::now()).unwrap_err(), "Something went wrong");
 
         let mut offline = |_: &Request| Err("gh: HTTP 401: Bad credentials".to_owned());
         let other = key("total:2", 50);
         client.prefetch(&[(other.clone(), Duration::ZERO)], Instant::now(), &mut offline);
-        assert_eq!(client.search(&other).unwrap().unwrap_err(), "gh: HTTP 401: Bad credentials");
-        assert_eq!(client.search(&key("never asked", 50)), None);
+        assert_eq!(client.answer(&other, Duration::MAX, Instant::now()).unwrap_err(), "gh: HTTP 401: Bad credentials");
+        assert_eq!(client.answer(&key("never asked", 50), Duration::MAX, Instant::now()).unwrap_err(), "the search was not asked");
     }
 
     #[test]
@@ -474,7 +638,103 @@ mod tests {
     #[test]
     fn a_request_becomes_gh_arguments_with_typed_variables() {
         let request = Request { host: Some("git.example.com".to_owned()), document: "query { x }".to_owned(), variables: vec![("q0".to_owned(), Variable::String("is:pr".to_owned())), ("i0".to_owned(), Variable::Int(7))] };
-        assert_eq!(request.gh_args(), ["api", "graphql", "--hostname", "git.example.com", "-f", "query=query { x }", "-f", "q0=is:pr", "-F", "i0=7"]);
-        assert_eq!(Request { host: None, ..request }.gh_args()[..3], ["api", "graphql", "-f"]);
+        assert_eq!(request.gh_args(), ["api", "-i", "graphql", "--hostname", "git.example.com", "-f", "query=query { x }", "-f", "q0=is:pr", "-F", "i0=7"]);
+        assert_eq!(Request { host: None, ..request }.gh_args()[..4], ["api", "-i", "graphql", "-f"]);
+    }
+
+    /// What `gh api -i` prints: a status line, headers, a blank line and the body.
+    fn http(status: &str, headers: &[(&str, String)], body: Value) -> String {
+        let headers: String = headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
+        format!("HTTP/2.0 {status}\r\n{headers}\r\n{body}")
+    }
+
+    fn in_secs(secs: i64) -> String {
+        (jiff::Timestamp::now().as_second() + secs).to_string()
+    }
+
+    fn page(count: u64) -> Value {
+        json!({"data": {"s0": {"pageInfo": {"endCursor": null, "hasNextPage": false}, "nodes": (1..=count).map(|n| pr("acme/app", n)).collect::<Vec<_>>()}}})
+    }
+
+    #[test]
+    fn a_rate_limit_pauses_its_host_for_retry_after_and_keeps_the_last_answers() {
+        let mut client = Client::default();
+        let a = key("is:pr", 50);
+        let mut ok = |_: &Request| Ok(http("200 OK", &[("X-Ratelimit-Remaining", "4000".to_owned()), ("X-Ratelimit-Limit", "5000".to_owned())], page(2)));
+        client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut ok);
+        assert_eq!(client.answer(&a, Duration::MAX, Instant::now()).unwrap().len(), 2);
+        assert!(client.take_new_pauses().is_empty());
+
+        let sent = RefCell::new(0);
+        let mut limited = |_: &Request| {
+            *sent.borrow_mut() += 1;
+            Ok(http("403 Forbidden", &[("Retry-After", "120".to_owned())], json!({"message": "You have exceeded a secondary rate limit."})))
+        };
+        let b = key("is:issue", 50);
+        client.prefetch(&[(a.clone(), Duration::ZERO), (b.clone(), Duration::ZERO)], Instant::now(), &mut limited);
+        assert_eq!(*sent.borrow(), 1, "the pause stops the batch");
+        let pauses = client.take_new_pauses();
+        assert!(pauses.len() == 1 && pauses[0].contains("You have exceeded a secondary rate limit"), "{pauses:?}");
+        let soon = Instant::now();
+        assert_eq!(client.answer(&a, Duration::MAX, soon).unwrap().len(), 2, "an answer from before the pause still counts where it is fresh");
+        let refused = client.answer(&a, Duration::ZERO, soon).unwrap_err();
+        assert!(refused.starts_with("GitHub rate limit: paused until "), "{refused}");
+        assert!(client.answer(&b, Duration::MAX, soon).unwrap_err().starts_with("GitHub rate limit"));
+
+        client.prefetch(&[(b.clone(), Duration::ZERO)], soon, &mut limited);
+        assert_eq!(client.lookup(None, &[item("acme/app", 1)], &mut limited).error.unwrap(), refused, "lookups wait too");
+        assert_eq!(*sent.borrow(), 1, "nothing goes to a paused host");
+        let mut enterprise = |_: &Request| Ok(page(1).to_string());
+        let other = SearchKey::new(Some("git.example.com"), "is:pr", 50);
+        client.prefetch(&[(other.clone(), Duration::ZERO)], soon, &mut enterprise);
+        assert_eq!(client.answer(&other, Duration::MAX, soon).unwrap().len(), 1, "another host is not paused");
+        assert!(client.answer(&a, Duration::ZERO, soon + Duration::from_secs(121)).is_ok(), "the pause ends at its time");
+    }
+
+    #[test]
+    fn a_spent_budget_pauses_until_the_reset_and_a_limit_with_no_time_backs_off() {
+        let mut client = Client::default();
+        let a = key("is:pr", 50);
+        let mut spent = |_: &Request| Ok(http("200 OK", &[("X-Ratelimit-Remaining", "0".to_owned()), ("X-Ratelimit-Reset", in_secs(600))], json!({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]})));
+        client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut spent);
+        let now = Instant::now();
+        assert!(client.answer(&a, Duration::ZERO, now + Duration::from_secs(590)).unwrap_err().contains("API rate limit exceeded"));
+        assert!(client.answer(&a, Duration::ZERO, now + Duration::from_secs(601)).unwrap_err().contains("not asked"), "paused until the reset only");
+
+        let mut client = Client::default();
+        let mut busy = |_: &Request| Ok(http("429 Too Many Requests", &[], json!({"message": "slow down"})));
+        client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut busy);
+        let first = Instant::now();
+        assert!(client.answer(&a, Duration::ZERO, first + Duration::from_secs(59)).is_err_and(|e| e.contains("slow down")));
+        client.prefetch(&[(a.clone(), Duration::ZERO)], first + Duration::from_secs(61), &mut busy);
+        let second = Instant::now();
+        assert!(client.answer(&a, Duration::ZERO, second + Duration::from_secs(119)).is_err_and(|e| e.contains("paused")), "the second limit in a row waits twice as long");
+        assert!(client.answer(&a, Duration::ZERO, second + Duration::from_secs(121)).is_err_and(|e| !e.contains("paused")));
+    }
+
+    #[test]
+    fn a_budget_under_the_floor_pauses_after_the_answer_it_came_with() {
+        let mut client = Client::default();
+        let a = key("is:pr", 50);
+        let mut low = |_: &Request| Ok(http("200 OK", &[("X-Ratelimit-Remaining", "200".to_owned()), ("X-Ratelimit-Limit", "5000".to_owned()), ("X-Ratelimit-Reset", in_secs(600))], page(3)));
+        client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut low);
+        let now = Instant::now();
+        assert_eq!(client.answer(&a, Duration::from_secs(60), now).unwrap().len(), 3, "the answer that brought the news counts");
+        let pauses = client.take_new_pauses();
+        assert!(pauses.len() == 1 && pauses[0].contains("200 of 5000 points left"), "{pauses:?}");
+        assert!(client.answer(&a, Duration::ZERO, now).unwrap_err().contains("200 of 5000 points left"));
+    }
+
+    #[test]
+    fn an_answer_without_data_reads_as_its_message() {
+        let mut client = Client::default();
+        let a = key("is:pr", 50);
+        let mut denied = |_: &Request| Ok(http("401 Unauthorized", &[], json!({"message": "Bad credentials"})));
+        client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut denied);
+        assert_eq!(client.answer(&a, Duration::MAX, Instant::now()).unwrap_err(), "Bad credentials");
+        let mut garbled = |_: &Request| Ok("HTTP/2.0 502 Bad Gateway\n\n<html>".to_owned());
+        client.prefetch(&[(a.clone(), Duration::ZERO)], Instant::now(), &mut garbled);
+        assert_eq!(client.answer(&a, Duration::MAX, Instant::now()).unwrap_err(), "HTTP 502");
+        assert!(client.take_new_pauses().is_empty(), "neither is a rate limit");
     }
 }
