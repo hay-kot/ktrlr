@@ -81,7 +81,7 @@ impl TasksView {
                 )
         }));
         div().flex().flex_1().min_w_0().h_full().child(board).when_some(selected, |d, item| {
-            d.child(self.detail_panel(0.42, cx).child(self.detail(item, items, progress, cx)))
+            d.child(self.detail_panel(cx).child(self.detail(item, items, progress, cx)))
         })
     }
 

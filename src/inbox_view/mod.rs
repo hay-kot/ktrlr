@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use crate::daemon;
 use crate::run_view::text;
 use crate::settings::{self, color as c, z};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Tone, time};
+
+const LIST: Spec = Spec { key: "inbox.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
 
 pub const VIEW: &str = "inbox";
 /// The sidebar section id of the panel, and the content id its view answers to.
@@ -245,6 +248,7 @@ pub struct InboxView {
     fresh: HashSet<String>,
     events_seen: u64,
     scroll: ScrollHandle,
+    list_width: SideWidth,
     _watch: Task<()>,
     _dwell: Option<Task<()>>,
 }
@@ -284,6 +288,7 @@ impl InboxView {
             fresh: HashSet::new(),
             events_seen: daemon::inbox_changes(),
             scroll: ScrollHandle::new(),
+            list_width: SideWidth::load(LIST),
             _watch: watch,
             _dwell: None,
         };
@@ -692,8 +697,9 @@ impl Render for InboxView {
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(div().flex().flex_col().flex_shrink(1.0).min_w_0().w(z(ui::shell::SIDEBAR)).h_full().border_r_1().border_color(c("border")).child(self.header(cx)).children(error).child(self.list(cx)))
+            .child(self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(self.header(cx)).children(error).child(self.list(cx)))
             .child(div().flex_1().min_w_0().h_full().child(self.detail(cx)))
+            .when(self.list_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.list_width, cx)))
     }
 }
 

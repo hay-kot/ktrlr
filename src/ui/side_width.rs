@@ -1,7 +1,9 @@
-//! A side panel on the left of a view (Drive's tree, the diff pane's file tree) that resizes and
-//! folds away as a layout divider does: a 6 px grab area on its right edge, the drag color while
-//! hovered or held, and a double-click that goes back to the default width. The width and whether
-//! it is folded are kept in shared.json under the panel's key, for every view of that kind.
+//! Every side panel of a view (Drive's tree and comments, the diff pane's file tree, the task
+//! detail, the Runs and Inbox lists) resizes and folds away as a layout divider does: a 6 px grab
+//! area on its inner edge, the drag color while hovered or held, and a double-click that goes back
+//! to the default width. The width and whether it is folded are kept in shared.json under the
+//! panel's key. Build a side panel with `SideWidth::panel`: `every_side_panel_resizes` fails on
+//! a fixed-width one.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,11 +17,26 @@ use crate::settings::{self, color as c, z};
 const HANDLE: f32 = 6.0;
 const BORDER: f32 = 1.0;
 
+/// Which side of its view the panel sits on; its resize edge is the other one.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// A panel's width until someone drags it: unzoomed px, or a share of its view.
+#[derive(Clone, Copy)]
+pub enum Size {
+    Px(f32),
+    Share(f32),
+}
+
 /// Where a panel's sizes come from: its shared.json key and its limits, in unzoomed px.
 #[derive(Clone, Copy)]
 pub struct Spec {
     pub key: &'static str,
-    pub default: f32,
+    pub side: Side,
+    pub default: Size,
     pub min: f32,
     /// The panel never takes more than this share of its view.
     pub max_share: f32,
@@ -63,7 +80,13 @@ impl SideWidth {
 
     #[cfg(test)]
     pub fn hold_edge_for_test(&mut self) {
-        self.resizing = Some(Resizing { from_x: px(0.0), from_width: px(self.spec.default) });
+        self.resizing = Some(Resizing { from_x: px(0.0), from_width: self.drawn.get() });
+    }
+
+    /// The kept width (unzoomed px) and the width as drawn.
+    #[cfg(test)]
+    pub fn widths(&self) -> (Option<f32>, Pixels) {
+        (self.width, self.drawn.get())
     }
 
     fn save(&self) {
@@ -83,8 +106,8 @@ impl SideWidth {
         true
     }
 
-    /// The panel's box at its kept width, with its resize edge (`edge_id`) on the right. `get`
-    /// finds this panel in the view.
+    /// The panel's box at its kept width, with its resize edge (`edge_id`) on its inner side and
+    /// its border there. `get` finds this panel in the view.
     pub fn panel<V: 'static>(&self, edge_id: &'static str, get: fn(&mut V) -> &mut SideWidth, cx: &mut Context<V>) -> Div {
         let drawn = self.drawn.clone();
         let lit = self.hovered || self.resizing.is_some();
@@ -94,7 +117,10 @@ impl SideWidth {
             .absolute()
             .top_0()
             .bottom_0()
-            .right(-px(HANDLE / 2.0))
+            .map(|d| match self.spec.side {
+                Side::Left => d.right(-px(HANDLE / 2.0)),
+                Side::Right => d.left(-px(HANDLE / 2.0)),
+            })
             .w(px(HANDLE))
             .cursor_col_resize()
             .flex()
@@ -126,10 +152,16 @@ impl SideWidth {
             .flex_shrink_0()
             .min_w(z(self.spec.min))
             .max_w(relative(self.spec.max_share))
-            .w(z(self.width.unwrap_or(self.spec.default)))
-            .border_r(px(BORDER))
+            .map(|d| match (self.width, self.spec.default) {
+                (Some(kept), _) | (None, Size::Px(kept)) => d.w(z(kept)),
+                (None, Size::Share(share)) => d.w(relative(share)),
+            })
+            .map(|d| match self.spec.side {
+                Side::Left => d.border_r(px(BORDER)),
+                Side::Right => d.border_l(px(BORDER)),
+            })
             .border_color(c("border"))
-            // The canvas fills the box inside the right border; a drag starts from the whole width.
+            // The canvas fills the box inside the border; a drag starts from the whole width.
             .child(canvas(move |bounds, _, _| measured.set(bounds.size.width + px(BORDER)), |_, _, _, _| {}).absolute().size_full())
             .child(edge)
     }
@@ -153,7 +185,7 @@ impl SideWidth {
                         }
                         return;
                     }
-                    side.width = Some(dragged(r.from_width, r.from_x, ev.position.x, settings::zoom(), side.spec.min));
+                    side.width = Some(dragged(side.spec.side, r.from_width, r.from_x, ev.position.x, settings::zoom(), side.spec.min));
                     cx.notify();
                 });
             });
@@ -174,21 +206,88 @@ impl SideWidth {
     }
 }
 
-/// The width a drag from `from_width` at `from_x` gives at `x`: the panel is on the left, so
-/// moving right widens it. Unzoomed px, never under `min`.
-fn dragged(from_width: Pixels, from_x: Pixels, x: Pixels, zoom: f32, min: f32) -> f32 {
-    (f32::from(from_width + (x - from_x)) / zoom).max(min)
+/// The width a drag from `from_width` at `from_x` gives at `x`: moving away from the panel's side
+/// widens it. Unzoomed px, never under `min`.
+fn dragged(side: Side, from_width: Pixels, from_x: Pixels, x: Pixels, zoom: f32, min: f32) -> f32 {
+    let moved = match side {
+        Side::Left => x - from_x,
+        Side::Right => from_x - x,
+    };
+    (f32::from(from_width + moved) / zoom).max(min)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::dragged;
+    use super::{Side, dragged};
     use gpui::px;
 
     #[test]
-    fn dragging_right_widens_the_panel_and_it_never_goes_under_the_minimum() {
-        assert_eq!(dragged(px(260.0), px(260.0), px(300.0), 1.0, 180.0), 300.0);
-        assert_eq!(dragged(px(260.0), px(260.0), px(100.0), 1.0, 180.0), 180.0);
-        assert_eq!(dragged(px(520.0), px(500.0), px(600.0), 2.0, 180.0), 310.0, "zoomed px are stored unzoomed");
+    fn dragging_away_from_the_panels_side_widens_it_and_it_never_goes_under_the_minimum() {
+        assert_eq!(dragged(Side::Left, px(260.0), px(260.0), px(300.0), 1.0, 180.0), 300.0);
+        assert_eq!(dragged(Side::Left, px(260.0), px(260.0), px(100.0), 1.0, 180.0), 180.0);
+        assert_eq!(dragged(Side::Left, px(520.0), px(500.0), px(600.0), 2.0, 180.0), 310.0, "zoomed px are stored unzoomed");
+        assert_eq!(dragged(Side::Right, px(400.0), px(500.0), px(450.0), 1.0, 320.0), 450.0);
+        assert_eq!(dragged(Side::Right, px(400.0), px(500.0), px(560.0), 1.0, 320.0), 340.0);
+        assert_eq!(dragged(Side::Right, px(400.0), px(500.0), px(900.0), 1.0, 320.0), 320.0);
+    }
+
+    /// Hayden asked for a resizable edge on nearly every new side panel (t-epxb6xua). A column
+    /// drawn at a fixed width with a border on its side is a side panel that cannot resize: build
+    /// it with `SideWidth::panel` instead. Narrow fixed strips (buttons, gutters, under 100 px) pass.
+    #[test]
+    fn every_side_panel_resizes() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut fixed = Vec::new();
+        let mut stack = vec![src.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("ui/side_width.rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for line in fixed_side_columns(&text) {
+                        fixed.push(format!("{}:{line}", path.strip_prefix(&src).unwrap().display()));
+                    }
+                }
+            }
+        }
+        fixed.sort();
+        assert!(fixed.is_empty(), "side panels at a fixed width; build them with ui::side_width::SideWidth::panel: {fixed:?}");
+    }
+
+    /// The lines where a `div()` sets a full height, a fixed width and a left or right border
+    /// before its first child.
+    fn fixed_side_columns(text: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        for (at, _) in text.match_indices("div()") {
+            let rest = &text[at..];
+            let end = ["child(", "children(", ";"].iter().filter_map(|stop| rest.find(stop)).min().unwrap_or(rest.len());
+            let head: String = rest[..end].split_whitespace().collect();
+            let bordered = [".border_l_1()", ".border_r_1()", ".border_l(", ".border_r("].iter().any(|b| head.contains(b));
+            if bordered && head.contains(".h_full()") && fixed_width(&head) {
+                found.push(text[..at].matches('\n').count() + 1);
+            }
+        }
+        found
+    }
+
+    fn fixed_width(head: &str) -> bool {
+        [".w(z(", ".w(px("].iter().any(|open| {
+            head.match_indices(open).any(|(i, _)| {
+                let arg = &head[i + open.len()..];
+                let arg = &arg[..arg.find(')').unwrap_or(arg.len())];
+                arg.parse::<f32>().map_or(true, |w| w >= 100.0)
+            })
+        })
+    }
+
+    #[test]
+    fn the_guard_finds_a_fixed_side_column_and_passes_narrow_strips() {
+        let fixed = "let a = 1;\ndiv().flex_none().w(z(COLUMN_WIDTH)).h_full().border_l_1().child(x);";
+        assert_eq!(fixed_side_columns(fixed), [2]);
+        assert!(fixed_side_columns("div().h_full().w(z(24.0)).border_l_1().child(x)").is_empty(), "a button strip");
+        assert!(fixed_side_columns("div().h_full().border_l_1().child(div().w(z(300.0)))").is_empty(), "a child's width is the child's");
+        assert!(fixed_side_columns("div().flex_1().h_full().border_l_1()").is_empty(), "no fixed width");
     }
 }

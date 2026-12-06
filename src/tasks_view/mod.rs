@@ -9,7 +9,6 @@ mod detail;
 mod filters;
 mod list;
 pub mod query;
-mod resize;
 pub mod tree;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -23,6 +22,7 @@ use crate::daemon::{self, machine_of};
 use crate::new_session::{LOCAL, machine_label};
 use crate::sessions::Offline;
 use crate::settings::{self, color as c, z};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, MenuEntry, QueryEvent, QueryField, Select, SelectEvent, SelectItem};
 use query::Field;
 use tree::Segment;
@@ -84,7 +84,7 @@ pub struct TasksView {
     detail: Option<Detail>,
     focus: FocusHandle,
     menu: Option<OpenMenu>,
-    detail_width: resize::DetailWidth,
+    detail_width: SideWidth,
     /// Where the menu buttons are, so their menus hang from them.
     anchors: ui::Anchors,
     new_title: Entity<InputState>,
@@ -324,7 +324,24 @@ fn mono() -> SharedString {
     settings::get().font_family.clone().into()
 }
 
+/// The detail panel's width is kept apart for the Tasks page and a Tasks pane in a session. Under
+/// 320 px its header wraps; the list keeps at least a quarter of the view.
+fn detail_spec(place: &str) -> Spec {
+    let key = if place == "pane" { "tasks.detail.pane" } else { "tasks.detail.page" };
+    Spec { key, side: Side::Right, default: Size::Share(0.42), min: 320.0, max_share: 0.75 }
+}
+
 impl TasksView {
+    fn detail_panel(&self, cx: &mut Context<Self>) -> Div {
+        self.detail_width.panel("tasks-detail-edge", |v: &mut Self| &mut v.detail_width, cx).bg(c("chrome"))
+    }
+
+    /// The kept width (unzoomed px) and the panel's width as drawn, for window tests.
+    #[cfg(test)]
+    pub(crate) fn detail_widths(&self) -> (Option<f32>, Pixels) {
+        self.detail_width.widths()
+    }
+
     /// `place` keeps the detail panel's width apart per kind of place: `page` or `pane`.
     pub fn new(place: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| QueryField::new("tasks", "Search or filter: repo:owner/name status:open is:blocked", &query::GRAMMAR, window, cx));
@@ -389,7 +406,7 @@ impl TasksView {
             detail: None,
             focus: cx.focus_handle(),
             menu: None,
-            detail_width: resize::DetailWidth::load(place),
+            detail_width: SideWidth::load(detail_spec(place)),
             anchors: ui::Anchors::default(),
             new_title,
             machine,
@@ -877,7 +894,7 @@ impl Render for TasksView {
             .when_some(self.error.clone(), |d, e| d.child(div().px(z(16.0)).py(z(6.0)).text_size(z(12.5)).text_color(ui::danger()).child(e)))
             .child(div().relative().flex().flex_1().min_h_0().child(body))
             .children(menu)
-            .child(self.resize_listener(cx))
+            .when(self.detail_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.detail_width, cx)))
             .into_any_element()
     }
 }

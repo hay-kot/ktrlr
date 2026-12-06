@@ -14271,14 +14271,14 @@ mod tests {
         let want = f32::from(drawn + gpui::px(100.0)) / zoom;
         assert!(kept.is_some_and(|k| (k - want).abs() < 2.0), "dragging the edge left by 100 px widens it: {kept:?}, want {want}");
         assert!((after - drawn - gpui::px(100.0)).abs() <= gpui::px(3.0), "drawn {drawn:?} -> {after:?}");
-        let saved = crate::mods::shared("tasks.detail-width").and_then(|v| v["page"].as_f64());
+        let saved = crate::mods::shared("tasks.detail.page").and_then(|v| v["width"].as_f64());
         assert!(saved.is_some_and(|s| (s as f32 - want).abs() < 2.0), "kept per page in shared.json: {saved:?}");
         let edge = gpui::point(size.width - after, size.height / 2.0);
         cx.simulate_event(MouseDownEvent { position: edge, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: 2, first_mouse: false });
         cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
         draw(cx);
         assert_eq!(widths(cx).0, None, "a double-click goes back to the default width");
-        assert_eq!(crate::mods::shared("tasks.detail-width").and_then(|v| v.get("page").cloned()), None, "and forgets the kept one");
+        assert_eq!(crate::mods::shared("tasks.detail.page").and_then(|v| v["width"].as_f64()), None, "and forgets the kept one");
     }
 
     #[test]

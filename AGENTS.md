@@ -126,7 +126,7 @@ Gate per OS only where the OS really behaves differently. A one-line `cfg!(windo
 
 ## UI conventions
 
-Read `.claude/skills/ui-design/SKILL.md` before you change anything people see. It records Hayden's UI rules with code pointers: no layout shift (fade and disable, never hide), one drag color (the `drag` theme token), quiet selection (a left bar, not a fill), only real options, Hive's look, text areas for writing, and fixed chrome rows. Add a rule there when Hayden states a new one.
+Load `.claude/skills/ui-design/SKILL.md` before any UI work, every time. Every side panel, sidebar and column resizes from its edge through the shared helper (`ui::side_width::SideWidth`, or a layout divider); `every_side_panel_resizes` fails on a fixed-width one. Read the skill before you change anything people see. It records Hayden's UI rules with code pointers: no layout shift (fade and disable, never hide), one drag color (the `drag` theme token), quiet selection (a left bar, not a fill), only real options, Hive's look, text areas for writing, and fixed chrome rows. Add a rule there when Hayden states a new one.
 
 Colours come from the theme: UI code and bundled mods name theme tokens, never a literal colour. A missing role gets a derived token in `add_component_tokens` (`src/settings.rs`). `tests/theme_colors.rs` fails on a literal outside its short allowlist.
 

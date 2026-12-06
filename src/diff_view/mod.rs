@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::settings::{self, color as c, z};
 use crate::ui::select::{Select, SelectEvent, SelectItem};
-use crate::ui::side_width::{SideWidth, Spec};
+use crate::ui::side_width::{self, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, file_tree, shell, sidebar_icons};
 use card::CardHead;
 use data::{Base, ChangedFile, Changes, Comment, CommentKind, CommentStatus, CommentWrite, DiffSource, Dismiss, FileDiff, ReviewState, Row, RowKind, SendRequest, SendTarget, Severity, Side, Target, ViewedMarks};
@@ -31,7 +31,7 @@ pub const VIEW: &str = "diff";
 
 /// The changed-files tree on the pane's left: resizes and folds away as Drive's tree does, and
 /// every diff pane keeps the same width.
-const RAIL: Spec = Spec { key: "diff.rail", default: 260.0, min: 180.0, max_share: 0.5 };
+const RAIL: Spec = Spec { key: "diff.rail", side: side_width::Side::Left, default: Size::Px(260.0), min: 180.0, max_share: 0.5 };
 const HEADER: f32 = 32.0;
 
 /// What the view asks the window to do: the window owns the pane's props.

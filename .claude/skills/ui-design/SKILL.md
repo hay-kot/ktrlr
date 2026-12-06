@@ -137,7 +137,7 @@ Page bars and tab rows have a fixed height. Their column is `"resizable": false`
 
 ## Side panels resize from their edge
 
-Every side panel resizes like a layout divider (Hayden): a 6 px grab area on its edge with the row-resize or col-resize cursor, a 1 px `drag` line while hovered or held, a minimum width, and a double-click that goes back to the default. The width is kept per page, like a sidebar's. Layout dividers do this in `src/window.rs` (`separator`, `reset_divider`); a panel inside a view does it as the task detail does (`src/tasks_view/resize.rs`). The drag follows the pointer from the window's capture phase, so the pointer can leave the panel.
+Every side panel resizes like a layout divider (Hayden): a 6 px grab area on its edge with the row-resize or col-resize cursor, a 1 px `drag` line while hovered or held, a minimum width, and a double-click that goes back to the default. The width is kept per page, like a sidebar's. Hayden has had to ask for this on nearly every new panel (t-epxb6xua), so it is the default, not an option. Layout dividers do this in `src/window.rs` (`separator`, `reset_divider`). A panel inside a view is built with `ui::side_width::SideWidth` (`src/ui/side_width.rs`): a `Spec` with its shared.json key, side, default (px or a share of the view), minimum and largest share, then `panel(edge_id, get, cx)` for the box and `drag_listener` while `resizing()`. Drive's tree and comments column, the diff file tree, the task detail and the Runs and Inbox lists use it. The drag follows the pointer from the window's capture phase, so the pointer can leave the panel. `every_side_panel_resizes` fails on a column drawn at a fixed width with a border on its side.
 
 ## Where state goes
 

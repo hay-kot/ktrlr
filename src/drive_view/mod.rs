@@ -31,7 +31,7 @@ use ktrlr_shell::action::ShellAction;
 use serde_json::{Value, json};
 
 use crate::settings::{color as c, z};
-use crate::ui::side_width::{SideWidth, Spec};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Select, SelectEvent, SelectItem, file_tree, sidebar_icons};
 pub use data::{Backend, DaemonBackend, NoDaemon};
 use crate::daemon::Move;
@@ -45,7 +45,7 @@ pub const VIEW: &str = "drive";
 const ROW_HEIGHT: f32 = file_tree::ROW_HEIGHT;
 /// The tree folds away from the reader's top bar. Narrower than `min` and the project picker
 /// clips its name; the reader keeps at least 40% of the view.
-const TREE: Spec = Spec { key: "drive.tree", default: ui::shell::SIDEBAR, min: 180.0, max_share: 0.6 };
+const TREE: Spec = Spec { key: "drive.tree", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
 /// The reader's top bar; the tree's picker row is the same height, so the two lines up.
 const TOP_BAR_HEIGHT: f32 = crate::ui::shell::BAR;
 /// The note above an HTML document's source, a fixed row so the source never moves under it.
@@ -1511,7 +1511,7 @@ impl DriveView {
                     web.surface.sync_look(&web::Look { dark: crate::settings::get().dark, background: c("background"), zoom: crate::settings::zoom(), blurred: self.window_blur }, cx);
                     // A page under the pointer swallows its mouse moves, which a GPUI drag (a tree row, a mod's
                     // panel) and the tree's own resize need to follow it across the pane.
-                    web.surface.element(cx.has_active_drag() || self.tree.resizing())
+                    web.surface.element(cx.has_active_drag() || self.tree.resizing() || self.comments.width.resizing())
                 }
                 None => html_source(doc, self.code.as_ref().map(|(_, state)| state)),
             },
@@ -1810,6 +1810,7 @@ impl Render for DriveView {
             .when(!self.tree.hidden() && self.file.is_none(), |d| d.child(side))
             .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
             .when(self.tree.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.tree, cx)))
+            .when(self.comments.width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.comments.width, cx)))
             .children(menu)
     }
 }
@@ -3523,6 +3524,25 @@ mod tests {
     fn type_comment(view: &gpui::Entity<DriveView>, text: &str, cx: &mut gpui::VisualTestContext) {
         let input = view.read_with(cx, |v, _| v.comments.composer.as_ref().expect("the composer is open").input.clone());
         input.update_in(cx, |s, window, cx| s.set_value(text.to_owned(), window, cx));
+    }
+
+    /// t-epxb6xua: the column was a fixed 300 px. Its left edge widens it while held; the drag
+    /// ends without a release, so the test keeps no width in shared.json.
+    #[gpui::test]
+    fn dragging_the_comments_columns_edge_widens_it(cx: &mut gpui::TestAppContext) {
+        let (_shelf, view, cx) = commented(cx, "# Plan\n\nAlpha beta\n", vec![], vec![]);
+        let state = view.read_with(cx, |v, _| v.markdown.clone().expect("the reader has a text view"));
+        state.update(cx, |s, cx| s.select_all(cx));
+        view.update_in(cx, |v, window, cx| v.open_composer_here(window, cx));
+        draw(cx);
+        let column = cx.debug_bounds("drive-comments").expect("the column is open").size.width;
+        let edge = cx.debug_bounds("drive-comments-edge").expect("the column has a resize edge").center();
+        cx.simulate_mouse_down(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_event(gpui::MouseMoveEvent { position: gpui::point(edge.x - gpui::px(80.0), edge.y), modifiers: gpui::Modifiers::none(), pressed_button: Some(gpui::MouseButton::Left) });
+        cx.run_until_parked();
+        draw(cx);
+        let wider = cx.debug_bounds("drive-comments").unwrap().size.width;
+        assert!((wider - column - gpui::px(80.0)).abs() < gpui::px(1.0), "{column:?} -> {wider:?}");
     }
 
     #[gpui::test]

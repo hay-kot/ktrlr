@@ -16,9 +16,10 @@ use super::data::{DocComment, DocComments, Kind, NewComment, SendCommentsError, 
 use super::dialogs::{DialogEvent, SendToAgentDialog};
 use super::{DialogEntity, DialogOp, DriveEvent, DriveView, Load, Reply, actions, header, reader, search};
 use crate::settings::{color as c, z};
+use crate::ui::side_width::{Side, SideWidth, Size, Spec};
 use crate::ui::{self, Icon, Tone};
 
-const COLUMN_WIDTH: f32 = 300.0;
+const COLUMN: Spec = Spec { key: "drive.comments", side: Side::Right, default: Size::Px(300.0), min: 240.0, max_share: 0.5 };
 const NOT_MARKDOWN: &str = "Only Markdown documents take comments";
 
 /// What the reader has selected, as a comment's quote and the lines it covers.
@@ -126,6 +127,7 @@ pub(super) struct Comments {
     /// The rendered text the marks were last set for.
     painted: Option<RenderedText>,
     scroll: ScrollHandle,
+    pub(super) width: SideWidth,
     /// What was set last, for tests: the reader's state does not expose its highlights.
     #[cfg(test)]
     marks: (Vec<Range<usize>>, Vec<Range<usize>>),
@@ -143,6 +145,7 @@ impl Comments {
             dirty: true,
             painted: None,
             scroll: ScrollHandle::new(),
+            width: SideWidth::load(COLUMN),
             #[cfg(test)]
             marks: Default::default(),
         }
@@ -650,16 +653,12 @@ impl DriveView {
             }
             cards.push(self.render_comment(ix, p, cx));
         }
-        div()
-            .id("drive-comments")
+        self.comments
+            .width
+            .panel("drive-comments-edge", |v: &mut Self| &mut v.comments.width, cx)
             .debug_selector(|| "drive-comments".into())
             .flex()
             .flex_col()
-            .flex_none()
-            .w(z(COLUMN_WIDTH))
-            .h_full()
-            .border_l_1()
-            .border_color(c("border"))
             .child(
                 div()
                     .id("drive-comments-list")
