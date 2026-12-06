@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.67] - 2026-12-06
+
+### Improvements
+
+- [UI coming] The daemon now marks each machine that `machine.update` would bring to its version: a machine with no ktrl, one on another protocol generation, or one connected with another ktrl version. Offline machines are not marked until they connect. Try it: `ktrl machine list`
+
 ## [0.1.66] - 2026-12-06
 
 ### Features
