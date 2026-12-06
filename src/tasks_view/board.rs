@@ -83,7 +83,6 @@ impl TasksView {
         let offline = offline_reason(item);
         let selected = self.selected.as_deref() == Some(id.as_str());
         let epic = text(item, "type") == "epic";
-        let session = text(item, "session_id");
         let parent = items.get(text(item, "parent_id"));
         let children = progress.get(&id).copied();
         let mut chips: Vec<Div> = Vec::new();
@@ -96,9 +95,6 @@ impl TasksView {
         }
         if blocked(item, children.map_or(0, |(_, t)| t)) {
             chips.push(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger));
-        }
-        if !session.is_empty() {
-            chips.push(ui::chip(session.to_owned(), Some(Icon::Terminal), Tone::Success));
         }
         let more_button = {
             let id = id.clone();
@@ -147,7 +143,7 @@ impl TasksView {
                     .child(div().pt(z(2.0)).child(status_icon(text(item, "status"), 14.0)))
                     .child(div().flex_1().min_w_0().text_size(z(13.5)).line_height(z(19.0)).child(text(item, "title").to_owned())),
             )
-            .when(!chips.is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips)))
+            .when(!chips.is_empty() || !text(item, "session_id").is_empty(), |d| d.child(div().flex().flex_wrap().gap(z(6.0)).children(chips).children(super::session_chip(item, &self.sessions))))
             .when_some(offline, |d, why| d.opacity(0.55).tooltip(tip(why)))
     }
 

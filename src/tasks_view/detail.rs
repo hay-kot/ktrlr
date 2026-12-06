@@ -28,7 +28,6 @@ impl TasksView {
         let machine = machine_tag(item, many_machines(items, &super::linked_machines())).map(str::to_owned);
         let status = text(item, "status").to_owned();
         let epic = text(item, "type") == "epic";
-        let session = text(item, "session_id");
         let desc = text(item, "desc");
         let parent = items.get(text(item, "parent_id"));
         let children: Vec<&Value> = {
@@ -125,7 +124,7 @@ impl TasksView {
                     .child(if epic { ui::icon(Icon::Layers, 13.0, c("blocked")) } else { ui::icon(Icon::StatusOpen, 13.0, c("muted")) })
                     .child(if epic { "Epic" } else { "Task" }),
             )
-            .when(!session.is_empty(), |d| d.child(ui::chip(session.to_owned(), Some(Icon::Terminal), Tone::Success)))
+            .children(super::session_chip(item, &self.sessions))
             .when(blocked(item, children.len()), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
             .children(tags.into_iter().map(|t| ui::chip(t, None, Tone::Neutral)));
 

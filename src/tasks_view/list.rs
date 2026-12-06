@@ -75,7 +75,6 @@ impl TasksView {
         let selected = self.selected.as_deref() == Some(id.as_str());
         let open = !self.collapsed.contains(&id);
         let epic = text(item, "type") == "epic";
-        let session = text(item, "session_id");
         let fold = {
             let id = id.clone();
             div()
@@ -153,7 +152,7 @@ impl TasksView {
             .when_some(machine_tag(item, many), |d, machine| d.child(div().flex_none().text_size(z(12.0)).text_color(c("dim")).child(machine.to_owned())))
             .when(row.total > 0, |d| d.child(div().flex_none().text_size(z(12.0)).font_family(mono()).text_color(c("dim")).child(format!("{}/{}", row.done, row.total))))
             .when(blocked(item, row.children), |d| d.child(ui::chip("Blocked", Some(Icon::Ban), Tone::Danger)))
-            .when(!session.is_empty(), |d| d.child(ui::chip(session.to_owned(), Some(Icon::Terminal), Tone::Success)))
+            .children(super::session_chip(item, &self.sessions))
             // The time and the row's actions share one slot: hovering swaps them, as in Hive.
             .child(
                 div()

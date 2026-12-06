@@ -75,6 +75,8 @@ pub struct TasksView {
     mode: Mode,
     segment: Segment,
     query: Entity<QueryField>,
+    /// The daemon's sessions as of this render, for the session chips.
+    sessions: BTreeMap<String, Value>,
     collapsed: HashSet<String>,
     selected: Option<String>,
     /// The task the detail showed when it closed, for `tasks.detail` to reopen.
@@ -376,6 +378,7 @@ impl TasksView {
             }
         });
         TasksView {
+            sessions: BTreeMap::new(),
             page: None,
             mode: Mode::List,
             segment: Segment::Open,
@@ -849,6 +852,7 @@ impl Render for TasksView {
         }
         let query = query::parse(&self.query_text(cx));
         let (loaded, items) = daemon::with_tasks(|t| (t.loaded, t.items.clone()));
+        self.sessions = daemon::with_sessions(|s| s.items.clone());
         let selected = self.selected.as_ref().and_then(|id| items.get(id).cloned());
         if self.selected.is_some() && selected.is_none() && loaded {
             self.selected = None;
@@ -878,10 +882,52 @@ impl Render for TasksView {
     }
 }
 
+/// A task's session as its chip shows it: the key it has in the daemon's sessions, the
+/// session's name and what its agent is doing, and the chip's tone. A session the app
+/// has no row for (its machine offline, a deleted session) shows its id, outlined.
+struct SessionShown {
+    key: String,
+    label: String,
+    tone: ui::Tone,
+}
+
+fn session_shown(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<SessionShown> {
+    let id = text(item, "session_id");
+    if id.is_empty() {
+        return None;
+    }
+    let machine = machine_of(item);
+    let on = (machine != LOCAL).then_some(machine);
+    let key = crate::mirror::qualify(crate::mirror::local(id, on), on);
+    let Some(session) = sessions.get(&key) else {
+        return Some(SessionShown { key, label: id.to_owned(), tone: ui::Tone::Outline });
+    };
+    let name = Some(text(session, "name")).filter(|n| !n.is_empty()).unwrap_or(id);
+    let (state, tone) = match (text(session, "state"), text(session, "status")) {
+        ("active", "blocked") => ("needs you", ui::Tone::Danger),
+        ("active", "working") => ("working", ui::Tone::Success),
+        ("active", "done") => ("done", ui::Tone::Neutral),
+        ("active", _) => ("idle", ui::Tone::Neutral),
+        (other, _) => (other, ui::Tone::Outline),
+    };
+    Some(SessionShown { key, label: format!("{name} \u{00b7} {state}"), tone })
+}
+
+/// The chip for a task's session, live from the daemon's sessions: a click shows the session.
+fn session_chip(item: &Value, sessions: &BTreeMap<String, Value>) -> Option<Stateful<Div>> {
+    let shown = session_shown(item, sessions)?;
+    let element_id = SharedString::from(format!("tasks-session-{}-{}", text(item, "id"), shown.key));
+    let key = shown.key.clone();
+    Some(ui::chip(shown.label, Some(Icon::Terminal), shown.tone).id(element_id).cursor_pointer().on_click(move |_, _, _| {
+        crate::mods::request(crate::mods::Request::Run { name: "space.select".into(), args: json!({ "id": key }) });
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's glob import brings its own `test` attribute.
-    use super::{NewTask, assignable, create_params, detail_after, hard_breaks, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
+    use crate::ui::Tone;
+    use super::{NewTask, assignable, session_shown, create_params, detail_after, hard_breaks, machine_select, machine_tag, many_machines, new_task, offline_reason, opens_filter, opens_new_task, without_newline_before};
     use gpui::Keystroke;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
@@ -1007,5 +1053,23 @@ mod tests {
         assert_eq!(hard_breaks("a\nb\n\nc"), "a  \nb\n\nc");
         assert_eq!(hard_breaks("```\nx\ny\n```\nz"), "```\nx\ny\n```  \nz");
         assert_eq!(hard_breaks("one line"), "one line");
+    }
+
+    #[test]
+    fn a_task_chip_shows_its_sessions_name_and_agent_state_and_follows_its_machine() {
+        let sessions: BTreeMap<String, Value> = [
+            ("s-1".to_owned(), json!({"id": "s-1", "name": "ktrlr-gate", "state": "active", "status": "working"})),
+            ("s-2".to_owned(), json!({"id": "s-2", "name": "parser", "state": "active", "status": "blocked"})),
+            ("s-3".to_owned(), json!({"id": "s-3", "name": "docs", "state": "stopped", "status": "idle"})),
+            ("box/s-1".to_owned(), json!({"id": "box/s-1", "name": "on-box", "state": "active", "status": "done"})),
+        ].into();
+        let shown = |session: &str, machine: &str| session_shown(&json!({"id": "t-1", "session_id": session, "machine": machine}), &sessions).map(|s| (s.key, s.label, s.tone));
+        assert_eq!(shown("s-1", "local"), Some(("s-1".into(), "ktrlr-gate \u{00b7} working".into(), Tone::Success)));
+        assert_eq!(shown("s-2", "local"), Some(("s-2".into(), "parser \u{00b7} needs you".into(), Tone::Danger)));
+        assert_eq!(shown("s-3", "local"), Some(("s-3".into(), "docs \u{00b7} stopped".into(), Tone::Outline)));
+        assert_eq!(shown("box/s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)));
+        assert_eq!(shown("s-1", "box"), Some(("box/s-1".into(), "on-box \u{00b7} done".into(), Tone::Neutral)), "a bare id on another machine's task is that machine's session");
+        assert_eq!(shown("s-gone", "local"), Some(("s-gone".into(), "s-gone".into(), Tone::Outline)), "unknown: the id, outlined");
+        assert_eq!(shown("", "local"), None);
     }
 }
