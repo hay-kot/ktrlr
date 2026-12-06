@@ -5289,6 +5289,37 @@ impl AppWindow {
                     return self.fail(format!("{id:?} is not a daemon session: only a session from the ktrl daemon has a name and tags to edit"));
                 }
             }
+            "page.up" | "page.down" => {
+                use crate::sessions::updown::{Direction, plan, question};
+                let direction = if name == "page.up" { Direction::Up } else { Direction::Down };
+                let tabs = crate::pages::load(&crate::pages::kinds());
+                let Some(tab) = Self::owned(a, "id").or_else(|| tabs.active.clone()).and_then(|id| tabs.get(&id).cloned()) else { return self.fail(format!("no page tab to {name}")) };
+                if tab.kind != "code" {
+                    return self.fail(format!("{name} works on a Code tab, not {:?}", tab.kind));
+                }
+                let filter = crate::sessions::filter::Filter::parse(tab.query.as_deref().unwrap_or_default());
+                let planned = plan(direction, &filter, &self.sessions(cx));
+                let ids = |items: &[crate::sessions::updown::Item]| items.iter().map(|i| json!(i.id)).collect::<Vec<_>>();
+                let skipped: Vec<Value> = planned.skip.iter().map(|(i, why)| json!({ "id": i.id, "why": why })).collect();
+                if a.get("dry_run").and_then(Value::as_bool) == Some(true) {
+                    return self.answer(Ok(json!({ "act": ids(&planned.act), "skip": skipped, "dry_run": true })));
+                }
+                if planned.act.is_empty() {
+                    return self.answer(Ok(json!({ "act": [], "skip": skipped })));
+                }
+                if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
+                    if !person {
+                        return self.fail(format!("{name} starts or stops every session the tab lists: pass dry_run: true to see them, then confirmed: true"));
+                    }
+                    let (title, detail) = question(direction, &planned);
+                    self.ask(&title, &detail, direction.verb(), name, json!({ "id": tab.id, "confirmed": true }), window, cx);
+                    return;
+                }
+                for item in &planned.act {
+                    self.session_lifecycle(direction.command(), item.id.clone(), item.name.clone(), false, true, window, cx);
+                }
+                self.answer(Ok(json!({ "act": ids(&planned.act), "skip": skipped })));
+            }
             "terminal.edit" => {
                 let pane = Self::owned(a, "pane").or_else(|| Self::owned(a, "terminal").and_then(|t| self.model.pane_of(&t))).or_else(|| self.model.focused_pane());
                 let Some(pane) = pane else { return self.fail("no terminal to edit") };
@@ -10940,6 +10971,38 @@ mod tests {
                 window.focus(&this.session_tree_focus, cx);
                 this.session_tree_by_keyboard = false;
             }
+        });
+    }
+
+    #[test]
+    fn up_and_down_start_and_stop_what_a_code_tab_lists() {
+        in_own_process("page_up_down");
+    }
+
+    #[gpui::test]
+    fn page_up_down(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("page_up_down") { return; }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        crate::daemon::set_sessions_for_test(vec![
+            json!({"id": "s-1", "name": "api", "state": "stopped", "path": "/r/app", "repo": "a/app", "machine": "local", "tags": ["hack"], "terminals": []}),
+            json!({"id": "s-2", "name": "web", "state": "active", "path": "/r/web", "repo": "a/web", "machine": "local", "tags": ["hack"], "terminals": []}),
+            json!({"id": "s-3", "name": "old", "state": "stopped", "path": "/r/old", "repo": "a/old", "machine": "local", "terminals": []}),
+        ]);
+        view.update_in(cx, |this, window, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            this.run_as("page.filter", json!({ "filter": "tag:hack" }), false, window, cx);
+            let up = this.run_as("page.up", json!({ "dry_run": true }), false, window, cx);
+            assert_eq!(up["act"], json!(["s-1"]), "{up}");
+            assert_eq!(up["skip"], json!([{ "id": "s-2", "why": "running" }]));
+            assert_eq!(this.run_as("page.down", json!({ "dry_run": true }), false, window, cx)["act"], json!(["s-2"]));
+            assert!(this.run_as("page.up", json!({}), false, window, cx)["error"].is_string(), "an agent confirms by passing confirmed");
+            this.run_as("page.up", json!({}), true, window, cx);
+            assert!(this.question.is_some(), "a person gets the confirm");
         });
     }
 

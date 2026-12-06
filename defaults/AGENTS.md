@@ -1466,7 +1466,11 @@ when the feature is on again; only closing a tab removes it.
   (`kind:chat`), plain terminals and Pinned alike, and a qualifier narrows
   only the kinds that have its field: `repo:` passes chats and terminals,
   `status:` passes terminals, `tag:` narrows every kind. A project page is a
-  Code tab on `tag:project/hackathon`. On a Tasks tab `page.filter` sets its
+  Code tab on `tag:project/hackathon`. `page.up {"id"?, "dry_run"?,
+  "confirmed"?}` starts every stopped session and chat the tab lists and
+  `page.down` stops every running one (the scope bar's play and stop
+  buttons); `dry_run` answers `{act, skip}` with why each is left, and an
+  agent passes `confirmed: true`. Plain terminals are not restored. On a Tasks tab `page.filter` sets its
   search instead, in the tasks grammar. The scope bar at the top of the
   sidebar (`{"view": "scope"}` in a layout) holds the field that edits the
   shown tab's filter (`/` or Cmd+F gives it the keyboard) the way the tasks search box does: its
