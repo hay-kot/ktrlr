@@ -4358,7 +4358,11 @@ impl AppWindow {
     }
 
     fn machine_of(&self, space: &str) -> Option<String> {
-        self.model.space(space).and_then(|p| p.machine.clone())
+        match self.model.space(space) {
+            Some(p) => p.machine.clone(),
+            // A machine's plain terminals space is made with its first tab.
+            None => model::plain_terminals_machine(space).flatten().map(str::to_owned),
+        }
     }
 
     /// Starts a terminal for `space`, on `on` (another machine) or here. An
@@ -4526,8 +4530,8 @@ impl AppWindow {
     /// Code with no space of its own to show keeps its tabs in its page space,
     /// so a form opened there does not turn up in another page.
     fn tab_target(&self, space: Option<String>) -> Result<String, String> {
-        let space = space.or_else(|| self.shown_space()).unwrap_or_else(|| model::terminals_space(None));
-        if self.model.space(&space).is_none() && space != model::terminals_space(None) && !model::is_page_space(&space) && self.session_item(&space).is_none() {
+        let space = space.or_else(|| self.shown_space()).unwrap_or_else(|| model::terminals_space(self.scoped_machine().filter(|m| m != "local").as_deref()));
+        if self.model.space(&space).is_none() && model::plain_terminals_machine(&space).is_none() && !model::is_page_space(&space) && self.session_item(&space).is_none() {
             return Err(format!("no session {space:?}"));
         }
         Ok(space)
@@ -5037,7 +5041,7 @@ impl AppWindow {
             crate::telemetry::command(command.name);
         }
         if name == "space.new" {
-            let machine = new_space_machine(&args, person, &self.model);
+            let machine = new_space_machine(&args, person, self.scoped_machine(), &self.model);
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
@@ -5399,12 +5403,9 @@ impl AppWindow {
             "space.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
-                // No machine given: the machine the shown Code tab is scoped to. "" is this computer.
-                let machine = match a.get("machine") {
-                    Some(_) => Self::owned(a, "machine"),
-                    None => self.scoped_machine(),
-                };
-                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), machine.filter(|m| !m.is_empty() && m != "local"), focus, window);
+                // run_as already resolved the machine (new_space_machine).
+                let machine = Self::owned(a, "machine");
+                let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), machine, focus, window);
                 self.answer(r);
             }
             "session.new" => {
@@ -5731,11 +5732,16 @@ impl AppWindow {
                 let Some(focus) = Self::focus(a) else { return self.fail("tab.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
                 let props = a.get("props").cloned().unwrap_or(Value::Null);
+                let space = match (Self::owned(a, "space"), a.get("machine")) {
+                    (Some(space), _) => Some(space),
+                    (None, Some(_)) => Some(model::terminals_space(Self::arg(a, "machine").filter(|m| !m.is_empty() && *m != "local"))),
+                    (None, None) => None,
+                };
                 let r = match (Self::owned(a, "mod"), Self::owned(a, "view")) {
                     (Some(_), Some(_)) => Err("tab.new takes mod or view, not both".into()),
-                    (Some(m), None) => self.new_mod_tab(Self::owned(a, "space"), name, m, props, focus),
-                    (None, Some(v)) => self.new_view_tab(Self::owned(a, "space"), name, &v, props, focus),
-                    (None, None) => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "launcher"), Self::arg(a, "task"), focus, window),
+                    (Some(m), None) => self.new_mod_tab(space, name, m, props, focus),
+                    (None, Some(v)) => self.new_view_tab(space, name, &v, props, focus),
+                    (None, None) => self.new_tab(space, name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "launcher"), Self::arg(a, "task"), focus, window),
                 };
                 self.answer(r);
                 self.sync_pane_views(window, cx);
@@ -9176,10 +9182,15 @@ fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut 
     Ok((address, folder))
 }
 
-fn new_space_machine(args: &Value, person: bool, model: &Model) -> Option<String> {
-    args.get("machine").and_then(Value::as_str)
-        .or_else(|| if person { model.active_space().and_then(|s| s.machine.as_deref()) } else { None })
-        .filter(|m| !m.is_empty()).map(str::to_owned)
+/// Where `space.new` starts: the machine it names ("" or local: this computer), else
+/// the one the sidebar picker scopes the Code tab to, else for a person the shown
+/// space's. None is this computer.
+fn new_space_machine(args: &Value, person: bool, scoped: Option<String>, model: &Model) -> Option<String> {
+    match args.get("machine").and_then(Value::as_str) {
+        Some(m) => Some(m.to_owned()),
+        None => scoped.or_else(|| if person { model.active_space().and_then(|s| s.machine.clone()) } else { None }),
+    }
+    .filter(|m| !m.is_empty() && m != "local")
 }
 
 fn home() -> String {
@@ -9881,24 +9892,30 @@ mod tests {
     }
 
     #[test]
-    fn new_spaces_follow_the_persons_active_machine_but_keep_explicit_targets() {
+    fn new_spaces_follow_the_picker_then_the_persons_active_machine_but_keep_explicit_targets() {
         use serde_json::json;
+        let machine = |args: serde_json::Value, person: bool, scoped: Option<&str>, model: &crate::model::Model| super::new_space_machine(&args, person, scoped.map(str::to_owned), model);
         let mut model = crate::model::Model::default();
-        assert_eq!(super::new_space_machine(&json!({}), true, &model), None);
+        assert_eq!(machine(json!({}), true, None, &model), None);
         model.add_space("remote", "", "", crate::model::Tab::new("tab", "", "pane", "second/t1"));
         model.space_mut("remote").unwrap().machine = Some("second".into());
         for args in [json!({}), json!({"machine": null})] {
-            assert_eq!(super::new_space_machine(&args, true, &model).as_deref(), Some("second"));
-            assert_eq!(super::new_space_machine(&args, false, &model), None);
+            assert_eq!(machine(args.clone(), true, None, &model).as_deref(), Some("second"));
+            assert_eq!(machine(args.clone(), false, None, &model), None);
+            // t-cxwuzi2s: the picker's machine wins over the shown space's, for people and agents.
+            for person in [true, false] {
+                assert_eq!(machine(args.clone(), person, Some("box"), &model).as_deref(), Some("box"));
+                assert_eq!(machine(args.clone(), person, Some("local"), &model), None);
+            }
         }
         for person in [true, false] {
-            assert_eq!(super::new_space_machine(&json!({"machine": "other"}), person, &model).as_deref(), Some("other"));
-            assert_eq!(super::new_space_machine(&json!({"machine": ""}), person, &model), None);
+            assert_eq!(machine(json!({"machine": "other"}), person, Some("box"), &model).as_deref(), Some("other"));
+            assert_eq!(machine(json!({"machine": ""}), person, Some("box"), &model), None);
         }
         model.add_space("local", "", "", crate::model::Tab::new("local-tab", "", "local-pane", "t1"));
-        assert_eq!(super::new_space_machine(&json!({}), true, &model), None);
+        assert_eq!(machine(json!({}), true, None, &model), None);
         model.active = Some("remote".into());
-        assert_eq!(super::new_space_machine(&json!({}), true, &model).as_deref(), Some("second"));
+        assert_eq!(machine(json!({}), true, None, &model).as_deref(), Some("second"));
     }
 
     #[gpui::test]
@@ -10410,6 +10427,11 @@ mod tests {
     /// shipped ones run programs on threads of their own, which the test
     /// executor refuses.
     fn open_window<'a>(cx: &'a mut gpui::TestAppContext, mod_name: &str, main_js: &str, layout: serde_json::Value) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
+        open_window_on(cx, core_client::Core::offline(), mod_name, main_js, layout)
+    }
+
+    /// `open_window` on another core, such as `Core::scripted`.
+    fn open_window_on<'a>(cx: &'a mut gpui::TestAppContext, core: std::sync::Arc<core_client::Core>, mod_name: &str, main_js: &str, layout: serde_json::Value) -> (gpui::Entity<super::AppWindow>, &'a mut gpui::VisualTestContext) {
         use serde_json::json;
         let home = crate::mods::app_dir();
         crate::mods::write_workspace().unwrap();
@@ -10423,7 +10445,7 @@ mod tests {
         let requests = crate::mods::install_policy();
         crate::mods::set_shared("layout".into(), json!("test"));
         crate::mods::set_shared("frame.welcomed".into(), json!("test"));
-        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core_client::Core::offline(), requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| super::AppWindow::with_file_events(core, requests, Some(crate::files::FileEvents::for_test(home.clone())), window, cx));
         assert_eq!(view.update(cx, |this, _| this.layout_name.clone()), "test");
         (view, cx)
     }
@@ -11278,6 +11300,59 @@ mod tests {
         view.update_in(cx, |this, window, cx| { this.run_as("page.filter", json!({ "filter": "kind:session" }), false, window, cx); });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(listed(cx), Some(json!(false)), "kind:session hides plain terminals");
+    }
+
+    #[test]
+    fn new_terminals_start_on_the_machine_the_picker_names() {
+        in_own_process("picker_terminals");
+    }
+
+    /// t-cxwuzi2s: with the picker on another machine, the Terminals + (`tab.new
+    /// {machine}`), `tab.new` with nothing shown and `space.new` all start their
+    /// terminal on that machine through the core, in that machine's spaces.
+    #[gpui::test]
+    fn picker_terminals(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        if !running_alone("picker_terminals") { return; }
+        let runs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let seen = runs.clone();
+        let core = core_client::Core::scripted(move |method, params| {
+            if method != "terminal.run" { return Err(json!({"message": format!("{method}: not in this test")})) }
+            let mut runs = seen.lock().unwrap();
+            runs.push(params.clone());
+            let n = runs.len();
+            Ok(json!({ "address": params["on"].as_str().map_or(format!("t{n}"), |m| format!("{m}/t{n}")) }))
+        });
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
+        let (view, cx) = open_window_on(cx, core, "unused", "export default class X {}", layout.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), layout.to_string()).unwrap();
+        let ran_on = |runs: &Arc<Mutex<Vec<serde_json::Value>>>| runs.lock().unwrap().last().map(|r| r["on"].clone());
+        view.update_in(cx, |this, window, cx| {
+            for machine in ["", "box"] {
+                this.documents.entry(machine.into()).or_default().available = true;
+            }
+            this.run_as("page.scope", json!({ "machine": "box" }), false, window, cx);
+            assert_eq!(this.scoped_machine().as_deref(), Some("box"));
+
+            let made = this.run_as("tab.new", json!({}), false, window, cx);
+            assert_eq!(made["space"], "box/terminals", "nothing shown: the picked machine's plain terminals: {made}");
+            assert_eq!(ran_on(&runs), Some(json!("box")));
+            assert_eq!(this.model.space("box/terminals").and_then(|s| s.machine.as_deref()), Some("box"), "the space names its machine");
+
+            let made = this.run_as("tab.new", json!({ "machine": "box" }), false, window, cx);
+            assert_eq!((made["space"].clone(), made["terminal"].clone()), (json!("box/terminals"), json!("box/t2")), "the Terminals +: {made}");
+            assert_eq!(ran_on(&runs), Some(json!("box")));
+
+            let made = this.run_as("space.new", json!({}), false, window, cx);
+            assert_eq!(ran_on(&runs), Some(json!("box")), "a new space too: {made}");
+
+            this.run_as("page.scope", json!({}), false, window, cx);
+            let made = this.run_as("tab.new", json!({ "machine": "" }), false, window, cx);
+            assert_eq!(made["space"], "terminals", "All machines: this computer: {made}");
+            assert_eq!(ran_on(&runs), Some(serde_json::Value::Null));
+        });
     }
 
     #[test]

@@ -57,6 +57,15 @@ pub fn terminals_space(machine: Option<&str>) -> String {
     crate::mirror::qualify(TERMINALS_SPACE, machine)
 }
 
+/// The machine whose plain terminals space `id` is (`terminals_space`): Some(None)
+/// for this computer's, None when `id` is no plain terminals space.
+pub fn plain_terminals_machine(id: &str) -> Option<Option<&str>> {
+    if id == TERMINALS_SPACE {
+        return Some(None);
+    }
+    id.strip_suffix(TERMINALS_SPACE).and_then(|m| m.strip_suffix('/')).filter(|m| !m.is_empty() && !m.contains('/')).map(Some)
+}
+
 const PAGE_SPACE_PREFIX: &str = "page:";
 
 /// The space a page tab keeps its own view tabs in (a form opened from a page
@@ -340,7 +349,8 @@ impl Model {
     /// space is the target and does not exist yet. False: no such space.
     pub fn place_tab(&mut self, space: &str, ctx: Tab, folder: &str, focus: bool) -> bool {
         if self.space(space).is_none() {
-            let name = if space == terminals_space(None) {
+            let machine = plain_terminals_machine(space);
+            let name = if machine.is_some() {
                 "Terminals"
             } else if is_page_space(space) {
                 "Page"
@@ -348,6 +358,9 @@ impl Model {
                 return false;
             };
             self.insert_space(space, name, folder, ctx, focus);
+            if let (Some(Some(m)), Some(p)) = (machine, self.space_mut(space)) {
+                p.machine = Some(m.to_owned());
+            }
             return true;
         }
         if focus {

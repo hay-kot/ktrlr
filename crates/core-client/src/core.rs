@@ -483,6 +483,25 @@ impl Core {
         (core, frames)
     }
 
+    /// A core whose calls `answer` replies to (method, params; Err is the core's
+    /// error object), for app tests that check what reaches the core. Frames
+    /// that are not calls, such as terminal input, are dropped.
+    pub fn scripted(answer: impl Fn(&str, &Value) -> Result<Value, Value> + Send + 'static) -> Arc<Core> {
+        let (core, frames) = Core::for_test(Value::Null);
+        let routes = core.routes.clone();
+        std::thread::spawn(move || {
+            for frame in frames {
+                let Ok(request) = serde_json::from_slice::<Value>(&frame[crate::frame::HEADER..]) else { continue };
+                let (Some(id), Some(method)) = (request["id"].as_u64(), request["method"].as_str()) else { continue };
+                let reply = answer(method, &request["params"]);
+                if let Some(tx) = routes.lock().unwrap().replies.remove(&id) {
+                    let _ = tx.send(reply);
+                }
+            }
+        });
+        Arc::new(core)
+    }
+
     /// A core that is never there, for tests that open the window: every call
     /// fails at once, and it never reports the loss (so nothing reconnects).
     pub fn offline() -> Arc<Core> {

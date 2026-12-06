@@ -5,6 +5,7 @@ import { appIcon, mark } from "./agents.js";
 import { Rename } from "./rename.js";
 import { ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
 import { ROW_BUTTON, ROW_ICON } from "./icons.js";
+import { scopeOf } from "./menus.js";
 
 // Terminals no session owns: the panes of every space that is not a daemon session's
 // that the shown page tab's filter lists (`listed` on the space and the pane), in tab
@@ -19,7 +20,11 @@ export function plainTerminals() {
 }
 
 // A new terminal outside any session, on this computer.
-export const newPlainTerminal = () => run("tab.new", { space: "terminals" });
+// A new plain terminal starts on the machine the sidebar picker names, as a new session does.
+export const newPlainTerminal = () => {
+  const scope = scopeOf();
+  run("tab.new", { machine: scope.length === 1 ? scope[0] : "" });
+};
 
 // The host computes the name (`terminal_name` in src/terminal_name.rs), so Pinned shows the same.
 const label = p => p.display || "terminal";

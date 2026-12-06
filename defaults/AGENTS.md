@@ -836,8 +836,9 @@ types are rejected before a current-target default applies; null means omitted.
 The main ones:
 
 - Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}`
-  (machine: another machine from `hc machine ls`; omitted: the focused space's
-  machine for keys and clicks, this computer for scripts; `""`: this computer.
+  (machine: another machine from `hc machine ls`; omitted: the machine the
+  sidebar picker scopes the shown Code tab to, else the focused space's machine
+  for keys and clicks, this computer for scripts; `""`: this computer.
   The space lives there, its tabs and splits stay there, and `spaces()` gives
   each space's `machine`, null here. Without folder, its terminals start in
   the focused terminal's folder when that terminal is on the same machine,
@@ -959,8 +960,10 @@ The main ones:
   `state` ready, pending or failed) and with `out` (an absolute folder) writes
   `diagram-<index>.svg` for each ready one.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
-- Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
-  agent to run, task: its first message). Agents run in your interactive
+- Tabs: `tab.new {name?, space?, machine?, folder?, argv?, task?, focus?}` (argv: an
+  agent to run, task: its first message; machine without space: that machine's
+  plain terminals, `""` this computer's, as the Terminals + does with the
+  picker's machine; with no space shown, the picker's machine). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
   toast with its exit code and last output lines. Or `tab.new {name?, space?, mod,
