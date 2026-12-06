@@ -23,7 +23,8 @@ function harness(replies: unknown[] = [], storage = new Map<string, string>(), s
     if (method === "child" && typeof args[0] === "string") labels.push(args[0]);
     return element;
   } });
-  const Spaces = new Function("View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "daemonCall", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
+  const Spaces = new Function("inkOn", "View", "hc", "localStorage", "spaces", "panes", "run", "v_flex", "h_flex", "div", "svg", "shared", "machines", "daemonCall", "window", "watchFolder", "ScrollHandle", "theme", "layout", "setShared", `${source}; return Spaces;`)(
+    () => "#ffffff",
     class {},
     async (args: string[]) => {
       calls.push(args);
@@ -537,7 +538,7 @@ test("the list reveals the active space again when a machine header shifts its p
 });
 
 test("space avatars keep complete emoji sequences", () => {
-  const spaceAvatar = new Function("View", `${source}; return spaceAvatar;`)(class {});
+  const spaceAvatar = new Function("inkOn", "View", `${source}; return spaceAvatar;`)(() => "#ffffff", class {});
   const england = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
   const cases = [
     ["🐼 notes", "🐼"],

@@ -12,7 +12,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win } from "ktrlr";
+import { inkOn, appHome, commands, pages, pageKinds, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, setShared, modEnabled, paletteEntries, spaces, panes, agents, machines, workspaces, featureEnabled, viewKinds, window as win } from "ktrlr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -228,12 +228,10 @@ function entries(mods = []) {
 
 // ---- Go to: sessions and their tabs, by the names people know them by.
 
-const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
-
 function spaceColor(t, p) {
   const c = p.color;
   if (p.plain || p.name === "~" || !c) return t.dim;
-  return c.startsWith("#") ? c : (MARK[c] ?? t[c]);
+  return c.startsWith("#") ? c : t[c];
 }
 
 // Keep the whole leading emoji in the avatar (same rule in spaces).
@@ -529,7 +527,7 @@ export default class Palette extends View {
   // A session's tile and name, with its repo and branch dim, over its tabs.
   sessionHead(t, w) {
     return h_flex().gap(8).items_center().text_size(11.5).font_semibold().text_color(t.muted)
-      .child(h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, w)).items_center().justify_center().text_size(9.5).font_bold().text_color("#ffffff").child(avatar(spaceTitle(w))))
+      .child(h_flex().size(16).flex_none().rounded(4).bg(spaceColor(t, w)).items_center().justify_center().text_size(9.5).font_bold().text_color(inkOn(spaceColor(t, w))).child(avatar(spaceTitle(w))))
       .child(div().flex_none().child(spaceTitle(w)))
       .when(Boolean(w.repo || w.branch), (el) => el.child(div().min_w(0).truncate().font_normal().text_color(t.dim).child([w.repo, w.branch].filter(Boolean).join(" · "))));
   }

@@ -102,7 +102,15 @@ impl RenderOnce for Button {
     }
 }
 
+/// `#rrggbb` for an opaque colour.
+pub fn hex_of(color: Hsla) -> String {
+    let c = color.to_rgb();
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b))
+}
+
 /// Near-black or white, whichever contrasts more with `fill` (WCAG relative luminance).
+/// The one contrast rule for text on a fill: mods reach it as `inkOn`.
 pub fn ink_on(fill: Hsla) -> Hsla {
     let luminance = |color: Rgba| {
         let channel = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };

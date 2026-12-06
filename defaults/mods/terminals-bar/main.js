@@ -4,16 +4,19 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, theme, home, openOverlay, window as win } from "ktrlr";
 
+// The bar's roles, read from the theme on each use, so it follows the theme (the
+// Terminals layout's own colors block gives it its dark look there).
 const C = {
-  tray: "#1d1f22",
+  get tray() { return theme().chrome; },
   // The shown tab stands out; a hovered one only hints, so the two never look alike.
-  tab: "#34373c",
-  tabEdge: "#4a4d53",
-  hover: "#ffffff07",
-  edge: "#383b40",
-  chip: "#252628",
-  text: "#e8e9eb",
-  dim: "#8b8f95",
+  get tab() { return theme().selected; },
+  get tabEdge() { return theme().border; },
+  get hover() { return theme().hover; },
+  get edge() { return theme().selected; },
+  get chip() { return theme().raised; },
+  get text() { return theme().foreground; },
+  get muted() { return theme().muted; },
+  get dim() { return theme().dim; },
 };
 
 function folder(cwd) {
@@ -39,7 +42,7 @@ function tile(t, p) {
     .h(26)
     .rounded(7)
     .border_1()
-    .border_color("#ffffff14")
+    .border_color(C.tabEdge)
     .bg(g?.tile ?? C.chip)
     .flex()
     .items_center()
@@ -128,7 +131,7 @@ export default class TerminalsBar extends View {
             .min_w(0)
             .gap(6)
             .truncate()
-            .child(div().flex_none().text_color(c.active ? C.text : "#c4c6ca").child(c.name))
+            .child(div().flex_none().text_color(c.active ? C.text : C.muted).child(c.name))
             .when(Boolean(where), (el) => el.child(div().truncate().text_color(C.dim).child(where))),
         );
     };

@@ -438,8 +438,8 @@ pub(crate) fn popover_chrome(id: impl Into<ElementId>) -> Stateful<Div> {
         .border_color(c("ring"))
         .bg(c("popover"))
         .shadow(vec![
-            BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.5), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
-            BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.3), offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: c("shadow"), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: Hsla { a: c("shadow").a * 0.6, ..c("shadow") }, offset: point(px(0.0), px(2.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false },
         ])
 }
 

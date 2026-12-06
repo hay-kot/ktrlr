@@ -2,7 +2,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { panes, spaces, props, run, home, openOverlay } from "ktrlr";
+import { panes, spaces, props, run, home, openOverlay, theme } from "ktrlr";
 
 // Only a session's pane offers a chooser (agents, Tasks): anywhere else the
 // split icons make a terminal at once, as in any terminal app.
@@ -37,9 +37,9 @@ export default class TerminalsPane extends View {
       .id(id)
       .p(4)
       .rounded(5)
-      .text_color("#5d6168")
+      .text_color(theme().dim)
       .cursor_pointer()
-      .hover((s) => s.bg("#ffffff0d").text_color("#d6d8db"))
+      .hover((s) => s.bg(theme().hover).text_color(theme().foreground))
       .on_click((e, cx) => {
         cx.stop_propagation();
         if (typeof command === "function") command(e);
@@ -67,10 +67,10 @@ export default class TerminalsPane extends View {
       .text_size(14)
       .on_click(() => run("pane.focus", { pane }))
       .when(Boolean(g?.icon), (el) =>
-        el.child(g.tint ? svg(g.icon).size(16).flex_none().text_color("#d6d8db") : image(g.icon).w(15).h(15).flex_none()),
+        el.child(g.tint ? svg(g.icon).size(16).flex_none().text_color(theme().foreground) : image(g.icon).w(15).h(15).flex_none()),
       )
-      .child(div().flex_none().max_w(320).truncate().font_semibold().text_color(p.focused ? "#e8e9eb" : "#a9adb3").child(title))
-      .child(div().flex_1().truncate().text_color("#8b8f95").child(dir))
+      .child(div().flex_none().max_w(320).truncate().font_semibold().text_color(p.focused ? theme().foreground : theme().muted).child(title))
+      .child(div().flex_1().truncate().text_color(theme().dim).child(dir))
       .child(this.splitButton(`th-r-${pane}`, "split-right", { direction: "right", pane }))
       .child(this.splitButton(`th-d-${pane}`, "split-down", { direction: "down", pane }))
       .child(this.button(`th-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))

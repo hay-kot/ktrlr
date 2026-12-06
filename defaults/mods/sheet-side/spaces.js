@@ -6,7 +6,7 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { GROUP_HEIGHT, ROW_GAP, ROW_INSET, ROW_RIGHT, quietSelection } from "./rows.js";
-import { spaces, machines, panes, run, openOverlay, daemonCall, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "ktrlr";
+import { inkOn, spaces, machines, panes, run, openOverlay, daemonCall, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "ktrlr";
 import { CHEVRON, ROW_BUTTON, ROW_ICON } from "./icons.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -58,21 +58,13 @@ export const PALETTE = [
   ["ansi5", "Magenta"], ["ansi2", "Green"], ["ansi1", "Red"],
 ];
 export const DEFAULT_COLOR = PALETTE[0][0];
-// A colored square with the space's first letter, or its leading emoji. Theme colors can be
-// too pale under a letter, so color names map to one strong color per hue, light and dark alike.
-const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
+// A colored square with the space's first letter, or its leading emoji.
 const lettersOn = () => layoutOptions().space_marks === "letter";
 // The color a space shows: the swatches in its menu use the same one.
-export const markFill = (t, color) => !color ? t.dim : lettersOn() && STRONG[color] || colorFill(t, color);
-const luminance = hex => {
-  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
-    .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-};
+export const markFill = (t, color) => !color ? t.dim : colorFill(t, color);
 const letterMark = (name, fill, size, text) => h_flex().size(size).flex_none().rounded(5).bg(fill)
   .items_center().justify_center().text_size(text).font_bold()
-  // White on the strong colors; on a custom color, whichever of white or near-black reads better.
-  .text_color(/^#[0-9a-f]{6}$/i.test(fill) && !Object.values(STRONG).includes(fill) && luminance(fill) > 0.18 ? "#1b1b1b" : "#ffffff")
+  .text_color(inkOn(fill))
   .child(EMOJI.exec(name)?.[0] ?? ([...name][0]?.toUpperCase() ?? "?"));
 
 const colorFill = (t, color) => typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color)

@@ -122,7 +122,7 @@ impl RenderOnce for Dialog {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(hsla(0.0, 0.0, 0.0, 0.5))
+                .bg(c("scrim"))
                 .occlude()
                 .when_some(scrim_dismiss, |d, dismiss| d.on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx)))
                 .child(panel),

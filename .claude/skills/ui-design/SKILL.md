@@ -152,6 +152,14 @@ A count, a chip, a section heading, a row's buttons and a code block look the sa
 - The row the keys act on: a `focus` bar, `row_step` and accent text for a selection, a fainter bar for the keyboard's place (`ui::quiet_selection`, `ui::keyboard_focus`).
 - UI text is the interface font; monospace only for terminals, code, diffs and ids.
 
+## No literal colours: every surface follows the theme
+
+Hayden (t-tuo78rtl): Settings and toasts did not match the theme, and some mods kept their own dark palette in light themes. UI code and bundled mods name theme tokens (`c("name")` in Rust, `theme().name` in a mod), never `#rrggbb`, `rgb(0x..)`, `hsla(..)` or `Hsla::black()`. When a role has no token, add one to the theme, derived in `add_component_tokens` (`src/settings.rs`) so user themes need not set it: `danger` (from ansi1), `scrim` (dims the page under a dialog or slide-over), `shadow` (a popover's drop shadow), `info`, the component roles above.
+
+- Text on a coloured fill (a session mark's letter, a program tile) uses the one contrast rule: `ui::button::ink_on` in Rust, `inkOn(color)` in a mod.
+- A session mark's colour is the theme's own `ansiN`, not a fixed hue table.
+- `tests/theme_colors.rs` fails on any other literal. Its allowlist is short and each entry says why: the theme presets, the win98 look, the vt missing-key sentinel, program identity colours, SVG masks, `ink_on`, the Windows close-button red. `"#00000000"` (no colour) is fine. A layout's own `colors` block is a look and is not code.
+
 ## Terminal names
 
 A terminal row is named by one rule (`src/terminal_name.rs`, published as `display` on every pane): a rename wins, else the program when it is not the shell, else the cwd's last folder (`~` for home). Rows that would read the same get a dim second label (the cwd's parent path, or the machine). The default tab name "shell" is no rename. Rows in Pinned and in the Terminals section use it alike; do not name a terminal in JS or in a view.

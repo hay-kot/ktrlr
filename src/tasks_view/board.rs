@@ -152,7 +152,7 @@ impl TasksView {
                     .id("tasks-slide-backdrop")
                     .flex_1()
                     .h_full()
-                    .bg(Hsla { a: 0.45, ..Hsla::black() })
+                    .bg(c("scrim"))
                     .on_click(cx.listener(|this, _, _, cx| this.deselect(cx))),
             )
             .child(self.detail_panel(0.55, cx).shadow_lg().child(self.detail(item, items, progress, cx)))

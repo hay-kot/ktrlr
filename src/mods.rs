@@ -1865,6 +1865,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
+        .function("inkOn", |a| {
+            let fill = crate::settings::try_color(a.string(0)?).ok_or_else(|| HostError::new("inkOn takes a theme color name or #rrggbb"))?;
+            Ok(crate::ui::button::hex_of(crate::ui::button::ink_on(fill)).into())
+        })
         .function("settings", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null))))
         .function("keys", |_| {
             let list: Vec<Value> = crate::keys::listing().into_iter().map(|(s, k, a)| json!({ "section": s, "keys": k, "action": a })).collect();

@@ -8674,7 +8674,7 @@ impl AppWindow {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(hsla(0.0, 0.0, 0.0, 0.35))
+                        .bg(c("scrim"))
                         .occlude()
                         .flex()
                         .items_center()

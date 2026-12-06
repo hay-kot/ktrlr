@@ -499,6 +499,13 @@ fn add_component_tokens(t: &mut Theme) {
     {
         t.insert("badge_foreground".into(), hex(if is_light(badge) { 0x121212 } else { 0xffffff }));
     }
+    // What dims the page under a dialog or a slide-over, and a popover's drop shadow: black at a strength the
+    // background needs. A light page shows a shadow at a fraction of the strength a dark one needs.
+    for (token, on_light, on_dark) in [("scrim", "#00000040", "#00000073"), ("shadow", "#0000002e", "#00000080")] {
+        if !t.contains_key(token) {
+            t.insert(token.to_owned(), (if light { on_light } else { on_dark }).to_owned());
+        }
+    }
 }
 
 /// `(token, the base color it starts from)`.
@@ -523,6 +530,8 @@ const COMPONENT_TOKENS: &[(&str, &str)] = &[
     // A notice that is neither good nor bad news (an info toast's dot): the palette's blue, which every theme
     // has. Not `accent`: in hive-light that is amber, the colour of `blocked`, and the two would read alike.
     ("info", "ansi4"),
+    // Errors and destructive actions: the palette's red.
+    ("danger", "ansi1"),
 ];
 
 /// The theme token every drag affordance uses: a resizable edge under the
@@ -1373,6 +1382,9 @@ mod tests {
             }
             assert!(t.contains_key("badge_foreground"), "{name}");
             assert_ne!(t["info"], t["blocked"], "{name}: an info notice must not read as something blocked");
+            for token in ["scrim", "shadow"] {
+                assert!(parse_hex(&t[token]).is_some_and(|c| c.a > 0.0 && c.a < 1.0), "{name}: {token} is a see-through black");
+            }
         }
         let hive = resolve(&HIVE, &BTreeMap::new());
         assert_eq!(hive["badge_foreground"], "#121212", "dark ink on Hive's amber, as in Hive's pill");

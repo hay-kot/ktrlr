@@ -10,6 +10,7 @@
     "background": "#131619",
     "surface": "#17191c",
     "raised": "#202225",
+    "popover": "#25272b",
     "hover": "#ffffff0d",
     "border": "#25282c",
     "accent": "#3b82f6",

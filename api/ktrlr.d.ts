@@ -657,9 +657,16 @@ export function placement(): {
  *  badge_foreground (a filled count), chip and chip_foreground (a quiet label), primary and
  *  primary_foreground (a row's one filled action), secondary and secondary_foreground (its other
  *  buttons), code and code_foreground (Markdown code blocks), label (a section heading), focus
- *  (the bar on the row the keys act on, and what is selected) and info (a plain notice, from ansi4). Use the role, not a base color, so mods and views match.
+ *  (the bar on the row the keys act on, and what is selected), info (a plain notice, from ansi4),
+ *  danger (errors and destructive actions, from ansi1), scrim (dims the page under a dialog) and
+ *  shadow (a popover's drop shadow). Use the role, not a base color, so mods and views match.
  *  Light and dark themes name the same colors, so a mod that uses them follows both. */
 export function theme(): Record<string, string>;
+
+/** Text for a fill: near-black or white, whichever reads better on `color` (a theme color name
+ *  such as "ansi4", or "#rrggbb"). The one contrast rule the app uses, so a mark's letter or a
+ *  tile's label reads on every theme's colors. */
+export function inkOn(color: string): string;
 
 /** The app's own components, drawn by Ktrlr in the theme's tokens, so a mod looks like the
  *  views around it. Each is a leaf: wrap it in a div for clicks or layout.

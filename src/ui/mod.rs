@@ -76,10 +76,9 @@ impl Tone {
     }
 }
 
-/// Red for errors and blockers. The themes have no token for it, so it comes
-/// from the terminal palette's red.
+/// Red for errors and blockers: the theme's `danger`, its palette red unless it sets one.
 pub fn danger() -> Hsla {
-    crate::settings::color_or_literal("#ef6b6b")
+    c("danger")
 }
 
 /// The theme's warm accent (amber in Hive's themes): focus rings, primary
