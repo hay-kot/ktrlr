@@ -174,6 +174,18 @@ ktrlr do run.open --id r-k3j9x0ab
 ktrlr do run.retry --id r-k3j9x0ab
 ```
 
+With the experimental `inbox` feature on (`ktrlr do feature.set --id inbox --enabled true`), Code's sidebar
+has an Inbox section: the sheets of the home machine, their folders, and the inboxes with unread counts.
+`inbox.panel {show?}` swaps the sidebar between the sessions' sections and that section alone, `inbox.open
+{inbox?, machine?}` opens an inbox (`<sheet>/<node>`) as a tab with its items under Today, Yesterday, This week
+and Older plus the selected item's details, and `inbox.refresh {inbox?, sheet?, machine?}` polls the sources now.
+An inbox counts as read after its tab has been open for about two seconds.
+
+```sh
+ktrlr do inbox.panel --show inbox
+ktrlr do inbox.open --inbox work/mine
+```
+
 `diff.open {session?}` shows a coding session's diff as a tab in its space
 (default: the shown space's session): what it compares, a changed-files rail,
 and every file in one stream with sticky headers and syntax colors. It reads

@@ -139,6 +139,7 @@ enum Section {
     Sessions,
     Chats,
     Pinned,
+    Inbox,
 }
 
 impl AppWindow {
@@ -175,6 +176,11 @@ impl AppWindow {
             "sessions" => self.render_session_tree(block, false, cx),
             "chats" => self.render_session_tree(block, true, cx),
             "pinned" => self.render_pinned(block, cx),
+            crate::inbox_view::PANEL_VIEW => self.render_inbox_panel(block, cx),
+            crate::inbox_view::VIEW => match self.inbox_views.get(block) {
+                Some((inbox, _)) => inbox.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             "scope" => self.render_scope_bar(block, cx),
             crate::tasks_view::VIEW => self.pane_views.get(block).cloned().unwrap_or_else(|| self.shown_tasks_view()).into_any_element(),
             crate::runs_view::VIEW => self.runs_view.clone().into_any_element(),
@@ -409,6 +415,20 @@ impl AppWindow {
             .into_any_element()
     }
 
+    /// The Inbox section: the heading every section has, then the panel's rows.
+    fn render_inbox_panel(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some((panel, _)) = &self.inbox_panel else { return div().into_any_element() };
+        let unread = panel.read(cx).total_unread() as usize;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(self.tree_heading(block, unread, Section::Inbox, cx))
+            .child(div().flex_1().min_h_0().child(panel.clone()))
+            .into_any_element()
+    }
+
     /// A pin whose target the app cannot find: dimmed and never hidden, so Unpin is always there.
     fn missing_pin_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let NodeId::Pin(key) = &row.id else { return el };
@@ -466,7 +486,7 @@ impl AppWindow {
     }
 
     /// The shown Code tab, when the window shows one: its filter and views live in the scope bar.
-    fn code_page(&self) -> Option<String> {
+    pub(super) fn code_page(&self) -> Option<String> {
         let tabs = crate::pages::load(&crate::pages::kinds());
         tabs.active_tab().filter(|t| t.kind == self.layout_name && t.kind == "code").map(|t| t.id.clone())
     }
@@ -480,6 +500,17 @@ impl AppWindow {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.run("view.menu", json!({ "id": page }), window, cx)))
             .when(edited, |d| d.child(div().absolute().top(z(3.0)).right(z(3.0)).size(z(5.0)).rounded_full().bg(c("accent"))))
+    }
+
+    /// Swaps the sidebar between the sessions' sections and the Inbox section. It stays while the feature is on, lit while the inbox shows.
+    fn inbox_swap_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let showing = self.sidebar_sections().iter().filter(|(_, on)| *on).map(|(id, _)| id.as_str()).eq([crate::inbox_view::SECTION]);
+        let tip = if showing { "Show sessions" } else { "Show inbox" };
+        sidebar_icons::header_button("inbox-swap", Icon::Layers)
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
+            .when(showing, |d| d.bg(c("raised")))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.run("inbox.panel", json!({}), window, cx)))
     }
 
     /// The Code tab's scope bar, at the top of the sidebar: the filter that every section answers to and
@@ -503,7 +534,9 @@ impl AppWindow {
             .border_color(c("border"))
             .text_size(z(12.5))
             .when(!narrow, |d| {
-                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone())).when_some(page, |d, page| d.child(self.views_button(page, cx)))
+                d.child(div().id("scope-filter").flex_1().min_w_0().child(self.code_filter.clone()))
+                    .when_some(page, |d, page| d.child(self.views_button(page, cx)))
+                    .when(crate::features::enabled("inbox"), |d| d.child(self.inbox_swap_button(cx)))
             })
             .into_any_element()
     }
@@ -513,12 +546,13 @@ impl AppWindow {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
         let menu_section = section.clone();
-        let (chats, pinned) = (kind == Section::Chats, kind == Section::Pinned);
-        let heading_id = if pinned { "pinned-heading" } else { "sessions-heading" };
+        let (chats, pinned, inbox) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox);
+        let heading_id = if pinned { "pinned-heading" } else if inbox { "inbox-heading" } else { "sessions-heading" };
         let label = match kind {
             Section::Sessions => "Sessions".to_owned(),
             Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
             Section::Pinned => "Pinned".to_owned(),
+            Section::Inbox => "Inbox".to_owned(),
         };
         let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
         let count = div().when(count > 0, |d| d.text_color(c("dim")).child(count.to_string()));
@@ -543,7 +577,12 @@ impl AppWindow {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.run("layout.collapse", json!({ "id": section }), window, cx)))
             .child(title)
-            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(kind == Section::Sessions, |d| d.child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(!pinned, |d| d.child(
+            .child(div().flex_none().flex().items_center().gap(z(2.0)).when(kind == Section::Sessions, |d| d.child(self.sort_button(cx))).when(chats, |d| d.child(self.workspaces_button(cx))).when(inbox, |d| d.child(
+                sidebar_icons::header_button("inbox-refresh-all", Icon::Retry)
+                    .tooltip(|_, cx| cx.new(|_| Tip("Refresh".into())).into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| this.run("inbox.refresh", json!({}), window, cx))),
+            )).when(!pinned && !inbox, |d| d.child(
                 sidebar_icons::header_button("sessions-new", Icon::Plus)
                     .debug_selector(|| "sessions-new".to_owned())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

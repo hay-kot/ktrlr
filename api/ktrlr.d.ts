@@ -589,6 +589,8 @@ export interface Feature {
   title: string;
   /** What it is for, in a sentence or two. */
   about: string;
+  /** It will change: Settings > Features shows an Experimental badge next to it. */
+  experimental: boolean;
   enabled: boolean;
   adds: FeatureAdds;
 }

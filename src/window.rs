@@ -183,7 +183,6 @@ const LAYOUTS: &[(&str, &str)] = &[
     ("tasks", include_str!("../defaults/layouts/tasks.json")),
     ("runs", include_str!("../defaults/layouts/runs.json")),
     ("drive", include_str!("../defaults/layouts/drive.json")),
-    ("inbox", include_str!("../defaults/layouts/inbox.json")),
     ("terminals", include_str!("../defaults/layouts/terminals.json")),
     ("win98", include_str!("../defaults/layouts/win98.json")),
 ];
@@ -775,6 +774,12 @@ pub struct AppWindow {
     drive_page: Option<(Entity<crate::drive_view::DriveView>, Subscription)>,
     /// The Runs page (`{ "view": "runs" }`): one per window, as the page has a single tab.
     runs_view: Entity<crate::runs_view::RunsView>,
+    /// The inbox section of Code's sidebar; made while the inbox feature is on, so a window without it never asks the daemon.
+    inbox_panel: Option<(Entity<crate::inbox_view::panel::InboxPanel>, Vec<Subscription>)>,
+    /// The inbox view of each inbox pane in a tab, by pane id, with the subscription that carries its Refresh.
+    inbox_views: HashMap<String, (Entity<crate::inbox_view::InboxView>, Subscription)>,
+    /// The sidebar sections a Code tab showed before the inbox panel took its place, by tab id (in memory: a restart falls back to every section).
+    sections_before_inbox: HashMap<String, Vec<String>>,
     /// Sessions whose create failed, waiting for their run to say why before the toast opens.
     failed_creates: Vec<(String, Instant)>,
     /// The new-session dialog (`session.new`) with the subscription that closes it.
@@ -995,6 +1000,9 @@ impl AppWindow {
             drive_views: HashMap::new(),
             drive_page: None,
             runs_view: Self::new_runs_view(window, cx),
+            inbox_panel: None,
+            inbox_views: HashMap::new(),
+            sections_before_inbox: HashMap::new(),
             failed_creates: Vec::new(),
             new_session: None,
             session_risk: None,
@@ -1878,6 +1886,88 @@ impl AppWindow {
         }
         self.sync_drive_views(window, cx);
         self.sync_diagram_views(window, cx);
+        self.sync_inbox(window, cx);
+    }
+
+    /// The inbox panel exists while the feature is on, and each inbox pane in a tab gets its own view.
+    fn sync_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::inbox_view::{InboxView, InboxViewEvent, panel::{InboxPanel, PanelEvent}};
+        if !crate::features::enabled("inbox") {
+            self.inbox_panel = None;
+        } else if self.inbox_panel.is_none() {
+            let panel = cx.new(InboxPanel::new);
+            let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| {
+                let PanelEvent::Open { machine, inbox } = event;
+                this.run("inbox.open", json!({ "machine": machine, "inbox": inbox }), window, cx);
+            });
+            let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
+            self.inbox_panel = Some((panel, vec![opened, redraw]));
+        }
+        let panes = self.view_blocks(crate::inbox_view::VIEW);
+        self.inbox_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
+        for (pane, props) in panes {
+            if self.inbox_views.contains_key(&pane) {
+                continue;
+            }
+            let view = cx.new(|cx| InboxView::from_props(&props, cx));
+            let subscription = cx.subscribe_in(&view, window, |this, view, _: &InboxViewEvent, window, cx| {
+                let (machine, inbox) = view.read_with(cx, |v, _| (v.machine().map(str::to_owned), v.inbox().to_owned()));
+                this.run("inbox.refresh", json!({ "machine": machine, "inbox": inbox }), window, cx);
+            });
+            self.inbox_views.insert(pane, (view, subscription));
+        }
+    }
+
+    /// The inbox's tab: the one that shows it already, else a new tab in the shown space. It goes around `view_content`, as the
+    /// workspace editor does, because the kind is for its own commands and fits no space.
+    fn open_inbox(&mut self, machine: &str, inbox: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let kind = crate::inbox_view::VIEW;
+        crate::inbox_view::check_inbox(inbox)?;
+        let shown = self.model.tabs().find_map(|t| {
+            let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props["inbox"] == inbox && props["machine"] == machine))?;
+            Some((t.id.clone(), pane.id.clone()))
+        });
+        if let Some((panel, _)) = &self.inbox_panel {
+            panel.update(cx, |p, cx| p.select(Some(inbox.to_owned()), cx));
+        }
+        if let Some((tab, pane)) = shown {
+            self.model.select_tab(&tab);
+            return Ok(json!({ "tab": tab, "pane": pane }));
+        }
+        let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(inbox)).unwrap_or_else(|| inbox.rsplit('/').next().unwrap_or(inbox).to_owned());
+        let space = self.tab_target(None)?;
+        let space_machine = self.machine_of(&space);
+        self.require_document(space_machine.as_deref())?;
+        let (tab, pane) = (self.model.fresh_id_on("tb", space_machine.as_deref()), self.model.fresh_id_on("p", space_machine.as_deref()));
+        let content = Content::View { view: kind.to_owned(), props: json!({ "machine": machine, "inbox": inbox }) };
+        let folder = self.folder_for(&space);
+        if !self.model.place_tab(&space, Tab::with_pane(&tab, &name, Node::block(pane.clone(), content)), &folder, true) {
+            return Err(format!("cannot open the inbox in {space:?}"));
+        }
+        self.sync_pane_views(window, cx);
+        Ok(json!({ "space": space, "tab": tab, "pane": pane }))
+    }
+
+    /// Swaps the Code sidebar between the sessions' sections and the inbox section alone. `inbox`: None flips.
+    fn swap_inbox_panel(&mut self, inbox: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let sections = self.sidebar_sections();
+        if !sections.iter().any(|(id, _)| id == crate::inbox_view::SECTION) {
+            return Err("this page's sidebar has no inbox section".to_owned());
+        }
+        let shown: Vec<String> = sections.iter().filter(|(_, on)| *on).map(|(id, _)| id.clone()).collect();
+        let showing = shown == [crate::inbox_view::SECTION];
+        let want = inbox.unwrap_or(!showing);
+        if want != showing {
+            let tab = self.code_page().unwrap_or_default();
+            if want {
+                self.sections_before_inbox.insert(tab, shown);
+                self.show_sections(&[crate::inbox_view::SECTION.to_owned()], window, cx);
+            } else {
+                let back = self.sections_before_inbox.remove(&tab).filter(|s| !s.is_empty()).unwrap_or_else(|| sections.iter().map(|(id, _)| id.clone()).filter(|id| id != crate::inbox_view::SECTION).collect());
+                self.show_sections(&back, window, cx);
+            }
+        }
+        Ok(json!({ "panel": if want { "inbox" } else { "sessions" } }))
     }
 
     fn sync_diagram_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6160,6 +6250,41 @@ impl AppWindow {
                     self.run("layout.switch", json!({ "name": "runs" }), window, cx);
                 }
                 self.runs_view.update(cx, |view, cx| view.show(id, session, cx));
+            }
+            "inbox.open" => {
+                let Some((panel, _)) = self.inbox_panel.as_ref() else { return self.fail("the inbox is not ready yet") };
+                let (default_inbox, default_machine) = panel.read_with(cx, |p, _| (p.default_inbox(), p.machine().map(str::to_owned)));
+                let Some(inbox) = Self::owned(a, "inbox").or(default_inbox) else { return self.fail("no inbox to open: `ktrl inbox list` shows them") };
+                let machine = Self::owned(a, "machine").or(default_machine).unwrap_or_else(|| "local".to_owned());
+                let r = self.open_inbox(&machine, &inbox, window, cx);
+                self.answer(r);
+            }
+            "inbox.panel" => {
+                let want = match Self::arg(a, "show") {
+                    None => None,
+                    Some("inbox") => Some(true),
+                    Some("sessions") => Some(false),
+                    Some(other) => return self.fail(format!("inbox.panel show is inbox or sessions, not {other:?}")),
+                };
+                let r = self.swap_inbox_panel(want, window, cx);
+                self.answer(r);
+            }
+            "inbox.refresh" => {
+                let mut params = json!({});
+                for key in ["sheet", "inbox"] {
+                    if let Some(value) = Self::arg(a, key).filter(|v| !v.is_empty()) {
+                        params[key] = json!(value);
+                    }
+                }
+                let params = crate::inbox_view::params(Self::arg(a, "machine"), params);
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = cx.background_executor().spawn(async move { crate::daemon::call("inbox.refresh", params) }).await;
+                    if let Err(e) = result {
+                        let _ = this.update_in(cx, |this, window, cx| this.command_error("inbox.refresh", &e.message, window, cx));
+                    }
+                })
+                .detach();
+                self.answer(Ok(json!({ "refreshing": true })));
             }
             "workspace.open" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("workspace.open needs id") };
@@ -14233,6 +14358,51 @@ mod tests {
         });
         let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(crate::settings::path()).unwrap()).unwrap();
         assert_eq!(saved["views"]["code"][0]["sections"], json!(["sessions", "agents"]));
+    }
+
+    #[test]
+    fn the_inbox_panel_swaps_with_the_sessions_sections_and_an_inbox_opens_once() {
+        in_own_process("inbox_swap");
+    }
+
+    /// Hayden: the inbox panel takes the sessions panel's place in a tab and gives it back; an inbox opens as one tab.
+    #[gpui::test]
+    fn inbox_swap(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("inbox_swap") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "mod": "unused" } });
+        let code = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", false), block("terminals", "Terminals", false), block("agents", "Agents", true), block("inbox", "Inbox", true)] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
+        let shown = |this: &super::AppWindow| this.sidebar_sections().into_iter().filter(|(_, s)| *s).map(|(id, _)| id).collect::<Vec<_>>();
+        view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            assert_eq!(shown(this), ["sessions", "terminals"], "the inbox section starts hidden");
+            assert_eq!(this.run_as("inbox.panel", json!({}), false, window, cx), json!({ "panel": "inbox" }));
+            assert_eq!(shown(this), ["inbox"]);
+            assert_eq!(this.run_as("inbox.panel", json!({ "show": "inbox" }), false, window, cx), json!({ "panel": "inbox" }), "asking for what shows changes nothing");
+            assert_eq!(this.run_as("inbox.panel", json!({}), false, window, cx), json!({ "panel": "sessions" }));
+            assert_eq!(shown(this), ["sessions", "terminals"], "the tab gets its own sections back, not agents");
+            assert!(this.run_as("inbox.panel", json!({ "show": "both" }), false, window, cx)["error"].is_string());
+
+            this.model.add_space("s-1", "", "/r/app", crate::model::Tab::new("a", "", "pa", "t1"));
+            this.documents.entry(String::new()).or_default().available = true;
+            this.sync(window, cx);
+            let opened = this.run_as("inbox.open", json!({ "inbox": "work/mine", "machine": "box" }), false, window, cx);
+            let tab = opened["tab"].as_str().unwrap_or_else(|| panic!("a tab: {opened}")).to_owned();
+            let again = this.run_as("inbox.open", json!({ "inbox": "work/mine", "machine": "box" }), false, window, cx);
+            assert_eq!(again["tab"], json!(tab), "the same inbox is one tab");
+            let other = this.run_as("inbox.open", json!({ "inbox": "work/team", "machine": "box" }), false, window, cx);
+            assert_ne!(other["tab"], json!(tab));
+            assert!(this.run_as("inbox.open", json!({ "inbox": "no-slash" }), false, window, cx)["error"].is_string());
+            assert_eq!(this.inbox_views.len(), 2);
+        });
     }
 
     #[test]

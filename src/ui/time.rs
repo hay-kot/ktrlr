@@ -64,6 +64,11 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// Seconds this computer's zone is ahead of UTC now.
+pub fn local_offset_now() -> i64 {
+    local_offset(now())
+}
+
 /// Seconds this computer's zone is ahead of UTC at `at`. Windows has no `localtime_r` here: it shows UTC.
 #[cfg(unix)]
 fn local_offset(at: i64) -> i64 {

@@ -1333,8 +1333,31 @@ export default class Settings extends View {
   }
 
   featureToggles(t) {
+    // Experimental features will change: the badge says so next to the name.
+    const named = (f) =>
+      !f.experimental
+        ? f.title
+        : h_flex()
+            .gap(8)
+            .items_center()
+            .child(f.title)
+            .child(
+              div()
+                .id(`st-experimental-${f.id}`)
+                .flex_none()
+                .px(7)
+                .h(20)
+                .flex()
+                .items_center()
+                .rounded(6)
+                .border_1()
+                .border_color(t.border)
+                .text_size(11.5)
+                .text_color(t.muted)
+                .child("Experimental"),
+            );
     const rows = features().map((f) =>
-      this.row(t, f.title, f.about, this.toggle(t, `st-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled }))),
+      this.row(t, named(f), f.about, this.toggle(t, `st-feature-${f.id}`, f.enabled, () => run("feature.set", { id: f.id, enabled: !f.enabled }))),
     );
     return this.group(t, "Features", rows, "Turn on what you use. What a feature adds shows or goes at once; agents can use every feature either way.");
   }

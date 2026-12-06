@@ -41,6 +41,18 @@
       "about": "Plans, research and notes as files in each repo's .hive folder, searchable and readable in a pane.",
       "default": false,
       "adds": { "pages": [{ "layout": "drive", "title": "Drive", "icon": "drive", "single": true }], "views": [{ "kind": "drive", "title": "Drive", "icon": "drive", "view": "drive", "where": ["sessions"] }, { "kind": "diagram", "title": "Diagram", "icon": "drive", "view": "diagram", "where": ["commands"] }], "commands": ["drive.open"] }
+    },
+    {
+      "id": "inbox",
+      "title": "Inbox",
+      "about": "Pull requests and issues from GitHub searches, collected on one home machine into inboxes you read. A side panel in Code lists them, and each opens as a tab with an item list and detail.",
+      "default": false,
+      "experimental": true,
+      "adds": {
+        "nodes": ["inbox"],
+        "views": [{ "kind": "inbox", "title": "Inbox", "icon": "inbox", "view": "inbox", "where": ["commands"] }],
+        "commands": ["inbox.open", "inbox.refresh", "inbox.panel"]
+      }
     }
   ]
 }

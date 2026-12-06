@@ -649,6 +649,8 @@ struct Shared {
     /// How many `drive.changed` events each Drive project (by id) has had, and under `None` the ones that can change the
     /// project list: a Drive view reads again when the count it last saw moves.
     drive_changes: HashMap<Option<String>, u64>,
+    /// How many `inbox.*` events came: the inbox panel and the inbox views read again when it moves.
+    inbox_changes: u64,
     /// How many `diff.changed` events named each session, by the app's session id.
     diff_changes: HashMap<String, u64>,
     /// How many `file.changed` events named each watched file, by machine and absolute path.
@@ -672,7 +674,7 @@ struct Shared {
 
 impl Shared {
     fn new() -> Self {
-        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
+        Shared { status: Status { state: "starting", ..Status::default() }, reviews: ReviewSummaries::default(), review_changes: HashMap::new(), tasks: Tasks::default(), sessions: Sessions::default(), runs: Runs::default(), workspaces: Workspaces::default(), machines: Machines::default(), pins: Pins::default(), terminal_tags: TerminalTags::default(), schedule_changes: HashMap::new(), drive_changes: HashMap::new(), inbox_changes: 0, diff_changes: HashMap::new(), file_changes: HashMap::new(), drive_moves: VecDeque::new(), drive_move_count: 0, drive_shows: Vec::new(), notification_news: Vec::new(), notification_state: NotificationState::default(), config_error: None, config_error_news: None, watchers: Vec::new() }
     }
 
     /// Replaces the state of the machine a snapshot names, from the subscribe reply, a `missed` or a hub `snapshot`.
@@ -697,7 +699,7 @@ impl Shared {
         }
         // The machines and pins topics are the hub's own: a relayed machine has none.
         if machine == LOCAL_MACHINE {
-            if let Some(config) = &snapshot.config {
+            if let Some(config) = snapshot.config.as_ref().filter(|c| c["file"] == DAEMON_CONFIG_FILE) {
                 self.note_config_error(config["error"].as_str());
             }
             self.machines.replace(seq, snapshot.machines.unwrap_or_default());
@@ -750,6 +752,8 @@ impl Shared {
             if let Some(path) = data["path"].as_str() {
                 *self.file_changes.entry((machine.clone(), path.to_owned())).or_default() += 1;
             }
+        } else if kind.starts_with("inbox.") {
+            self.inbox_changes += 1;
         } else if kind == "diff.changed" {
             if let Some(session) = data["session"].as_str() {
                 *self.diff_changes.entry(session.to_owned()).or_default() += 1;
@@ -762,7 +766,10 @@ impl Shared {
         } else if machine != LOCAL_MACHINE {
             // The machines and pins topics are the hub's own.
         } else if kind == "config.invalid" || kind == "config.changed" {
-            self.note_config_error(data["error"].as_str());
+            // Other config files (an inbox sheet) send the same events with their own `file`; the sheet's error shows in the inbox panel.
+            if data["file"] == DAEMON_CONFIG_FILE {
+                self.note_config_error(data["error"].as_str());
+            }
         } else if kind == "pins" {
             self.pins.apply(seq, &data);
         } else if kind.starts_with("machine.") {
@@ -1272,7 +1279,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
     if let Some(old) = &connected.replaced {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
-    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications])?;
+    let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Reviews, Topic::Config, Topic::Notifications, Topic::Inbox])?;
     CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
@@ -1397,6 +1404,14 @@ fn refresh_stale_loop() {
 }
 
 pub const LOCAL_MACHINE: &str = "local";
+
+/// The `file` of the config events that are about the hub's own `daemon.json`.
+const DAEMON_CONFIG_FILE: &str = "daemon.json";
+
+/// How many `inbox.*` events the app has seen. It moves when an inbox, an item or a sheet changed.
+pub fn inbox_changes() -> u64 {
+    shared().inbox_changes
+}
 
 /// Fields of daemon records that hold a record id, or lists of them.
 const ID_FIELDS: &[&str] = &["id", "session", "run", "run_id", "session_id", "task_id", "parent_id", "epic_id", "item_id", "retry_of", "batch_id", "blocker_ids", "deleted", "sessions", "ids"];
@@ -1700,6 +1715,22 @@ mod tests {
         assert_eq!(s.config_error_news, None, "a reconnect that repeats it does not");
         s.apply_snapshot(3, snapshot(Value::Null));
         assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn only_a_daemon_json_event_is_a_config_error_and_inbox_events_are_counted() {
+        let mut s = Shared::new();
+        let event = |seq: u64, kind: &str, data: Value| Event { seq, machine: LOCAL_MACHINE.into(), kind: kind.into(), data };
+        s.apply_event(event(1, "config.invalid", json!({"file": "inbox/work.yaml", "error": "bad wire"})));
+        assert_eq!((s.config_error.as_deref(), s.config_error_news.as_deref()), (None, None), "a sheet's error is for the inbox panel, not a toast");
+        s.apply_event(event(2, "config.invalid", json!({"file": "daemon.json", "error": "bad"})));
+        assert_eq!(s.config_error_news.take().as_deref(), Some("bad"));
+        s.apply_event(event(3, "config.changed", json!({"file": "inbox/work.yaml", "error": null})));
+        assert_eq!(s.config_error.as_deref(), Some("bad"), "a good sheet does not clear the daemon.json error");
+        assert_eq!(s.inbox_changes, 0);
+        s.apply_event(event(4, "inbox.changed", json!({"inbox": "work/mine"})));
+        s.apply_event(event(5, "inbox.sheet", json!({"sheet": "work"})));
+        assert_eq!(s.inbox_changes, 2);
     }
 
     #[test]

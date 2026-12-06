@@ -26,6 +26,9 @@ pub struct Feature {
     /// What it is for, as onboarding and Settings > Features say it.
     pub about: String,
     pub default: bool,
+    /// It will change: Settings > Features shows an Experimental badge next to it.
+    #[serde(default)]
+    pub experimental: bool,
     #[serde(default)]
     pub adds: Adds,
     /// What it stands in for while it is on: the plain spaces list gives way
@@ -167,7 +170,7 @@ fn defaults() -> BTreeMap<String, bool> {
 
 /// Features that only hid a page from the bar. The page menu opens any page
 /// now, so they went away; a features.json that still names them loads.
-const RETIRED: &[&str] = &["inbox"];
+const RETIRED: &[&str] = &[];
 
 /// features.json: `{ "<id>": true|false }`. Unknown ids are an error, so a
 /// typo doesn't silently leave a feature at its default.
@@ -328,7 +331,7 @@ pub fn node_enabled(id: &str) -> bool {
 pub const PAGE_GROUPS: &[(&str, &[&str])] = &[
     ("Work", &["code", "tasks"]),
     ("Docs", &["drive"]),
-    ("Activity", &["inbox", "runs"]),
+    ("Activity", &["runs"]),
 ];
 pub const OTHER_PAGES: &str = "Mods";
 
@@ -408,7 +411,7 @@ pub fn snapshot() -> Value {
             let mut adds = f.adds.clone();
             let declared: Vec<String> = owners.iter().filter(|(m, id)| **id == f.id && !adds.mods.contains(m)).map(|(m, _)| m.clone()).collect();
             adds.mods.extend(declared);
-            json!({ "id": f.id, "title": f.title, "about": f.about, "enabled": enabled(&f.id), "adds": adds })
+            json!({ "id": f.id, "title": f.title, "about": f.about, "experimental": f.experimental, "enabled": enabled(&f.id), "adds": adds })
         })
         .collect();
     Value::Array(list)
@@ -460,10 +463,9 @@ mod tests {
 
     #[test]
     fn page_kinds_come_grouped_in_one_order() {
-        let layouts: Vec<String> = ["runs", "zeta", "inbox", "board", "notes", "drive", "tasks", "code", "alpha", "beta"].map(String::from).into();
+        let layouts: Vec<String> = ["runs", "zeta", "board", "notes", "drive", "tasks", "code", "alpha", "beta"].map(String::from).into();
         let page = |title: &str| Some(json!({ "title": title, "icon": "page" }));
         let declared = |name: &str| match name {
-            "inbox" => Some(json!({ "title": "Inbox", "icon": "inbox" })),
             // A group in the layout's own page object counts for nothing: mod.json names it.
             "zeta" => Some(json!({ "title": "Zeta", "icon": "page", "group": "Docs" })),
             "board" => page("Board"),
@@ -479,14 +481,14 @@ mod tests {
             .collect();
         set_mod_page_groups(BTreeMap::new());
         let order: Vec<&str> = shown.iter().map(|(_, l)| l.as_str()).collect();
-        let want: Vec<&str> = ["code", "tasks", "drive", "inbox", "runs", "board", "beta", "alpha", "notes", "zeta"].into_iter().filter(|l| order.contains(l)).collect();
+        let want: Vec<&str> = ["code", "tasks", "drive", "runs", "board", "beta", "alpha", "notes", "zeta"].into_iter().filter(|l| order.contains(l)).collect();
         assert_eq!(order, want);
         assert!(order.contains(&"code") && order.contains(&"board"));
         for (group, layout) in &shown {
             let expected = match layout.as_str() {
                 "code" | "tasks" => "Work",
                 "drive" => "Docs",
-                "inbox" | "runs" | "board" => "Activity",
+                "runs" | "board" => "Activity",
                 "beta" => "Reading",
                 _ => OTHER_PAGES,
             };
@@ -539,7 +541,7 @@ mod tests {
     fn pages_follow_their_features_and_layouts_can_be_pages() {
         reset_for_test();
         let titles = |p: Vec<Value>| p.iter().map(|p| p["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        let names: Vec<String> = ["main", "code", "tasks", "inbox", "mine", "plain"].map(String::from).into();
+        let names: Vec<String> = ["main", "code", "tasks", "mine", "plain"].map(String::from).into();
         let read = |name: &str| match name {
             "mine" => Some(json!({ "title": "Mine", "icon": "board" })),
             "tasks" => Some(json!({ "title": "Not twice" })),
@@ -557,10 +559,35 @@ mod tests {
     }
 
     #[test]
-    fn a_features_json_that_names_a_retired_page_flag_still_loads() {
+    fn the_inbox_is_an_experimental_feature_that_is_off_by_default() {
         reset_for_test();
-        let chosen = parse(r#"{ "chats": false, "inbox": false, "tasks": true }"#).unwrap();
-        assert_eq!(chosen.keys().collect::<Vec<_>>(), ["chats", "tasks"], "inbox is retired; chats is a feature again");
+        let inbox = feature("inbox").expect("an inbox feature");
+        assert!(inbox.experimental && !inbox.default);
+        assert!(!enabled("inbox") && !node_enabled("inbox") && !command_enabled("inbox.open") && !command_enabled("inbox.refresh"));
+        assert!(!views().iter().any(|v| v.kind == "inbox"), "no view kind while it is off");
+        let listed = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "inbox").cloned().unwrap();
+        assert_eq!(listed["experimental"], json!(true));
+        install(parse(r#"{ "inbox": true }"#).unwrap());
+        assert!(node_enabled("inbox") && command_enabled("inbox.open"));
+        assert!(views().iter().any(|v| v.kind == "inbox" && v.places == ["commands"]));
+        let tasks = snapshot().as_array().unwrap().iter().find(|f| f["id"] == "tasks").cloned().unwrap();
+        assert_eq!(tasks["experimental"], json!(false));
+    }
+
+    #[test]
+    fn the_inbox_section_is_in_codes_sidebar_hidden_until_the_swap_and_gone_with_the_flag_off() {
+        reset_for_test();
+        let mut code: crate::layout::Node = serde_json::from_str(include_str!("../defaults/layouts/code.json")).unwrap();
+        let section = code.find("inbox").expect("Code's sidebar has an inbox section");
+        assert!(section.hidden && section.title.as_deref() == Some("Inbox"), "it shows only after the swap");
+        assert!(matches!(section.content(), Some(crate::layout::Content::View { view, .. }) if view == "inbox-panel"));
+        // The flag off: the feature owns the node, so the sections menu (nodeEnabled) never lists it.
+        assert!(!node_enabled("inbox"));
+        code.find_mut("inbox").unwrap().hidden = false;
+        let off = code.hide_features(&|_| false, &|id| !node_enabled(id)).expect("a copy without the section");
+        assert!(off.find("inbox").unwrap().hidden, "a layout that shows it still loses it while the flag is off");
+        install(parse(r#"{ "inbox": true }"#).unwrap());
+        assert!(code.hide_features(&|_| false, &|id| !node_enabled(id)).is_none_or(|on| !on.find("inbox").unwrap().hidden));
     }
 
     #[test]

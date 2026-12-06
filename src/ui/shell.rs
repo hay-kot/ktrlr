@@ -158,7 +158,6 @@ mod tests {
             ("tasks", include_str!("../../defaults/layouts/tasks.json")),
             ("drive", include_str!("../../defaults/layouts/drive.json")),
             ("runs", include_str!("../../defaults/layouts/runs.json")),
-            ("inbox", include_str!("../../defaults/layouts/inbox.json")),
         ];
         for (name, text) in pages {
             let mut found = Vec::new();

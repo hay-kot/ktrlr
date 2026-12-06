@@ -1535,9 +1535,10 @@ in the sidebar, which takes the plain spaces list's place, the Files and
 Changes panels, and the Diff view with `diff.open`; on by default), `tasks` (the
 Tasks page, the Tasks view in sessions and `tasks.open`; off by default),
 `chats` (the Chats section of Code and the workspace editor, see "Chats"; on by default)
-and `drive` (off by default; its views are still to come). Pages need no
-feature to be hidden: the bar shows only what was opened (see Pages), so a
-features.json that still names the old `inbox` loads and ignores it.
+`drive` (off by default; its views are still to come) and `inbox` (off by
+default and experimental: Settings > Features shows an Experimental badge, as
+`experimental: true` in the registry does for any feature; see "The inbox").
+Pages need no feature to be hidden: the bar shows only what was opened (see Pages).
 
 ### Chats
 
@@ -1739,18 +1740,16 @@ when the feature is on again; only closing a tab removes it.
   `single`, `active`) and the kinds there are with `pageKinds()`.
 
 The shipped kinds are `code` (sessions: the sidebar of `main`, the space's
-tabs in `session-tabs`, and the tab's panes), `tasks` (the tasks view), and
-`inbox` (a placeholder for now,
-drawn by the `placeholder` mod with `props: {title, body}`). A
+tabs in `session-tabs`, and the tab's panes) and `tasks` (the tasks view). A
 layout of your own becomes a kind of page when its root says
 `"page": { "title": "Board", "icon": "board" }` (`"single": true` for one tab at most; icons:
-`code`, `chats`, `tasks`, `inbox`, `board`; others get a plain one); it opens
+`code`, `chats`, `tasks`, `board`; others get a plain one); it opens
 from +. Start from a copy, `layout.clone {"name": "code", "as": "my-page"}`,
 then add `page` and change its sidebar and content.
 
 The + menu and the palette list page kinds in groups, in one order
 (`pageKinds()`, each with its `group`): Work (Code, Tasks), Docs (Drive),
-Activity (Inbox, Runs), then any group a mod names, then Mods. A page a mod
+Activity (Runs), then any group a mod names, then Mods. A page a mod
 ships lists under Mods unless its `mod.json` names a group:
 `"pages": [{ "layout": "board", "group": "Activity" }]` (a built-in group, or a
 new name). A layout of your own lists under Mods.
@@ -3011,6 +3010,30 @@ an id with a machine part picks that machine. Inboxes are addressed
 - Every one takes `--machine`; without it the hub's `inbox.home` decides.
   `ktrl events --topic inbox` follows `inbox.changed`, `inbox.item` and
   `inbox.sheet`.
+
+The window shows the inbox only while the `inbox` feature is on (`feature.set
+{"id": "inbox", "enabled": true}`); the daemon, `ktrl` and MCP always have it.
+With it on, Code's sidebar has an Inbox section that lists each sheet as a
+heading, the folders its inboxes name, then the inboxes with their unread
+counts. A button in the sidebar's top bar swaps the sidebar between the
+sessions' sections and the Inbox section alone, and puts the sections back
+(each Code tab keeps its own). Clicking an inbox opens it as a tab: items
+newest first under Today, Yesterday, This week and Older, an unread mark on
+each new item, and the selected item's title, repository and number, state,
+review and CI, author, branch, changed lines, labels and an Open in browser
+button. An inbox counts as read after its tab has been open for about two
+seconds. When the home machine does not answer, the section says "Inbox on
+<machine> is not reachable" with the reason and keeps the last list faded; a
+sheet the daemon refused shows its error under its heading, not as a toast
+(only `daemon.json` errors toast).
+
+- `inbox.open {inbox?, machine?}` opens an inbox as a tab (default: the
+  selected one in the section, else the first). A tab that shows it already
+  is shown instead.
+- `inbox.refresh {inbox?, sheet?, machine?}` polls sources now and answers at
+  once.
+- `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
+  without it the sidebar flips.
 
 ### A remote machine: set up and troubleshoot
 

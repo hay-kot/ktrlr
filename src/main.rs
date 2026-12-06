@@ -57,6 +57,7 @@ mod diff_view;
 mod workspace_view;
 mod drive_view;
 mod runs_view;
+mod inbox_view;
 mod tasks_view;
 mod ui;
 mod telemetry;

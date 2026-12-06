@@ -111,7 +111,7 @@ const values: Record<string, any> = {
   layouts: () => ["example", ...Object.keys(otherLayouts)],
   pages: () => pageList,
   pageKinds: () => pageList,
-  features: () => [],
+  features: () => featureList,
   run: (cmd: string, args: { name: string }) => {
     commands.push(cmd);
     if (cmd === "layout.switch") shown.name = args.name;
@@ -153,6 +153,26 @@ async function change(raw: string | null, edit: (q: Record<string, any>) => void
   await settled((cx) => view.change(edit, cx));
   return { view, toasts: disk.toasts };
 }
+
+let featureList: any[] = [];
+
+test("an experimental feature wears its badge in Settings > Features, and the others do not", () => {
+  record = true;
+  featureList = [
+    { id: "tasks", title: "Tasks", about: "A task list.", enabled: false, experimental: false },
+    { id: "inbox", title: "Inbox", about: "Items.", enabled: false, experimental: true },
+  ];
+  try {
+    const tree = new Settings().featureToggles({});
+    const strings = [...renderedItems(tree)].filter((item) => typeof item === "string");
+    expect(strings.filter((s) => s === "Experimental")).toHaveLength(1);
+    expect(strings).toContain("Inbox");
+    expect(strings).toContain("Tasks");
+  } finally {
+    record = false;
+    featureList = [];
+  }
+});
 
 test("unavailable positions keep their row, explain why, and cannot be clicked", () => {
   record = true;

@@ -159,6 +159,20 @@
                   }
                 },
                 {
+                  "id": "inbox",
+                  "title": "Inbox",
+                  "type": "block",
+                  "background": "section_body",
+                  "hidden": true,
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "view": "inbox-panel"
+                  }
+                },
+                {
                   "id": "chats",
                   "title": "Chats",
                   "type": "block",
