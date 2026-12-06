@@ -281,7 +281,6 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/mod_files.rs", "app state: mods' own storage"),
     ("src/mods.rs", "app state: installs shipped mods; exec routes by `on` through core"),
     ("src/mods/spawned.rs", "home-only: spawn runs mods' long programs on this computer; remote work goes through exec's `on`"),
-    ("src/pages.rs", "app state: layouts"),
     ("src/persist.rs", "app state: atomic writes for app files"),
     ("src/place.rs", "app state: window placement"),
     ("src/process_cwd.rs", "home-only: cwd of a local terminal's process"),
@@ -296,6 +295,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/update.rs", "app state: self-update of the app bundle"),
     ("src/update_notes.rs", "app state: notes cache"),
     ("src/window.rs", "app state: layouts"),
+    ("src/window/layout_facts.rs", "app state: layout files, parsed once per version"),
     ("src/window/movable.rs", "app state: movable window state"),
     ("src/wsl.rs", "home-only: the Windows host"),
 ];

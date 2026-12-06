@@ -6,6 +6,7 @@
 //! Rows and rules come from `crate::sessions`; this draws them and turns
 //! clicks and keys into the window's own commands.
 
+use super::row_window;
 use super::section_size::SECTION_HEADER;
 use super::{AppWindow, Kind, Span, c};
 use crate::daemon::{PinEntry, PinKind};
@@ -243,13 +244,23 @@ impl AppWindow {
             let rows = self.session_tree.rows(&sessions);
             (sessions, rows, &self.session_tree)
         };
-        let (place, focus, keys) = if chats { (Place::Chats, &self.chats_focus, self.chats_keys) } else { (Place::Tree, &self.session_tree_focus, self.session_tree_keys) };
+        let (place, focus, keys, scroll) = if chats {
+            (Place::Chats, &self.chats_focus, self.chats_keys, &self.chats_scroll)
+        } else {
+            (Place::Tree, &self.session_tree_focus, self.session_tree_keys, &self.sessions_scroll)
+        };
         let cursor = (keys && self.session_tree_by_keyboard).then(|| tree.cursor_at(&rows)).flatten();
         let narrow = self.block_width(block).is_some_and(|w| w < RAIL);
         let body = if narrow {
             div().pt(z(6.0)).flex().flex_col().items_center().gap(z(6.0)).children(sessions.iter().map(|s| self.session_mark(s, cx)))
         } else {
-            div().flex().flex_col().children(rows.iter().enumerate().map(|(i, row)| self.tree_row(row, cursor == Some(i), place, None, cx)))
+            let span = self.rows_in_view(&rows, scroll);
+            div()
+                .flex()
+                .flex_col()
+                .child(div().flex_none().h(px(span.above)))
+                .children(rows[span.rows.clone()].iter().zip(span.rows.clone()).map(|(row, i)| self.tree_row(row, cursor == Some(i), place, None, cx)))
+                .child(div().flex_none().h(px(span.below)))
         };
         let focus_on_click = focus.clone();
         div()
@@ -279,8 +290,17 @@ impl AppWindow {
                     };
                     d.child(empty_hint(empty))
                 }), cx))
-            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
+            .child(div().id(if chats { "chats-tree-rows" } else { "sessions-tree-rows" }).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).pb(z(8.0)).child(self.measured(format!("{block}#rows"), body, cx)))
             .into_any_element()
+    }
+
+    /// The rows of a scrolled tree to build now, from where the last frame left its scroll.
+    fn rows_in_view(&self, rows: &[Row], scroll: &ScrollHandle) -> row_window::InView {
+        let zoom = settings::zoom();
+        let heights: Vec<f32> = rows.iter().map(|r| row_window::row_height(r) * zoom).collect();
+        let viewport = f32::from(scroll.bounds().size.height);
+        let viewport = if viewport > 0.0 { viewport } else { row_window::FIRST_VIEWPORT * zoom };
+        row_window::in_view(&heights, -f32::from(scroll.offset().y), viewport)
     }
 
     /// The pins, every session and the Pinned rows. None until the daemon has sent its pins and its sessions: a pin is not "missing" while its target is still loading.

@@ -354,8 +354,7 @@ pub fn edited(tab: &Tab, view: &crate::views::View) -> bool {
 
 /// The page kinds offered now (features.rs `pages` over the layouts there are).
 pub fn kinds() -> Vec<Kind> {
-    let read = |name: &str| std::fs::read_to_string(crate::window::layout_path(name)).ok();
-    crate::features::pages(&crate::window::layout_names(), read).iter().filter_map(Kind::from_value).collect()
+    crate::features::pages(&crate::window::layout_names(), crate::window::layout_page).iter().filter_map(Kind::from_value).collect()
 }
 
 const KEY: &str = "page.tabs";

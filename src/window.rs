@@ -8,9 +8,11 @@ use core_client::Core;
 mod corners;
 mod empty_view;
 mod floats;
+mod layout_facts;
 mod movable;
 mod pane_drag;
 mod pane_size;
+mod row_window;
 mod section_drag;
 mod section_size;
 mod session_tree;
@@ -317,37 +319,14 @@ fn write_atomic(path: &std::path::Path, text: &str) -> bool {
 
 /// The mods a layout file names that aren't in mods/ (frame mods are always there).
 fn missing_mods(name: &str) -> Vec<String> {
-    fn walk(v: &Value, out: &mut Vec<String>) {
-        match v {
-            Value::Object(o) => o.iter().for_each(|(k, v)| match v {
-                Value::String(s) if k == "mod" => out.push(s.clone()),
-                _ => walk(v, out),
-            }),
-            Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
-            _ => {}
-        }
-    }
-    let Ok(text) = std::fs::read_to_string(layout_path(name)) else { return vec![] };
-    let Ok(layout) = serde_json::from_str::<Value>(&text) else { return vec![] };
-    if layout["options"].as_object().is_some_and(|options| options.values().any(|option| {
-        matches!(option["kind"].as_str(), Some("switch" | "choice")) && option.get("set").is_some()
-    })) {
-        // Let the layout reader report an invalid set before checking its mods.
-        let Ok(parsed) = serde_json::from_str::<Node>(&text) else { return vec![] };
-        if parsed.has_option_sets() {
-            let dir = mods::mods_dir();
-            let missing: BTreeSet<_> = parsed.required_option_mods()
-                .filter(|name| !name.starts_with("frame-") && !dir.join(name).is_dir())
-                .map(str::to_owned).collect();
-            return missing.into_iter().collect();
-        }
-    }
-    let mut used = Vec::new();
-    walk(&layout, &mut used);
-    used.sort();
-    used.dedup();
-    used.retain(|m| !m.starts_with("frame-") && !mods::mods_dir().join(m).is_dir());
-    used
+    let Some(facts) = layout_facts::layout_facts(name) else { return vec![] };
+    let dir = mods::mods_dir();
+    facts.mods.iter().filter(|m| !dir.join(m).is_dir()).cloned().collect()
+}
+
+/// A layout's `page` object (Null when it has none, None when it can't be read).
+pub(crate) fn layout_page(name: &str) -> Option<Value> {
+    layout_facts::layout_facts(name).map(|f| f.page.clone())
 }
 
 fn install_layouts() {
@@ -586,6 +565,9 @@ pub struct AppWindow {
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
     toast_scroll: ScrollHandle,
+    /// The sessions and chats trees' scroll positions: they build only the rows in view (`row_window`).
+    sessions_scroll: ScrollHandle,
+    chats_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
     failed_link_enrollments: HashSet<String>,
@@ -821,6 +803,8 @@ impl AppWindow {
             copies: HashMap::new(),
             overlays: Vec::new(),
             toast_scroll: ScrollHandle::new(),
+            sessions_scroll: ScrollHandle::new(),
+            chats_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
             failed_link_enrollments: HashSet::new(),
@@ -10144,6 +10128,98 @@ mod tests {
         assert!(!page_fits("code", "code", &page), "another page's space");
         assert!(!page_fits("tasks", "tasks", "s-1"));
         assert!(page_fits("tasks", "tasks", &page));
+    }
+
+    #[test]
+    fn a_long_sessions_tree_builds_only_the_rows_near_its_viewport() {
+        in_own_process_with("sidebar_rows_window", &[("KTRLR_APP_NO_SOUND", "1")]);
+    }
+
+    /// t-ktxrnz9k: with 100 sessions the tree builds the rows in view and a
+    /// viewport either side, not all 300+, and the spacers keep every row where
+    /// it would be. `row_window::row_height` must match the rows drawn.
+    #[gpui::test]
+    fn sidebar_rows_window(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px};
+        use serde_json::json;
+        if !running_alone("sidebar_rows_window") {
+            return;
+        }
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":"sessions"}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test((0..100).map(|i| json!({"id": format!("s-{i}"), "name": format!("session {i}"), "state": "active", "path": format!("/r/app{i}"),
+            "repo": format!("org/repo{}", i % 5), "machine": "local", "terminals": [{"name": "agent", "role": "agent", "address": format!("t{i}a")}, {"name": "shell", "role": "shell", "address": format!("t{i}b")}]})).collect());
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+        draw(cx);
+        let rows = view.update(cx, |this, cx| this.session_tree.rows(&this.tree_sessions(cx)));
+        let bounds = |cx: &mut gpui::VisualTestContext, row: &crate::sessions::tree::Row| cx.debug_bounds(Box::leak(format!("sessions-row-{}", row.id.key()).into_boxed_str()));
+        let built = |cx: &mut gpui::VisualTestContext| rows.iter().enumerate().filter(|(_, r)| bounds(cx, r).is_some()).map(|(i, _)| i).collect::<Vec<_>>();
+        let at_top = built(cx);
+        assert!(rows.len() > 300, "groups, sessions and their terminals: {}", rows.len());
+        assert!(!at_top.is_empty() && at_top.len() < rows.len() / 3, "{} of {} rows built", at_top.len(), rows.len());
+        assert_eq!(at_top, (0..at_top.len()).collect::<Vec<_>>(), "the first rows, in one run");
+
+        let zoom = crate::settings::zoom();
+        for pair in at_top.windows(2) {
+            let (a, b) = (bounds(cx, &rows[pair[0]]).unwrap(), bounds(cx, &rows[pair[1]]).unwrap());
+            let step = f32::from(b.bottom() - a.bottom());
+            let want = super::row_window::row_height(&rows[pair[1]]) * zoom;
+            assert!((step - want).abs() < 0.5, "row {} ({:?}) is {step} px, row_height says {want}", pair[1], rows[pair[1]].id);
+        }
+
+        view.update(cx, |this, _| this.sessions_scroll.set_offset(point(px(0.), px(-1_000_000.))));
+        draw(cx);
+        draw(cx);
+        draw(cx);
+        let at_bottom = built(cx);
+        assert!(at_bottom.contains(&(rows.len() - 1)), "scrolled to the end, the last row is built");
+        assert!(!at_bottom.contains(&0) && at_bottom.len() < rows.len() / 3, "and the first is not: {at_bottom:?}");
+    }
+
+    /// Frame times while scrolling the sessions tree at 20, 50 and 100 sessions,
+    /// for t-ktxrnz9k's before/after numbers: run it by hand with
+    /// `KTRLR_TEST_MEASURE=<file> just cargo test -p ktrlr --bin ktrlr sidebar_scroll_frames_measure -- --ignored`
+    /// (`KTRLR_TEST_VIEW` picks another view). The guard is `sidebar_rows_window`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn sidebar_scroll_frames_measure() {
+        for n in ["20", "50", "100"] {
+            in_own_process_with("sidebar_scroll_frames", &[("KTRLR_TEST_SESSIONS", n)]);
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_scroll_frames(cx: &mut gpui::TestAppContext) {
+        use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+        use serde_json::json;
+        if !running_alone("sidebar_scroll_frames") { return; }
+        let n: usize = std::env::var("KTRLR_TEST_SESSIONS").unwrap().parse().unwrap();
+        let tree_view = std::env::var("KTRLR_TEST_VIEW").unwrap_or_else(|_| "sessions".into());
+        let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","size":{"px":300},"content":{"view":tree_view}},{"id":"rest","type":"block","content":{"view":"pinned"}}] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
+        crate::daemon::set_sessions_for_test((0..n).map(|i| json!({"id": format!("s-{i}"), "name": format!("session {i}"), "state": "active", "path": format!("/r/app{i}"),
+            "repo": format!("org/repo{}", i % 5), "machine": "local", "terminals": [{"name": "agent", "role": "agent", "address": format!("t{i}a")}, {"name": "shell", "role": "shell", "address": format!("t{i}b")}]})).collect());
+        let draw = |cx: &mut gpui::VisualTestContext| { cx.run_until_parked(); let t = std::time::Instant::now(); cx.update(|window, cx| window.draw(cx).clear(cx)); t.elapsed() };
+        draw(cx); draw(cx);
+        let laid_out = (0..n).filter(|i| cx.debug_bounds(Box::leak(format!("sessions-row-s\0s-{i}").into_boxed_str())).is_some()).count();
+        let at = cx.debug_bounds("sessions-row-s\0s-0").map(|b| b.center()).unwrap_or(point(px(150.), px(200.)));
+        let mut frames = vec![];
+        for _ in 0..60 {
+            cx.simulate_event(ScrollWheelEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(-12.))), ..Default::default() });
+            frames.push(draw(cx).as_micros());
+        }
+        frames.sort();
+        let renders = view.update(cx, |_, _| crate::bench::WINDOW.load(std::sync::atomic::Ordering::Relaxed));
+        let render_us = crate::bench::WINDOW_US.load(std::sync::atomic::Ordering::Relaxed) / renders.max(1);
+        let line = format!("MEASURE sessions={n} rows_laid_out={laid_out} frame_us median={} p90={} max={} window_renders={renders} render_us_each={render_us}\n", frames[30], frames[54], frames[59]);
+        if let Some(out) = std::env::var_os("KTRLR_TEST_MEASURE") {
+            use std::io::Write;
+            std::fs::OpenOptions::new().create(true).append(true).open(out).unwrap().write_all(line.as_bytes()).unwrap();
+        }
     }
 
     #[test]

@@ -290,9 +290,9 @@ pub fn node_enabled(id: &str) -> bool {
 
 /// The pages to show as top tabs: each enabled feature's, in registry order,
 /// then layouts of the person's own whose root says `"page": {"title",
-/// "icon"}`, by name. `layouts` are the layout names offered now; `read`
-/// gives a layout file's text.
-pub fn pages(layouts: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<Value> {
+/// "icon"}`, by name. `layouts` are the layout names offered now; `page`
+/// gives a layout's `page` object (`window::layout_page`).
+pub fn pages(layouts: &[String], page: impl Fn(&str) -> Option<Value>) -> Vec<Value> {
     let registered = |name: &str| registry().iter().any(|f| f.adds.pages.iter().any(|p| p.layout == name));
     let mut list: Vec<Value> = registry()
         .iter()
@@ -302,8 +302,7 @@ pub fn pages(layouts: &[String], read: impl Fn(&str) -> Option<String>) -> Vec<V
         .map(|(f, p)| json!({ "layout": p.layout, "title": p.title, "icon": p.icon, "feature": f.id, "single": p.single }))
         .collect();
     for name in layouts.iter().filter(|n| !registered(n)) {
-        let page = read(name).and_then(|text| serde_json::from_str::<Value>(&text).ok()).map(|root| root["page"].clone());
-        if let Some(Value::Object(page)) = page {
+        if let Some(Value::Object(page)) = page(name) {
             let title = page.get("title").and_then(Value::as_str).unwrap_or(name);
             let icon = page.get("icon").and_then(Value::as_str).unwrap_or("page");
             let single = page.get("single").and_then(Value::as_bool).unwrap_or(false);
@@ -408,9 +407,9 @@ mod tests {
         let titles = |p: Vec<Value>| p.iter().map(|p| p["title"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
         let names: Vec<String> = ["main", "code", "tasks", "inbox", "mine", "plain"].map(String::from).into();
         let read = |name: &str| match name {
-            "mine" => Some(r#"{ "id": "root", "page": { "title": "Mine", "icon": "board" } }"#.to_owned()),
-            "tasks" => Some(r#"{ "page": { "title": "Not twice" } }"#.to_owned()),
-            _ => Some(r#"{ "id": "root" }"#.to_owned()),
+            "mine" => Some(json!({ "title": "Mine", "icon": "board" })),
+            "tasks" => Some(json!({ "title": "Not twice" })),
+            _ => Some(Value::Null),
         };
         assert!(registry().iter().all(|f| f.adds.pages.iter().all(|p| p.layout != "chats")), "Chats is a section of Code, not a page");
         assert!(!crate::window::shipped_layouts().contains(&"chats"));

@@ -1788,8 +1788,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("pageKinds", |_| {
             let names = crate::window::layout_names();
-            let read = |name: &str| std::fs::read_to_string(crate::window::layout_path(name)).ok();
-            Ok(to_host(&Value::Array(crate::features::pages(&names, read))))
+            Ok(to_host(&Value::Array(crate::features::pages(&names, crate::window::layout_page))))
         })
         .function("viewKinds", {
             let reads = reads.clone();

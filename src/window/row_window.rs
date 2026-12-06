@@ -1,0 +1,92 @@
+//! A long tree builds only the rows near its scroll position.
+//!
+//! With 100 sessions the sessions tree has 300+ rows, and building and laying
+//! out each of them on every scroll frame made scrolling choppy. Rows have a
+//! fixed height by kind, so the rows out of view become two spacers of the
+//! same total height: the scroll range, the section's measured height and
+//! every row's position stay what they were.
+
+use crate::sessions::tree::{NodeId, Row};
+use std::ops::Range;
+
+/// A group, session or missing-pin row: 30 px with 4 px above (`session_row`, `group_row`).
+const BOX_ROW: f32 = 34.0;
+/// A terminal row: 28 px, no gap (`terminal_row_body`).
+const TERMINAL_ROW: f32 = 28.0;
+/// The viewport assumed before the list has been laid out once.
+pub(super) const FIRST_VIEWPORT: f32 = 1200.0;
+
+/// A row's height before zoom. Keep it in step with the row builders: the
+/// `row_heights_match_the_rows_drawn` test checks them against each other.
+pub(super) fn row_height(row: &Row) -> f32 {
+    match row.id {
+        NodeId::Terminal { .. } => TERMINAL_ROW,
+        _ => BOX_ROW,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct InView {
+    pub rows: Range<usize>,
+    /// The height of the rows before `rows`.
+    pub above: f32,
+    /// The height of the rows after `rows`.
+    pub below: f32,
+}
+
+/// The rows to build for a list scrolled `top` px down a `viewport` px window:
+/// those in view and a viewport's worth on each side, so a fast wheel never
+/// shows a gap before the next frame.
+pub(super) fn in_view(heights: &[f32], top: f32, viewport: f32) -> InView {
+    let (from, to) = (top - viewport, top + 2.0 * viewport);
+    let (mut y, mut start, mut above) = (0.0, heights.len(), 0.0);
+    let mut end = heights.len();
+    for (i, h) in heights.iter().enumerate() {
+        if start == heights.len() && y + h > from {
+            start = i;
+            above = y;
+        }
+        if y >= to {
+            end = i;
+            break;
+        }
+        y += h;
+    }
+    if start == heights.len() {
+        above = heights.iter().sum();
+    }
+    let start = start.min(end);
+    let below = heights[end..].iter().sum();
+    InView { rows: start..end, above, below }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_rows_near_the_viewport_are_built_and_the_spacers_keep_the_height() {
+        let heights = vec![10.0; 100];
+        let at_top = in_view(&heights, 0.0, 50.0);
+        assert_eq!(at_top, InView { rows: 0..10, above: 0.0, below: 900.0 });
+
+        let middle = in_view(&heights, 500.0, 50.0);
+        assert_eq!(middle, InView { rows: 45..60, above: 450.0, below: 400.0 });
+        assert_eq!(middle.above + middle.rows.len() as f32 * 10.0 + middle.below, 1000.0);
+
+        let bottom = in_view(&heights, 950.0, 50.0);
+        assert_eq!(bottom, InView { rows: 90..100, above: 900.0, below: 0.0 });
+
+        assert_eq!(in_view(&[], 0.0, 50.0), InView { rows: 0..0, above: 0.0, below: 0.0 });
+        assert_eq!(in_view(&heights, 5000.0, 50.0), InView { rows: 100..100, above: 1000.0, below: 0.0 }, "past the end: nothing to build, the height kept");
+    }
+
+    #[test]
+    fn a_row_cut_by_the_window_edge_is_built() {
+        let heights = [34.0, 28.0, 28.0, 34.0];
+        // A 30 px viewport at 40 px down: the window reaches back to 10 px and on to 100 px.
+        assert_eq!(in_view(&heights, 40.0, 30.0).rows, 0..4);
+        assert_eq!(in_view(&heights, 95.0, 10.0).rows, 2..4, "the third row ends at 90 px, in the 85 px reach");
+        assert_eq!(in_view(&heights, 100.0, 10.0).rows, 3..4, "and is out of the 90 px reach");
+    }
+}
