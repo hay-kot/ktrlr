@@ -83,6 +83,11 @@ impl Classification {
     }
 }
 
+/// Classifies by the source the item came from: GitHub has its own rules, every other source the canonical ones.
+pub fn classify(previous: Option<&Observation>, current: &Observation) -> Classification {
+    if current.key_kind == "github" { github(previous, current) } else { canonical(previous, current) }
+}
+
 /// Classifies `current` against what was stored. `previous` is None for a thing never seen.
 pub fn github(previous: Option<&Observation>, current: &Observation) -> Classification {
     let mut out = Classification {
@@ -130,6 +135,61 @@ pub fn github(previous: Option<&Observation>, current: &Observation) -> Classifi
         out.detail = detail(Some(previous), current);
     }
     out
+}
+
+/// Classifies an item of a source with no rules of its own, from its `state` alone. `resolved`, `closed` and `done` (in any case)
+/// end an item and every other state is live. Entering an end state archives the item and leaving it brings the item back, as for
+/// GitHub; other changes are activity only when `updated_at` moves forward. An observation with no time of its own has the
+/// time it was seen as `updated_at` (the store sets it), which makes the occurrence key `<id>@<updated_at>` unique per change.
+pub fn canonical(previous: Option<&Observation>, current: &Observation) -> Classification {
+    let lifecycle = |observation: &Observation| if is_ended(&observation.state) { Lifecycle::Terminal } else { Lifecycle::Active };
+    let mut out = Classification {
+        kind: "updated",
+        transition: Transition::None,
+        attention: Attention::Trivial,
+        lifecycle: lifecycle(current),
+        archived_reason: None,
+        occurrence_key: None,
+        summary: String::new(),
+        detail: Value::Null,
+    };
+    match previous {
+        None => {
+            out.kind = "observed";
+            out.attention = Attention::Activity;
+            out.summary = "Added to workspace".to_owned();
+        }
+        Some(previous) => {
+            let (was_ended, is_ended) = (lifecycle(previous) == Lifecycle::Terminal, out.lifecycle == Lifecycle::Terminal);
+            if !was_ended && is_ended {
+                out.kind = "resolved";
+                out.summary = "Resolved".to_owned();
+                out.transition = Transition::EnteredTerminal;
+                out.attention = Attention::Activity;
+                out.archived_reason = Some(current.state.to_lowercase());
+            } else if was_ended && !is_ended {
+                out.kind = "reopened";
+                out.summary = "Reopened".to_owned();
+                out.transition = Transition::LeftTerminal;
+                out.attention = Attention::Activity;
+            } else if current.updated_at > previous.updated_at {
+                out.summary = "Updated".to_owned();
+                out.attention = Attention::Activity;
+            }
+        }
+    }
+    if out.is_event() {
+        out.occurrence_key = Some(format!("{}@{}", current.key_id, current.updated_at));
+        out.detail = json!({ "state": current.state, "updatedAt": current.updated_at });
+        if let Some(previous) = previous {
+            out.detail["previousState"] = json!(previous.state);
+        }
+    }
+    out
+}
+
+fn is_ended(state: &str) -> bool {
+    ["resolved", "closed", "done"].iter().any(|ended| state.eq_ignore_ascii_case(ended))
 }
 
 fn occurrence_key(current: &Observation) -> String {
@@ -202,5 +262,32 @@ mod tests {
         let same = github(Some(&base), &observation("open", 10, &["b", "a"]));
         assert_eq!((same.attention, same.is_event(), same.occurrence_key), (Attention::Trivial, false, None));
         assert_eq!(Lifecycle::of("draft"), Lifecycle::Unknown);
+    }
+
+    #[test]
+    fn canonical_ends_an_item_in_resolved_closed_or_done_in_any_case() {
+        let live = observation("open", 10, &[]);
+        for state in ["resolved", "Closed", "DONE"] {
+            let ended = canonical(Some(&live), &observation(state, 20, &[]));
+            assert_eq!((ended.kind, ended.summary.as_str(), ended.transition, ended.lifecycle), ("resolved", "Resolved", Transition::EnteredTerminal, Lifecycle::Terminal), "{state}");
+            assert_eq!(ended.archived_reason.as_deref(), Some(state.to_lowercase().as_str()));
+            assert_eq!(ended.occurrence_key.as_deref(), Some("a/b#1@20"));
+        }
+        let ended = observation("done", 20, &[]);
+        let back = canonical(Some(&ended), &observation("in progress", 30, &[]));
+        assert_eq!((back.kind, back.summary.as_str(), back.transition, back.lifecycle), ("reopened", "Reopened", Transition::LeftTerminal, Lifecycle::Active));
+        assert_eq!(canonical(Some(&ended), &observation("closed", 30, &[])).transition, Transition::None, "one end state to another is no change of life");
+        assert_eq!(canonical(Some(&observation("triage", 10, &[])), &observation("in progress", 10, &[])).is_event(), false, "a state that is not an end state is live");
+    }
+
+    #[test]
+    fn canonical_new_items_and_newer_updates_are_activity_and_the_rest_is_trivial() {
+        let new = canonical(None, &observation("open", 10, &[]));
+        assert_eq!((new.kind, new.attention, new.lifecycle, new.occurrence_key.as_deref()), ("observed", Attention::Activity, Lifecycle::Active, Some("a/b#1@10")));
+        let base = observation("open", 10, &[]);
+        let newer = canonical(Some(&base), &observation("open", 11, &[]));
+        assert_eq!((newer.kind, newer.attention, newer.transition, newer.occurrence_key.as_deref()), ("updated", Attention::Activity, Transition::None, Some("a/b#1@11")));
+        let same = canonical(Some(&base), &observation("open", 10, &["labels do not count"]));
+        assert_eq!((same.attention, same.is_event(), same.occurrence_key), (Attention::Trivial, false, None));
     }
 }

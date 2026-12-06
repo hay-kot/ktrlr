@@ -15,6 +15,19 @@
 //!   - { from: my-prs, to: mine }
 //! ```
 //!
+//! `github` is one source type. `exec` is another: it runs a shell command on the machine that owns the sheet and reads a JSON array
+//! of objects from its stdout, each with a unique `id`.
+//!
+//! ```yaml
+//!   - id: builds
+//!     type: exec
+//!     command: ./list-builds.sh
+//!     timeout: 30s
+//!     cwd: ~/code/ci      # optional: absolute or ~/
+//!     env: { REGION: eu } # optional: at most 32 literal values
+//!     interval: 5m        # default 5m, at least 60s
+//! ```
+//!
 //! A `script` node sits between a source and an inbox: `code` is the body of `function (msg, node, state, kv) { ... }`, `outputs`
 //! is how many ports it has, and a wire names the port it leaves from with `out` (default 0).
 //!
@@ -30,6 +43,9 @@ pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 100;
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
 pub const MIN_INTERVAL: Duration = Duration::from_secs(60);
+pub const DEFAULT_EXEC_INTERVAL: Duration = Duration::from_secs(300);
+pub const MAX_EXEC_TIMEOUT: Duration = Duration::from_secs(120);
+pub const MAX_EXEC_ENV: usize = 32;
 pub use flows::{DEFAULT_TIMEOUT, MAX_OUTPUTS, MAX_TIMEOUT, MIN_TIMEOUT};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +66,7 @@ pub struct Node {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeKind {
-    Github(Github),
+    Source(Source),
     Script(Script),
     Inbox(InboxNode),
 }
@@ -61,6 +77,57 @@ pub struct Script {
     pub code: String,
     pub outputs: usize,
     pub timeout: Duration,
+}
+
+/// A node that brings items in. Every source polls on an `interval`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    Github(Github),
+    Exec(Exec),
+}
+
+impl Source {
+    /// The node `type` in the sheet file, which is also the `key_kind` of the items the source makes.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Source::Github(_) => "github",
+            Source::Exec(_) => "exec",
+        }
+    }
+
+    pub fn interval(&self) -> Duration {
+        match self {
+            Source::Github(github) => github.interval,
+            Source::Exec(exec) => exec.interval,
+        }
+    }
+
+    /// The `key_scope` of the items the source makes, `address` being the source node's `<sheet>/<node>`. Two exec nodes never
+    /// share items, because each command has its own ids.
+    pub fn key_scope(&self, address: &str) -> String {
+        match self {
+            Source::Github(github) => github.scope().to_owned(),
+            Source::Exec(_) => address.to_owned(),
+        }
+    }
+
+    /// Whether one successful answer lists every item the source holds. An item the source held and a complete answer leaves out has
+    /// ended; a search that returns a page of the matches says nothing about the others.
+    pub fn answers_completely(&self) -> bool {
+        matches!(self, Source::Exec(_))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Exec {
+    /// Run as `sh -c <command>`. It is never templated.
+    pub command: String,
+    pub timeout: Duration,
+    /// A directory on the sheet's machine: absolute, or starting with `~/`.
+    pub cwd: Option<String>,
+    /// Added to the daemon's environment.
+    pub env: BTreeMap<String, String>,
+    pub interval: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +151,13 @@ pub struct Wire {
     /// The output port of `from` the wire leaves from.
     pub out: usize,
     pub to: String,
+}
+
+impl Github {
+    /// The host the search runs against, which scopes the item keys.
+    pub fn scope(&self) -> &str {
+        self.account.as_deref().unwrap_or(crate::github::DEFAULT_HOST)
+    }
 }
 
 impl Sheet {
@@ -167,6 +241,16 @@ struct RawGithub {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawExec {
+    command: String,
+    timeout: String,
+    cwd: Option<String>,
+    env: Option<BTreeMap<String, String>>,
+    interval: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawScript {
     code: String,
     outputs: Option<usize>,
@@ -206,12 +290,12 @@ pub fn parse(id: &str, text: &str) -> Result<Sheet, String> {
         let (from, to) = (find(&wire.from)?, find(&wire.to)?);
         let out = wire.out.unwrap_or(0) as usize;
         let outputs = match &from.kind {
-            NodeKind::Github(_) => 1,
+            NodeKind::Source(_) => 1,
             NodeKind::Script(script) => script.outputs,
             NodeKind::Inbox(_) => return Err(format!("wires[{index}]: {} -> {}: an inbox node has no output", wire.from, wire.to)),
         };
-        if matches!(to.kind, NodeKind::Github(_)) {
-            return Err(format!("wires[{index}]: {} -> {}: a github node takes no input", wire.from, wire.to));
+        if let NodeKind::Source(source) = &to.kind {
+            return Err(format!("wires[{index}]: {} -> {}: a {} node takes no input", wire.from, wire.to, source.type_name()));
         }
         if out >= outputs {
             return Err(format!("wires[{index}]: {} has {outputs} {}, so out {out} does not exist", wire.from, if outputs == 1 { "output" } else { "outputs" }));
@@ -236,10 +320,11 @@ fn parse_node(value: Value) -> Result<Node, String> {
     let pos = take(&mut fields, "pos").map(|pos| serde_yaml::from_value::<[f64; 2]>(pos).map_err(|_| format!("node {id:?}: pos is [x, y]"))).transpose()?;
     let rest = Value::Mapping(fields);
     let kind = match kind.as_str() {
-        "github" => NodeKind::Github(github(rest).map_err(|e| format!("node {id:?}: {e}"))?),
+        "github" => NodeKind::Source(Source::Github(github(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
+        "exec" => NodeKind::Source(Source::Exec(exec(rest).map_err(|e| format!("node {id:?}: {e}"))?)),
         "script" => NodeKind::Script(script(rest).map_err(|e| format!("node {id:?}: {e}"))?),
         "inbox" => NodeKind::Inbox(inbox(rest).map_err(|e| format!("node {id:?}: {e}"))?),
-        other => return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, script, inbox)")),
+        other => return Err(format!("node {id:?}: {other:?} is not a node type this version reads (github, exec, script, inbox)")),
     };
     Ok(Node { id, pos, kind })
 }
@@ -278,6 +363,41 @@ fn github(rest: Value) -> Result<Github, String> {
     }
     let account = raw.account.map(|account| account.trim().to_owned()).filter(|account| !account.is_empty());
     Ok(Github { query: raw.query.trim().to_owned(), limit, interval, account })
+}
+
+fn exec(rest: Value) -> Result<Exec, String> {
+    let raw: RawExec = serde_yaml::from_value(rest).map_err(|e| e.to_string())?;
+    if raw.command.trim().is_empty() {
+        return Err("command is empty".into());
+    }
+    let timeout = parse_timeout(&raw.timeout)?;
+    if timeout.is_zero() || timeout > MAX_EXEC_TIMEOUT {
+        return Err(format!("timeout is more than 0 and at most {} s", MAX_EXEC_TIMEOUT.as_secs()));
+    }
+    let cwd = raw.cwd.map(|cwd| cwd.trim().to_owned()).filter(|cwd| !cwd.is_empty());
+    if let Some(cwd) = &cwd
+        && !(cwd.starts_with("~/") || std::path::Path::new(cwd).is_absolute())
+    {
+        return Err(format!("cwd {cwd:?} is an absolute path or starts with ~/"));
+    }
+    let env = raw.env.unwrap_or_default();
+    if env.len() > MAX_EXEC_ENV {
+        return Err(format!("env has at most {MAX_EXEC_ENV} entries"));
+    }
+    if env.iter().any(|(name, value)| name.contains('\0') || value.contains('\0')) {
+        return Err("env holds a NUL character, which a process environment cannot carry".into());
+    }
+    if let Some(name) = env.keys().find(|name| name.is_empty() || name.contains('=')) {
+        return Err(format!("env name {name:?} is not a variable name"));
+    }
+    let interval = match raw.interval {
+        None => DEFAULT_EXEC_INTERVAL,
+        Some(text) => parse_interval(&text)?,
+    };
+    if interval < MIN_INTERVAL {
+        return Err(format!("interval is at least {} s", MIN_INTERVAL.as_secs()));
+    }
+    Ok(Exec { command: raw.command, timeout, cwd, env, interval })
 }
 
 fn script(rest: Value) -> Result<Script, String> {
@@ -363,7 +483,7 @@ mod tests {
     fn a_sheet_reads_its_nodes_wires_and_defaults() {
         let sheet = parse("work", GOOD).unwrap();
         assert_eq!((sheet.id.as_str(), sheet.name.as_str()), ("work", "Work"));
-        let NodeKind::Github(github) = &sheet.nodes[0].kind else { panic!("a github node") };
+        let NodeKind::Source(Source::Github(github)) = &sheet.nodes[0].kind else { panic!("a github node") };
         assert_eq!((github.limit, github.interval, github.account.as_deref()), (30, Duration::from_secs(120), None));
         assert_eq!(sheet.nodes[0].pos, Some([80.0, 120.0]));
         let NodeKind::Inbox(inbox) = &sheet.nodes[1].kind else { panic!("an inbox node") };
@@ -372,7 +492,7 @@ mod tests {
 
         let bare = parse("w", "nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: B}\nwires: [{from: a, to: b}]\n").unwrap();
         assert_eq!(bare.name, "w", "a sheet without a name takes its file's");
-        let NodeKind::Github(github) = &bare.nodes[0].kind else { panic!() };
+        let NodeKind::Source(Source::Github(github)) = &bare.nodes[0].kind else { panic!() };
         assert_eq!((github.limit, github.interval), (DEFAULT_LIMIT, DEFAULT_INTERVAL));
     }
 
@@ -402,6 +522,23 @@ mod tests {
             ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: a, to: c}]\n", "no node \"c\""),
             ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: b, to: a}]\n", "no output"),
             ("nodes:\n  - {id: a, type: github, query: x}\n  - {id: b, type: inbox, title: T}\nwires: [{from: a, out: 1, to: b}]\n", "does not exist"),
+            ("nodes:\n  - {id: a, type: exec, timeout: 5s}\n", "command"),
+            ("nodes:\n  - {id: a, type: exec, command: x}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: exec, command: \" \", timeout: 5s}\n", "command is empty"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 0s}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 121s}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 3m}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: soon}\n", "timeout"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, cwd: work}\n", "cwd"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, cwd: ~other/x}\n", "cwd"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, interval: 30s}\n", "interval"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, interval: soon}\n", "interval"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, env: {A: 1}}\n", "expected a string"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, env: [A]}\n", "invalid type"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, env: {\"A=B\": c}}\n", "env name"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, env: {\"\": c}}\n", "env name"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s, extra: 1}\n", "extra"),
+            ("nodes:\n  - {id: a, type: exec, command: x, timeout: 5s}\n  - {id: b, type: script, code: x}\nwires: [{from: b, to: a}]\n", "exec node takes no input"),
             ("nodes: []\nextra: 1\n", "extra"),
             ("nodes: [", "line"),
         ];
@@ -410,6 +547,21 @@ mod tests {
             assert!(error.contains(expect), "{text:?} gave {error:?}, wanted {expect:?}");
         }
         assert!(parse("local", GOOD).is_err() && parse("a/b", GOOD).is_err() && parse(".x", GOOD).is_err());
+    }
+
+    #[test]
+    fn an_exec_node_reads_its_fields_and_defaults() {
+        let sheet = parse("w", "nodes:\n  - id: e\n    type: exec\n    command: ./list.sh --all\n    timeout: 90s\n    cwd: ~/code\n    env: {A: b, C: d}\n    interval: 2m\n  - {id: d, type: exec, command: x, timeout: 500ms, cwd: /srv}\n  - {id: m, type: inbox, title: M}\nwires: [{from: e, to: m}]\n").unwrap();
+        let NodeKind::Source(source @ Source::Exec(exec)) = &sheet.nodes[0].kind else { panic!("an exec node") };
+        assert_eq!((exec.command.as_str(), exec.timeout, exec.cwd.as_deref(), exec.interval), ("./list.sh --all", Duration::from_secs(90), Some("~/code"), Duration::from_secs(120)));
+        assert_eq!(exec.env, BTreeMap::from([("A".to_owned(), "b".to_owned()), ("C".to_owned(), "d".to_owned())]));
+        assert_eq!((source.type_name(), source.key_scope("w/e"), source.answers_completely()), ("exec", "w/e".to_owned(), true));
+        let NodeKind::Source(Source::Exec(defaults)) = &sheet.nodes[1].kind else { panic!() };
+        assert_eq!((defaults.interval, defaults.env.len(), defaults.timeout), (DEFAULT_EXEC_INTERVAL, 0, Duration::from_millis(500)));
+        let many: String = (0..=MAX_EXEC_ENV).map(|n| format!("V{n}: x, ")).collect();
+        assert!(parse("w", &format!("nodes:\n  - {{id: a, type: exec, command: x, timeout: 5s, env: {{{many}}}}}\n")).unwrap_err().contains("at most 32"));
+        let github = Source::Github(Github { query: "q".into(), limit: 1, interval: DEFAULT_INTERVAL, account: Some("ghe.example".into()) });
+        assert_eq!((github.type_name(), github.key_scope("w/g"), github.answers_completely()), ("github", "ghe.example".to_owned(), false));
     }
 
     const ROUTED: &str = "nodes:\n  - {id: src, type: github, query: x}\n  - {id: split, type: script, outputs: 2, timeout: 500ms, code: \"return [msg, null];\"}\n  - {id: a, type: inbox, title: A}\n  - {id: b, type: inbox, title: B}\nwires:\n  - {from: src, to: split}\n  - {from: split, out: 0, to: a}\n  - {from: split, out: 1, to: b}\n";

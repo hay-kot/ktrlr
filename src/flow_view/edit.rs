@@ -57,6 +57,8 @@ impl Draft {
             FieldKind::Number => number(text.trim()).unwrap_or_else(|| Value::String(text.to_owned())),
             FieldKind::Text => Value::String(text.trim().to_owned()),
             FieldKind::Code => Value::String(text.to_owned()),
+            // Shown and edited as JSON. Text that is no object stays text: the daemon refuses it at Save and says so.
+            FieldKind::Map => serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or_else(|| Value::String(text.trim().to_owned())),
         };
         fields.insert(field.name.clone(), value);
     }
@@ -227,6 +229,10 @@ mod tests {
         draft.set_field(1, &spec("code", FieldKind::Code), "");
         assert!(!draft.fields[1].contains_key("code"));
         assert_eq!(draft.field_text(1, "outputs"), "2");
+        draft.set_field(1, &spec("env", FieldKind::Map), r#"{"A": "b"}"#);
+        assert_eq!(draft.fields[1]["env"], json!({"A": "b"}));
+        draft.set_field(1, &spec("env", FieldKind::Map), "{oops");
+        assert_eq!(draft.fields[1]["env"], json!("{oops"));
         draft.set_field(99, &spec("x", FieldKind::Text), "y");
         assert_eq!(draft.to_graph(&raw, &graph)["nodes"][0]["fields"], json!({}));
     }

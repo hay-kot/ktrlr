@@ -51,6 +51,8 @@ pub enum FieldKind {
     Number,
     /// A script's source: several lines, monospace.
     Code,
+    /// An object of text values (an exec node's `env`), typed as one line of JSON.
+    Map,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -176,6 +178,7 @@ fn types(reply: &Value) -> Vec<NodeType> {
         let kind = match field["kind"].as_str() {
             Some("number") => FieldKind::Number,
             Some("code") => FieldKind::Code,
+            Some("map") => FieldKind::Map,
             _ => FieldKind::Text,
         };
         Some(FieldSpec {

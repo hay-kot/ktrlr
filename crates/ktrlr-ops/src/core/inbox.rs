@@ -102,7 +102,7 @@ pub struct SourceRow {
     pub machine: String,
     pub sheet: String,
     pub node: String,
-    /// The node type: `github`.
+    /// The node type: `github`, `exec` or `script`.
     pub kind: String,
     /// When the source was last polled, in milliseconds since the Unix epoch. Null before the first poll.
     pub last_poll_at: Option<i64>,

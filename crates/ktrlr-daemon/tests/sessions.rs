@@ -5295,7 +5295,7 @@ fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
     assert_eq!(graph["wires"][2], json!({"from": "by-repo", "out": 1, "to": "other"}));
     assert_eq!(got["ports"], json!({"prs": {"inputs": 0, "outputs": 1}, "by-repo": {"inputs": 1, "outputs": 2}, "app": {"inputs": 1, "outputs": 0}, "other": {"inputs": 1, "outputs": 0}}));
     let types = got["types"].as_array().unwrap();
-    assert_eq!(types.iter().map(|t| (t["type"].as_str().unwrap(), t["kind"].as_str().unwrap())).collect::<Vec<_>>(), [("github", "source"), ("script", "script"), ("inbox", "inbox")]);
+    assert_eq!(types.iter().map(|t| (t["type"].as_str().unwrap(), t["kind"].as_str().unwrap())).collect::<Vec<_>>(), [("github", "source"), ("exec", "source"), ("script", "script"), ("inbox", "inbox")]);
     assert_eq!(types[0]["fields"][0], json!({"name": "query", "kind": "string", "required": true, "default": null}));
 
     // get graph, put graph, get text: the layout is stable, and the text reads back as the same graph.
@@ -5349,5 +5349,115 @@ fn a_sheet_reads_as_a_graph_and_a_graph_put_writes_the_standard_layout() {
     write_sheet(&h, "broken", "nodes: [");
     wait_until("the broken file to be refused", || conn.call("inbox_sheet.get", json!({"sheet": "broken"})).is_ok_and(|got| got["error"].is_string()));
     let broken = conn.call("inbox_sheet.get", json!({"sheet": "broken"})).unwrap();
-    assert_eq!((broken["graph"].clone(), broken["ports"].clone(), broken["types"].as_array().unwrap().len()), (Value::Null, json!({}), 3), "{broken}");
+    assert_eq!((broken["graph"].clone(), broken["ports"].clone(), broken["types"].as_array().unwrap().len()), (Value::Null, json!({}), 4), "{broken}");
+}
+
+// ---- exec sources ---------------------------------------------------------------
+
+fn exec_sheet(h: &Harness, command: &str, timeout: &str) -> String {
+    let dir = h.paths.data_home.display();
+    let command = serde_json::to_string(command).unwrap();
+    format!("name: Ci\nnodes:\n  - id: builds\n    type: exec\n    command: {command}\n    timeout: {timeout}\n    env: {{ LIST_DIR: \"{dir}\" }}\n  - id: ci\n    type: inbox\n    title: Builds\nwires:\n  - {{ from: builds, to: ci }}\n")
+}
+
+const EXEC_LISTING: &str = "echo run >> \"$LIST_DIR/exec-runs.log\"; cat \"$LIST_DIR/list.json\"";
+
+fn exec_runs(h: &Harness) -> usize {
+    std::fs::read_to_string(h.paths.data_home.join("exec-runs.log")).map_or(0, |log| log.lines().count())
+}
+
+fn set_listing(h: &Harness, text: &str) {
+    std::fs::write(h.paths.data_home.join("list.json"), text).unwrap();
+}
+
+fn refresh_exec(h: &Harness, conn: &mut Conn) {
+    let before = exec_runs(h);
+    conn.call("inbox.refresh", json!({"inbox": "ci/ci"})).unwrap();
+    wait_until("the exec command to run again", || exec_runs(h) > before);
+}
+
+fn source_error(conn: &mut Conn) -> Value {
+    conn.call("inbox.list", json!({})).unwrap()["sources"][0]["error"].clone()
+}
+
+#[test]
+fn an_exec_source_fills_an_inbox_archives_what_its_answer_drops_and_keeps_the_items_on_a_failed_run() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}, {"id": 2, "title": "Build 2", "url": "https://ci.example/2"}]"#);
+    write_sheet(&h, "ci", &exec_sheet(&h, EXEC_LISTING, "5s"));
+    wait_until("the exec items to land", || conn.call("inbox_item.list", json!({"inbox": "ci/ci"})).is_ok_and(|listed| listed["items"].as_array().unwrap().len() == 2));
+    let mut titles = item_titles(&mut conn, "ci/ci");
+    titles.sort();
+    assert_eq!(titles, ["Build 1", "Build 2"]);
+
+    let listed = conn.call("inbox.list", json!({})).unwrap();
+    let source = &listed["sources"][0];
+    assert_eq!((source["id"].as_str(), source["kind"].as_str(), source["error"].clone()), (Some("local/ci/builds"), Some("exec"), Value::Null), "{listed}");
+    let items = conn.call("inbox_item.list", json!({"inbox": "ci/ci"})).unwrap();
+    let two = items["items"].as_array().unwrap().iter().find(|i| i["title"] == "Build 2").unwrap();
+    assert_eq!((two["payload"]["id"].as_str(), two["url"].as_str(), two["state"].as_str()), (Some("2"), Some("https://ci.example/2"), Some("open")), "a number id becomes text: {two}");
+    let shown = conn.call("inbox_item.show", json!({"item": two["id"]})).unwrap();
+    assert_eq!(shown["key_id"], "2", "{shown}");
+
+    // An item the command stops printing is resolved, and archived by the system.
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "open", "updatedAt": "2026-12-05T10:00:00Z"}]"#);
+    refresh_exec(&h, &mut conn);
+    wait_until("the missing item to be archived", || archived_titles(&mut conn, "ci/ci") == ["Build 2"]);
+    assert_eq!(item_titles(&mut conn, "ci/ci"), ["Build 1"]);
+    let archived = conn.call("inbox_item.list", json!({"inbox": "ci/ci", "archived": true})).unwrap();
+    let row = &archived["items"][0];
+    assert_eq!((row["state"].as_str(), row["archived_actor"].as_str(), row["archived_reason"].as_str()), (Some("resolved"), Some("system"), Some("resolved")), "{row}");
+
+    // A bad answer is a source error and applies nothing, whatever it holds.
+    for (answer, expect) in [("not json", "not JSON"), ("", "printed nothing"), ("null", "not a JSON array"), (r#"[{"id": "x"}, {"id": "x"}]"#, "used twice"), (r#"[{"title": "no id"}]"#, "no id")] {
+        set_listing(&h, answer);
+        refresh_exec(&h, &mut conn);
+        wait_until("the bad answer to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains(expect)));
+        assert_eq!((item_titles(&mut conn, "ci/ci"), archived_titles(&mut conn, "ci/ci")), (vec!["Build 1".to_owned()], vec!["Build 2".to_owned()]), "{answer:?} changed nothing");
+    }
+
+    // A command that fails says what it wrote to stderr.
+    write_sheet(&h, "ci", &exec_sheet(&h, "echo 'no network' >&2; exit 3", "5s"));
+    wait_until("the exit code to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("code 3") && error.contains("no network")));
+    assert_eq!(item_titles(&mut conn, "ci/ci"), ["Build 1"]);
+
+    // A good answer clears the error, and the archived item comes back when it is listed again.
+    write_sheet(&h, "ci", &exec_sheet(&h, EXEC_LISTING, "5s"));
+    set_listing(&h, r#"[{"id": "b1", "title": "Build 1", "state": "done"}, {"id": "2", "title": "Build 2", "state": "open"}]"#);
+    wait_until("the error to clear and Build 2 to return", || source_error(&mut conn).is_null() && item_titles(&mut conn, "ci/ci") == ["Build 2"]);
+    assert_eq!(archived_titles(&mut conn, "ci/ci"), ["Build 1"], "state done ended the first");
+}
+
+#[test]
+fn an_exec_command_that_outlives_its_timeout_is_a_source_error() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    write_sheet(&h, "ci", &exec_sheet(&h, "exec sleep 10", "1s"));
+    wait_until("the timeout to show", || source_error(&mut conn).as_str().is_some_and(|error| error.contains("did not finish") && error.contains("1000 ms")));
+    assert!(item_titles(&mut conn, "ci/ci").is_empty());
+}
+
+#[test]
+fn a_preview_takes_input_for_an_exec_node_and_runs_the_command_once_when_there_is_no_snapshot() {
+    let h = Harness::start();
+    let mut conn = h.conn();
+    set_listing(&h, r#"[{"id": "p1", "title": "Previewed"}]"#);
+    let text = exec_sheet(&h, EXEC_LISTING, "5s");
+    let node = |preview: &Value, id: &str| preview["nodes"].as_array().unwrap().iter().find(|n| n["id"] == id).cloned().unwrap_or_else(|| panic!("{preview}"));
+
+    let given = conn.call("inbox.preview", json!({"sheet": "ci", "text": text, "input": {"builds": [{"id": "g1", "title": "Given"}, {"id": "g2"}]}})).unwrap();
+    assert_eq!(exec_runs(&h), 0, "input replaces the command");
+    assert_eq!((node(&given, "builds")["kind"].as_str(), node(&given, "ci")["items"].clone()), (Some("exec"), json!(["g1", "g2"])), "{given}");
+
+    let run = conn.call("inbox.preview", json!({"sheet": "ci", "text": text})).unwrap();
+    assert_eq!((exec_runs(&h), node(&run, "ci")["items"].clone()), (1, json!(["p1"])), "{run}");
+    assert_eq!(conn.call("inbox.list", json!({})).unwrap()["sheets"], json!([]), "a preview keeps nothing");
+
+    set_listing(&h, "oops");
+    let failed = conn.call("inbox.preview", json!({"sheet": "ci", "text": text})).unwrap();
+    assert!(node(&failed, "builds")["error"].as_str().unwrap().contains("not JSON"), "{failed}");
+
+    let named = conn.call("inbox.preview", json!({"sheet": "ci", "text": text, "input": {"ci": []}})).unwrap_err();
+    assert_eq!(kind(&named), "invalid");
 }

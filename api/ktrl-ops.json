@@ -4909,7 +4909,7 @@
                 "type": "string"
               },
               "kind": {
-                "description": "The node type: `github`.",
+                "description": "The node type: `github`, `exec` or `script`.",
                 "type": "string"
               },
               "last_poll_at": {

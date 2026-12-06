@@ -6,7 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::sheet::{self, DEFAULT_INTERVAL, DEFAULT_LIMIT, DEFAULT_TIMEOUT, NodeKind, Sheet};
+use crate::sheet::{self, DEFAULT_EXEC_INTERVAL, DEFAULT_INTERVAL, DEFAULT_LIMIT, DEFAULT_TIMEOUT, NodeKind, Sheet};
 
 struct Field {
     name: &'static str,
@@ -45,6 +45,19 @@ fn catalog() -> Vec<NodeType> {
             ],
         },
         NodeType {
+            name: "exec",
+            kind: "source",
+            inputs: 0,
+            outputs: 1,
+            fields: vec![
+                field("command", "string", true, None),
+                field("timeout", "duration", true, None),
+                field("cwd", "string", false, None),
+                field("env", "map", false, None),
+                field("interval", "duration", false, Some(json!(format!("{}m", DEFAULT_EXEC_INTERVAL.as_secs() / 60)))),
+            ],
+        },
+        NodeType {
             name: "script",
             kind: "script",
             inputs: 1,
@@ -56,7 +69,7 @@ fn catalog() -> Vec<NodeType> {
 }
 
 /// The node catalog the editor's palette shows: `[{type, kind, inputs, outputs, fields: [{name, kind, required, default, options?}]}]`.
-/// `kind` of a node is `source`, `script` or `inbox`. A field's `kind` is `string`, `text`, `number`, `duration`, `code` or `enum`.
+/// `kind` of a node is `source`, `script` or `inbox`. A field's `kind` is `string`, `text`, `number`, `duration`, `code`, `map` (an object of text values) or `enum`.
 /// `default` is null when the field has none. `outputs` of a script is its default: the node's `outputs` field sets it.
 pub fn node_types() -> Value {
     Value::Array(
@@ -75,7 +88,7 @@ pub fn ports(sheet: &Sheet) -> Value {
     let mut ports = Map::new();
     for node in &sheet.nodes {
         let (inputs, outputs) = match &node.kind {
-            NodeKind::Github(_) => (0, 1),
+            NodeKind::Source(_) => (0, 1),
             NodeKind::Script(script) => (1, script.outputs),
             NodeKind::Inbox(_) => (1, 0),
         };
@@ -281,6 +294,16 @@ mod tests {
     }
 
     #[test]
+    fn an_exec_node_with_an_env_map_writes_and_reads_back() {
+        let text = "nodes:\n  - id: e\n    type: exec\n    command: \"./list.sh --all\"\n    timeout: 30s\n    cwd: \"~/code\"\n    env: {\"A\":\"b\",\"C\":\"d e\"}\n    interval: 2m\n";
+        let graph = from_text("w", text).unwrap();
+        assert_eq!(graph["nodes"][0]["fields"]["env"], json!({"A": "b", "C": "d e"}));
+        let written = to_text(&graph).unwrap();
+        assert_eq!(from_text("w", &written).unwrap(), graph, "{written}");
+        assert_eq!(sheet::parse("w", &written).unwrap(), sheet::parse("w", text).unwrap());
+    }
+
+    #[test]
     fn code_that_a_block_cannot_hold_is_quoted_and_still_reads_back() {
         for code in ["  indented first line", "a\n   \nb", "tab\tinside", "one\n\n", "no newline", "x\r\ny", "return [msg];\n"] {
             let graph = json!({"nodes": [{"id": "s", "type": "script", "fields": {"code": code}}]});
@@ -315,7 +338,9 @@ mod tests {
             let mut every = String::new();
             for f in &node.fields {
                 let value = match (node.name, f.name) {
-                    (_, "query" | "title" | "folder" | "account") => json!("x"),
+                    (_, "query" | "title" | "folder" | "account" | "command") => json!("x"),
+                    (_, "cwd") => json!("/tmp"),
+                    (_, "env") => json!({"A": "b"}),
                     (_, "code") => json!("return msg;"),
                     ("github", "limit") => json!(MAX_LIMIT),
                     ("script", "outputs") => json!(MAX_OUTPUTS),
@@ -338,10 +363,11 @@ mod tests {
             }
         }
         let types = node_types();
-        assert_eq!(types.as_array().unwrap().iter().map(|t| t["type"].as_str().unwrap()).collect::<Vec<_>>(), ["github", "script", "inbox"]);
+        assert_eq!(types.as_array().unwrap().iter().map(|t| t["type"].as_str().unwrap()).collect::<Vec<_>>(), ["github", "exec", "script", "inbox"]);
         assert_eq!(types[0]["fields"][1], json!({"name": "limit", "kind": "number", "required": false, "default": 50}));
         assert_eq!(types[0]["fields"][2]["default"], "60s");
-        assert_eq!(types[1]["fields"][2]["default"], "5s");
+        assert_eq!(types[1]["fields"][4], json!({"name": "interval", "kind": "duration", "required": false, "default": "5m"}));
+        assert_eq!(types[2]["fields"][2]["default"], "5s");
     }
 
     fn parse_one(text: &str) -> Result<Sheet, String> {

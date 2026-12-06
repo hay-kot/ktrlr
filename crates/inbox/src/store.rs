@@ -221,7 +221,8 @@ impl InboxStore {
         let result = match stored {
             None => {
                 let id = new_id();
-                let class = classify::github(None, observation);
+                let classed = Observation { updated_at: seen_at, ..observation.clone() };
+                let class = classify::classify(None, &classed);
                 tx.execute(
                     &format!("INSERT INTO items ({ITEM_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL)"),
                     params![id, LOCAL, observation.key_kind, observation.key_scope, observation.key_id, observation.title, observation.url, observation.kind, observation.state, payload, now, seen_at, class.lifecycle.as_str()],
@@ -231,13 +232,17 @@ impl InboxStore {
             }
             Some(item) => {
                 // An older `updated_at` never moves the item back: a source that serves a stale copy must not make it unread again.
-                let event_at = item.last_event_at.max(seen_at);
-                let same = item.title == observation.title && item.url == observation.url && item.kind == observation.kind && item.state == observation.state && item.payload == observation.payload && event_at == item.last_event_at;
+                let content_same = item.title == observation.title && item.url == observation.url && item.kind == observation.kind && item.state == observation.state && item.payload == observation.payload;
+                // A source with no time of its own (`updated_at` 0) moves an item's time only when its content changes, so an
+                // unchanged poll does not make the item unread again.
+                let event_at = if observation.updated_at > 0 || !content_same { item.last_event_at.max(seen_at) } else { item.last_event_at };
+                let same = content_same && event_at == item.last_event_at;
                 if same {
                     (item.id, Outcome::Unchanged)
                 } else {
                     let before = Observation { key_kind: item.key_kind.clone(), key_scope: item.key_scope.clone(), key_id: item.key_id.clone(), title: item.title.clone(), url: item.url.clone(), kind: item.kind.clone(), state: item.state.clone(), updated_at: item.last_event_at, payload: item.payload.clone() };
-                    let class = classify::github(Some(&before), observation);
+                    let classed = Observation { updated_at: if observation.updated_at > 0 { observation.updated_at } else { event_at }, ..observation.clone() };
+                    let class = classify::classify(Some(&before), &classed);
                     let (archived_at, actor, reason) = archive_after(&item, &class, now);
                     tx.execute(
                         "UPDATE items SET title = ?, url = ?, kind = ?, state = ?, payload = ?, last_event_at = ?, lifecycle = ?, archived_at = ?, archived_actor = ?, archived_reason = ? WHERE id = ?",
@@ -757,6 +762,28 @@ mod tests {
         assert_eq!(event_kinds(&store, &id).len(), 3);
         store.conn.execute("INSERT OR IGNORE INTO item_events (item_id, kind, transition, attention, occurrence_key, summary, detail, created_at) VALUES (?, 'x', 'none', 'activity', 'a/b#1:open:2000', '', 'null', 1)", params![id]).unwrap();
         assert_eq!(event_kinds(&store, &id).len(), 3, "the unique key refuses a duplicate");
+    }
+
+    fn exec_item(key: &str, state: &str) -> Observation {
+        Observation { key_kind: "exec".into(), key_scope: "w/e".into(), key_id: key.into(), title: "T".into(), url: String::new(), kind: String::new(), state: state.into(), updated_at: 0, payload: json!({"id": key, "state": state}) }
+    }
+
+    #[test]
+    fn a_source_without_github_rules_uses_the_canonical_classifier_and_an_unchanged_poll_stays_read() {
+        let mut store = InboxStore::open_in_memory().unwrap();
+        let (id, _) = store.upsert(&exec_item("x1", "open"), 5000).unwrap();
+        store.replace_source("w/e", &inboxes(&["w/in"]), std::slice::from_ref(&id), &[]).unwrap();
+        store.set_seen("w/in", 5000).unwrap();
+        assert_eq!(store.upsert(&exec_item("x1", "open"), 6000).unwrap().1, Outcome::Unchanged, "no time of its own: no change, no new time");
+        assert_eq!(store.counts("w/in").unwrap(), Counts { unread: 0, open: 1 });
+        assert_eq!(store.confirm_state(&id, "resolved", 7000).unwrap(), Outcome::Updated);
+        let item = store.get(&id).unwrap();
+        assert_eq!((item.archived_at, item.archived_actor.as_deref(), item.archived_reason.as_deref(), item.lifecycle.as_str()), (Some(7000), Some("system"), Some("resolved"), "terminal"));
+        store.upsert(&exec_item("x1", "Open"), 8000).unwrap();
+        assert_eq!(store.get(&id).unwrap().archived_at, None, "leaving an end state brings the item back");
+        assert_eq!(event_kinds(&store, &id), ["reopened", "resolved", "observed"]);
+        let keys: Vec<Option<String>> = store.events(&id, 10).unwrap().into_iter().map(|e| e.occurrence_key).collect();
+        assert_eq!(keys, [Some("x1@8000".to_owned()), Some("x1@7000".to_owned()), Some("x1@5000".to_owned())]);
     }
 
     #[test]

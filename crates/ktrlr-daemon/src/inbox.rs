@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ::inbox::graph;
 use ::inbox::route::{self, NodeReport};
-use ::inbox::sheet::{self, Github, Node, NodeKind, Sheet};
+use ::inbox::sheet::{self, Exec, Github, Node, NodeKind, Sheet, Source};
 use ::inbox::{ARCHIVED_RETENTION_MS, Cursor, EVENTS_PER_ITEM, InboxError, InboxStore, Item, Observation, Outcome};
 use flows::{Kv, KvBackend, KvWrite, OverlayKv, ScriptRuntime};
 use ktrlr_ops::core::inbox::{DEFAULT_ITEM_LIMIT, InboxPreview, InboxPreviewIn, InboxPreviewOut, InboxSheetGet, InboxSheetGetIn, InboxSheetGetOut, NodePorts, NodeTypeRow, SheetGraph, InboxSheetPut, InboxSheetPutIn, InboxSheetPutOut, PreviewNode, PreviewPort, InboxItemArchive, InboxItemArchiveIn, InboxItemArchiveOut, InboxItemEvent, InboxItemList, InboxItemListIn, InboxItemListOut, InboxItemRow, InboxItemShow, InboxItemShowIn, FolderRow, InboxItemShowOut, InboxList, InboxListIn, InboxListOut, InboxRefresh, InboxRefreshIn, InboxRefreshOut, InboxRow, InboxSeen, InboxSeenIn, InboxSeenOut, SheetRow, SourceRow};
@@ -96,7 +96,7 @@ impl InboxState {
         self.sheets.values().flat_map(|sheet| {
             sheet.nodes.iter().filter_map(move |node| match &node.kind {
                 NodeKind::Inbox(inbox) => Some((sheet, node, inbox)),
-                NodeKind::Github(_) | NodeKind::Script(_) => None,
+                NodeKind::Source(_) | NodeKind::Script(_) => None,
             })
         })
     }
@@ -217,9 +217,9 @@ fn list(state: &mut State, _: &InboxListIn) -> Result<InboxListOut, RpcError> {
                     let status = state.inbox.scripts.get(&address);
                     sources.push(SourceRow { id: address, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), node: node.id.clone(), kind: "script".to_owned(), last_poll_at: status.and_then(|s| s.last_run_at), error: status.and_then(|s| s.error.clone()) });
                 }
-                NodeKind::Github(_) => {
+                NodeKind::Source(source) => {
                     let status = state.inbox.sources.get(&address);
-                    sources.push(SourceRow { id: address, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), node: node.id.clone(), kind: "github".to_owned(), last_poll_at: status.and_then(|s| s.last_poll_at), error: status.and_then(|s| s.error.clone()) });
+                    sources.push(SourceRow { id: address, machine: LOCAL.to_owned(), sheet: sheet.id.clone(), node: node.id.clone(), kind: source.type_name().to_owned(), last_poll_at: status.and_then(|s| s.last_poll_at), error: status.and_then(|s| s.error.clone()) });
                 }
             }
         }
@@ -330,12 +330,12 @@ fn refresh(inner: &Arc<Inner>, input: &InboxRefreshIn) -> Result<InboxRefreshOut
     Ok(InboxRefreshOut { machine: LOCAL.to_owned(), sources: wanted })
 }
 
-/// The addresses of a sheet's polled sources: the github nodes wired to an inbox, narrowed to those feeding `inbox` when given.
+/// The addresses of a sheet's polled sources: the source nodes wired to an inbox, narrowed to those feeding `inbox` when given.
 fn sources_of(sheet: &Sheet, inbox: Option<&str>) -> Vec<String> {
     sheet
         .nodes
         .iter()
-        .filter(|node| matches!(node.kind, NodeKind::Github(_)))
+        .filter(|node| matches!(node.kind, NodeKind::Source(_)))
         .filter(|node| {
             let fed = sheet.inboxes_of(&node.id);
             !fed.is_empty() && inbox.is_none_or(|address| fed.iter().any(|target| sheet.address(&target.id) == address))
@@ -413,7 +413,7 @@ fn error_file(folder: &Path, stem: &str) -> PathBuf {
 fn accept(inner: &Arc<Inner>, folder: &Path, sheet: Sheet, text: String) {
     let _ = std::fs::remove_file(error_file(folder, &sheet.id));
     let id = sheet.id.clone();
-    let live: Vec<String> = sheet.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Github(_))).map(|node| sheet.address(&node.id)).collect();
+    let live: Vec<String> = sheet.nodes.iter().filter(|node| matches!(node.kind, NodeKind::Source(_))).map(|node| sheet.address(&node.id)).collect();
     let scripts: Vec<String> = sheet.scripts().map(|(node, _)| node.id.clone()).collect();
     {
         let mut state = inner.state();
@@ -551,26 +551,26 @@ fn preview(inner: &Arc<Inner>, input: &InboxPreviewIn) -> Result<InboxPreviewOut
         Some(text) => check_sheet(id, text).map_err(invalid_sheet)?,
         None => inner.state().inbox.sheets.get(id).cloned().ok_or_else(|| no_sheet(id))?,
     };
-    if let Some(unknown) = input.input.iter().flat_map(|input| input.keys()).find(|node| !matches!(sheet.node(node).map(|node| &node.kind), Some(NodeKind::Github(_)))) {
-        return Err(invalid_sheet(format!("input names {unknown:?}, which is not a github node of the sheet")));
+    if let Some(unknown) = input.input.iter().flat_map(|input| input.keys()).find(|node| !matches!(sheet.node(node).map(|node| &node.kind), Some(NodeKind::Source(_)))) {
+        return Err(invalid_sheet(format!("input names {unknown:?}, which is not a source node of the sheet")));
     }
     let runtime = route::compile(&sheet).map_err(invalid_sheet)?;
 
     let mut sources: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut source_errors: BTreeMap<String, String> = BTreeMap::new();
     for node in &sheet.nodes {
-        let NodeKind::Github(github) = &node.kind else { continue };
+        let NodeKind::Source(source) = &node.kind else { continue };
         let given = input.input.as_ref().and_then(|input| input.get(&node.id));
         let messages = match given {
             Some(messages) => messages.as_array().cloned().unwrap_or_default(),
             None => {
-                let settings = format!("{github:?}");
+                let settings = format!("{source:?}");
                 let cached = inner.state().inbox.snapshots.get(&sheet.address(&node.id)).filter(|(polled_with, _)| *polled_with == settings).map(|(_, messages)| messages.clone());
                 match cached {
                     Some(messages) => messages,
-                    // Nothing polled yet, or the unsaved text changed the search: ask once and keep the answer to this call.
-                    None => match fetch(&inner.options.gh_program, github) {
-                        Ok(observations) => observations.into_iter().map(|observation| observation.payload).collect(),
+                    // Nothing polled yet, or the unsaved text changed the source: ask once and keep the answer to this call.
+                    None => match fetch(&inner.options.gh_program, source) {
+                        Ok(messages) => messages,
                         Err(error) => {
                             source_errors.insert(node.id.clone(), error);
                             Vec::new()
@@ -591,7 +591,7 @@ fn preview(inner: &Arc<Inner>, input: &InboxPreviewIn) -> Result<InboxPreviewOut
         .map(|node| {
             let report = run.reports.get(&node.id).cloned().unwrap_or_default();
             let (kind, items) = match &node.kind {
-                NodeKind::Github(_) => ("github", Vec::new()),
+                NodeKind::Source(source) => (source.type_name(), Vec::new()),
                 NodeKind::Script(_) => ("script", Vec::new()),
                 NodeKind::Inbox(_) => {
                     let mut ids: Vec<String> = run.landed.get(&node.id).into_iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
@@ -690,7 +690,7 @@ fn watch_folder(folder: &Path, signals: Sender<Signal>) -> Option<notify::Recomm
 
 struct Job {
     address: String,
-    github: Github,
+    source: Source,
     /// The sheet as it was when the job was made, with its graph.
     sheet: Sheet,
     node: String,
@@ -705,21 +705,21 @@ fn sync_sources(inbox: &mut InboxState) -> Vec<Job> {
     let mut jobs = Vec::new();
     for sheet in inbox.sheets.values() {
         for node in &sheet.nodes {
-            let NodeKind::Github(github) = &node.kind else { continue };
+            let NodeKind::Source(source) = &node.kind else { continue };
             let inboxes: Vec<String> = sheet.inboxes_of(&node.id).iter().map(|target| sheet.address(&target.id)).collect();
             if inboxes.is_empty() {
                 continue;
             }
             let address = sheet.address(&node.id);
             let scripts: Vec<_> = sheet.scripts().map(|(node, script)| (&node.id, script)).collect();
-            let signature = format!("{github:?}{inboxes:?}{scripts:?}{:?}", sheet.wires);
+            let signature = format!("{source:?}{inboxes:?}{scripts:?}{:?}", sheet.wires);
             let status = inbox.sources.entry(address.clone()).or_default();
             if status.signature != signature {
                 status.signature.clone_from(&signature);
                 status.force = true;
             }
             let generation = inbox.generations.get(&sheet.id).copied().unwrap_or_default();
-            jobs.push(Job { address, github: github.clone(), sheet: sheet.clone(), node: node.id.clone(), generation, inboxes, signature });
+            jobs.push(Job { address, source: source.clone(), sheet: sheet.clone(), node: node.id.clone(), generation, inboxes, signature });
         }
     }
     inbox.sources.retain(|address, _| jobs.iter().any(|job| job.address == *address));
@@ -733,14 +733,14 @@ fn due(state: &mut State) -> (Vec<Job>, Duration) {
     let mut due = Vec::new();
     for job in sync_sources(&mut state.inbox) {
         let status = state.inbox.sources.get_mut(&job.address).expect("sync_sources made the status");
-        let ready = status.force || status.started.is_none_or(|started| now.duration_since(started) >= job.github.interval);
+        let ready = status.force || status.started.is_none_or(|started| now.duration_since(started) >= job.source.interval());
         if ready {
             status.force = false;
             status.started = Some(now);
-            wait = wait.min(job.github.interval);
+            wait = wait.min(job.source.interval());
             due.push(job);
         } else if let Some(started) = status.started {
-            wait = wait.min(job.github.interval.saturating_sub(now.duration_since(started)));
+            wait = wait.min(job.source.interval().saturating_sub(now.duration_since(started)));
         }
     }
     (due, wait)
@@ -879,10 +879,6 @@ impl KvBackend for StoreKv {
     }
 }
 
-fn github_scope(github: &Github) -> &str {
-    github.account.as_deref().unwrap_or(::inbox::github::DEFAULT_HOST)
-}
-
 /// What a poll's answer becomes after the sheet's graph: the items that reach an inbox, once each (when two branches send one id,
 /// the message that arrived last decides its payload), and the item keys each inbox node takes.
 struct Routed {
@@ -902,7 +898,7 @@ fn route_snapshot(inner: &Arc<Inner>, job: &Job, runtime: &ScriptRuntime, messag
         let node = address.strip_prefix(&format!("{}/", job.sheet.id)).unwrap_or(address);
         let mut keys: Vec<String> = Vec::new();
         for message in run.landed.get(node).into_iter().flatten() {
-            let observation = match route::observation(message, "github", github_scope(&job.github)) {
+            let observation = match route::observation(message, job.source.type_name(), &job.source.key_scope(&job.address)) {
                 Ok(observation) => observation,
                 Err(error) => {
                     tracing::warn!(inbox = %address, %error, "inbox dropped a message");
@@ -923,17 +919,17 @@ fn route_snapshot(inner: &Arc<Inner>, job: &Job, runtime: &ScriptRuntime, messag
 }
 
 fn poll(inner: &Arc<Inner>, job: &Job, runtimes: &mut HashMap<String, (u64, ScriptRuntime)>) {
-    let answer = fetch(&inner.options.gh_program, &job.github);
+    let answer = fetch(&inner.options.gh_program, &job.source);
+    let answered: Vec<String> = answer.iter().flatten().filter_map(|message| message["id"].as_str().map(str::to_owned)).collect();
     let routed = match answer {
-        Ok(observations) => compiled(runtimes, job).map(|runtime| {
-            let messages: Vec<Value> = observations.into_iter().map(|observation| observation.payload).collect();
-            inner.state().inbox.snapshots.insert(job.address.clone(), (format!("{:?}", job.github), messages.clone()));
+        Ok(messages) => compiled(runtimes, job).map(|runtime| {
+            inner.state().inbox.snapshots.insert(job.address.clone(), (format!("{:?}", job.source), messages.clone()));
             route_snapshot(inner, job, runtime, messages)
         }),
         Err(error) => Err(error),
     };
     let verdicts = match &routed {
-        Ok(routed) => confirm_absences(inner, job, &routed.items),
+        Ok(routed) => confirm_absences(inner, job, &routed.items, &answered),
         Err(_) => HashMap::new(),
     };
     let mut state = inner.state();
@@ -975,10 +971,12 @@ fn record_scripts(inbox: &mut InboxState, sheet: &Sheet, reports: &BTreeMap<Stri
     }
 }
 
-/// The state at the source of the items this source held and the search no longer returns, by item id: `Some` for one the source
-/// answered for, `None` for one it could not find. An item the lookup did not cover has no entry. The lookup is one `gh` call for at
-/// most `MAX_ABSENCE_LOOKUPS` items, and a failed call is no answer for any of them.
-fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation]) -> HashMap<String, Option<String>> {
+/// The state at the source of the items this source held and its answer no longer returns, by item id: `Some` for one the source
+/// answered for, `None` for one it could not find. An item that has no entry stays as it is until a later poll.
+///
+/// A source that answers completely (`exec`) needs no lookup: what its answer leaves out has ended. GitHub's search returns a page of
+/// the matches, so its lookup is one `gh` call for at most `MAX_ABSENCE_LOOKUPS` items, and a failed call is no answer for any of them.
+fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation], answered: &[String]) -> HashMap<String, Option<String>> {
     let present: Vec<String> = observations.iter().map(|o| o.key_id.clone()).collect();
     let candidates: Vec<(String, String)> = {
         let state = inner.state();
@@ -993,13 +991,17 @@ fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation])
             }
         }
     };
+    let github = match &job.source {
+        Source::Github(github) => github,
+        Source::Exec(_) => return ::inbox::exec::absence_verdicts(&candidates, answered).into_iter().collect(),
+    };
     let refs: Vec<(&str, (&str, &str, u64))> = candidates.iter().filter_map(|(id, key)| ::inbox::github::parse_key(key).map(|parts| (id.as_str(), parts))).take(MAX_ABSENCE_LOOKUPS).collect();
     if refs.is_empty() {
         return HashMap::new();
     }
     let parts: Vec<(&str, &str, u64)> = refs.iter().map(|(_, parts)| *parts).collect();
     let mut command = Command::new(&inner.options.gh_program);
-    command.args(::inbox::github::lookup_args(&parts, job.github.account.as_deref())).env("GH_PROMPT_DISABLED", "1");
+    command.args(::inbox::github::lookup_args(&parts, github.account.as_deref())).env("GH_PROMPT_DISABLED", "1");
     let states = capture_command_capped(command, None, POLL_TIMEOUT, MAX_ANSWER)
         .map_err(|e| format!("gh did not run: {e}"))
         .and_then(|answer| if answer.code == 0 { Ok(String::from_utf8_lossy(&answer.stdout).into_owned()) } else { Err(format!("gh exited with code {}", answer.code)) })
@@ -1013,7 +1015,15 @@ fn confirm_absences(inner: &Arc<Inner>, job: &Job, observations: &[Observation])
     }
 }
 
-pub(crate) fn fetch(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
+/// Asks a source for its items, as the messages its answer holds.
+pub(crate) fn fetch(gh: &Path, source: &Source) -> Result<Vec<Value>, String> {
+    match source {
+        Source::Github(github) => Ok(fetch_github(gh, github)?.into_iter().map(|observation| observation.payload).collect()),
+        Source::Exec(exec) => fetch_exec(exec),
+    }
+}
+
+fn fetch_github(gh: &Path, github: &Github) -> Result<Vec<Observation>, String> {
     let mut command = Command::new(gh);
     command.args(::inbox::github::search_args(&github.query, github.limit, github.account.as_deref())).env("GH_PROMPT_DISABLED", "1");
     let answer = capture_command_capped(command, None, POLL_TIMEOUT, MAX_ANSWER).map_err(|e| format!("gh did not run: {e}"))?;
@@ -1022,7 +1032,47 @@ pub(crate) fn fetch(gh: &Path, github: &Github) -> Result<Vec<Observation>, Stri
         let reason = stderr.trim().lines().next().unwrap_or_default();
         return Err(if reason.is_empty() { format!("gh exited with code {}", answer.code) } else { format!("gh: {reason}") });
     }
-    ::inbox::github::parse_search(&String::from_utf8_lossy(&answer.stdout), github_scope(github))
+    ::inbox::github::parse_search(&String::from_utf8_lossy(&answer.stdout), github.scope())
+}
+
+/// Runs an exec source's command on this machine, in the daemon's environment plus the node's `env`. A run fails whole: a
+/// timeout, an exit code that is not 0, output over `MAX_OUTPUT` or output that is not the array `exec::parse_output` reads.
+fn fetch_exec(exec: &Exec) -> Result<Vec<Value>, String> {
+    let mut command = shell_command(&exec.command);
+    command.envs(&exec.env);
+    if let Some(cwd) = &exec.cwd {
+        command.current_dir(crate::agent_sessions::expand_home(cwd));
+    }
+    let with_stderr = |detail: String, stderr: &[u8]| match ::inbox::exec::stderr_excerpt(stderr) {
+        excerpt if excerpt.is_empty() => detail,
+        excerpt => format!("{detail}: {excerpt}"),
+    };
+    // One byte over the limit tells an output that is too long from one that is exactly at it.
+    let answer = capture_command_capped(command, None, exec.timeout, ::inbox::exec::MAX_OUTPUT + 1).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::TimedOut { format!("the command did not finish in {} ms and was stopped", exec.timeout.as_millis()) } else { format!("the command did not run: {e}") }
+    })?;
+    if answer.code != 0 {
+        return Err(with_stderr(format!("the command exited with code {}", answer.code), &answer.stderr));
+    }
+    if answer.stdout.len() > ::inbox::exec::MAX_OUTPUT {
+        return Err(with_stderr(format!("the output is over {} bytes", ::inbox::exec::MAX_OUTPUT), &answer.stderr));
+    }
+    ::inbox::exec::parse_output(&String::from_utf8_lossy(&answer.stdout)).map_err(|error| with_stderr(error, &answer.stderr))
+}
+
+#[cfg(not(windows))]
+fn shell_command(line: &str) -> Command {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg(line);
+    command
+}
+
+/// Windows has no `sh`; `cmd /C` is its shell for one command line.
+#[cfg(windows)]
+fn shell_command(line: &str) -> Command {
+    let mut command = Command::new("cmd");
+    command.arg("/C").arg(line);
+    command
 }
 
 /// Writes one poll's snapshot: the items, then the source's memberships replaced by the snapshot. A snapshot that fails halfway

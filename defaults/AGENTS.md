@@ -3002,7 +3002,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 
 ### The inbox
 
-The inbox collects items from sources, today GitHub searches, into inboxes
+The inbox collects items from sources, GitHub searches and commands, into inboxes
 you read. Every machine runs its own inbox: its daemon reads the sheets in its
 own config home, polls their sources with its own logins and keeps its own
 items. Nothing is copied between machines, and the hub only merges the lists
@@ -3029,6 +3029,33 @@ nodes:
 wires:
   - { from: my-prs, to: mine }
 ```
+
+An `exec` node is a source that runs a shell command and reads its stdout.
+The command runs on the machine that owns the sheet (`sh -c <command>`, or
+`cmd /C` on Windows), with that daemon's environment plus `env`, so a sheet on
+`box` runs it on `box`. The command is never templated.
+
+```yaml
+  - id: builds
+    type: exec
+    command: ./list-builds.sh --json   # required
+    timeout: 30s       # required, over 0 and at most 2m
+    cwd: ~/code/ci     # optional: absolute, or starting with ~/
+    env: { REGION: eu }   # optional: at most 32 literal text values
+    interval: 5m       # 60s or more, default 5m
+```
+
+The command must print a JSON array of objects. Each object needs a unique
+top-level `id` (text or a number; a number becomes text) and is the message
+as it is. `title`, `url`, `kind`, `state` and `updatedAt` (RFC 3339) are read
+as for any item, and `state` defaults to `open`. Empty output, anything that is
+not an array of objects, bad JSON, a missing or repeated `id`, an exit code
+other than 0, a timeout or more than 1 MiB of output fails the run: the source
+shows the error (with up to 2 KiB of stderr) and changes nothing. The answer
+is the whole list: an item the source held and the command no longer prints is
+resolved and archived by the system, with no lookup. An item whose `state` is
+`resolved`, `closed` or `done` (any case) is archived the same way, and one
+that leaves those states comes back. Two exec nodes never share items.
 
 An unknown key or node type is an error. The daemon reads edits live. A
 file it refuses leaves the last good sheet running, writes the reason to
@@ -3088,7 +3115,7 @@ wires:
   `inbox list` sources), and the other messages still run.
 - An item a script drops is handled like one the search stopped returning: it
   is looked up, and leaves the inbox unless it was archived.
-- A wire must name nodes of the sheet, `out` must exist on its node, a `github`
+- A wire must name nodes of the sheet, `out` must exist on its node, a source
   node takes no wire in, an `inbox` node has none out, and wires cannot make a
   cycle. A script that does not compile is a sheet error, so the last good
   version keeps running. Each machine runs its own sheets and scripts.
@@ -3098,7 +3125,8 @@ Each source's poll replaces what it put in its inboxes. An item the search no
 longer returns is looked up at GitHub (one `gh` call per poll, at most 50
 items): one that was merged or closed is archived and stays in the inbox's
 archived list, one that is still open leaves the inbox, and a failed lookup
-changes nothing until a later poll. A failed poll shows its error on the
+changes nothing until a later poll. An `exec` source needs no lookup: an item
+its answer leaves out is resolved. A failed poll shows its error on the
 source and changes nothing.
 
 Every item keeps a history of events: `observed` when it first shows up,
@@ -3149,8 +3177,8 @@ otherwise. A `--machine` that disagrees with the id is `invalid`.
 - `ktrl inbox preview [<machine>/]<sheet> [--text <yaml>] [--input <json>]`
   runs the sheet, or the unsaved `--text`, and commits nothing: no items, no
   memberships and no `kv` writes (those stay in memory for the run, and `state`
-  starts empty). Each github node's input is its last poll, or one `gh` call
-  when it has none; `--input '{"<source node>": [msg, ...]}'` replaces a
+  starts empty). Each source node's input is its last poll, or one `gh` call
+  (or one command run) when it has none; `--input '{"<source node>": [msg, ...]}'` replaces a
   source's messages. The answer lists `nodes` in run order, each with
   `received`, `emitted` (per port: `count` and up to 20 `sample` messages),
   `dropped`, `logs`, `error` and, for an inbox node, the `items` ids that would

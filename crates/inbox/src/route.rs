@@ -56,14 +56,14 @@ pub fn run(sheet: &Sheet, scripts: &ScriptRuntime, sources: &BTreeMap<String, Ve
     let mut inputs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for node in sheet.topological_order() {
         let (messages, outputs) = match &node.kind {
-            NodeKind::Github(_) => (sources.get(&node.id).cloned().unwrap_or_default(), 1),
+            NodeKind::Source(_) => (sources.get(&node.id).cloned().unwrap_or_default(), 1),
             NodeKind::Script(script) => (inputs.remove(&node.id).unwrap_or_default(), script.outputs),
             NodeKind::Inbox(_) => (inputs.remove(&node.id).unwrap_or_default(), 0),
         };
         let mut report = NodeReport { received: messages.len(), emitted: vec![PortReport::default(); outputs], ..NodeReport::default() };
         let mut ports: Vec<Vec<Value>> = vec![Vec::new(); outputs];
         match &node.kind {
-            NodeKind::Github(_) => ports[0] = messages,
+            NodeKind::Source(_) => ports[0] = messages,
             NodeKind::Script(_) => {
                 for message in &messages {
                     let call = scripts.call(&node.id, message, kv);
