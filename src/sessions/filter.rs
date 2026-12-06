@@ -167,6 +167,11 @@ fn status(s: &Session) -> &'static str {
 /// unchecked one joins the first list for that key, or a new token goes
 /// after the last qualifier so typed words stay at the end.
 pub fn toggle(text: &str, key: &str, value: &str) -> String {
+    toggle_among(&KEYS, text, key, value)
+}
+
+/// `toggle` for a grammar whose keys are `keys` (colon included): the new token goes after the last of them.
+pub fn toggle_among(keys: &[&str], text: &str, key: &str, value: &str) -> String {
     let mut tokens: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
     let ours = |t: &str| shape(t).filter(|(neg, k, _)| !neg && k == key).map(|(_, _, v)| v.split(',').filter(|v| !v.is_empty()).map(str::to_owned).collect::<Vec<_>>());
     let checked = tokens.iter().any(|t| ours(t).is_some_and(|vs| vs.iter().any(|v| v.eq_ignore_ascii_case(value))));
@@ -184,7 +189,7 @@ pub fn toggle(text: &str, key: &str, value: &str) -> String {
     } else if let Some(at) = tokens.iter().position(|t| ours(t).is_some()) {
         tokens[at] = format!("{},{value}", tokens[at]);
     } else {
-        let at = tokens.iter().rposition(|t| shape(t).is_some_and(|(_, k, _)| KEYS.iter().any(|known| known.strip_suffix(':') == Some(k.as_str())))).map_or(0, |i| i + 1);
+        let at = tokens.iter().rposition(|t| shape(t).is_some_and(|(_, k, _)| keys.iter().any(|known| known.strip_suffix(':') == Some(k.as_str())))).map_or(0, |i| i + 1);
         tokens.insert(at, format!("{key}:{value}"));
     }
     tokens.join(" ")

@@ -182,12 +182,10 @@ collapsed Archived group (archived items are never unread), and the selected ite
 Archive button. `inbox.archive {item?, archived?}` archives or restores an item (`e` in the tab), and
 `inbox.refresh {inbox?, sheet?}` polls the sources now. The section follows the Code tab's filter (`kind:inbox`, `tag:`
 on an inbox's or its folder's tags, `machine:`, title words): a Code view `kind:inbox tag:work` with sections
-`["inbox"]` is an inbox view. `inbox.tags {id, kind?}` edits the tags of an inbox or `folder`. An inbox counts as read
-after its tab has been open for about two seconds.
-
-```sh
-ktrlr do inbox.open --inbox local/work/mine
-```
+`["inbox"]` is an inbox view. `inbox.tags {id, kind?}` edits tags. An inbox tab has `inbox.search {query?}`
+(`author: repo: kind:pr|issue state: is:unread`, words match title or `repo#num`), `inbox.sort {order?}` (newest,
+oldest, unread) and keys `j k o enter e r shift-a / esc` (`inbox.next|prev|open_url|seen|escape`). An inbox counts as read
+after its tab has been open for about two seconds (`ktrlr do inbox.open --inbox local/work/mine`).
 
 `diff.open {session?}` shows a coding session's diff as a tab in its space
 (default: the shown space's session): what it compares, a changed-files rail,

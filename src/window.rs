@@ -1853,7 +1853,7 @@ impl AppWindow {
                 match event {
                     crate::diff_view::DiffEvent::Keep(key, value) => {
                         let Some(pane) = this.diff_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
-                        this.keep_diff_prop(&pane, key, value.clone(), window, cx);
+                        this.keep_view_prop(&pane, key, value.clone(), window, cx);
                     }
                     crate::diff_view::DiffEvent::Toast(notification) => {
                         this.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
@@ -1918,8 +1918,12 @@ impl AppWindow {
             if self.inbox_views.contains_key(&pane) {
                 continue;
             }
-            let view = cx.new(|cx| InboxView::from_props(&props, cx));
+            let view = cx.new(|cx| InboxView::from_props(&props, window, cx));
             let subscription = cx.subscribe_in(&view, window, |this, view, event: &InboxViewEvent, window, cx| match event {
+                InboxViewEvent::Keep(key, value) => {
+                    let Some(pane) = this.inbox_views.iter().find(|(_, (v, _))| v == view).map(|(pane, _)| pane.clone()) else { return };
+                    this.keep_view_prop(&pane, key, value.clone(), window, cx);
+                }
                 InboxViewEvent::Refresh => {
                     let inbox = view.read_with(cx, |v, _| v.inbox().to_owned());
                     this.run("inbox.refresh", json!({ "inbox": inbox }), window, cx);
@@ -1928,6 +1932,21 @@ impl AppWindow {
             });
             self.inbox_views.insert(pane, (view, subscription));
         }
+    }
+
+    /// The inbox view an `inbox.*` reading command acts on: `pane` when given, else the one with the keyboard, else the focused pane's, else the only one.
+    fn inbox_view_for(&self, a: &Value, window: &Window, cx: &App) -> Result<Entity<crate::inbox_view::InboxView>, String> {
+        if let Some(pane) = a["pane"].as_str() {
+            return self.inbox_views.get(pane).map(|(v, _)| v.clone()).ok_or_else(|| format!("pane {pane:?} is not an inbox"));
+        }
+        let in_pane = self.focused_pane.as_ref().and_then(|pane| self.inbox_views.get(pane));
+        let only = (self.inbox_views.len() == 1).then(|| self.inbox_views.values().next()).flatten();
+        self.inbox_views.values().find(|(v, _)| v.read(cx).is_focused(window, cx)).or(in_pane).or(only).map(|(v, _)| v.clone()).ok_or_else(|| "no inbox tab has the keyboard: open one with inbox.open, or name its pane".to_owned())
+    }
+
+    /// The inbox of the inbox view that has the keyboard, if one has.
+    fn focused_inbox_view(&self, window: &Window, cx: &App) -> Option<String> {
+        self.inbox_views.values().find(|(v, _)| v.read(cx).is_focused(window, cx)).map(|(v, _)| v.read(cx).inbox().to_owned())
     }
 
     /// The selected item of the inbox view that has focus (else the one in the focused pane), and whether it is archived now.
@@ -2462,8 +2481,8 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
     }
 
-    /// Keeps a diff pane's view state (its comparison, split) in its props, so the tab reopens with it.
-    fn keep_diff_prop(&mut self, pane: &str, key: &str, value: Value, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps a view pane's state (a diff's comparison and split, an inbox's search and sort) in its props, so the tab reopens with it.
+    fn keep_view_prop(&mut self, pane: &str, key: &str, value: Value, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
         let Some(tab) = self.model.tab_mut(&tab) else { return };
         if let Some(props) = tab.root.find_mut(pane).and_then(Node::view_props_mut) {
@@ -6320,6 +6339,21 @@ impl AppWindow {
                 let r = self.open_inbox(&inbox, window, cx);
                 self.answer(r);
             }
+            n @ ("inbox.next" | "inbox.prev" | "inbox.open_url" | "inbox.search" | "inbox.sort" | "inbox.escape") => {
+                let r = self.inbox_view_for(a, window, cx).and_then(|view| view.update(cx, |v, cx| v.act(n, a, window, cx)));
+                self.answer(r);
+            }
+            "inbox.seen" => {
+                let inbox = match Self::owned(a, "inbox") {
+                    Some(inbox) => Ok(inbox),
+                    None => self.inbox_view_for(a, window, cx).map(|v| v.read(cx).inbox().to_owned()),
+                };
+                let r = inbox.and_then(|inbox| crate::inbox_view::check_inbox(&inbox).map(|()| inbox)).map(|inbox| {
+                    self.daemon_write("inbox.seen", json!({ "inbox": inbox }), window, cx);
+                    json!({ "inbox": inbox })
+                });
+                self.answer(r);
+            }
             "inbox.tags" => {
                 let Some(id) = Self::owned(a, "id") else { return self.fail("inbox.tags needs id") };
                 let kind = Self::arg(a, "kind").filter(|k| !k.is_empty()).unwrap_or("inbox").to_owned();
@@ -6358,6 +6392,7 @@ impl AppWindow {
                 let targets: Vec<Value> = match (Self::arg(a, "inbox").filter(|v| !v.is_empty()), Self::arg(a, "sheet").filter(|v| !v.is_empty())) {
                     (Some(inbox), _) => vec![json!({ "inbox": inbox })],
                     (None, Some(sheet)) => vec![json!({ "sheet": sheet })],
+                    (None, None) if self.focused_inbox_view(window, cx).is_some() => vec![json!({ "inbox": self.focused_inbox_view(window, cx).unwrap_or_default() })],
                     (None, None) => {
                         let sheets = self.inbox_panel.as_ref().map(|(p, _)| p.read(cx).sheet_ids()).unwrap_or_default();
                         if sheets.is_empty() { vec![json!({})] } else { sheets.into_iter().map(|s| json!({ "sheet": s })).collect() }

@@ -4,8 +4,9 @@
 //! and read again when an `inbox.*` event moves `daemon::inbox_changes`.
 
 pub mod panel;
+pub mod query;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -16,7 +17,8 @@ use crate::daemon;
 use crate::run_view::text;
 use crate::settings::{self, color as c, z};
 use crate::ui::side_width::{Side, SideWidth, Size, Spec};
-use crate::ui::{self, Icon, Tone, time};
+use crate::ui::{self, Icon, QueryEvent, QueryField, Tone, sidebar_icons, time};
+use query::Query;
 
 const LIST: Spec = Spec { key: "inbox.list", side: Side::Left, default: Size::Px(ui::shell::SIDEBAR), min: 180.0, max_share: 0.6 };
 
@@ -90,6 +92,66 @@ pub fn group_by_day(times_ms: &[i64], now_ms: i64, offset_secs: i64) -> Vec<(Buc
         }
     }
     groups
+}
+
+/// How the open list is ordered under its dividers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Newest,
+    Oldest,
+    /// Newest first, with the unread items ahead of the read ones inside each divider.
+    Unread,
+}
+
+impl Sort {
+    pub fn name(self) -> &'static str {
+        match self {
+            Sort::Newest => "newest",
+            Sort::Oldest => "oldest",
+            Sort::Unread => "unread",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sort::Newest => "Newest",
+            Sort::Oldest => "Oldest",
+            Sort::Unread => "Unread first",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Sort> {
+        [Sort::Newest, Sort::Oldest, Sort::Unread].into_iter().find(|s| s.name() == name)
+    }
+
+    pub fn next(self) -> Sort {
+        match self {
+            Sort::Newest => Sort::Oldest,
+            Sort::Oldest => Sort::Unread,
+            Sort::Unread => Sort::Newest,
+        }
+    }
+}
+
+/// Item indexes under their dividers in `sort` order. Items with the same time keep the order they came in.
+pub fn arrange(times_ms: &[i64], unread: &[bool], sort: Sort, now_ms: i64, offset_secs: i64) -> Vec<(Bucket, Vec<usize>)> {
+    let mut order: Vec<usize> = (0..times_ms.len()).collect();
+    match sort {
+        Sort::Oldest => order.sort_by_key(|&i| times_ms[i]),
+        _ => order.sort_by_key(|&i| std::cmp::Reverse(times_ms[i])),
+    }
+    let ordered: Vec<i64> = order.iter().map(|&i| times_ms[i]).collect();
+    group_by_day(&ordered, now_ms, offset_secs)
+        .into_iter()
+        .map(|(bucket, at)| {
+            let mut items: Vec<usize> = at.into_iter().map(|a| order[a]).collect();
+            if sort == Sort::Unread {
+                items.sort_by_key(|&i| !unread[i]);
+            }
+            (bucket, items)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,6 +282,8 @@ pub enum InboxViewEvent {
     Refresh,
     /// The detail's Archive or Unarchive.
     Archive { item: String, archived: bool },
+    /// A piece of view state the tab keeps, `query` or `sort`, so it comes back with the tab.
+    Keep(&'static str, Value),
 }
 
 impl EventEmitter<InboxViewEvent> for InboxView {}
@@ -249,13 +313,32 @@ pub struct InboxView {
     events_seen: u64,
     scroll: ScrollHandle,
     list_width: SideWidth,
+    search: Entity<QueryField>,
+    query: Query,
+    sort: Sort,
+    /// The query the tab holds in its props, so a change is kept once.
+    kept_query: String,
+    /// The item the next frame scrolls into view.
+    scroll_to: Option<String>,
     _watch: Task<()>,
+    _search_events: Subscription,
     _dwell: Option<Task<()>>,
 }
 
 impl InboxView {
-    pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
+    pub fn from_props(props: &Value, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let inbox = props["inbox"].as_str().unwrap_or_default().to_owned();
+        let query_text = props["query"].as_str().unwrap_or_default().to_owned();
+        let search = cx.new(|cx| QueryField::new("inbox-search", "Filter", &query::GRAMMAR, window, cx).sidebar("Search by title or repo#num, or filter by author: repo: kind: state: is:unread"));
+        search.update(cx, |s, cx| s.set_text(query_text.clone(), false, window, cx));
+        let search_events = cx.subscribe_in(&search, window, |this, _, event: &QueryEvent, window, cx| match event {
+            QueryEvent::Change(text) => this.set_query(text, cx),
+            QueryEvent::MenuClosed => this.focus.focus(window, cx),
+            QueryEvent::Escape => {
+                this.set_query_text("", window, cx);
+                this.focus.focus(window, cx);
+            }
+        });
         // A watcher outlives the test that made it, and the next test that changes daemon state wakes its task from another thread.
         let changes = (!cfg!(test)).then(daemon::watch);
         let watch = cx.spawn(async move |this, cx| {
@@ -289,7 +372,13 @@ impl InboxView {
             events_seen: daemon::inbox_changes(),
             scroll: ScrollHandle::new(),
             list_width: SideWidth::load(LIST),
+            search,
+            query: Query::parse(&query_text),
+            sort: props["sort"].as_str().and_then(Sort::from_name).unwrap_or_default(),
+            kept_query: query_text,
+            scroll_to: None,
             _watch: watch,
+            _search_events: search_events,
             _dwell: None,
         };
         view.load(cx);
@@ -329,10 +418,124 @@ impl InboxView {
                 }
                 self.fresh.extend(loaded.items.iter().filter(|i| i.unread).map(|i| i.id.clone()));
                 self.items = loaded.items;
+                self.sync_fields(cx);
             }
             Err(e) => self.error = Some(e),
         }
         cx.notify();
+    }
+
+    /// The search box's dropdown values: what the loaded items, open and archived, have.
+    fn sync_fields(&self, cx: &mut Context<Self>) {
+        let items: Vec<&Item> = self.items.iter().chain(&self.archived).collect();
+        let fields = query::fields(&items, &self.search.read(cx).text(cx));
+        let unread = HashMap::from([("is".to_owned(), vec!["unread".to_owned()])]);
+        self.search.update(cx, |s, cx| s.set_fields(fields, unread, cx));
+    }
+
+    fn set_query(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.query = Query::parse(text);
+        self.sync_fields(cx);
+        if self.kept_query != text {
+            self.kept_query = text.to_owned();
+            cx.emit(InboxViewEvent::Keep("query", json!(text)));
+        }
+        cx.notify();
+    }
+
+    fn set_query_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_text(text.to_owned(), false, window, cx));
+        self.set_query(text, cx);
+    }
+
+    fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        if self.sort != sort {
+            self.sort = sort;
+            cx.emit(InboxViewEvent::Keep("sort", json!(sort.name())));
+            cx.notify();
+        }
+    }
+
+    fn unread_now(&self, item: &Item) -> bool {
+        !item.archived() && (item.unread || self.fresh.contains(&item.id))
+    }
+
+    /// The open list as the view draws it: filtered by the query, under its dividers, in the chosen order.
+    fn open_layout(&self) -> Vec<(Bucket, Vec<&Item>)> {
+        let shown: Vec<&Item> = self.items.iter().filter(|i| self.query.matches(i, self.unread_now(i))).collect();
+        let times: Vec<i64> = shown.iter().map(|i| i.last_event_at).collect();
+        let unread: Vec<bool> = shown.iter().map(|i| self.unread_now(i)).collect();
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        arrange(&times, &unread, self.sort, now_ms, time::local_offset_now()).into_iter().map(|(b, at)| (b, at.into_iter().map(|i| shown[i]).collect())).collect()
+    }
+
+    /// The archived items the query lets through, by when they were archived, newest first unless the sort says oldest.
+    fn archived_shown(&self) -> Vec<&Item> {
+        let mut shown: Vec<&Item> = self.archived.iter().filter(|i| self.query.matches(i, false)).collect();
+        if self.sort == Sort::Oldest {
+            shown.reverse();
+        }
+        shown
+    }
+
+    /// Ids of the open list in the order the rows show, for `j` and `k`.
+    pub fn visible_ids(&self) -> Vec<String> {
+        self.open_layout().into_iter().flat_map(|(_, items)| items.into_iter().map(|i| i.id.clone())).collect()
+    }
+
+    /// Moves the selection `by` rows through the open list and stops at its ends. With nothing selected it takes the first row.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) -> Option<String> {
+        let ids = self.visible_ids();
+        let last = ids.len().checked_sub(1)?;
+        let at = self.selected.as_ref().and_then(|s| ids.iter().position(|id| id == s)).map_or(0, |p| p.saturating_add_signed(by).min(last));
+        let id = ids[at].clone();
+        self.select(id.clone(), cx);
+        self.scroll_to = Some(id.clone());
+        Some(id)
+    }
+
+    /// The reading keys and the search box, as `inbox.*` commands that act on this view.
+    pub fn act(&mut self, name: &str, args: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        match name {
+            "inbox.next" | "inbox.prev" => Ok(json!({ "selected": self.step(if name == "inbox.next" { 1 } else { -1 }, cx) })),
+            "inbox.open_url" => {
+                let url = self.selected_item().map(|i| i.url.clone()).ok_or("no item is selected")?;
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return Err("this item has no link to open".to_owned());
+                }
+                cx.open_url(&url);
+                Ok(json!({ "url": url }))
+            }
+            "inbox.search" => {
+                match args["query"].as_str() {
+                    Some(query) => self.set_query_text(query, window, cx),
+                    None => self.search.update(cx, |s, cx| s.focus(window, cx)),
+                }
+                Ok(json!({ "query": self.kept_query }))
+            }
+            "inbox.sort" => {
+                let sort = match args["order"].as_str() {
+                    Some(name) => Sort::from_name(name).ok_or_else(|| format!("inbox.sort order is newest, oldest or unread, not {name:?}"))?,
+                    None => self.sort.next(),
+                };
+                self.set_sort(sort, cx);
+                Ok(json!({ "order": sort.name() }))
+            }
+            "inbox.escape" => {
+                if !self.query.is_empty() {
+                    self.set_query_text("", window, cx);
+                } else if self.selected.take().is_some() {
+                    self.events = None;
+                    cx.notify();
+                }
+                Ok(json!({ "query": self.kept_query, "selected": self.selected }))
+            }
+            other => Err(format!("{other} is not an inbox view command")),
+        }
+    }
+
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.search.read(cx).typing(window, cx)
     }
 
     fn apply_archived(&mut self, result: Result<Vec<Item>, String>, cx: &mut Context<Self>) {
@@ -341,6 +544,7 @@ impl InboxView {
             self.fresh.retain(|id| !items.iter().any(|i| &i.id == id));
             self.archived = items;
             self.archived_loaded = true;
+            self.sync_fields(cx);
         }
         cx.notify();
     }
@@ -431,7 +635,7 @@ impl InboxView {
 
     fn row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected.as_deref() == Some(item.id.as_str());
-        let unread = !item.archived() && (item.unread || self.fresh.contains(&item.id));
+        let unread = self.unread_now(item);
         let selector = format!("inbox-row-{}", item.id);
         let meta = [item.reference(), text(&item.payload, "author").to_owned()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" \u{b7} ");
         let row = div()
@@ -469,18 +673,27 @@ impl InboxView {
             .into_any_element()
     }
 
-    fn list(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let times: Vec<i64> = self.items.iter().map(|i| i.last_event_at).collect();
-        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-        let groups = group_by_day(&times, now_ms, time::local_offset_now());
+    fn list(&self, scroll_to: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let layout = self.open_layout();
+        let shown_open: usize = layout.iter().map(|(_, items)| items.len()).sum();
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (b, indexes) in groups {
+        let mut scroll_ix = None;
+        for (b, items) in layout {
             rows.push(div().flex_none().px(z(14.0)).pt(z(10.0)).pb(z(4.0)).child(ui::section_label(b.label())).into_any_element());
-            for i in indexes {
-                rows.push(self.row(&self.items[i], cx));
+            for item in items {
+                if scroll_to.as_deref() == Some(item.id.as_str()) {
+                    scroll_ix = Some(rows.len());
+                }
+                rows.push(self.row(item, cx));
             }
         }
-        let empty = (self.loaded && self.items.is_empty() && self.error.is_none()).then_some("Nothing in this inbox yet.");
+        let archived_shown = self.archived_shown();
+        let nothing_matches = !self.query.is_empty() && !self.items.is_empty() && shown_open == 0 && (!self.archived_open || archived_shown.is_empty());
+        let empty = if nothing_matches {
+            Some("No item matches the search.")
+        } else {
+            (self.loaded && self.items.is_empty() && self.error.is_none()).then_some("Nothing in this inbox yet.")
+        };
         let count = self.archived_loaded.then(|| self.archived.len().to_string());
         rows.push(
             div()
@@ -503,7 +716,15 @@ impl InboxView {
                 .into_any_element(),
         );
         if self.archived_open {
-            rows.extend(self.archived.iter().map(|i| self.row(i, cx)));
+            for item in archived_shown {
+                if scroll_to.as_deref() == Some(item.id.as_str()) {
+                    scroll_ix = Some(rows.len());
+                }
+                rows.push(self.row(item, cx));
+            }
+        }
+        if let Some(ix) = scroll_ix {
+            self.scroll.scroll_to_item(ix);
         }
         div()
             .id("inbox-list")
@@ -529,13 +750,39 @@ impl InboxView {
             .border_color(c("border"))
             .child(div().min_w_0().truncate().text_size(z(13.5)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().flex_1())
-            .child(div().debug_selector(|| "inbox-count".into()).flex_none().whitespace_nowrap().text_size(z(11.5)).text_color(c("dim")).child(format!("{} items", self.items.len())))
+            .child(div().debug_selector(|| "inbox-count".into()).flex_none().whitespace_nowrap().text_size(z(11.5)).text_color(c("dim")).child(self.count_text()))
             .child(
                 ui::control("inbox-refresh", false)
                     .debug_selector(|| "inbox-refresh".into())
                     .child(ui::icon(Icon::Retry, 12.0, c("muted")))
                     .child("Refresh")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(InboxViewEvent::Refresh))),
+            )
+    }
+
+    fn count_text(&self) -> String {
+        let shown: usize = self.open_layout().iter().map(|(_, items)| items.len()).sum();
+        if self.query.is_empty() { format!("{} items", self.items.len()) } else { format!("{shown} of {} items", self.items.len()) }
+    }
+
+    /// The row under the header that is always there: the search box with its Filter dropdown, and the sort control.
+    fn search_row(&self, cx: &mut Context<Self>) -> Div {
+        let sort = self.sort;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(z(ui::shell::BAR))
+            .border_b_1()
+            .border_color(c("border"))
+            .child(div().flex_1().min_w_0().child(self.search.clone()))
+            .child(
+                div().flex_none().pr(z(8.0)).child(
+                    sidebar_icons::header_button("inbox-sort", Icon::List)
+                        .debug_selector(|| "inbox-sort".into())
+                        .tooltip(move |_, cx| cx.new(|_| ui::Tip(format!("Sort: {}", sort.label()).into())).into())
+                        .on_click(cx.listener(|this, _, _, cx| this.set_sort(this.sort.next(), cx))),
+                ),
             )
     }
 
@@ -679,25 +926,27 @@ fn fetch(inbox: &str) -> Result<Loaded, String> {
 }
 
 impl Render for InboxView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.error.clone().map(|e| {
             div().flex_none().px(z(14.0)).py(z(8.0)).border_b_1().border_color(c("border")).text_size(z(12.0)).line_height(z(18.0)).text_color(c("dim")).whitespace_normal().child(format!("Inbox is not reachable: {e}"))
         });
-        // `e` archives the selected item: the keys apply only while an item is selected. Nothing here takes text.
+        // The reading keys (`j`, `e`, `/` ...) leave the letters to the search box while it has the keyboard.
         let mut keys = KeyContext::default();
         keys.add("View");
         keys.set("view", VIEW);
+        let typing = self.typing(window, cx);
+        let scroll_to = self.scroll_to.take();
         div()
             .id("inbox-view")
             .track_focus(&self.focus)
-            .when(self.selected.is_some(), |d| d.key_context(keys))
+            .when(!typing, |d| d.key_context(keys))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
             .size_full()
             .flex()
             .bg(c("surface"))
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
-            .child(self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(self.header(cx)).children(error).child(self.list(cx)))
+            .child(self.list_width.panel("inbox-list-edge", |v: &mut Self| &mut v.list_width, cx).flex().flex_col().child(self.header(cx)).child(self.search_row(cx)).children(error).child(self.list(scroll_to, cx)))
             .child(div().flex_1().min_w_0().h_full().child(self.detail(cx)))
             .when(self.list_width.resizing(), |d| d.child(SideWidth::drag_listener(|v: &mut Self| &mut v.list_width, cx)))
     }
@@ -706,7 +955,7 @@ impl Render for InboxView {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: it re-exports gpui's own `test` attribute, which makes `#[test]` expand into itself.
-    use super::{Bucket, InboxView, Item, Loaded, archive_label, archived_badge, bucket, check_inbox, ci_chip, group_by_day, review_chip, timeline, unread_label};
+    use super::{Bucket, InboxView, Item, Loaded, Sort, arrange, archive_label, archived_badge, bucket, check_inbox, ci_chip, group_by_day, review_chip, timeline, unread_label};
     use serde_json::json;
 
     const DAY: i64 = 86_400_000;
@@ -791,7 +1040,7 @@ mod tests {
     #[gpui::test]
     fn the_archived_group_starts_collapsed_and_an_archived_item_offers_unarchive(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|_, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), cx));
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
         let old = Item { archived_at: Some(9), archived_reason: Some("merged".into()), ..Item { id: "z".into(), title: "z".into(), url: String::new(), kind: "pr".into(), state: "merged".into(), last_event_at: 1, unread: false, archived_at: None, archived_reason: None, payload: json!({}) } };
         view.update(visual, |v, cx| {
             v.apply(Ok(Loaded { title: None, items: vec![] }), cx);
@@ -813,7 +1062,7 @@ mod tests {
     #[gpui::test]
     fn a_read_shows_items_newest_first_under_dividers_and_keeps_unread_marks(cx: &mut gpui::TestAppContext) {
         cx.update(ktrlr_shell::init);
-        let (view, visual) = cx.add_window_view(|_, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), cx));
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
         let item = |id: &str, at: i64, unread: bool| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({}) };
         view.update(visual, |v, cx| v.apply(Ok(Loaded { title: Some("Mine".into()), items: vec![item("a", 2, true), item("b", 1, false)] }), cx));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -829,5 +1078,72 @@ mod tests {
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visual.debug_bounds("inbox-open-url").is_some());
+    }
+
+    fn act(view: &gpui::Entity<InboxView>, cx: &mut gpui::VisualTestContext, name: &str, args: serde_json::Value) -> Result<serde_json::Value, String> {
+        view.update_in(cx, |v, window, cx| v.act(name, &args, window, cx))
+    }
+
+    fn selected(view: &gpui::Entity<InboxView>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+        view.read_with(cx, |v, _| v.selected().map(str::to_owned))
+    }
+
+    #[test]
+    fn the_sort_orders_the_list_under_its_dividers_and_unread_first_stays_inside_each() {
+        let now = 10 * DAY + 12 * 3_600_000;
+        let times = [now - 1000, now - 2000, now - 3000, now - DAY, now - DAY - 1000];
+        let unread = [false, true, true, true, false];
+        assert_eq!(arrange(&times, &unread, Sort::Newest, now, 0), vec![(Bucket::Today, vec![0, 1, 2]), (Bucket::Yesterday, vec![3, 4])]);
+        assert_eq!(arrange(&times, &unread, Sort::Oldest, now, 0), vec![(Bucket::Yesterday, vec![4, 3]), (Bucket::Today, vec![2, 1, 0])], "oldest still has its dividers");
+        assert_eq!(arrange(&times, &unread, Sort::Unread, now, 0), vec![(Bucket::Today, vec![1, 2, 0]), (Bucket::Yesterday, vec![3, 4])], "an unread item never leaves its day");
+        assert!(arrange(&[], &[], Sort::Unread, now, 0).is_empty());
+        assert_eq!([Sort::Newest.next(), Sort::Oldest.next(), Sort::Unread.next()], [Sort::Oldest, Sort::Unread, Sort::Newest]);
+        assert_eq!(Sort::from_name("unread"), Some(Sort::Unread));
+        assert_eq!(Sort::from_name("nope"), None);
+    }
+
+    #[gpui::test]
+    fn the_reading_keys_move_through_what_the_search_and_sort_show(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine"}), window, cx));
+        let item = |id: &str, at: i64, unread: bool, author: &str| Item { id: id.into(), title: id.into(), url: String::new(), kind: "pr".into(), state: "open".into(), last_event_at: at, unread, archived_at: None, archived_reason: None, payload: json!({"author": author}) };
+        view.update(visual, |v, cx| v.apply(Ok(Loaded { title: None, items: vec![item("a", 3, true, "octo"), item("b", 2, false, "mona"), item("c", 1, true, "octo")] }), cx));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort control is always there");
+
+        let moves: Vec<_> = ["inbox.next", "inbox.next", "inbox.next", "inbox.next", "inbox.prev", "inbox.prev", "inbox.prev"].iter().map(|c| { act(&view, visual, c, json!({})).unwrap(); selected(&view, visual) }).collect();
+        assert_eq!(moves, [Some("a"), Some("b"), Some("c"), Some("c"), Some("b"), Some("a"), Some("a")].map(|s| s.map(str::to_owned)), "the first press takes the first row, and both ends hold");
+
+        act(&view, visual, "inbox.search", json!({"query": "author:octo"})).unwrap();
+        assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a", "c"]);
+        assert_eq!(act(&view, visual, "inbox.next", json!({})).unwrap()["selected"], "c", "j skips what the search hides");
+        view.read_with(visual, |v, _| assert_eq!((v.kept_query.as_str(), v.count_text().as_str()), ("author:octo", "2 of 3 items")));
+
+        act(&view, visual, "inbox.search", json!({"query": "is:unread nobody"})).unwrap();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(visual.debug_bounds("inbox-list-empty").is_some(), "a search that matches nothing says so");
+        assert!(visual.debug_bounds("inbox-sort").is_some(), "the sort stays");
+
+        assert_eq!(act(&view, visual, "inbox.escape", json!({})).unwrap()["query"], "", "Esc clears the search first");
+        assert_eq!(selected(&view, visual), Some("c".to_owned()), "and leaves the selection");
+        assert_eq!(act(&view, visual, "inbox.escape", json!({})).unwrap()["selected"], json!(null), "then the selection goes");
+
+        assert_eq!(act(&view, visual, "inbox.sort", json!({"order": "unread"})).unwrap()["order"], "unread");
+        assert_eq!(view.read_with(visual, |v, _| v.visible_ids()), ["a", "c", "b"], "unread ahead of read inside the divider");
+        assert!(act(&view, visual, "inbox.sort", json!({"order": "sideways"})).is_err());
+        assert_eq!(act(&view, visual, "inbox.sort", json!({})).unwrap()["order"], "newest", "no order goes to the next");
+        assert!(act(&view, visual, "inbox.open_url", json!({})).is_err(), "nothing is selected, and an item with no link has nothing to open");
+    }
+
+    #[gpui::test]
+    fn the_keys_leave_the_letters_to_the_search_box_and_the_tab_restores_its_query_and_sort(cx: &mut gpui::TestAppContext) {
+        cx.update(ktrlr_shell::init);
+        let (view, visual) = cx.add_window_view(|window, cx| InboxView::from_props(&json!({"inbox": "box/work/mine", "query": "kind:pr", "sort": "oldest"}), window, cx));
+        view.read_with(visual, |v, _| assert_eq!((v.kept_query.as_str(), v.sort, v.query.is_empty()), ("kind:pr", Sort::Oldest, false)));
+        view.update_in(visual, |v, window, cx| {
+            assert!(!v.typing(window, cx), "the keys apply while nothing is being typed");
+            v.act("inbox.search", &json!({}), window, cx).unwrap();
+            assert!(v.typing(window, cx), "/ puts the keyboard in the box, and the keys give way to it");
+        });
     }
 }

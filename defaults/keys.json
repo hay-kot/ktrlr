@@ -101,6 +101,16 @@
     "/": "diff.search"
   },
   "view:inbox": {
-    "e": "inbox.archive"
+    "j": "inbox.next",
+    "down": "inbox.next",
+    "k": "inbox.prev",
+    "up": "inbox.prev",
+    "o": "inbox.open_url",
+    "enter": "inbox.open_url",
+    "e": "inbox.archive",
+    "r": "inbox.refresh",
+    "shift-a": "inbox.seen",
+    "/": "inbox.search",
+    "escape": "inbox.escape"
   }
 }

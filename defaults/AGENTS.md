@@ -3103,13 +3103,35 @@ sheet the daemon refused shows its error under its heading, not as a toast
   (default: the selected one in the section, else the first). A tab that shows it already
   is shown instead.
 - `inbox.refresh {inbox?, sheet?}` polls sources now and answers at once;
-  `sheet` is `<machine>/<sheet>`, and without a target it polls every sheet
-  the section lists, on every machine.
+  `sheet` is `<machine>/<sheet>`, and without a target it polls the inbox of
+  the focused inbox tab, else every sheet the section lists, on every machine.
 - `inbox.archive {item?, archived?}` archives an item or brings it back
   (`inbox_item.archive` of the daemon). `item` is `<machine>/i-xxxx`;
   without it, the selected item of the focused inbox tab. `archived` false
   unarchives; without it the item's state flips. In an inbox tab with an item
   selected, `e` does the same (`view:inbox` in keys.json).
+- The reading keys of an inbox tab (`view:inbox` in keys.json) work while the
+  search box does not have the keyboard: `j`/`k` or down/up
+  (`inbox.next`, `inbox.prev`) move the selection through the open list as the
+  rows show it and scroll to it (the first press takes the first row, and the
+  ends hold); `o` or Enter (`inbox.open_url`) opens the item's link in the
+  browser; `e` archives; `r` refreshes the inbox; `shift-a` (`inbox.seen
+  {inbox?}`) marks the inbox seen now; `/` (`inbox.search {query?}`) puts the
+  keyboard in the search box, or sets the search with `query`; Esc
+  (`inbox.escape`) clears the search, then the selection. Each takes `pane` to
+  name the tab; without it the tab with the keyboard acts.
+- The search box under the tab's header filters the loaded items, open and
+  archived, in the same grammar as the Code filter: `author:octo,mona`
+  `repo:acme/app` (or the repo's last part) `kind:pr|issue` `state:open`
+  `is:unread`, `-` negates a qualifier, and other words match the title or
+  `repo#num`; every part must match. Its Filter dropdown lists the authors,
+  repositories, kinds and states of the loaded items with counts, and ticking
+  one writes its token. `inbox.sort {order?}` orders the open list: `newest`
+  (default), `oldest`, or `unread` (newest first, with unread ahead of read
+  inside each Today, Yesterday, This week and Older divider); without `order`
+  it goes to the next one, and the sort button next to the search box does the
+  same. The tab keeps its search and sort with its other state, so they come
+  back after a restart.
 - `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
   without it the sidebar flips.
 - `inbox.tags {id, kind?}` opens Edit for the tags of an inbox (`kind` `inbox`,
