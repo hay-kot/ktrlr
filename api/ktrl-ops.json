@@ -728,6 +728,139 @@
       "toolset": "drive"
     },
     {
+      "effect": "write",
+      "guidance": "Merges the asked groups of that machine's Hive config into its daemon.json in one write and copies Hive's agent workspaces into ktrlr's agent workspaces folder. Nothing existing changes: repo folders are appended, agent profiles and rules (by pattern) the machine already has are kept, the Drive root is set only when none is, and a workspace folder that exists is not copied. A second identical import adds nothing. Before it changes daemon.json it copies the file to daemon.json.bak-hive-<time> and answers that path as backup. dry_run reports the same results and writes nothing. Run hive.inventory first to see the groups. look is not importable here.",
+      "input_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "description": "Work out and report what would change, and write nothing.",
+            "type": "boolean"
+          },
+          "file": {
+            "description": "Read this Hive `config.yaml` instead of `~/.config/hive/config.yaml`. `~` expands on that machine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "groups": {
+            "default": [],
+            "description": "What to bring, as group keys from `hive.inventory`: repo_folders, agents, rules, drive_root, agent_workspaces.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "machine": {
+            "default": "local",
+            "description": "The machine to import into. Default: local, the daemon's own machine.",
+            "type": "string"
+          }
+        },
+        "title": "HiveImportIn",
+        "type": "object"
+      },
+      "layer": "agent",
+      "name": "hive.import",
+      "output_schema": {
+        "$defs": {
+          "HiveImportResult": {
+            "properties": {
+              "added": {
+                "description": "What the import added, or would add on a dry run.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kept": {
+                "description": "What this machine already had and kept as it was.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "key": {
+                "description": "The group key.",
+                "type": "string"
+              },
+              "skipped": {
+                "items": {
+                  "$ref": "#/$defs/HiveSkipped"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "added",
+              "kept",
+              "skipped"
+            ],
+            "type": "object"
+          },
+          "HiveSkipped": {
+            "description": "One thing an import left alone, and the reason.",
+            "properties": {
+              "item": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "item",
+              "why"
+            ],
+            "type": "object"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "backup": {
+            "description": "Where the copy of daemon.json went, when the import changed it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dropped": {
+            "description": "What the translation of agents and rules dropped, one line each.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "results": {
+            "description": "One entry per asked group, in the order asked.",
+            "items": {
+              "$ref": "#/$defs/HiveImportResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "machine",
+          "dry_run",
+          "results",
+          "dropped"
+        ],
+        "title": "HiveImportOut",
+        "type": "object"
+      },
+      "summary": "Bring chosen parts of a machine's Hive setup into its ktrlr config",
+      "toolset": "sessions"
+    },
+    {
       "effect": "read",
       "guidance": "Reads that machine's Hive config and answers one group per kind of thing: repo folders, agent profiles, rules, the Drive root, agent workspaces and the terminal look, each with a count and a preview. No Hive config answers found false, not an error. Also lists the Hive keys that never import and what the translation dropped. Changes nothing.",
       "input_schema": {

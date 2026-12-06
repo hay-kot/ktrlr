@@ -9,7 +9,7 @@ const W = (name) => `mods/workspace-chrome/${name}.svg`;
 const PAGES = 4;
 const ASK = "Read ~/.config/ktrlr/AGENTS.md, then tell me what you can change in Ktrlr.";
 const DISCORD = "https://discord.gg/MbjyQj9fGa";
-const MIGRATE = "Run `ktrl rules import-hive`, show me what it found in my Hive config, and add the agents and rules I pick to ~/.config/ktrlr/daemon.json.";
+const MIGRATE = "Run `ktrl hive inventory`, show me the groups it found in my Hive setup, and run `ktrl hive import --groups ...` with the ones I pick. Use --dry-run first and tell me what it would add.";
 const APPEARANCES = [
   [null, "System"],
   ["light", "Light"],

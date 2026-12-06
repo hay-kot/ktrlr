@@ -360,14 +360,22 @@ static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `apply` gets the new config before the watcher can reload, so the op's caller sees its own change at once. The
 /// watcher then applies the change again and sends `config.changed` as for a hand edit.
 pub fn write_key(home: &Path, key: &str, value: &serde_json::Value, apply: impl FnOnce(&Config)) -> Result<Config, String> {
+    write_keys(home, &[(key, value.clone())], apply)
+}
+
+/// `write_key` for several top-level keys in one read, validation and write, so a refused result leaves the file as it
+/// was and an op that changes more than one key never leaves half of them.
+pub fn write_keys(home: &Path, entries: &[(&str, serde_json::Value)], apply: impl FnOnce(&Config)) -> Result<Config, String> {
     let _writing = WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = home.join(FILE);
-    let text = match fs::read_to_string(&path) {
+    let mut next = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
-    let next = with_key(&text, key, value).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    for (key, value) in entries {
+        next = with_key(&next, key, value).map_err(|reason| format!("{}: {reason}", path.display()))?;
+    }
     let config = parse(&next, &path)?;
     fs::create_dir_all(home).map_err(|e| format!("cannot create {}: {e}", home.display()))?;
     fs::write(&path, next).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
@@ -637,6 +645,19 @@ mod tests {
         let applied = applied.lock().unwrap().clone();
         let op = applied.iter().position(|w| w == &["~/op"]).unwrap();
         assert!(applied[op..].iter().all(|w| w == &["~/op"]), "the hand edit came back after the op: {applied:?}");
+    }
+
+    #[test]
+    fn write_keys_sets_every_key_in_one_write_or_none() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), "{\"log\": \"info\"}");
+        let mut applied = 0;
+        let config = write_keys(home.path(), &[("workspaces", serde_json::json!(["~/a"])), ("drive", serde_json::json!({"root": "~/d"}))], |_| applied += 1).unwrap();
+        assert_eq!((config.workspaces, config.drive.root.as_deref(), applied), (vec!["~/a".to_owned()], Some("~/d"), 1));
+        let before = fs::read_to_string(home.path().join(FILE)).unwrap();
+        let err = write_keys(home.path(), &[("workspaces", serde_json::json!(["~/b"])), ("drive", serde_json::json!({"root": "relative"}))], |_| applied += 1).unwrap_err();
+        assert!(err.contains("drive.root"), "{err}");
+        assert_eq!((fs::read_to_string(home.path().join(FILE)).unwrap(), applied), (before, 1));
     }
 
     #[test]

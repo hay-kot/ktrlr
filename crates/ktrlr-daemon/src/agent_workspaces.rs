@@ -42,6 +42,11 @@ pub(crate) fn expand_home(path: &str) -> PathBuf {
     }
 }
 
+/// The folder that holds the agent workspaces: `agent_workspaces.root`, else `workspaces` in the config home.
+pub(crate) fn workspaces_root(config: &AgentWorkspacesConfig, config_home: &Path) -> PathBuf {
+    config.root.as_deref().map_or_else(|| config_home.join("workspaces"), expand_home)
+}
+
 /// `agent_workspaces` of daemon.json with the root and the override keys expanded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Settings {
@@ -53,7 +58,7 @@ struct Settings {
 impl Settings {
     fn from_config(config: &AgentWorkspacesConfig, config_home: &Path) -> Settings {
         Settings {
-            root: config.root.as_deref().map_or_else(|| config_home.join("workspaces"), expand_home),
+            root: workspaces_root(config, config_home),
             external: config.external.iter().map(|(key, entry)| (expand_home(key).to_string_lossy().into_owned(), entry.clone())).collect(),
         }
     }

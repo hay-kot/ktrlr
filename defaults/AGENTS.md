@@ -2224,9 +2224,7 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
 - Per-repo setup rules (`rules` and `agents` in `daemon.json`, see below) give
   a session of a matching repo its agent, branch, copied files and terminals
   with no flags. `ktrl rules resolve --remote acme/app [--machine box]` shows
-  what applies and which rules matched. `ktrl rules import-hive [--file PATH]`
-  prints the rules and agents of a Hive `config.yaml` as JSON to paste into
-  `daemon.json`; it writes nothing.
+  what applies and which rules matched. `ktrl hive import` brings a Hive setup in (see below).
 - `ktrl agent detect claude codex pi [--machine box]` says which agent
   programs that machine's login shell finds. `ktrl agent set claude --level full
   [--default] [--command PATH] [--machine box]` writes the profile into that
@@ -2260,6 +2258,19 @@ JSON line; errors go to stderr as JSON with an exit code (2 bad input,
   Drive root, Hive's agent workspaces and the terminal look, each with a count and
   a preview, plus the Hive keys that never import and what the translation
   dropped. No Hive config answers `found: false`. It changes nothing.
+- `ktrl hive import --groups repo_folders,agents,rules,drive_root,agent_workspaces
+  [--machine box] [--file <config.yaml>] [--dry-run]` merges the groups you name
+  (the keys `ktrl hive inventory` lists; `look` is not one, the app imports it)
+  into that machine's `daemon.json` in one write, and answers per group what it
+  `added`, `kept` and `skipped`. It never changes what the machine has: repo
+  folders are appended, an agent profile or a rule pattern that exists stays as
+  it is (`agents.default` and `drive.root` are set only when empty), and a Hive
+  agent workspace folder is copied into ktrlr's agent workspaces folder only
+  when no folder of that name is there. A second identical import adds
+  nothing. Before it changes `daemon.json` it copies the file to
+  `daemon.json.bak-hive-<date>-<time>` beside it and answers the path as
+  `backup`. `--dry-run` reports the same and writes nothing. The edit applies
+  live, with no restart.
 - A chat is a session of kind `chat`: one agent terminal in an agent
   workspace folder, with no repository and no clone.
   `ktrl session create plan --workspace <machine>/workspace/<key> --prompt "..."`

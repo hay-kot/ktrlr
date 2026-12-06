@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ktrlr_ops::agent::hive::{HiveGroup, HiveInventory, HiveInventoryIn, HiveInventoryOut};
+use ktrlr_ops::agent::hive::{HiveGroup, HiveImport, HiveInventory, HiveInventoryIn, HiveInventoryOut};
 use ktrlr_ops::core::machines::LOCAL;
 use ktrlr_proto::{ErrorKind, RpcError};
 use serde_yaml::Value;
@@ -12,9 +12,9 @@ use crate::agent_workspaces::expand_home;
 use crate::hive_import::translate;
 use crate::{Inner, Router, lock};
 
-const DEFAULT_FILE: &str = "~/.config/hive/config.yaml";
+pub(crate) const DEFAULT_FILE: &str = "~/.config/hive/config.yaml";
 /// Hive's own name for the file that holds an agent workspace's manifest, the same one ktrlr reads.
-const WORKSPACE_MANIFEST: &str = "agent-workspace.yaml";
+pub(crate) const WORKSPACE_MANIFEST: &str = "agent-workspace.yaml";
 /// Hive keys no import brings, whatever the file holds.
 const NEVER_IMPORTED: [&str; 6] = ["usercommands", "todos", "views", "plugins", "tmux", "tui"];
 /// Keys of Hive's `settings.yaml` that never import either; listed only when the person has them.
@@ -74,7 +74,7 @@ fn listed(items: &[String]) -> String {
     shown
 }
 
-fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     let trimmed = |p: &str| expand_home(p).to_string_lossy().trim_end_matches('/').to_owned();
     trimmed(a) == trimmed(b)
 }
@@ -119,13 +119,13 @@ fn drive_root(root: &Value) -> HiveGroup {
     }
 }
 
-fn read_yaml(path: &Path) -> Option<Value> {
+pub(crate) fn read_yaml(path: &Path) -> Option<Value> {
     serde_yaml::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
 /// Hive's settings and agent workspaces live in the folder `desktop/bootstrap.yaml` names as `config_dir`
 /// (an iCloud folder for some people); without a bootstrap they sit beside `config.yaml`.
-fn settings_dir(hive_home: &Path) -> Option<PathBuf> {
+pub(crate) fn settings_dir(hive_home: &Path) -> Option<PathBuf> {
     let configured = read_yaml(&hive_home.join("desktop/bootstrap.yaml")).and_then(|b| b.get("config_dir")?.as_str().map(expand_home));
     let dir = configured.unwrap_or_else(|| hive_home.to_path_buf());
     dir.is_dir().then_some(dir)
@@ -169,6 +169,7 @@ fn look(settings: Option<&Value>) -> HiveGroup {
 
 pub fn hive_handlers(router: &mut Router) {
     router.bind_free::<HiveInventory>(|inner, _, input| run(inner, input));
+    router.bind_free::<HiveImport>(|inner, _, input| crate::hive_merge::run(inner, input));
 }
 
 #[cfg(test)]

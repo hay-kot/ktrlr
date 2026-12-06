@@ -35,6 +35,7 @@ mod session_runs;
 mod session_setup;
 mod session_token;
 mod hive_inventory;
+mod hive_merge;
 mod setup_check;
 mod skills;
 #[cfg(unix)]

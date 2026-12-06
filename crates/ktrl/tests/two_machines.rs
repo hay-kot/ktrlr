@@ -834,6 +834,43 @@ fn two_machines_hive_inventory() {
 }
 
 #[test]
+fn two_machines_hive_import() {
+    let machines = Machines::new();
+    machines.local.list_machine_in_core(REMOTE);
+    machines.local.write_daemon_json(&json!({"machines": {REMOTE: {"argv": machines.remote.stdio_argv()}}}));
+    machines.local.wait_for_link(REMOTE, "connected");
+
+    let hive = tempfile::tempdir().unwrap();
+    let file = hive.path().join("config.yaml");
+    std::fs::write(&file, "workspaces:\n  - /srv/code\nagents:\n  default: claude\n  claude:\n    command: claude\n    flags: [--fast]\nrules:\n  - pattern: \".*[:/]acme/web\"\n    commands: [make setup]\n").unwrap();
+    let file = file.to_str().unwrap();
+
+    let dry = machines.local.json(&["hive", "import", "--groups", "agents,rules", "--file", file, "--machine", REMOTE, "--dry-run"]);
+    assert!(dry["machine"] == REMOTE && dry["dry_run"] == true && dry["results"][0]["added"] == json!(["claude", "default claude"]), "{dry}");
+    let untouched = machines.remote.json(&["rules", "resolve", "--remote", "acme/web"]);
+    assert_eq!(untouched["agent"]["command"], "claude", "a dry run changed nothing: {untouched}");
+    assert!(untouched["matched"].as_array().is_none_or(Vec::is_empty), "{untouched}");
+
+    let done = machines.local.json(&["hive", "import", "--groups", "repo_folders,agents,rules", "--file", file, "--machine", REMOTE]);
+    assert_eq!(done["machine"], REMOTE, "the hub names the machine that answered: {done}");
+    assert_eq!(done["results"][0]["added"], json!(["/srv/code"]), "{done}");
+    assert_eq!(done["results"][2]["added"], json!(["acme/web"]), "{done}");
+    // Read at once, with no wait: the daemon applied the keys itself rather than leaving them to the file watcher.
+    let there = machines.remote.json(&["rules", "resolve", "--remote", "acme/web"]);
+    assert_eq!(there["agent"]["command"], "claude --fast", "the remote's own daemon.json has it: {there}");
+    let here = machines.local.json(&["rules", "resolve", "--remote", "acme/web"]);
+    assert_eq!(here["agent"]["command"], "claude", "this machine's daemon.json is untouched: {here}");
+
+    let again = machines.local.json(&["hive", "import", "--groups", "repo_folders,agents,rules", "--file", file, "--machine", REMOTE]);
+    assert!(again["results"].as_array().unwrap().iter().all(|r| r["added"] == json!([])) && again.get("backup").is_none(), "{again}");
+
+    let nowhere = machines.local.run(&["hive", "import", "--groups", "agents", "--file", file, "--machine", "nowhere"]);
+    assert_eq!(nowhere.status.code(), Some(3), "{}", String::from_utf8_lossy(&nowhere.stderr));
+    let refused = machines.local.run(&["hive", "import", "--groups", "look", "--file", file, "--machine", REMOTE]);
+    assert_eq!(refused.status.code(), Some(2), "{}", String::from_utf8_lossy(&refused.stderr));
+}
+
+#[test]
 fn doctor_checks_this_machine_and_every_linked_one() {
     let machines = Machines::new();
     machines.local.list_machine_in_core(REMOTE);

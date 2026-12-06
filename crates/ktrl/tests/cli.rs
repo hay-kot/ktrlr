@@ -139,22 +139,25 @@ fn daemon_status_and_stop() {
 }
 
 #[test]
-fn rules_import_hive_prints_the_translation_and_writes_nothing() {
+fn hive_import_dry_run_reports_the_merge_and_writes_nothing() {
     let s = Scratch::new();
     s.write_file(
         "hive.yaml",
         "agents:\n  default: claude\n  claude:\n    command: claude\n    flags: [\"--x\"]\nrules:\n  - pattern: \".*[:/]acme/.*\"\n    commands: [\"mise trust\"]\n    max_recycled: 2\n",
     );
     let file = s.path("hive.yaml");
-    let out = s.run(&["rules", "import-hive", "--file", file.to_str().unwrap()]);
+    let out = s.run(&["hive", "import", "--groups", "agents,rules", "--file", file.to_str().unwrap(), "--dry-run"]);
     assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let printed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(printed["config"]["rules"][0], json!({"pattern": "acme/*", "setup": ["mise trust"]}));
-    assert_eq!(printed["config"]["agents"]["profiles"]["claude"]["flags"], json!(["--x"]));
+    assert_eq!(printed["dry_run"], true);
+    assert_eq!(printed["results"][0], json!({"key": "agents", "added": ["claude", "default claude"], "kept": [], "skipped": []}));
+    assert_eq!(printed["results"][1]["added"], json!(["acme/*"]));
     assert!(printed["dropped"][0].as_str().unwrap().contains("max_recycled"), "{printed}");
-    assert!(!s.dir.path().join("s.sock").exists(), "no daemon starts for a translation");
-    assert!(!s.path("config/daemon.json").exists());
+    assert!(!s.path("config/daemon.json").exists(), "a dry run writes no config");
 
-    let missing = s.run(&["rules", "import-hive", "--file", "/nonexistent/hive.yaml"]);
-    assert_eq!(missing.status.code(), Some(3));
+    let missing = s.run(&["hive", "import", "--groups", "agents", "--file", "/nonexistent/hive.yaml", "--dry-run"]);
+    assert_eq!(missing.status.code(), Some(2), "{}", String::from_utf8_lossy(&missing.stderr));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("/nonexistent/hive.yaml"));
+    let look = s.run(&["hive", "import", "--groups", "look", "--file", file.to_str().unwrap()]);
+    assert_eq!(look.status.code(), Some(2));
 }
