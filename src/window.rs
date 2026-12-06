@@ -69,6 +69,21 @@ fn traffic_light_divider_inset(n: &Node, axis: Axis, index: usize, macos: bool, 
     }).reduce(f32::min).unwrap_or(0.0)
 }
 
+/// The plain spaces' colors, with any entry for a daemon session dropped from
+/// shared state. A daemon session keeps its color in its props, so an entry
+/// here is one the palette and spaces mods assigned without asking (t-rd1ourhx)
+/// or a leftover null from a removed color.
+fn drop_daemon_session_colors(daemon_sessions: &HashSet<String>) -> Option<Value> {
+    let mut colors = mods::shared(crate::sessions::SPACE_COLORS)?;
+    let map = colors.as_object_mut()?;
+    let before = map.len();
+    map.retain(|id, _| !daemon_sessions.contains(id));
+    if map.len() != before {
+        mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors.clone());
+    }
+    Some(colors)
+}
+
 fn separator_line(row: bool, width: f32, color: Hsla, top: f32) -> Div {
     div().bg(color)
         .when(row, |d| d.w(px(width)))
@@ -3292,6 +3307,7 @@ impl AppWindow {
         let view_kinds = crate::features::views();
         let sessions: HashMap<String, crate::sessions::Session> = self.sessions(cx).into_iter().map(|s| (s.id.clone(), s)).collect();
         let daemon_sessions: Option<HashSet<String>> = crate::daemon::with_sessions(|d| d.loaded.then(|| d.items.keys().cloned().collect()));
+        let space_colors = daemon_sessions.as_ref().map_or_else(|| mods::shared(crate::sessions::SPACE_COLORS), drop_daemon_session_colors).unwrap_or_default();
         let pins = crate::daemon::with_pins(|p| p.clone());
         let filter = self.code_filter();
         let terminal_tags = crate::daemon::with_terminal_tags(|t| t.clone());
@@ -3315,7 +3331,10 @@ impl AppWindow {
                         out["view"] = json!({ "kind": kind.kind, "title": kind.title, "icon": kind.icon });
                     }
                 }
-                json["color"] = session.and_then(|s| s.color.as_ref()).map_or(Value::Null, |c| json!(c));
+                json["color"] = match session {
+                    Some(s) => s.color.as_ref().map_or(Value::Null, |c| json!(c)),
+                    None => space_colors.get(&p.id).filter(|c| c.is_string()).cloned().unwrap_or(Value::Null),
+                };
                 // What people call it: a space's id or folder name is never a session's name.
                 json["title"] = session.map(|s| s.name.as_str()).filter(|n| !n.is_empty()).map_or_else(|| json["name"].clone(), |n| json!(n));
                 json["repo"] = session.and_then(|s| s.repo.as_ref()).map_or(Value::Null, |r| json!(r.name));
@@ -5250,15 +5269,13 @@ impl AppWindow {
                 if daemon {
                     // The daemon keeps the color with the session, for every client
                     // and machine; its session.updated event redraws the tree.
-                    self.update_session(id.clone(), json!({ "props": { crate::sessions::COLOR_PROP: color } }), window, cx);
-                }
-                // A plain space keeps its color here. A daemon session only clears
-                // it: the tree falls back to this map, and an old color there would
-                // come back after removal. A removed color stays as null, because
-                // the spaces list colors any space missing from the map.
-                if !daemon || color.is_none() {
+                    self.update_session(id, json!({ "props": { crate::sessions::COLOR_PROP: color } }), window, cx);
+                } else {
                     let mut colors = mods::shared(crate::sessions::SPACE_COLORS).filter(Value::is_object).unwrap_or_else(|| json!({}));
-                    colors[&id] = json!(color);
+                    match color {
+                        Some(color) => colors[&id] = json!(color),
+                        None => _ = colors.as_object_mut().map(|m| m.remove(&id)),
+                    }
                     mods::set_shared(crate::sessions::SPACE_COLORS.into(), colors);
                 }
             }
@@ -11514,22 +11531,30 @@ mod tests {
     }
 
     /// Hayden: a color could not be removed once set. Set, then clear: the
-    /// map keeps a null, so neither the tree's fallback nor the spaces list
-    /// brings a color back.
+    /// plain space has no color left.
     #[gpui::test]
     fn session_color_removal(cx: &mut gpui::TestAppContext) {
         use serde_json::json;
         if !running_alone("session_color_removal") { return; }
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"tree","type":"block","content":{"view":"sessions"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
-        let color = |_: &gpui::Entity<super::AppWindow>, _: &mut gpui::VisualTestContext| crate::mods::shared(crate::sessions::SPACE_COLORS).map(|c| c["s1"].clone());
+        let color = |_: &gpui::Entity<super::AppWindow>, _: &mut gpui::VisualTestContext| crate::mods::shared(crate::sessions::SPACE_COLORS).and_then(|c| c.get("s1").cloned());
         view.update_in(cx, |this, window, cx| {
             this.model.add_space("s1", "one", "", crate::model::Tab::new("a", "a", "pa", "t1"));
             this.run("session.color", json!({ "id": "s1", "color": "ansi5" }), window, cx);
         });
         assert_eq!(color(&view, cx), Some(json!("ansi5")));
         view.update_in(cx, |this, window, cx| this.run("session.color", json!({ "id": "s1", "color": null }), window, cx));
-        assert_eq!(color(&view, cx), Some(serde_json::Value::Null), "the map keeps a null, so the spaces list does not color it again");
+        assert_eq!(color(&view, cx), None);
+
+        // t-rd1ourhx: the palette wrote a color for every session into this map.
+        // A daemon session's color lives in its props, so those entries go.
+        crate::daemon::set_sessions_for_test(vec![json!({"id": "s-1", "name": "app", "state": "active", "path": "/r/app", "terminals": []})]);
+        crate::mods::set_shared(crate::sessions::SPACE_COLORS.into(), json!({ "s-1": "ansi6", "s1": "ansi5" }));
+        view.update(cx, |this, cx| this.publish_model(cx));
+        assert_eq!(crate::mods::shared(crate::sessions::SPACE_COLORS), Some(json!({ "s1": "ansi5" })));
+        let tree_color = view.update(cx, |this, cx| this.sessions(cx).into_iter().find(|s| s.id == "s-1").map(|s| s.color));
+        assert_eq!(tree_color, Some(None), "a session with no color prop shows none");
     }
 
     #[test]

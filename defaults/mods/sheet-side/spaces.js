@@ -62,7 +62,7 @@ export const DEFAULT_COLOR = PALETTE[0][0];
 const STRONG = { ansi6: "#1b8a7e", ansi3: "#c8653a", ansi4: "#3f74d9", ansi5: "#7461e0", ansi2: "#2f8f55", ansi1: "#c24f84" };
 const lettersOn = () => layoutOptions().space_marks === "letter";
 // The color a space shows: the swatches in its menu use the same one.
-export const markFill = (t, color) => lettersOn() && STRONG[color ?? DEFAULT_COLOR] || colorFill(t, color);
+export const markFill = (t, color) => !color ? t.dim : lettersOn() && STRONG[color] || colorFill(t, color);
 const luminance = hex => {
   const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
     .map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -115,7 +115,6 @@ export class SpaceList {
     this.over = null;
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
-    this.machinesLoaded = false;
     try {
       this.reconnecting = JSON.parse(localStorage.getItem("machines.reconnecting") ?? "{}");
       if (!this.reconnecting || typeof this.reconnecting !== "object" || Array.isArray(this.reconnecting)) this.reconnecting = {};
@@ -200,7 +199,6 @@ export class SpaceList {
         const known = await coreMachines();
         if (known) {
           this.machines = known;
-          this.machinesLoaded = true;
           // Another version may have re-paired the machine while this store was inactive.
           let repaired = false;
           for (const machine of known) {
@@ -392,11 +390,11 @@ export class SpaceList {
   }
 
   // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed, sp, ms, colors) {
+  grouped(t, collapsed, sp, ms) {
     const rows = this.ordered(sp, ms);
     const fromIndex = this.pressed === null ? -1 : sp.findIndex(s => s.id === this.pressed);
     const draw = r => {
-      const fill = markFill(t, colors[r.w.id]);
+      const fill = markFill(t, r.w.color);
       return collapsed ? this.compact(r, t, fill) : this.row(r, t, fill, fromIndex, sp);
     };
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
@@ -590,30 +588,6 @@ export class SpaceList {
 
   rows(t, collapsed, sp) {
     const ms = machines();
-    const colors = { ...(shared("space.colors") ?? {}) };
-    let changed = false;
-    // Absent spaces can be on a machine whose layout has not loaded yet.
-    if (sp.length && this.machinesLoaded && ms.length && ms.every(m => m.layout === "ready")
-      && this.machines.every(m => m.state === "connected" && ms.some(slot => slot.name === m.name))) {
-      const ids = new Set(sp.map(p => p.id));
-      for (const id of Object.keys(colors)) {
-        if (ids.has(id)) continue;
-        delete colors[id];
-        changed = true;
-      }
-    }
-    const counts = new Map(PALETTE.map(([token]) => [token, 0]));
-    for (const color of Object.values(colors)) if (counts.has(color)) counts.set(color, counts.get(color) + 1);
-    for (const p of sp) {
-      // A null is a color someone removed: it stays off.
-      if (p.id in colors || p.name === "~") continue;
-      let color = DEFAULT_COLOR;
-      for (const [token, count] of counts) if (count < counts.get(color)) color = token;
-      colors[p.id] = color;
-      counts.set(color, counts.get(color) + 1);
-      changed = true;
-    }
-    if (changed) setShared("space.colors", colors);
-    return this.grouped(t, collapsed, sp, ms, colors);
+    return this.grouped(t, collapsed, sp, ms);
   }
 }

@@ -588,9 +588,20 @@ fn describe_with_effects(
     cx: &mut TestAppContext,
     staged: &Staged,
     entry: &str,
-    mut values: BTreeMap<String, Value>,
+    values: BTreeMap<String, Value>,
     setup: Option<&str>,
 ) -> anyhow::Result<(String, Vec<(String, Vec<Value>)>)> {
+    describe_with_shared(cx, staged, entry, values, setup).map(|(tree, effects, _)| (tree, effects))
+}
+
+/// The description, the host effects, and the shared state the mod left.
+fn describe_with_shared(
+    cx: &mut TestAppContext,
+    staged: &Staged,
+    entry: &str,
+    mut values: BTreeMap<String, Value>,
+    setup: Option<&str>,
+) -> anyhow::Result<(String, Vec<(String, Vec<Value>)>, BTreeMap<String, Value>)> {
     if entry == "frame/settings" {
         values.insert("unavailableLayoutOptions".into(), json!({}));
     }
@@ -615,8 +626,8 @@ fn describe_with_effects(
     // staged folder is still there, or they recreate it after its drop.
     cx.run_until_parked();
     assert!(calls.borrow().unexpected.is_empty(), "{entry}: {:?}", calls.borrow().unexpected);
-    let effects = calls.borrow().effects.clone();
-    result.map(|tree| (tree, effects))
+    let (effects, shared) = (calls.borrow().effects.clone(), calls.borrow().shared.clone());
+    result.map(|tree| (tree, effects, shared))
 }
 
 fn props() -> Value {
@@ -646,6 +657,27 @@ fn shipped_initial_descriptions(cx: &mut TestAppContext) {
         entries.len(),
         start.elapsed()
     );
+}
+
+/// t-rd1ourhx: opening the palette gave every session a color Hayden never picked. Lists
+/// that show spaces read `color` from spaces(); none of them writes one, and a space
+/// without a color shows the neutral mark.
+#[gpui::test]
+fn showing_spaces_never_assigns_them_a_color(cx: &mut TestAppContext) {
+    cx.update(ktrlr_shell::init);
+    let staged = Staged::new();
+    for (entry, props, setup) in [
+        ("frame/palette", props(), Some("this.scope = 'goto'; cx.notify();")),
+        ("frame/palette", props(), None),
+        ("mods/spaces", props(), None),
+        ("mods/sheet-side", json!({"part":"spaces"}), None),
+    ] {
+        let mut values = fixture(true, props, updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        let (tree, _, shared) = describe_with_shared(cx, &staged, entry, values, setup).unwrap();
+        assert!(!shared.contains_key("space.colors"), "{entry} wrote colors: {:?}", shared.get("space.colors"));
+        assert!(tree.contains("Local"), "{entry} shows the spaces: {tree}");
+    }
 }
 
 #[gpui::test]

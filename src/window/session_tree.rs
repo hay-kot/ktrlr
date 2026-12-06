@@ -161,15 +161,9 @@ impl AppWindow {
             crate::sessions::run_notes(&mut sessions, &d.items, runs);
             crate::sessions::pending::apply(sessions, &self.pending, &self.failures, |id| d.items.get(id).and_then(|s| s["run_id"].as_str()).map(str::to_owned))
         });
-        // A session colored while it was a plain space keeps that color.
-        let colors = crate::mods::shared(crate::sessions::SPACE_COLORS).unwrap_or_default();
-        let empty = self.shown_empty_session();
-        for s in &mut sessions {
-            if let Some(shown) = &empty {
-                s.active = &s.id == shown;
-            }
-            if s.color.is_none() {
-                s.color = colors[&s.id].as_str().map(str::to_owned);
+        if let Some(shown) = self.shown_empty_session() {
+            for s in &mut sessions {
+                s.active = s.id == shown;
             }
         }
         sessions
