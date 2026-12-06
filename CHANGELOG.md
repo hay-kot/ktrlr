@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.100] - 2026-12-06
+
+### Features
+
+- [UI coming] Rename a workflow without losing what you wrote in its file: only its `name:` line changes, comments included. Try it: `ktrl workflow rename <workflow> "<title>"`
+
 ## [0.1.99] - 2026-12-06
 
 ### Features
