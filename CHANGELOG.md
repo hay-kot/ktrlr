@@ -1,5 +1,11 @@
 # ktrlr changelog
 
+## [0.1.98] - 2026-12-06
+
+### Improvements
+
+- The session picker in the Drive Send comments and Send to agent dialogs lines up its machine and status columns, highlights the whole row, and ends the list on a full row. It hides the machine label when every session is on one machine.
+
 ## [0.1.97] - 2026-12-06
 
 ### Fixes
