@@ -67,7 +67,9 @@ code {
 
 /* Bands run edge to edge; the column inside keeps its side lines, so the
    page reads as one ruled sheet. */
-.band { border-bottom: 1px solid var(--line); }
+/* The clip keeps the right-hand cross (below) from widening the page when the
+   column fills a phone screen; clip, unlike hidden, leaves sticky alone. */
+.band { border-bottom: 1px solid var(--line); overflow-x: clip; }
 .wrap {
   max-width: var(--col);
   margin: 0 auto;
@@ -127,7 +129,7 @@ p { color: var(--muted); margin: 0 0 16px; }
   background: color-mix(in srgb, var(--app) 90%, transparent);
   backdrop-filter: blur(8px);
 }
-.bar { display: flex; align-items: center; justify-content: space-between; padding: 12px var(--pad); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px var(--pad); }
 .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; font-weight: 600; letter-spacing: -0.02em; font-size: 18px; }
 .bar-links { display: flex; align-items: center; gap: 26px; }
 .bar-links a { text-decoration: none; color: var(--muted); font-size: 14px; }
@@ -530,6 +532,16 @@ p { color: var(--muted); margin: 0 0 16px; }
   .feat-grid .fi { margin: 2px 0 0; grid-row: span 2; }
   .feat-grid h3 { margin-bottom: 4px; }
   .take h2 { font-size: 40px; }
+}
+
+/* Phones fit the bar with tighter links; below 370px the wordmark next to the
+   logo goes too, as the links alone fill the width. */
+@media (max-width: 400px) {
+  .bar-links { gap: 12px; }
+}
+@media (max-width: 369px) {
+  .bar-links { gap: 10px; }
+  .brand span { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

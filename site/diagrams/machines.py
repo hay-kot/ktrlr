@@ -7,7 +7,7 @@ import math
 C=math.cos(math.radians(30)); S=0.5
 def P(x,y,z=0): return ((x-y)*C, (x+y)*S - z)
 def pts(ps): return " ".join(f"{a:.1f},{b:.1f}" for a,b in ps)
-out=[]; allp=[]
+out=[]; allp=[]; label_right=[]
 def poly(ps, cls):
     allp.extend(ps); out.append(f'<polygon class="{cls}" points="{pts(ps)}"/>')
 def line(a,b,cls):
@@ -20,8 +20,13 @@ def box(x,y,z,w,d,h,kind="slab"):
 def stripes(x,y,z,w,n=2,gap=7):
     for i in range(n):
         line(P(x,y+i*gap,z),P(x+w,y+i*gap,z),"stripe")
+# Phones draw the labels at 20px (.iso .lbl in home.css) so they stay readable
+# when the diagram shrinks; the viewBox must hold them at that size, or they
+# are cut off at the right edge. Geist Mono advances 0.6em per character.
+LABEL_PX=20; MONO_ADVANCE=0.6
 def text(x,y,z,s,cls="lbl",dx=0,dy=0):
     a,b=P(x,y,z); out.append(f'<text class="{cls}" x="{a+dx:.1f}" y="{b+dy:.1f}">{s}</text>')
+    label_right.append(a+dx+len(s)*LABEL_PX*MONO_ADVANCE)
 def card(x,y,z,w,d,lines=2,cls="card"):
     box(x,y,z,w,d,2,cls)
     for i in range(lines):
@@ -57,7 +62,8 @@ for name,x,y in remotes:
 
 xs=[p[0] for p in allp]; ys=[p[1] for p in allp]
 pad=30
-vb=(min(xs)-pad-40,min(ys)-pad-10,max(xs)-min(xs)+2*pad+150,max(ys)-min(ys)+2*pad+40)
+left=min(xs)-pad-40; right=max(max(xs),*label_right)+pad
+vb=(left,min(ys)-pad-10,right-left,max(ys)-min(ys)+2*pad+40)
 print(f'<svg class="iso" viewBox="{vb[0]:.0f} {vb[1]:.0f} {vb[2]:.0f} {vb[3]:.0f}" role="img" aria-label="The ktrlr app talks to the ktrl daemon on your machine, which links the daemons on box and vps over SSH. Each daemon runs its own sessions and chats.">')
 for o in out: print(o)
 print("</svg>")

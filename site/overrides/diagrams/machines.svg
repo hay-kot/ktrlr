@@ -1,4 +1,4 @@
-<svg class="iso" viewBox="-200 -64 911 479" role="img" aria-label="The ktrlr app talks to the ktrl daemon on your machine, which links the daemons on box and vps over SSH. Each daemon runs its own sessions and chats.">
+<svg class="iso" viewBox="-200 -64 1017 479" role="img" aria-label="The ktrlr app talks to the ktrl daemon on your machine, which links the daemons on box and vps over SSH. Each daemon runs its own sessions and chats.">
 <polygon class="slab-l" points="-129.9,75.0 43.3,175.0 43.3,165.0 -129.9,65.0"/>
 <polygon class="slab-r" points="173.2,100.0 43.3,175.0 43.3,165.0 173.2,90.0"/>
 <polygon class="slab-t" points="0.0,-10.0 173.2,90.0 43.3,165.0 -129.9,65.0"/>
