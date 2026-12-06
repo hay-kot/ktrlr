@@ -846,6 +846,21 @@ fn banners(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> Vec<S
     }
 }
 
+/// A machine's banner as a quiet row at the top of the sidebar's well, in the reader note's look.
+fn machine_notice(line: String) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(z(8.0))
+        .h(z(NOTE_ROW_HEIGHT))
+        .px(z(16.0))
+        .text_size(z(11.5))
+        .text_color(c("dim"))
+        .child(ui::icon(Icon::Alert, sidebar_icons::ROW_ICON, c("dim")))
+        .child(div().flex_1().min_w_0().truncate().child(line))
+}
+
 /// A machine the project list said was unreachable has its link up again, so the list is out of date.
 fn unreachable_came_back(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> bool {
     matches!(projects, Load::Ready(p) if p.unreachable.iter().any(|(machine, _)| connected(machine)))
@@ -887,11 +902,18 @@ impl Render for DriveView {
             .tree_panel(cx)
             .flex()
             .flex_col()
-            .bg(c("chrome"))
-            .child(div().flex().flex_none().items_center().h(z(TOP_BAR_HEIGHT)).px(z(8.0)).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(self.picker.clone())))
-            .children(unreachable.into_iter().map(|line| div().px(z(12.0)).pb(z(6.0)).text_size(z(11.0)).text_color(c("dim")).truncate().child(line)))
-            // The sections' recessed well runs to the bottom of the sidebar, under the last section too, as in the Code sidebar.
-            .child(div().flex_1().min_h_0().bg(c("section_body")).child(self.render_tree(cx)));
+            // The picker row is the Code sidebar's scope row: the section header band, a bottom line, then the well to the bottom.
+            .child(div().flex().flex_none().items_center().h(z(TOP_BAR_HEIGHT)).px(z(8.0)).bg(c("section_header")).border_b_1().border_color(c("border")).child(div().flex_1().min_w_0().child(self.picker.clone())))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(c("section_body"))
+                    .children(unreachable.into_iter().map(machine_notice))
+                    .child(div().flex().flex_col().flex_1().min_h_0().child(self.render_tree(cx))),
+            );
         div()
             .id("drive-view")
             .relative()

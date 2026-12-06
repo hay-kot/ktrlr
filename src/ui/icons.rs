@@ -42,6 +42,7 @@ pub enum Icon {
     Minus,
     Expand,
     Collapse,
+    Alert,
 }
 
 const HEAD: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">"##;
@@ -70,6 +71,7 @@ fn body(icon: Icon) -> &'static str {
         Icon::Minus => r#"<path d="M3 8h10"/>"#,
         Icon::Expand => r#"<path d="M6 2.5H3.5a1 1 0 0 0-1 1V6M10 2.5h2.5a1 1 0 0 1 1 1V6M6 13.5H3.5a1 1 0 0 1-1-1V10M10 13.5h2.5a1 1 0 0 0 1-1V10"/>"#,
         Icon::Collapse => r#"<path d="M2.5 6H5a1 1 0 0 0 1-1V2.5M13.5 6H11a1 1 0 0 1-1-1V2.5M2.5 10H5a1 1 0 0 1 1 1v2.5M13.5 10H11a1 1 0 0 0-1 1v2.5"/>"#,
+        Icon::Alert => r#"<path d="M8 2.5 14 13H2Z"/><path d="M8 6.5v3.2M8 11.6v.01" stroke-width="1.6"/>"#,
         Icon::GitBranch => r#"<path d="M4 2v8"/><circle cx="12" cy="4" r="2"/><circle cx="4" cy="12" r="2"/><path d="M12 6a6 6 0 0 1-6 6"/>"#,
         Icon::Play => r#"<path d="M4.5 3 12.5 8 4.5 13Z"/>"#,
         Icon::Code => r#"<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>"#,
@@ -85,7 +87,7 @@ fn body(icon: Icon) -> &'static str {
     }
 }
 
-const ALL: [Icon; 34] = [
+const ALL: [Icon; 35] = [
     Icon::List,
     Icon::Board,
     Icon::Layers,
@@ -120,6 +122,7 @@ const ALL: [Icon; 34] = [
     Icon::Minus,
     Icon::Expand,
     Icon::Collapse,
+    Icon::Alert,
 ];
 
 /// `svg().data` keeps a `&'static [u8]`: each source is built and leaked once.
