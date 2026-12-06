@@ -119,8 +119,14 @@ fn with_theme(was: Option<crate::layout::ThemeChoice>, name: String) -> crate::l
     if light { Pair { light: name, dark: d } } else { Pair { light: l, dark: name } }
 }
 
-fn mtime(p: &std::path::Path) -> Option<SystemTime> {
-    std::fs::metadata(p).ok()?.modified().ok()
+/// A hash of a config file's bytes, to see that it changed. Not its mtime: two writes in one clock tick keep the
+/// time, and on Windows a tick is up to about 15 ms.
+fn stamp(p: &std::path::Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let bytes = std::fs::read(p).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
 }
 
 pub fn shell() -> String {
@@ -582,10 +588,10 @@ struct Drag {
 
 #[derive(Default)]
 struct Watched {
-    settings: Option<SystemTime>,
-    keys: Option<SystemTime>,
-    programs: Option<SystemTime>,
-    features: Option<SystemTime>,
+    settings: Option<u64>,
+    keys: Option<u64>,
+    programs: Option<u64>,
+    features: Option<u64>,
 }
 
 /// A history row's terminal as the window names it: qualified with its machine when that is not this one.
@@ -1565,8 +1571,8 @@ impl AppWindow {
     }
 
     fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
-        let s_time = mtime(&settings::path());
-        let settings_changed = s_time.is_none() || s_time != self.watched.settings;
+        let s_stamp = stamp(&settings::path());
+        let settings_changed = s_stamp.is_none() || s_stamp != self.watched.settings;
         if settings_changed {
             let loaded = settings::load_person();
             crate::telemetry::set_setting(settings::telemetry_setting(&loaded));
@@ -1581,10 +1587,10 @@ impl AppWindow {
                 }
                 Err(e) => self.report("settings", &e),
             }
-            self.watched.settings = s_time;
+            self.watched.settings = s_stamp;
         }
-        let k_time = mtime(&crate::keys::path());
-        if k_time.is_none() || k_time != self.watched.keys {
+        let k_stamp = stamp(&crate::keys::path());
+        if k_stamp.is_none() || k_stamp != self.watched.keys {
             match crate::keys::load(cx) {
                 Ok(bindings) => {
                     crate::keys::install(bindings, cx);
@@ -1597,10 +1603,10 @@ impl AppWindow {
                     }
                 }
             }
-            self.watched.keys = mtime(&crate::keys::path());
+            self.watched.keys = stamp(&crate::keys::path());
         }
-        let p_time = mtime(&crate::programs::path());
-        let programs_changed = p_time != self.watched.programs;
+        let p_stamp = stamp(&crate::programs::path());
+        let programs_changed = p_stamp != self.watched.programs;
         if programs_changed {
             match crate::programs::load() {
                 Ok(()) => {
@@ -1608,10 +1614,10 @@ impl AppWindow {
                 }
                 Err(e) => self.report("programs", &e),
             }
-            self.watched.programs = p_time;
+            self.watched.programs = p_stamp;
         }
-        let f_time = mtime(&crate::features::path());
-        if f_time.is_none() || f_time != self.watched.features {
+        let f_stamp = stamp(&crate::features::path());
+        if f_stamp.is_none() || f_stamp != self.watched.features {
             // A first read publishes even when the file is broken: mods must
             // see the defaults the window runs with.
             let first = self.watched.features.is_none();
@@ -1629,7 +1635,7 @@ impl AppWindow {
                     }
                 }
             }
-            self.watched.features = mtime(&crate::features::path());
+            self.watched.features = stamp(&crate::features::path());
         }
         (settings_changed || std::mem::take(&mut self.features_dirty), programs_changed)
     }
