@@ -890,6 +890,26 @@ pub fn schedule_changes(workspace: &str) -> u64 {
     shared().schedule_changes.get(workspace).copied().unwrap_or(0)
 }
 
+static CONNECTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times the app has connected to its daemon. A view that read through the daemon compares it to see a
+/// reconnect: a call made while the daemon restarted (an upgrade) failed or was lost, and no `drive.changed` will
+/// repeat it.
+pub fn connects() -> u64 {
+    CONNECTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counts a connect without a daemon, for views that compare `connects()`.
+#[cfg(test)]
+pub fn count_connect_for_test() {
+    CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the store has `machine` with its link up. Unknown machines are not connected.
+pub fn machine_connected(machine: &str) -> bool {
+    shared().machines.items.get(machine).is_some_and(|m| m["link"] == "connected")
+}
+
 /// Reads the machine state under the lock.
 pub fn with_machines<T>(f: impl FnOnce(&Machines) -> T) -> T {
     f(&shared().machines)
@@ -1102,6 +1122,7 @@ fn follow(paths: &Paths, launcher: Option<&Launcher>) -> Result<(), RpcError> {
         tracing::info!("replaced ktrl daemon {old} with {}", connected.version);
     }
     let (reply, mut events) = client.subscribe(vec![Topic::Tasks, Topic::Sessions, Topic::Runs, Topic::Machines, Topic::Pins, Topic::Workspaces, Topic::Drive, Topic::Tags, Topic::Config, Topic::Notifications])?;
+    CONNECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     change(|s| {
         s.status = Status { state: "connected", version: Some(connected.version.clone()), newer: connected.newer(), replaced: connected.replaced.clone(), error: None, hint: None };
         // The hub sends a snapshot for each connected machine after this reply. A machine that is not connected gets its rows from `session.list`.

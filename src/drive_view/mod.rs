@@ -73,6 +73,8 @@ pub struct DriveView {
     picker: Entity<Select>,
     /// The `drive.changed` counts this view last read at: the project list's and the shown project's.
     seen: (u64, u64),
+    /// `daemon::connects()` when this view last read everything: a reconnect reads it all again.
+    connects: u64,
     /// The reader pane's width on the last frame, which centers the text column.
     pane_width: Rc<Cell<Pixels>>,
     /// The reader's text column, which sizes the diagram cards.
@@ -146,7 +148,8 @@ impl DriveView {
         let mut view = DriveView {
             backend,
             projects: Load::Loading,
-            project: props["project"].as_str().map(str::to_owned),
+            // `open` below sets it: set here, `open` would see no change and never load the tree.
+            project: None,
             entries: Load::Loading,
             folded: HashSet::new(),
             path: None,
@@ -155,6 +158,7 @@ impl DriveView {
             code: None,
             picker,
             seen: (0, 0),
+            connects: crate::daemon::connects(),
             pane_width: Rc::new(Cell::new(px(0.0))),
             column_width: mermaid::card::ColumnWidth::default(),
             tree: resize::TreeWidth::load(),
@@ -168,8 +172,8 @@ impl DriveView {
             _watch: watch,
         };
         view.load_projects(window, cx);
-        if let Some(project) = view.project.clone() {
-            view.open(Some(project), props["path"].as_str().map(str::to_owned), window, cx);
+        if let Some(project) = props["project"].as_str() {
+            view.open(Some(project.to_owned()), props["path"].as_str().map(str::to_owned), window, cx);
         }
         view
     }
@@ -460,10 +464,28 @@ impl DriveView {
         }
     }
 
+    /// Reads the projects, the tree and the open document again: after a reconnect, and for Retry.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.connects = crate::daemon::connects();
+        self.load_projects(window, cx);
+        if self.project.is_some() {
+            self.load_entries(window, cx);
+        }
+        if let Some(path) = self.path.clone() {
+            self.read(path, window, cx);
+        }
+        cx.notify();
+    }
+
     /// A `drive.changed` (or any daemon change) came in: read again what it touched.
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A call made while the daemon restarted was lost or failed, and no `drive.changed` repeats it.
+        if crate::daemon::connects() != self.connects {
+            self.reload(window, cx);
+            return;
+        }
         let root_moved = crate::daemon::drive_changes(None) != self.seen.0;
-        if root_moved || matches!(self.projects, Load::Failed(_)) {
+        if root_moved || matches!(self.projects, Load::Failed(_)) || unreachable_came_back(&self.projects, crate::daemon::machine_connected) {
             self.load_projects(window, cx);
         }
         let Some(project) = self.project.clone() else { return };
@@ -510,12 +532,15 @@ impl DriveView {
 
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.project.is_none() {
+            if let Load::Failed(e) = &self.projects {
+                return failed_note(e.clone(), "drive-projects-retry", cx);
+            }
             return note(no_project(&self.projects)).into_any_element();
         }
         let entries = match &self.entries {
             Load::Ready(entries) => entries,
             Load::Loading => return note("Loading…").into_any_element(),
-            Load::Failed(e) => return note(e.clone()).into_any_element(),
+            Load::Failed(e) => return failed_note(e.clone(), "drive-tree-retry", cx),
         };
         if entries.is_empty() {
             return note("No documents in this project").into_any_element();
@@ -605,12 +630,12 @@ impl DriveView {
         let doc = match &self.document {
             Some(Load::Ready(doc)) => doc,
             other => {
-                let text = match other {
-                    Some(Load::Loading) => "Loading…".to_owned(),
-                    Some(Load::Failed(e)) => e.clone(),
-                    _ => "Pick a document".to_owned(),
+                let body = match other {
+                    Some(Load::Loading) => note("Loading…").into_any_element(),
+                    Some(Load::Failed(e)) => failed_note(e.clone(), "drive-reader-retry", cx),
+                    _ => note("Pick a document").into_any_element(),
                 };
-                return div().flex().flex_col().size_full().child(top_bar(toggle, None)).child(note(text)).into_any_element();
+                return div().flex().flex_col().size_full().child(top_bar(toggle, None)).child(body).into_any_element();
             }
         };
         let body = match (&doc.kind, &self.markdown) {
@@ -750,17 +775,52 @@ fn no_project(projects: &Load<Projects>) -> &'static str {
     }
 }
 
+/// The sidebar's machine lines. The project list is a snapshot: a machine whose link came back since then has none.
+fn banners(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> Vec<String> {
+    match projects {
+        Load::Ready(p) => p.unreachable.iter().filter(|(m, _)| !connected(m)).map(|(m, e)| format!("{m}: {e}")).collect(),
+        Load::Failed(e) => vec![e.clone()],
+        Load::Loading => Vec::new(),
+    }
+}
+
+/// A machine the project list said was unreachable has its link up again, so the list is out of date.
+fn unreachable_came_back(projects: &Load<Projects>, connected: impl Fn(&str) -> bool) -> bool {
+    matches!(projects, Load::Ready(p) if p.unreachable.iter().any(|(machine, _)| connected(machine)))
+}
+
+/// A load that failed: its error and a Retry that reads everything again.
+fn failed_note(error: String, id: &'static str, cx: &mut Context<DriveView>) -> AnyElement {
+    note(error)
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(z(8.0))
+        .child(
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .px(z(10.0))
+                .py(z(4.0))
+                .rounded(z(6.0))
+                .border_1()
+                .border_color(c("border"))
+                .text_color(c("foreground"))
+                .cursor_pointer()
+                .hover(|s| s.bg(c("hover")))
+                .child("Retry")
+                .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+        )
+        .into_any_element()
+}
+
 fn note(text: impl Into<SharedString>) -> Div {
     div().p(z(16.0)).text_size(z(12.0)).text_color(c("dim")).child(text.into())
 }
 
 impl Render for DriveView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let unreachable = match &self.projects {
-            Load::Ready(p) => p.unreachable.iter().map(|(m, e)| format!("{m}: {e}")).collect::<Vec<_>>(),
-            Load::Failed(e) => vec![e.clone()],
-            Load::Loading => Vec::new(),
-        };
+        let unreachable = banners(&self.projects, crate::daemon::machine_connected);
         let side = self
             .tree_panel(cx)
             .flex()
@@ -893,6 +953,85 @@ mod tests {
         view.update_in(cx, |v, window, cx| v.read("Makefile".into(), window, cx));
         cx.run_until_parked();
         view.update(cx, |v, _| assert_ne!(v.code.as_ref().unwrap().1.entity_id(), editor.entity_id(), "another file, another language"));
+    }
+
+    /// t-5c5zg2qh: after an upgrade a restored Drive pane stayed on "Loading…" and an empty reader.
+    struct Flaky {
+        fail: std::sync::atomic::AtomicBool,
+        entries: Mutex<Vec<Entry>>,
+    }
+
+    impl Backend for Flaky {
+        fn projects(&self) -> Result<Projects, String> {
+            Ok(Projects { projects: vec![Project { id: "local/drive/hay-kot/ktrlr".into(), machine: "local".into(), name: "hay-kot/ktrlr".into(), documents: 1 }], unreachable: vec![] })
+        }
+
+        fn list(&self, _: &str) -> Result<Vec<Entry>, String> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the daemon is starting".into());
+            }
+            Ok(self.entries.lock().unwrap().clone())
+        }
+
+        fn read(&self, project: &str, path: &str) -> Result<Document, String> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("the daemon is starting".into());
+            }
+            Ok(Document { project: project.into(), path: path.into(), kind: Kind::Markdown, title: Some("Plan".into()), front_matter: None, body: "# Plan\n".into(), modified: "2026-12-05T12:00:00Z".into() })
+        }
+
+        fn file(&self, _: &str, path: &str) -> Result<FileBytes, FileError> {
+            Err(FileError::NotFound(path.into()))
+        }
+    }
+
+    fn restored(cx: &mut gpui::TestAppContext, fail: bool) -> (Arc<Flaky>, gpui::Entity<DriveView>, &mut gpui::VisualTestContext) {
+        cx.update(ktrlr_shell::init);
+        let flaky = Arc::new(Flaky { fail: std::sync::atomic::AtomicBool::new(fail), entries: Mutex::new(vec![entry("plans/plan.md", Kind::Markdown)]) });
+        let backend: Arc<dyn Backend> = flaky.clone();
+        let props = json!({ "project": "local/drive/hay-kot/ktrlr", "path": "plans/plan.md" });
+        let (view, cx) = cx.add_window_view(|window, cx| DriveView::new(backend, &props, window, cx));
+        cx.run_until_parked();
+        (flaky, view, cx)
+    }
+
+    #[gpui::test]
+    fn a_pane_restored_with_a_document_loads_its_tree_and_the_document(cx: &mut gpui::TestAppContext) {
+        let (_, view, cx) = restored(cx, false);
+        view.update(cx, |v, _| {
+            assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 1), "the tree loads, not Loading… forever");
+            assert!(matches!(v.document, Some(super::Load::Ready(_))), "the document loads");
+        });
+    }
+
+    #[gpui::test]
+    fn a_failed_load_offers_retry_and_a_reconnect_reads_everything_again(cx: &mut gpui::TestAppContext) {
+        let (flaky, view, cx) = restored(cx, true);
+        view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Failed(_)) && matches!(v.document, Some(super::Load::Failed(_)))));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let retry = cx.debug_bounds("drive-tree-retry").expect("an error with Retry, not Loading…");
+        assert!(cx.debug_bounds("drive-reader-retry").is_some());
+
+        flaky.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        cx.simulate_click(retry.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(_)) && matches!(v.document, Some(super::Load::Ready(_))), "Retry reads it all again"));
+
+        flaky.entries.lock().unwrap().push(entry("plans/next.md", Kind::Markdown));
+        crate::daemon::count_connect_for_test();
+        view.update_in(cx, |v, window, cx| v.changed(window, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, _| assert!(matches!(v.entries, super::Load::Ready(ref e) if e.len() == 2), "a reconnect reads the tree again with no drive.changed"));
+    }
+
+    #[test]
+    fn machine_banners_follow_the_live_link() {
+        use super::{Load, banners, unreachable_came_back};
+        let projects = Load::Ready(Projects { projects: vec![], unreachable: vec![("lab-agent-01".into(), "the transport ended".into())] });
+        assert_eq!(banners(&projects, |_| false), ["lab-agent-01: the transport ended"]);
+        assert!(banners(&projects, |m| m == "lab-agent-01").is_empty(), "connected again: no stale banner");
+        assert!(unreachable_came_back(&projects, |m| m == "lab-agent-01"), "and the project list is read again");
+        assert!(!unreachable_came_back(&projects, |_| false));
     }
 
     fn entry(path: &str, kind: Kind) -> Entry {
