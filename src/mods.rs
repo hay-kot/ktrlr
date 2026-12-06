@@ -90,11 +90,56 @@ pub fn note_fonts(cx: &gpui::App) {
     *FONTS.lock().unwrap() = names;
 }
 
-/// The app's home: `$KTRLR_APP_HOME` (tests, experiments), else
-/// `$XDG_CONFIG_HOME/ktrlr`, else `~/.config/ktrlr`, on every OS.
+/// The app's home: `$KTRLR_APP_HOME` (experiments), else
+/// `$XDG_CONFIG_HOME/ktrlr`, else `~/.config/ktrlr`, on every OS. Tests
+/// always get a scratch home (`test_app_dir`).
 pub fn app_dir() -> PathBuf {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    env("KTRLR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("ktrlr"))
+    #[cfg(test)]
+    return test_app_dir().clone();
+    #[cfg(not(test))]
+    {
+        let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        env("KTRLR_APP_HOME").unwrap_or_else(|| env("XDG_CONFIG_HOME").unwrap_or_else(|| os_home().join(".config")).join("ktrlr"))
+    }
+}
+
+/// Where the app finds its daemon: the same home as `app_dir`.
+pub fn daemon_paths() -> ktrlr_proto::Paths {
+    #[cfg(test)]
+    return ktrlr_proto::Paths::from_lookup(|k| (k == "KTRLR_APP_HOME").then(|| test_app_dir().into()), Path::new("/nonexistent-test-home"));
+    #[cfg(not(test))]
+    ktrlr_proto::Paths::from_env()
+}
+
+/// Set by a test that runs another test in a child process on a home of its own.
+#[cfg(test)]
+pub const TEST_APP_HOME: &str = "KTRLR_TEST_APP_HOME";
+
+/// The test process's app home. A test must never read or write a real home: a
+/// terminal of a ktrlr window exports `KTRLR_APP_HOME`, and a developer's own
+/// features.json once turned the Drive view off under the gate's tests. So the
+/// environment's `KTRLR_APP_HOME`, `XDG_CONFIG_HOME` and `HOME` never count
+/// here; only `KTRLR_TEST_APP_HOME` does.
+#[cfg(test)]
+pub fn test_app_dir() -> &'static PathBuf {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        if let Some(home) = std::env::var_os(TEST_APP_HOME).filter(|v| !v.is_empty()) {
+            return home.into();
+        }
+        // No hook runs when a test process ends, so each one clears the homes of runs over a day old.
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+        for old in std::fs::read_dir(crate::test_tmp()).into_iter().flatten().flatten() {
+            let stale = old.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < day_ago);
+            if stale && old.file_name().to_string_lossy().starts_with("ktrlr-test-home-") {
+                let _ = std::fs::remove_dir_all(old.path());
+            }
+        }
+        let home = crate::test_tmp().join(format!("ktrlr-test-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("create the test app home");
+        home
+    })
 }
 
 pub fn mods_dir() -> PathBuf {
@@ -2162,6 +2207,52 @@ fn picked_files(paths: Option<Vec<PathBuf>>) -> ktrlr_shell::HostResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every home a test could find through the environment holds a features.json
+    /// that turns every feature off and a settings.json with a huge zoom. A test
+    /// that read any of them would see them; a Drive view test must still pass.
+    #[test]
+    fn tests_never_read_a_real_home() {
+        const CHILD: &str = "KTRLR_TEST_POISONED_HOME";
+        let all_off = || serde_json::to_string(&crate::features::registry().iter().map(|f| (f.id.clone(), false)).collect::<BTreeMap<_, _>>()).unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let poison = crate::test_tmp().join(format!("ktrlr-poisoned-home-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&poison);
+            for dir in [poison.clone(), poison.join("ktrlr"), poison.join("ktrlr-dev"), poison.join(".config/ktrlr"), poison.join(".config/ktrlr-dev")] {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("features.json"), all_off()).unwrap();
+                std::fs::write(dir.join("settings.json"), r#"{ "zoom": 4 }"#).unwrap();
+            }
+            for test in ["mods::tests::tests_never_read_a_real_home", "drive_view::tests::results_replace_the_tree_and_escape_brings_it_back"] {
+                let out = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", test, "--nocapture", "--test-threads=1"])
+                    .env(CHILD, &poison)
+                    .env("HOME", &poison)
+                    .env("USERPROFILE", &poison)
+                    .env("XDG_CONFIG_HOME", &poison)
+                    .env("XDG_DATA_HOME", &poison)
+                    .env("XDG_RUNTIME_DIR", &poison)
+                    .env("KTRLR_APP_HOME", poison.join("ktrlr-dev"))
+                    .env("KTRLR_DATA_HOME", &poison)
+                    .env("KTRLR_SOCKET", poison.join("daemon.sock"))
+                    .env_remove(TEST_APP_HOME)
+                    .output()
+                    .unwrap();
+                let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success() && log.contains("1 passed"), "{test}:\n{log}");
+            }
+            let _ = std::fs::remove_dir_all(&poison);
+            return;
+        }
+        let poison = PathBuf::from(std::env::var_os(CHILD).unwrap());
+        let paths = daemon_paths();
+        for path in [app_dir(), paths.config_home, paths.data_home, paths.run_dir, paths.socket] {
+            assert!(!path.starts_with(&poison), "{} is in a real home", path.display());
+        }
+        crate::features::load().unwrap();
+        assert!(crate::features::enabled("sessions"), "features.json came from a real home");
+        assert_ne!(std::fs::read_to_string(crate::features::path()).unwrap(), all_off());
+    }
 
     #[test]
     fn wsl_host_exec_preserves_explicit_cwd_and_guest_output_bytes() {

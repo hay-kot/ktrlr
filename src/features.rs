@@ -662,7 +662,7 @@ mod tests {
             let out = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "features::tests::features_json_reloads_and_keeps_the_last_good_choices", "--nocapture"])
                 .env("KTRLR_FEATURES_CHILD", "1")
-                .env("KTRLR_APP_HOME", &home)
+                .env(crate::mods::TEST_APP_HOME, &home)
                 .output()
                 .unwrap();
             let _ = std::fs::remove_dir_all(&home);

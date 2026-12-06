@@ -11344,7 +11344,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &format!("window::tests::{name}"), "--nocapture", "--test-threads=1"])
-            .env("KTRLR_APP_HOME", &home)
+            .env(crate::mods::TEST_APP_HOME, &home)
             .env("KTRLR_TEST_WINDOW", name)
             .envs(env.iter().copied())
             .output()

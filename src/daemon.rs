@@ -1293,7 +1293,7 @@ fn failed(e: &RpcError) -> Status {
 }
 
 fn supervise() {
-    let paths = Paths::from_env();
+    let paths = crate::mods::daemon_paths();
     let mut backoff = Duration::from_secs(1);
     loop {
         let launcher = ktrl_path().filter(|p| p.is_file()).map(launcher);
@@ -1440,7 +1440,7 @@ fn refresh_stale_loop() {
         if !with_machines(Machines::not_connected) {
             continue;
         }
-        let client = ktrlr_client::connect_existing(&Paths::from_env(), &client_name());
+        let client = ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name());
         let mut client = match client {
             Ok(client) => client,
             Err(e) => {
@@ -1512,7 +1512,7 @@ pub fn call(method: &str, params: Value) -> Result<Value, RpcError> {
     // A kept connection may have died with its daemon: one fresh try.
     for attempt in 0..2 {
         if slot.is_none() {
-            *slot = Some(ktrlr_client::connect_existing(&Paths::from_env(), &client_name())?);
+            *slot = Some(ktrlr_client::connect_existing(&crate::mods::daemon_paths(), &client_name())?);
         }
         match slot.as_mut().expect("connected above").call(method, params.clone()) {
             Err(e) if e.kind() == ErrorKind::Unavailable && attempt == 0 => *slot = None,
