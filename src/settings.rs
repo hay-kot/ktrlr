@@ -143,6 +143,8 @@ const HIVE_LIGHT: Palette = Palette {
     colors: &[
         ("surface", "#ffffff"),
         ("canvas", "#ffffff"),
+        // Selected text in a tree: the accent darkened to its ansi11, because #f5a524 on a near-white row reads at about 2:1.
+        ("focus", "#a8740f"),
         ("chrome", "#f6f8fa"),
         ("popover", "#eceff4"),
         ("raised", "#e4e8ef"),
