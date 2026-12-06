@@ -2036,8 +2036,9 @@ element a file/folder drag source for terminals. Omit `on` (or use null)
 for local paths; remote paths retain their source machine. Ordinary clicks
 still work; dropping outside a terminal cancels without pasting.
 A terminal on the source machine receives quoted paths without Enter.
-Local files dropped onto a remote terminal are copied there like an OS file
-drop; local folders and remote paths dropped onto another machine are refused.
+Local files and folders dropped onto a remote terminal are copied there like an
+OS file drop (a folder goes as a tar that is unpacked there, under a free name);
+remote paths dropped onto another machine are refused.
 Paths containing control characters are rejected, including clipboard files.
 `.on_hover((hovered, cx) => …)` reports pointer entry and exit on buttons
 and other interactive controls too.

@@ -1,7 +1,9 @@
 //! Routing and pasting paths without treating another machine's files as local.
 
 use ktrlr_shell::DraggedPaths;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn validate_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), &'static str> {
     let mut any = false;
@@ -29,9 +31,63 @@ pub(super) fn validate_upload(paths: &[PathBuf]) -> Result<(), &'static str> {
     validate_paths(paths.iter().map(|p| p.to_string_lossy()))
 }
 
-/// Why this one item can't be copied to another machine; the rest of a drop still goes.
-pub(super) fn upload_refusal(path: &std::path::Path) -> Option<&'static str> {
-    path.is_dir().then_some("Copying local folders to another machine is not supported yet. Drop the folder into a terminal on this computer instead.")
+/// A local folder packed for `hc put` as one tar file named exactly like the folder. Core keeps
+/// the name and makes it free there, also against a directory (`proj` -> `proj-2`), so the folder
+/// [`UNPACK`] makes under that name never merges into an earlier drop. Drop the result with
+/// [`discard_pack`].
+pub(super) fn pack_folder(folder: &Path) -> Result<PathBuf, String> {
+    static PACKS: AtomicU64 = AtomicU64::new(0);
+    let name = folder.file_name().ok_or("the folder has no name")?;
+    let dir = std::env::temp_dir().join("ktrlr-drops").join(format!("{}-{}", std::process::id(), PACKS.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let pack = dir.join(name);
+    // `-C folder .` keeps the folder's name out of the entries; COPYFILE_DISABLE keeps macOS tar from adding `._` files.
+    let packed = Command::new("tar").env("COPYFILE_DISABLE", "1").arg("-cf").arg(&pack).arg("-C").arg(folder).arg(".").output();
+    match packed {
+        Ok(out) if out.status.success() => Ok(pack),
+        failed => {
+            discard_pack(&pack);
+            Err(match failed {
+                Ok(out) => format!("tar could not pack it: {}", String::from_utf8_lossy(&out.stderr).trim()),
+                Err(e) => format!("cannot run tar: {e}"),
+            })
+        }
+    }
+}
+
+pub(super) fn discard_pack(pack: &Path) {
+    if let Some(dir) = pack.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Run by `sh` on the terminal's machine with the path `hc put` gave the pack as `$1`: makes it a
+/// folder of that name. A failed unpack leaves nothing behind.
+const UNPACK: &str = r#"set -e
+mv -- "$1" "$1.tar"
+trap 'rm -f -- "$1.tar"' EXIT
+mkdir -- "$1"
+tar -xf "$1.tar" -C "$1" || { rm -rf -- "$1"; exit 1; }"#;
+
+/// `hc exec` argv that unpacks the pack `hc put` landed at `landed` on `machine`.
+pub(super) fn unpack_args(machine: &str, landed: &str) -> Vec<String> {
+    ["exec", "--json", "--on", machine, "--", "sh", "-c", UNPACK, "sh", landed].map(str::to_owned).to_vec()
+}
+
+/// `hc exec --json`'s answer: ok when the program exited 0, else what it or hc said.
+pub(super) fn exec_answer(stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
+    use base64::Engine;
+    let reply: serde_json::Value = serde_json::from_slice(stdout).unwrap_or_default();
+    if reply["code"] == 0 {
+        return Ok(());
+    }
+    let said = reply["stderr"].as_str().and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok()).map(|b| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default();
+    let hc_said = String::from_utf8_lossy(stderr).trim().to_owned();
+    Err(match (said.is_empty(), hc_said.is_empty()) {
+        (false, _) => format!("unpacking it there failed: {said}"),
+        (true, false) => hc_said,
+        (true, true) => "unpacking it there failed".to_owned(),
+    })
 }
 
 /// Paths as the destination shell reads them, with a trailing space, never Enter.
@@ -147,28 +203,53 @@ mod tests {
     }
 
     #[test]
-    fn folder_uploads_are_refused_one_by_one() {
+    fn a_folder_packs_under_its_own_name_and_unpacks_into_a_folder_of_the_landed_name() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
             fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
         }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = Scratch(std::env::temp_dir().join(format!("ktrlr-paths-{}-{stamp}", std::process::id())));
-        std::fs::create_dir(&root.0).unwrap();
-        let file = root.0.join("O'Brien 中文.txt");
-        std::fs::write(&file, "test").unwrap();
-        assert!(validate_upload(&[file.clone(), root.0.clone()]).is_ok());
-        assert_eq!(upload_refusal(&file), None);
-        let error = upload_refusal(&root.0).unwrap();
-        assert!(error.contains("Copying local folders"));
-        // Reject only the transfer: local and same-machine remote folder paths still paste.
-        assert!(quote_paths(vec![root.0.to_string_lossy().into_owned()], "t1", cfg!(windows)).is_ok());
-        assert!(quote_paths(vec!["/remote/a folder".into()], "remote/t1", true).is_ok());
+        let folder = root.0.join("O'Brien 中文");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("sub/a.txt"), "test").unwrap();
+        std::fs::write(folder.join(".hidden"), "h").unwrap();
+        assert!(validate_upload(&[folder.clone()]).is_ok());
+
+        let pack = pack_folder(&folder).unwrap();
+        assert_eq!(pack.file_name(), folder.file_name(), "the pack keeps the folder's name for hc put");
+        let landed = root.0.join("landed");
+        std::fs::copy(&pack, &landed).unwrap();
+        discard_pack(&pack);
+        assert!(!pack.exists());
+
         #[cfg(unix)]
         {
-            let link = root.0.join("folder-link");
-            std::os::unix::fs::symlink(&root.0, &link).unwrap();
-            assert_eq!(upload_refusal(&link), Some(error));
+            let args = unpack_args("box", &landed.to_string_lossy());
+            assert_eq!(&args[..5], ["exec", "--json", "--on", "box", "--"]);
+            let unpacked = Command::new(&args[5]).args(&args[6..]).status().unwrap();
+            assert!(unpacked.success());
+            assert_eq!(std::fs::read_to_string(landed.join("sub/a.txt")).unwrap(), "test");
+            assert_eq!(std::fs::read_to_string(landed.join(".hidden")).unwrap(), "h");
+            assert!(!root.0.join("landed.tar").exists(), "the pack is gone once unpacked");
+
+            let broken = root.0.join("broken");
+            std::fs::write(&broken, "not a tar").unwrap();
+            let args = unpack_args("box", &broken.to_string_lossy());
+            assert!(!Command::new(&args[5]).args(&args[6..]).status().unwrap().success());
+            assert!(!broken.exists() && !root.0.join("broken.tar").exists(), "a failed unpack leaves nothing");
         }
+        // Local and same-machine remote folder paths still paste as paths.
+        assert!(quote_paths(vec![folder.to_string_lossy().into_owned()], "t1", cfg!(windows)).is_ok());
+        assert!(quote_paths(vec!["/remote/a folder".into()], "remote/t1", true).is_ok());
+    }
+
+    #[test]
+    fn exec_answer_says_why_an_unpack_failed() {
+        assert_eq!(exec_answer(br#"{"code":0,"stdout":"","stderr":""}"#, b""), Ok(()));
+        // "tar: bad\n"
+        let failed = exec_answer(br#"{"code":1,"stdout":"","stderr":"dGFyOiBiYWQK"}"#, b"");
+        assert_eq!(failed, Err("unpacking it there failed: tar: bad".to_owned()));
+        assert_eq!(exec_answer(b"", b"error: no machine box"), Err("error: no machine box".to_owned()));
     }
 }

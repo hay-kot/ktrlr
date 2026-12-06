@@ -933,14 +933,21 @@ impl TerminalView {
                     let (mut there, mut refused) = (Vec::new(), Vec::new());
                     for p in &paths {
                         let name = || if copies { "the pasted image".to_owned() } else { p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned() };
-                        if let Some(why) = drag_paths::upload_refusal(p) {
-                            refused.push((name(), why.to_owned()));
-                            continue;
-                        }
-                        let path = match crate::wsl::linux_path_if_active(p) {
+                        let pack = match p.is_dir().then(|| drag_paths::pack_folder(p)).transpose() {
+                            Ok(pack) => pack,
+                            Err(why) => {
+                                refused.push((name(), why));
+                                continue;
+                            }
+                        };
+                        let source = pack.as_deref().unwrap_or(p);
+                        let path = match crate::wsl::linux_path_if_active(source) {
                             Ok(path) => path,
                             Err(e) => {
                                 tracing::warn!("cannot send dropped path: {e}");
+                                if let Some(pack) = &pack {
+                                    drag_paths::discard_pack(pack);
+                                }
                                 refused.push((name(), e));
                                 continue;
                             }
@@ -949,7 +956,16 @@ impl TerminalView {
                         if copies {
                             let _ = std::fs::remove_file(p);
                         }
-                        match out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr)) {
+                        let mut landed = out.map_err(|e| e.to_string()).and_then(|o| put_answer(&o.stdout, &o.stderr));
+                        if let Some(pack) = pack {
+                            drag_paths::discard_pack(&pack);
+                            let machine = addr.split_once('/').map_or("", |(machine, _)| machine);
+                            landed = landed.and_then(|there| {
+                                let out = crate::core_bin::command().args(drag_paths::unpack_args(machine, &there)).output().map_err(|e| e.to_string())?;
+                                drag_paths::exec_answer(&out.stdout, &out.stderr).map(|()| there)
+                            });
+                        }
+                        match landed {
                             Ok(path) => there.push(path),
                             Err(why) => refused.push((name(), why)),
                         }

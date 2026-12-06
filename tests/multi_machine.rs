@@ -308,6 +308,7 @@ const DISK_AND_PROCESS: &[(&str, &str)] = &[
     ("src/spawn.rs", "helper for the listed callers"),
     ("src/telemetry.rs", "app state: telemetry queue"),
     ("src/terminal.rs", "home-only: drop and paste staging on this computer"),
+    ("src/terminal/drag_paths.rs", "home-only: packs a dropped folder on this computer for hc put"),
     ("src/update.rs", "app state: self-update of the app bundle"),
     ("src/update_notes.rs", "app state: notes cache"),
     ("src/window.rs", "app state: layouts"),
