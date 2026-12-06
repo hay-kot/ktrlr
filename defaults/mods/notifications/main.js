@@ -235,8 +235,11 @@ export default class Notifications extends View {
       .child(h_flex().px(8).pb(6).gap(1).items_center().flex_none()
         .children(FILTERS.map(f => this.pill(t, f, rows.filter(f.test).length)))
         .child(unreadSwitch))
+      // ui::search_field's look: a 28 px outlined box on canvas with the magnifier, as in Drive and Tasks.
       .child(div().px(12).pb(8).flex_none()
-        .child(Input.new(this.input).w_full().h(26).px(9).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12).text_color(t.foreground)))
+        .child(h_flex().h(28).px(9).gap(6).items_center().rounded(7).border_1().border_color(t.border).bg(t.canvas)
+          .child(svg("mods/workspace-chrome/search.svg").size(13).flex_none().text_color(t.dim))
+          .child(Input.new(this.input).flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground))))
       .child(div().h(1).bg(t.border).flex_none())
       .child(rows.length === 0 && this.rows !== null
         ? empty("No notifications yet")
