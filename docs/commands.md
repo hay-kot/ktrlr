@@ -612,28 +612,45 @@ Show the Runs page: every run the daemon has, newest first, with a status and a 
 
 ## `inbox.open`
 
-Open an inbox as a tab: the inbox view with its items newest first under Today, Yesterday, This week and Older, and the selected item's details. inbox is `<machine>/<sheet>/<node>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature.
+Open an inbox as a tab: the inbox view with its items newest first under Today, Yesterday, This week and Older, and the selected item's details. inbox is `<machine>/<id>` as `ktrl inbox list` shows it (default: the one selected in the Inbox panel, else the first). A tab that shows the inbox already is shown instead. The inbox counts as read after it has been open for about two seconds. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `inbox` | no |
 
-## `flow.open`
+## `workflow.open`
 
-Open an inbox sheet as a tab: the flow view, a read-only graph of the sheet's nodes (sources, scripts, inboxes) and the wires between them. Drag the canvas to pan, scroll with Cmd (Ctrl off macOS) held or use the +/- buttons to zoom, and Fit shows the whole graph. sheet is `<machine>/<sheet>` as the Inbox panel lists it, or a bare `<sheet>` for this machine. A tab that shows the sheet already is shown instead. A click on a sheet's heading in the Inbox panel does the same. Needs the inbox feature.
+Open a workflow as a tab: the workflow view, a graph of the workflow's nodes (sources, scripts, deliver nodes) and the wires between them. Drag the canvas to pan, scroll with Cmd (Ctrl off macOS) held or use the +/- buttons to zoom, and Fit shows the whole graph. workflow is `<machine>/<id>` (`ktrl workflow list`), or a bare `<id>` for this machine. A tab that shows the workflow already is shown instead. A click on a row of the Workflows panel does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
-| `sheet` | yes |
+| `workflow` | yes |
+
+## `workflow.new`
+
+Make an empty workflow named "New workflow" (`workflow.create` of the daemon) on machine (default: this one) and open it as `workflow.open` does. The + button of the Workflows section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `machine` | no |
+
+## `workflow.delete`
+
+Delete a workflow (`workflow.delete` of the daemon): its file goes, the items it delivered stay in their inboxes, and its tabs close. workflow is `<machine>/<id>` or a bare `<id>` for this machine. A person confirms first unless confirmed is true; an agent's call deletes at once. A row's menu in the Workflows section does the same. Needs the inbox feature.
+
+| Argument | Required |
+|---|---|
+| `workflow` | yes |
+| `confirmed` | no |
 
 ## `inbox.refresh`
 
-Poll the workflow sources now (`workflow.refresh` of the daemon): the sources that feed inbox (`<machine>/<sheet>/<node>`), or those of sheet (`<machine>/<sheet>`), or without either the focused inbox tab's inbox (the `r` key), else every sheet the panel lists, on every machine. It answers at once; the items come in as the poll finishes. Needs the inbox feature.
+Poll the workflow sources now (`workflow.refresh` of the daemon): the sources of the workflows that deliver to inbox (`<machine>/<id>`), or those of workflow (`<machine>/<id>`), or without either the focused inbox tab's inbox (the `r` key), else every workflow on every machine that answers. It answers at once; the items come in as the poll finishes. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
 | `inbox` | no |
-| `sheet` | no |
+| `workflow` | no |
 
 ## `inbox.archive`
 
@@ -670,7 +687,7 @@ In an inbox tab, open the selected item's link in the browser. The `o` and Enter
 
 ## `inbox.seen`
 
-Mark an inbox seen now (`inbox.seen` of the daemon): inbox is `<machine>/<sheet>/<node>` (default: the focused inbox tab's). The `shift-a` key does it. It answers at once.
+Mark an inbox seen now (`inbox.seen` of the daemon): inbox is `<machine>/<id>` (default: the focused inbox tab's). The `shift-a` key does it. It answers at once.
 
 | Argument | Required |
 |---|---|
@@ -705,7 +722,7 @@ In an inbox tab, clear the search; with no search, clear the selection. The Esc 
 
 ## `inbox.tags`
 
-Open Edit for an inbox's or a folder's tags (`tag.edit` of the daemon). kind is inbox (id `<machine>/<sheet>/<node>`, the default) or folder (id `<machine>/<sheet>/<folder>`, as `inbox.list` shows it). The Inbox panel's right-click menu does the same. Needs the inbox feature.
+Open Edit for an inbox's or a folder's tags (`tag.edit` of the daemon). kind is inbox (id `<machine>/<id>`, the default) or folder (id `<machine>/<id>`, as `inbox.list` shows it). The Inbox panel's right-click menu does the same. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|
@@ -714,7 +731,7 @@ Open Edit for an inbox's or a folder's tags (`tag.edit` of the daemon). kind is 
 
 ## `inbox.panel`
 
-Swap the Code sidebar between its sessions sections and the Inbox section alone. show is inbox or sessions; without it the sidebar flips. The tab keeps the sections it had and gets them back. Needs the inbox feature.
+Swap the Code sidebar between its sessions sections and the Inbox and Workflows sections alone. show is inbox or sessions; without it the sidebar flips. The tab keeps the sections it had and gets them back. Needs the inbox feature.
 
 | Argument | Required |
 |---|---|

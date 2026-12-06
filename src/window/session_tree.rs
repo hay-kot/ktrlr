@@ -140,6 +140,7 @@ enum Section {
     Chats,
     Pinned,
     Inbox,
+    Workflows,
 }
 
 impl AppWindow {
@@ -177,6 +178,7 @@ impl AppWindow {
             "chats" => self.render_session_tree(block, true, cx),
             "pinned" => self.render_pinned(block, cx),
             crate::inbox_view::PANEL_VIEW => self.render_inbox_panel(block, cx),
+            crate::flow_view::PANEL_VIEW => self.render_workflows_panel(block, cx),
             crate::inbox_view::VIEW => match self.inbox_views.get(block) {
                 Some((inbox, _)) => inbox.clone().into_any_element(),
                 None => div().into_any_element(),
@@ -443,6 +445,20 @@ impl AppWindow {
             .into_any_element()
     }
 
+    /// The Workflows section: the heading every section has, then the panel's rows.
+    fn render_workflows_panel(&self, block: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some((panel, _)) = &self.workflows_panel else { return div().into_any_element() };
+        let count = panel.read(cx).count();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .child(self.tree_heading(block, count, Section::Workflows, cx))
+            .child(div().flex_1().min_h_0().child(panel.clone()))
+            .into_any_element()
+    }
+
     /// A pin whose target the app cannot find: dimmed and never hidden, so Unpin is always there.
     fn missing_pin_row(&self, el: Stateful<Div>, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
         let NodeId::Pin(key) = &row.id else { return el };
@@ -518,7 +534,7 @@ impl AppWindow {
 
     /// Swaps the sidebar between the sessions' sections and the Inbox section. It stays while the feature is on, lit while the inbox shows.
     fn inbox_swap_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let showing = self.sidebar_sections().iter().filter(|(_, on)| *on).map(|(id, _)| id.as_str()).eq([crate::inbox_view::SECTION]);
+        let showing = self.sidebar_sections().iter().filter(|(_, on)| *on).map(|(id, _)| id.clone()).eq(self.inbox_sections());
         let tip = if showing { "Show sessions" } else { "Show inbox" };
         sidebar_icons::header_button("inbox-swap", Icon::Layers)
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
@@ -560,13 +576,14 @@ impl AppWindow {
         let folded = self.shown_chrome().find(block).is_some_and(|n| n.collapsed);
         let section = block.to_owned();
         let menu_section = section.clone();
-        let (chats, pinned, inbox) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox);
-        let heading_id = if pinned { "pinned-heading" } else if inbox { "inbox-heading" } else { "sessions-heading" };
+        let (chats, pinned, inbox, workflows) = (kind == Section::Chats, kind == Section::Pinned, kind == Section::Inbox, kind == Section::Workflows);
+        let heading_id = if pinned { "pinned-heading" } else if inbox { "inbox-heading" } else if workflows { "workflows-heading" } else { "sessions-heading" };
         let label = match kind {
             Section::Sessions => "Sessions".to_owned(),
             Section::Chats => crate::sessions::CHATS_LABEL.to_owned(),
             Section::Pinned => "Pinned".to_owned(),
             Section::Inbox => "Inbox".to_owned(),
+            Section::Workflows => "Workflows".to_owned(),
         };
         let chevron = icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }, sidebar_icons::CHEVRON, c("dim"));
         let count = div().when(count > 0, |d| d.text_color(c("dim")).child(count.to_string()));
@@ -596,7 +613,12 @@ impl AppWindow {
                     .tooltip(|_, cx| cx.new(|_| Tip("Refresh".into())).into())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| this.run("inbox.refresh", json!({}), window, cx))),
-            )).when(!pinned && !inbox, |d| d.child(
+            )).when(workflows, |d| d.child(
+                sidebar_icons::header_button("workflows-new", Icon::Plus)
+                    .tooltip(|_, cx| cx.new(|_| Tip("New workflow".into())).into())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| this.run("workflow.new", json!({}), window, cx))),
+            )).when(!pinned && !inbox && !workflows, |d| d.child(
                 sidebar_icons::header_button("sessions-new", Icon::Plus)
                     .debug_selector(|| "sessions-new".to_owned())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -824,6 +846,18 @@ impl AppWindow {
     /// The right-click menu of an inbox (`kind` "inbox") or a folder heading ("folder"): Edit tags for now.
     pub(super) fn open_inbox_menu(&mut self, kind: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let spec = items_menu(&[("Edit tags...".to_owned(), "square-pen", "inbox.tags", json!({ "kind": kind, "id": id }), false)]);
+        self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
+    }
+
+    /// The menu of a workflow row, from its ⋮ button (`anchor`, which the menu hangs from) or a right-click.
+    pub(super) fn open_workflow_menu(&mut self, workflow: &str, anchor: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bounds) = anchor {
+            ktrlr_shell::clicked::set(bounds);
+        }
+        let spec = items_menu(&[
+            ("Refresh".to_owned(), "rotate-ccw", "inbox.refresh", json!({ "workflow": workflow }), false),
+            ("Delete workflow".to_owned(), "x", "workflow.delete", json!({ "workflow": workflow }), true),
+        ]);
         self.open_overlay(crate::mods::new_overlay_id(), spec, window, cx);
     }
 

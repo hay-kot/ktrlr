@@ -174,6 +174,20 @@
                   }
                 },
                 {
+                  "id": "workflows",
+                  "title": "Workflows",
+                  "type": "block",
+                  "background": "section_body",
+                  "hidden": true,
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 90,
+                  "content": {
+                    "view": "workflows-panel"
+                  }
+                },
+                {
                   "id": "chats",
                   "title": "Chats",
                   "type": "block",

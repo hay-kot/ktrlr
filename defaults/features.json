@@ -49,9 +49,9 @@
       "default": false,
       "experimental": true,
       "adds": {
-        "nodes": ["inbox"],
-        "views": [{ "kind": "inbox", "title": "Inbox", "icon": "inbox", "view": "inbox", "where": ["commands"], "own_header": true }, { "kind": "flow", "title": "Flow", "icon": "flow", "view": "flow", "where": ["commands"], "own_header": true }],
-        "commands": ["inbox.open", "flow.open", "inbox.refresh", "inbox.archive", "inbox.tags", "inbox.next", "inbox.prev", "inbox.open_url", "inbox.seen", "inbox.search", "inbox.sort", "inbox.escape", "inbox.panel"]
+        "nodes": ["inbox", "workflows"],
+        "views": [{ "kind": "inbox", "title": "Inbox", "icon": "inbox", "view": "inbox", "where": ["commands"], "own_header": true }, { "kind": "workflow", "title": "Workflow", "icon": "flow", "view": "workflow", "where": ["commands"], "own_header": true }],
+        "commands": ["inbox.open", "workflow.open", "workflow.new", "workflow.delete", "inbox.refresh", "inbox.archive", "inbox.tags", "inbox.next", "inbox.prev", "inbox.open_url", "inbox.seen", "inbox.search", "inbox.sort", "inbox.escape", "inbox.panel"]
       }
     }
   ]

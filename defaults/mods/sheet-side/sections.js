@@ -4,7 +4,7 @@ import { findNode } from "./sidebar.js";
 // The sidebar's sections are the titled children of this column. A layout or
 // a mod adds one by putting a block with a `title` there; nothing else lists them.
 export const SECTIONS = "sidebar-lists";
-const ICONS = { pinned: "pin", sessions: "git-branch", terminals: "terminal", agents: "circle-check", spaces: "layers", inbox: "inbox", chats: "message-square" };
+const ICONS = { pinned: "pin", sessions: "git-branch", terminals: "terminal", agents: "circle-check", spaces: "layers", inbox: "inbox", workflows: "git-branch", chats: "message-square" };
 
 export function sidebarSections(root = layout()) {
   return (findNode(root, SECTIONS)?.children ?? [])

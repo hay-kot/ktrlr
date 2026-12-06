@@ -1,6 +1,6 @@
-//! The flow view: one inbox sheet as a graph of nodes and wires. It opens as a tab
-//! (`{ "view": "flow", "props": { "sheet": "<machine>/<sheet>" } }`) from `flow.open` or a click
-//! on a sheet's heading in the Inbox panel. The daemon owns the sheet: the view reads
+//! The workflow view: one workflow as a graph of nodes and wires. It opens as a tab
+//! (`{ "view": "workflow", "props": { "workflow": "<machine>/<id>" } }`) from `workflow.open` or a click
+//! on a row of the Workflows panel. The daemon owns the sheet: the view reads
 //! `workflow.get` and reads again when an `inbox.*` event moves `daemon::inbox_changes`. The
 //! person moves nodes, draws or removes wires and edits a node's fields in a drawer on a local draft,
 //! and Save sends the whole graph through `workflow.put`. Preview runs the saved sheet through
@@ -8,6 +8,7 @@
 
 pub mod edit;
 pub mod geometry;
+pub mod panel;
 pub mod preview;
 pub mod sheet;
 
@@ -28,7 +29,10 @@ use edit::Draft;
 use preview::Preview;
 use sheet::{FieldKind, FieldSpec, Graph, Sheet};
 
-pub const VIEW: &str = "flow";
+pub const VIEW: &str = "workflow";
+/// The sidebar section id of the Workflows panel, and the content id its view answers to.
+pub const SECTION: &str = "workflows";
+pub const PANEL_VIEW: &str = "workflows-panel";
 
 const DRAWER: Spec = Spec { key: "flow.drawer", side: Side::Right, default: Size::Px(360.0), min: 280.0, max_share: 0.6 };
 const CODE_FIELD_HEIGHT: f32 = 220.0;
@@ -56,13 +60,13 @@ fn mono() -> SharedString {
     settings::get().font_family.clone().into()
 }
 
-/// A sheet is `<machine>/<sheet>`, or a bare `<sheet>` for this machine. Answers the first form.
-pub fn normalize_sheet(sheet: &str) -> Result<String, String> {
-    let parts: Vec<&str> = sheet.split('/').collect();
+/// A workflow is `<machine>/<id>`, or a bare `<id>` for this machine. Answers the first form.
+pub fn normalize_workflow(workflow: &str) -> Result<String, String> {
+    let parts: Vec<&str> = workflow.split('/').collect();
     match parts.as_slice() {
         [name] if !name.is_empty() => Ok(format!("local/{name}")),
-        [machine, name] if !machine.is_empty() && !name.is_empty() => Ok(sheet.to_owned()),
-        _ => Err(format!("sheet {sheet:?} is <machine>/<sheet> or <sheet>, as `ktrl inbox sheet list` or the Inbox panel shows it")),
+        [machine, name] if !machine.is_empty() && !name.is_empty() => Ok(workflow.to_owned()),
+        _ => Err(format!("workflow {workflow:?} is <machine>/<id> or <id>, as `ktrl workflow list` or the Workflows panel shows it")),
     }
 }
 
@@ -165,7 +169,7 @@ type Point2 = gpui::Point<Pixels>;
 
 impl FlowView {
     pub fn from_props(props: &Value, cx: &mut Context<Self>) -> Self {
-        let sheet = props["sheet"].as_str().unwrap_or_default().to_owned();
+        let sheet = props["workflow"].as_str().unwrap_or_default().to_owned();
         // A watcher outlives the test that made it, and the next test that changes daemon state wakes its task from another thread.
         let changes = (!cfg!(test)).then(daemon::watch);
         let watch = cx.spawn(async move |this, cx| {
@@ -1105,14 +1109,14 @@ impl Render for FlowView {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_sheet;
+    use super::normalize_workflow;
 
     #[test]
-    fn a_bare_sheet_is_local_and_a_qualified_one_stays() {
-        assert_eq!(normalize_sheet("work").unwrap(), "local/work");
-        assert_eq!(normalize_sheet("box/work").unwrap(), "box/work");
-        for bad in ["", "/work", "box/", "a/b/c"] {
-            assert!(normalize_sheet(bad).is_err(), "{bad:?}");
+    fn a_bare_workflow_is_local_and_a_qualified_one_stays() {
+        assert_eq!(normalize_workflow("wf-3k9x0abq").unwrap(), "local/wf-3k9x0abq");
+        assert_eq!(normalize_workflow("box/wf-3k9x0abq").unwrap(), "box/wf-3k9x0abq");
+        for bad in ["", "/wf-3k9x0abq", "box/", "a/b/c"] {
+            assert!(normalize_workflow(bad).is_err(), "{bad:?}");
         }
     }
 }

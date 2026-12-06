@@ -81,10 +81,11 @@ pub fn is_page_space(id: &str) -> bool {
 
 const INBOX_SPACE_PREFIX: &str = "inbox:";
 
-/// The space an inbox's tab (or a sheet's flow tab) lives in, so it sits beside the sessions
-/// instead of inside whichever one is active. `inbox` is the inbox or sheet id, which already
-/// names its machine. Window view state like a page space: never a session, never in a
-/// machine's document.
+const WORKFLOW_SPACE_PREFIX: &str = "workflow:";
+
+/// The space an inbox's tab lives in, so it sits beside the sessions instead of inside whichever
+/// one is active. `inbox` is the inbox id, which already names its machine. Window view state like
+/// a page space: never a session, never in a machine's document.
 pub fn inbox_space(inbox: &str) -> String {
     format!("{INBOX_SPACE_PREFIX}{inbox}")
 }
@@ -93,9 +94,19 @@ pub fn is_inbox_space(id: &str) -> bool {
     id.starts_with(INBOX_SPACE_PREFIX)
 }
 
+/// The space a workflow's tab lives in, for the same reasons as `inbox_space`. `workflow` is
+/// `<machine>/<id>`.
+pub fn workflow_space(workflow: &str) -> String {
+    format!("{WORKFLOW_SPACE_PREFIX}{workflow}")
+}
+
+pub fn is_workflow_space(id: &str) -> bool {
+    id.starts_with(WORKFLOW_SPACE_PREFIX)
+}
+
 /// A space that exists only in this window and is no session.
 pub fn is_window_space(id: &str) -> bool {
-    is_page_space(id) || is_inbox_space(id)
+    is_page_space(id) || is_inbox_space(id) || is_workflow_space(id)
 }
 
 impl Space {
@@ -379,6 +390,8 @@ impl Model {
                 "Page"
             } else if is_inbox_space(space) {
                 "Inbox"
+            } else if is_workflow_space(space) {
+                "Workflow"
             } else {
                 return false;
             };

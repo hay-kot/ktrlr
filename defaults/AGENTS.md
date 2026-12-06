@@ -3258,8 +3258,11 @@ With it on, Code's sidebar has an Inbox section. Every machine runs its own
 inbox, and the section shows them all: each machine is a label, then its
 inboxes with no folder, then each folder with its inboxes, each with its
 unread count. An empty folder shows until a filter is on. A button in the sidebar's top bar swaps the sidebar between the
-sessions' sections and the Inbox section alone, and puts the sections back
-(each Code tab keeps its own). Clicking an inbox opens it as a tab in its own
+sessions' sections and the Inbox and Workflows sections alone, and puts the sections back
+(each Code tab keeps its own). Workflows have a section of their own beside Inbox: each machine is a label, then its
+workflows by title, and a row shows an alert mark with the error on hover when the workflow's file was refused or one of its
+nodes fails (otherwise the hover says when it last polled). Its + button makes a workflow (`workflow.new`), a click opens it, and a
+row's menu (the ⋮ button or a right-click) has Refresh and Delete. Clicking an inbox opens it as a tab in its own
 space, beside the sessions and never inside the active one: items
 newest first under Today, Yesterday, This week and Older, an unread mark on
 each new item, an Archived group below the list (closed by default, read when
@@ -3309,10 +3312,15 @@ error in the workflow's tab, not as a toast (only `daemon.json` errors toast).
   it goes to the next one, and the sort button next to the search box does the
   same. The tab keeps its search and sort with its other state, so they come
   back after a restart.
-- `inbox.panel {show?}` swaps the sidebar: `show` is `inbox` or `sessions`;
-  without it the sidebar flips.
-- `flow.open {sheet}` opens a workflow as a tab in its own space (`inbox:<machine>/<id>`): the flow view, a graph of its
-  nodes and wires. `sheet` is the workflow as `<machine>/<id>` (`ktrl workflow list`),
+- `inbox.panel {show?}` swaps the sidebar between the sessions' sections and the Inbox and Workflows sections:
+  `show` is `inbox` or `sessions`; without it the sidebar flips.
+- `workflow.new {machine?}` makes an empty workflow called "New workflow" on `machine` (default: this one) with
+  `workflow.create` and opens it. `workflow.delete {workflow, confirmed?}` deletes a workflow (`<machine>/<id>`, or a bare
+  `<id>` for this machine) with `workflow.delete` of the daemon and closes its tabs; a person is asked first unless
+  `confirmed` is true, and an agent's call deletes at once. The items it delivered stay in their inboxes.
+- `workflow.open {workflow}` opens a workflow as a tab in its own space (`workflow:<machine>/<id>`): the workflow view
+  (view kind `workflow`, props `{ "workflow": "<machine>/<id>" }`), a graph of its
+  nodes and wires. `workflow` is `<machine>/<id>` (`ktrl workflow list`),
   or a bare `<id>` for this machine, and a tab that shows the workflow already is shown
   instead. Each node is a card with its id, its type and a tinted left edge
   (sources, scripts and inboxes each have a tint), input ports on its left edge

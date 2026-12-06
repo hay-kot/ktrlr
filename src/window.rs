@@ -791,7 +791,9 @@ pub struct AppWindow {
     inbox_panel: Option<(Entity<crate::inbox_view::panel::InboxPanel>, Vec<Subscription>)>,
     /// The inbox view of each inbox pane in a tab, by pane id, with the subscription that carries its Refresh.
     inbox_views: HashMap<String, (Entity<crate::inbox_view::InboxView>, Subscription)>,
-    /// The flow view of each flow pane in a tab, by pane id.
+    /// The Workflows section of Code's sidebar, made with the inbox panel while the inbox feature is on.
+    workflows_panel: Option<(Entity<crate::flow_view::panel::WorkflowsPanel>, Vec<Subscription>)>,
+    /// The workflow view of each workflow pane in a tab, by pane id.
     flow_views: HashMap<String, Entity<crate::flow_view::FlowView>>,
     /// The sidebar sections a Code tab showed before the inbox panel took its place, by tab id (in memory: a restart falls back to every section).
     sections_before_inbox: HashMap<String, Vec<String>>,
@@ -869,6 +871,8 @@ pub struct AppWindow {
 
 /// The id `drive.diagram` gives the Drive page's view in its overlay id: it is no pane.
 const DRIVE_PAGE: &str = "page";
+/// What the + button of the Workflows section names a new workflow. Workflows keep their id when renamed, and the title is the file's `name:`.
+const NEW_WORKFLOW_TITLE: &str = "New workflow";
 
 /// `drive.diagrams --out`: each SVG as `diagram-<index>.svg` in `out`, which is made if missing.
 fn write_diagram_files(out: &std::path::Path, svgs: &[(usize, Arc<str>)]) -> Result<(), String> {
@@ -1017,6 +1021,7 @@ impl AppWindow {
             runs_view: Self::new_runs_view(window, cx),
             inbox_panel: None,
             inbox_views: HashMap::new(),
+            workflows_panel: None,
             flow_views: HashMap::new(),
             sections_before_inbox: HashMap::new(),
             failed_creates: Vec::new(),
@@ -1909,7 +1914,7 @@ impl AppWindow {
         self.sync_flow(window, cx);
     }
 
-    /// Each flow pane in a tab gets its own view of its sheet.
+    /// Each workflow pane in a tab gets its own view of its workflow.
     fn sync_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panes = self.view_blocks(crate::flow_view::VIEW);
         self.flow_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
@@ -1927,7 +1932,7 @@ impl AppWindow {
         }
     }
 
-    /// The flow tab takes its sheet's name once the sheet is read: `open_flow` knows only the id.
+    /// The workflow tab takes the workflow's title once it is read: `open_workflow` may know only the id.
     fn pane_titled(&mut self, pane: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.model.tab_of(pane).map(|t| t.id.clone()) else { return };
         let Some(tab) = self.model.tab_mut(&tab) else { return };
@@ -1956,6 +1961,7 @@ impl AppWindow {
             let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
             self.inbox_panel = Some((panel, vec![opened, redraw]));
         }
+        self.sync_workflows_panel(window, cx);
         let panes = self.view_blocks(crate::inbox_view::VIEW);
         self.inbox_views.retain(|id, _| panes.iter().any(|(p, _)| p == id));
         for (pane, props) in panes {
@@ -1993,6 +1999,33 @@ impl AppWindow {
         }
     }
 
+    /// The Workflows panel exists with the inbox panel, behind the same feature, and shows the selected row of the shown workflow tab.
+    fn sync_workflows_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::flow_view::panel::{PanelEvent, WorkflowsPanel};
+        if !crate::features::enabled("inbox") {
+            self.workflows_panel = None;
+            return;
+        }
+        if self.workflows_panel.is_none() {
+            let panel = cx.new(WorkflowsPanel::new);
+            let opened = cx.subscribe_in(&panel, window, |this, _, event: &PanelEvent, window, cx| match event {
+                PanelEvent::Open { workflow } => this.run("workflow.open", json!({ "workflow": workflow }), window, cx),
+                PanelEvent::Menu { workflow, anchor } => this.open_workflow_menu(workflow, *anchor, window, cx),
+            });
+            let redraw = cx.observe(&panel, |_, _, cx| cx.notify());
+            self.workflows_panel = Some((panel, vec![opened, redraw]));
+        }
+        let open = self.model.active_space().filter(|s| model::is_workflow_space(&s.id)).and_then(|s| s.active_tab()).and_then(|t| {
+            t.root.panes().into_iter().find_map(|n| match n.content() {
+                Some(Content::View { view, props }) if view == crate::flow_view::VIEW => props["workflow"].as_str().map(str::to_owned),
+                _ => None,
+            })
+        });
+        if let Some((panel, _)) = &self.workflows_panel {
+            panel.update(cx, |p, cx| p.select(open, cx));
+        }
+    }
+
     /// The inbox view an `inbox.*` reading command acts on: `pane` when given, else the one with the keyboard, else the focused pane's, else the only one.
     fn inbox_view_for(&self, a: &Value, window: &Window, cx: &App) -> Result<Entity<crate::inbox_view::InboxView>, String> {
         if let Some(pane) = a["pane"].as_str() {
@@ -2024,19 +2057,72 @@ impl AppWindow {
             panel.update(cx, |p, cx| p.select(Some(inbox.to_owned()), cx));
         }
         let name = self.inbox_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(inbox)).unwrap_or_else(|| inbox.rsplit('/').next().unwrap_or(inbox).to_owned());
-        self.open_in_own_space(crate::inbox_view::VIEW, "inbox", inbox, &name, window, cx)
+        self.open_in_own_space(crate::inbox_view::VIEW, "inbox", inbox, &model::inbox_space(inbox), &name, window, cx)
     }
 
-    /// The sheet's flow tab, in the sheet's own space like `open_inbox`'s.
-    fn open_flow(&mut self, sheet: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
-        let sheet = crate::flow_view::normalize_sheet(sheet)?;
-        // The view renames the tab to the workflow's title once it reads the file.
-        let name = sheet.rsplit('/').next().unwrap_or(&sheet).to_owned();
-        self.open_in_own_space(crate::flow_view::VIEW, "sheet", &sheet, &name, window, cx)
+    /// The workflow's tab, in the workflow's own space like `open_inbox`'s.
+    fn open_workflow(&mut self, workflow: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let workflow = crate::flow_view::normalize_workflow(workflow)?;
+        let name = self.workflows_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&workflow)).unwrap_or_else(|| workflow.rsplit('/').next().unwrap_or(&workflow).to_owned());
+        self.open_in_own_space(crate::flow_view::VIEW, "workflow", &workflow, &model::workflow_space(&workflow), &name, window, cx)
     }
 
-    /// Shows the view tab whose `prop` is `id`, finding it anywhere, else puts a new one in `model::inbox_space(id)`.
-    fn open_in_own_space(&mut self, kind: &str, prop: &str, id: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+    /// Makes an empty workflow on `machine` (default: this one) and opens it. The daemon names it by id, the title is the file's `name:`.
+    fn new_workflow(&mut self, machine: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut params = json!({ "title": NEW_WORKFLOW_TITLE });
+        if let Some(machine) = machine {
+            params["machine"] = json!(machine);
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { crate::daemon::call("workflow.create", params) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(reply) => {
+                    let id = reply["id"].as_str().unwrap_or_default().to_owned();
+                    if let Err(e) = this.open_workflow(&id, window, cx) {
+                        this.error_notice("Couldn't open the workflow", &e, window, cx);
+                    }
+                }
+                Err(e) => this.error_notice("Couldn't make the workflow", &e.message, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Asks a person before `workflow.delete`; a confirmed call deletes through the daemon and closes the workflow's tabs. The daemon keeps the items the workflow delivered, so the dialog says so.
+    fn delete_workflow(&mut self, workflow: &str, confirmed: bool, person: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let workflow = crate::flow_view::normalize_workflow(workflow)?;
+        if person && !confirmed {
+            let name = self.workflows_panel.as_ref().and_then(|(p, _)| p.read(cx).title_of(&workflow)).unwrap_or_else(|| workflow.clone());
+            let machine = workflow.split('/').next().unwrap_or(crate::new_session::LOCAL);
+            let detail = format!("{name} is removed from {}. The items it delivered stay in their inboxes.", crate::new_session::machine_label(machine));
+            self.ask("Delete workflow?", &detail, "Delete workflow", "workflow.delete", json!({ "workflow": workflow, "confirmed": true }), window, cx);
+            return Ok(json!({ "asked": true }));
+        }
+        let (target, params) = (workflow.clone(), json!({ "workflow": workflow }));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { crate::daemon::call("workflow.delete", params) }).await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => {
+                    let panes: Vec<String> = this
+                        .model
+                        .tabs()
+                        .flat_map(|t| t.root.panes())
+                        .filter(|n| matches!(n.content(), Some(Content::View { view, props }) if view == crate::flow_view::VIEW && props["workflow"] == target.as_str()))
+                        .map(|n| n.id.clone())
+                        .collect();
+                    for pane in panes {
+                        this.run("pane.close", json!({ "pane": pane }), window, cx);
+                    }
+                }
+                Err(e) => this.error_notice("Couldn't delete the workflow", &e.message, window, cx),
+            });
+        })
+        .detach();
+        Ok(json!({ "deleting": workflow }))
+    }
+
+    /// Shows the view tab whose `prop` is `id`, finding it anywhere, else puts a new one in `space`.
+    fn open_in_own_space(&mut self, kind: &str, prop: &str, id: &str, space: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let shown = self.model.tabs().find_map(|t| {
             let pane = t.root.panes().into_iter().find(|n| matches!(n.content(), Some(Content::View { view, props }) if view == kind && props[prop] == id))?;
             Some((t.id.clone(), pane.id.clone()))
@@ -2045,33 +2131,38 @@ impl AppWindow {
             self.model.select_tab(&tab);
             return Ok(json!({ "tab": tab, "pane": pane }));
         }
-        let space = model::inbox_space(id);
         let (tab, pane) = (self.model.fresh_id_on("tb", None), self.model.fresh_id_on("p", None));
         let content = Content::View { view: kind.to_owned(), props: json!({ prop: id }) };
-        let folder = self.folder_for(&space);
-        if !self.model.place_tab(&space, Tab::with_pane(&tab, name, Node::block(pane.clone(), content)), &folder, true) {
+        let folder = self.folder_for(space);
+        if !self.model.place_tab(space, Tab::with_pane(&tab, name, Node::block(pane.clone(), content)), &folder, true) {
             return Err(format!("cannot open {id:?} in {space:?}"));
         }
         self.sync_pane_views(window, cx);
         Ok(json!({ "space": space, "tab": tab, "pane": pane }))
     }
 
-    /// Swaps the Code sidebar between the sessions' sections and the inbox section alone. `inbox`: None flips.
+    /// The sections of the inbox side of the sidebar that this page has: the Inbox and the Workflows sections, in layout order.
+    fn inbox_sections(&self) -> Vec<String> {
+        inbox_side(&self.sidebar_sections())
+    }
+
+    /// Swaps the Code sidebar between the sessions' sections and the Inbox and Workflows sections alone. `inbox`: None flips.
     fn swap_inbox_panel(&mut self, inbox: Option<bool>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
         let sections = self.sidebar_sections();
-        if !sections.iter().any(|(id, _)| id == crate::inbox_view::SECTION) {
+        let side = inbox_side(&sections);
+        if !side.iter().any(|id| id == crate::inbox_view::SECTION) {
             return Err("this page's sidebar has no inbox section".to_owned());
         }
         let shown: Vec<String> = sections.iter().filter(|(_, on)| *on).map(|(id, _)| id.clone()).collect();
-        let showing = shown == [crate::inbox_view::SECTION];
+        let showing = shown == side;
         let want = inbox.unwrap_or(!showing);
         if want != showing {
             let tab = self.code_page().unwrap_or_default();
             if want {
                 self.sections_before_inbox.insert(tab, shown);
-                self.show_sections(&[crate::inbox_view::SECTION.to_owned()], window, cx);
+                self.show_sections(&side, window, cx);
             } else {
-                let back = self.sections_before_inbox.remove(&tab).filter(|s| !s.is_empty()).unwrap_or_else(|| sections.iter().map(|(id, _)| id.clone()).filter(|id| id != crate::inbox_view::SECTION).collect());
+                let back = self.sections_before_inbox.remove(&tab).filter(|s| !s.is_empty()).unwrap_or_else(|| sections.iter().map(|(id, _)| id.clone()).filter(|id| !side.contains(id)).collect());
                 self.show_sections(&back, window, cx);
             }
         }
@@ -6493,9 +6584,18 @@ impl AppWindow {
                 let r = self.swap_inbox_panel(want, window, cx);
                 self.answer(r);
             }
-            "flow.open" => {
-                let Some(sheet) = Self::owned(a, "sheet") else { return self.fail("flow.open needs sheet") };
-                let r = self.open_flow(&sheet, window, cx);
+            "workflow.open" => {
+                let Some(workflow) = Self::owned(a, "workflow") else { return self.fail("workflow.open needs workflow") };
+                let r = self.open_workflow(&workflow, window, cx);
+                self.answer(r);
+            }
+            "workflow.new" => {
+                let machine = Self::owned(a, "machine").filter(|m| !m.is_empty());
+                self.new_workflow(machine, window, cx);
+            }
+            "workflow.delete" => {
+                let Some(workflow) = Self::owned(a, "workflow") else { return self.fail("workflow.delete needs workflow") };
+                let r = self.delete_workflow(&workflow, a.get("confirmed").and_then(Value::as_bool) == Some(true), person, window, cx);
                 self.answer(r);
             }
             "inbox.refresh" => {
@@ -9678,7 +9778,12 @@ impl AppWindow {
 const TOAST_STACK_ID: &str = "toast-stack";
 
 /// Confirms whose answer deletes or removes something: their dialog wears `danger` (`window::ask`).
-const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove"];
+const DESTRUCTIVE_COMMANDS: &[&str] = &["drive.delete", "workspace.delete", "tasks.delete", "machine.remove", "workflow.delete"];
+
+/// The ids among `sections` that the inbox swap shows together, in the order the sidebar lists them.
+fn inbox_side(sections: &[(String, bool)]) -> Vec<String> {
+    sections.iter().map(|(id, _)| id.clone()).filter(|id| id == crate::inbox_view::SECTION || id == crate::flow_view::SECTION).collect()
+}
 
 // Measure cards in the scrollable stack, then draw and hit-test each card in
 // opening order with the other overlays.
@@ -14726,7 +14831,7 @@ mod tests {
         std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
         let block = |id: &str, title: &str, hidden: bool| json!({ "id": id, "title": title, "type": "block", "hidden": hidden, "size": { "weight": 1 }, "content": { "mod": "unused" } });
         let code = json!({ "id":"root", "type":"row", "children":[
-            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", false), block("terminals", "Terminals", false), block("agents", "Agents", true), block("inbox", "Inbox", true)] }
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions", false), block("terminals", "Terminals", false), block("agents", "Agents", true), block("inbox", "Inbox", true), block("workflows", "Workflows", true)] }
         ] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
         std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
@@ -14735,9 +14840,9 @@ mod tests {
         view.update_in(cx, |this, window, cx| {
             this.reload_config(window, cx);
             this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
-            assert_eq!(shown(this), ["sessions", "terminals"], "the inbox section starts hidden");
+            assert_eq!(shown(this), ["sessions", "terminals"], "the inbox and workflows sections start hidden");
             assert_eq!(this.run_as("inbox.panel", json!({}), false, window, cx), json!({ "panel": "inbox" }));
-            assert_eq!(shown(this), ["inbox"]);
+            assert_eq!(shown(this), ["inbox", "workflows"], "the swap shows both sections of the inbox side");
             assert_eq!(this.run_as("inbox.panel", json!({ "show": "inbox" }), false, window, cx), json!({ "panel": "inbox" }), "asking for what shows changes nothing");
             assert_eq!(this.run_as("inbox.panel", json!({}), false, window, cx), json!({ "panel": "sessions" }));
             assert_eq!(shown(this), ["sessions", "terminals"], "the tab gets its own sections back, not agents");
@@ -14766,26 +14871,28 @@ mod tests {
             assert_eq!(this.inbox_views.len(), 2);
             assert!(this.run_as("inbox.archive", json!({}), false, window, cx)["error"].is_string(), "no selected item to archive");
 
-            let flow = this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx);
+            let flow = this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
             let flow_tab = flow["tab"].as_str().unwrap_or_else(|| panic!("a tab: {flow}")).to_owned();
-            assert_eq!(flow["space"], json!("inbox:box/work"), "a sheet's flow has its own space");
+            assert_eq!(flow["space"], json!("workflow:box/wf-work"), "a workflow has its own space");
             assert_eq!(session_tabs(this), before, "the session keeps its tabs");
-            assert_eq!(this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx)["tab"], json!(flow_tab), "the same sheet is one tab");
-            let bare = this.run_as("flow.open", json!({ "sheet": "work" }), false, window, cx);
-            assert_ne!(bare["tab"], json!(flow_tab), "a bare sheet is the local one");
-            assert_eq!(this.run_as("flow.open", json!({ "sheet": "local/work" }), false, window, cx)["tab"], bare["tab"]);
-            assert!(this.run_as("flow.open", json!({ "sheet": "a/b/c" }), false, window, cx)["error"].is_string());
-            assert!(this.run_as("flow.open", json!({}), false, window, cx)["error"].is_string());
+            assert_eq!(this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx)["tab"], json!(flow_tab), "the same workflow is one tab");
+            let bare = this.run_as("workflow.open", json!({ "workflow": "wf-work" }), false, window, cx);
+            assert_ne!(bare["tab"], json!(flow_tab), "a bare workflow is the local one");
+            assert_eq!(bare["space"], json!("workflow:local/wf-work"));
+            assert_eq!(this.run_as("workflow.open", json!({ "workflow": "local/wf-work" }), false, window, cx)["tab"], bare["tab"]);
+            assert!(this.run_as("workflow.open", json!({ "workflow": "a/b/c" }), false, window, cx)["error"].is_string());
+            assert!(this.run_as("workflow.open", json!({}), false, window, cx)["error"].is_string());
+            assert!(this.run_as("flow.open", json!({ "workflow": "wf-work" }), false, window, cx)["error"].is_string(), "the old name is gone");
             assert_eq!(this.flow_views.len(), 2);
             let pane = flow["pane"].as_str().unwrap().to_owned();
-            let sheet = json!({ "id": "work", "machine": "box", "text": "", "error": null, "graph": { "name": "Triage", "nodes": [], "wires": [] }, "ports": {}, "types": [] });
+            let sheet = json!({ "id": "wf-work", "machine": "box", "text": "", "error": null, "graph": { "name": "Triage", "nodes": [], "wires": [] }, "ports": {}, "types": [] });
             this.flow_views[&pane].update(cx, |view, cx| view.seed(&sheet, cx));
         });
         // The tab is renamed when the view's event is delivered, after the update that raised it.
         view.update_in(cx, |this, _, _| {
-            let named = |this: &super::AppWindow, sheet: &str| this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "flow" && props["sheet"] == sheet))).map(|t| t.name.clone());
-            assert_eq!(named(this, "box/work").as_deref(), Some("Triage"), "the flow tab shows the sheet's name, not its id");
-            assert_eq!(named(this, "local/work").as_deref(), Some("work"), "a sheet that was not read keeps its id");
+            let named = |this: &super::AppWindow, workflow: &str| this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "workflow" && props["workflow"] == workflow))).map(|t| t.name.clone());
+            assert_eq!(named(this, "box/wf-work").as_deref(), Some("Triage"), "the workflow tab shows its title, not its id");
+            assert_eq!(named(this, "local/wf-work").as_deref(), Some("wf-work"), "a workflow that was not read keeps its id");
         });
     }
 
@@ -14804,7 +14911,7 @@ mod tests {
         let layout = json!({ "id":"root", "type":"row", "children":[{"id":"rest","type":"block","content":{"tab":"active"}}] });
         let (view, cx) = open_window(cx, "unused", "export default class X {}", layout);
         let flow = view.update_in(cx, |this, window, cx| {
-            let opened = this.run_as("flow.open", json!({ "sheet": "box/work" }), false, window, cx);
+            let opened = this.run_as("workflow.open", json!({ "workflow": "box/wf-work" }), false, window, cx);
             let pane = opened["pane"].as_str().unwrap_or_else(|| panic!("a pane: {opened}")).to_owned();
             this.flow_views[&pane].clone()
         });
@@ -14908,6 +15015,60 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("inbox-panel-row-local/in-review").is_some(), "its folder's tag matches");
         assert!(cx.debug_bounds("inbox-panel-row-local/in-home").is_none(), "an inbox without the tag is filtered out");
+    }
+
+    #[test]
+    fn the_workflows_section_lists_each_machines_workflows_and_a_click_opens_one() {
+        in_own_process("workflows_section");
+    }
+
+    /// The Workflows section reads `workflow.list` across machines: a label per machine, a row per workflow, a click opens its tab.
+    #[gpui::test]
+    fn workflows_section(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("workflows_section") { return; }
+        std::fs::create_dir_all(crate::mods::app_dir()).unwrap();
+        std::fs::write(crate::mods::app_dir().join("features.json"), r#"{ "inbox": true }"#).unwrap();
+        let block = |id: &str, title: &str| json!({ "id": id, "title": title, "type": "block", "hidden": false, "size": { "weight": 1 }, "content": { "view": if id == "workflows" { "workflows-panel" } else { "sessions" } } });
+        let code = json!({ "id":"root", "type":"row", "children":[
+            { "id": super::session_tree::SECTIONS, "type": "column", "children": [block("sessions", "Sessions"), block("workflows", "Workflows")] }
+        ] });
+        let (view, cx) = open_window(cx, "unused", "export default class X {}", code.clone());
+        std::fs::create_dir_all(crate::window::layout_path("code").parent().unwrap()).unwrap();
+        std::fs::write(crate::window::layout_path("code"), code.to_string()).unwrap();
+        let listing = r#"{"machines": [{"name": "local", "state": "connected"}, {"name": "box", "state": "connected"}],
+            "workflows": [
+                {"id": "local/wf-triage", "machine": "local", "title": "Triage", "error": null},
+                {"id": "box/wf-nightly", "machine": "box", "title": "Nightly", "error": "bad wire"}],
+            "sources": []}"#;
+        let panel = view.update_in(cx, |this, window, cx| {
+            this.reload_config(window, cx);
+            this.run_as("layout.switch", json!({ "name": "code" }), false, window, cx);
+            this.sync(window, cx);
+            let reply: serde_json::Value = serde_json::from_str(listing).unwrap();
+            let panel = this.workflows_panel.as_ref().expect("the inbox feature makes the panel").0.clone();
+            panel.update(cx, |p, cx| p.apply(Ok(crate::flow_view::panel::Listing::from_reply(&reply)), cx));
+            panel
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (local, box_row) = (cx.debug_bounds("workflows-panel-row-local/wf-triage").expect("local row"), cx.debug_bounds("workflows-panel-row-box/wf-nightly").expect("box row"));
+        assert!(local.origin.y < box_row.origin.y, "machines list in the order the daemon gave them");
+        cx.simulate_click(local.center(), Default::default());
+        cx.run_until_parked();
+        view.update_in(cx, |this, window, cx| {
+            assert_eq!(this.model.active.as_deref(), Some("workflow:local/wf-triage"), "a click opens the workflow in its own space");
+            assert_eq!(this.flow_views.len(), 1);
+            let tab = this.model.tabs().find(|t| t.root.panes().iter().any(|n| matches!(n.content(), Some(super::Content::View { view, props }) if view == "workflow" && props["workflow"] == "local/wf-triage"))).expect("a workflow tab");
+            assert_eq!(tab.name, "Triage", "the tab takes the title the list gave");
+            let tab = tab.id.clone();
+            assert_eq!(this.run_as("workflow.open", json!({ "workflow": "wf-triage" }), false, window, cx)["tab"], json!(tab), "a bare id is the local workflow, shown again");
+            this.sync(window, cx);
+            assert_eq!(panel.read(cx).selected(), Some("local/wf-triage"), "the row of the shown workflow is selected");
+            assert_eq!(this.run_as("workflow.delete", json!({ "workflow": "box/wf-nightly" }), true, window, cx), json!({ "asked": true }), "a person is asked first");
+            assert!(this.question.is_some());
+            assert_eq!(this.model.tabs().count(), 1, "nothing closed before the answer");
+        });
     }
 
     #[test]
