@@ -1153,6 +1153,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn dragging_on_a_zoomed_card_pans_it_and_selects_no_document_text(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        let (_, _, view, cx) = diagram_view(cx);
+        for _ in 0..3 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let plus = cx.debug_bounds("mermaid-zoom-in").expect("a plus button").center();
+        for _ in 0..5 {
+            cx.simulate_click(plus, Modifiers::none());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let before = cx.debug_bounds("mermaid-image").expect("the diagram");
+        let card = cx.debug_bounds("mermaid-card").expect("the card");
+        assert!(before.size.width > card.size.width, "zoomed past the card");
+        let start = card.center();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(start.x - px(20.0), start.y), MouseButton::Left, Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let selection = view.update(cx, |v, cx| {
+            let state = v.markdown.as_ref().expect("a document").read(cx);
+            (state.is_selecting(), state.selected_text())
+        });
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        assert_eq!(selection, (false, String::new()), "the drag selects no text");
+        assert_ne!(
+            cx.debug_bounds("mermaid-image").expect("the diagram").origin,
+            before.origin,
+            "the diagram moved"
+        );
+    }
+
+    #[gpui::test]
     fn drive_diagrams_reports_each_fence_and_writes_the_ready_ones(cx: &mut gpui::TestAppContext) {
         let (_, theme, view, cx) = diagram_view(cx);
         let (report, svgs) = view.update(cx, |v, cx| v.diagrams(cx)).unwrap();

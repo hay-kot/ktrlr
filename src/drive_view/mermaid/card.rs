@@ -1,6 +1,6 @@
 //! The diagram card the reader draws for a Mermaid fence, and the error block for one Mermaid
-//! refuses. The card shows the diagram at 100% (fitted to the card, never enlarged); its
-//! controls are drawn but disabled until zoom and full screen exist.
+//! refuses. The card shows the diagram at 100% (fitted to the card, never enlarged), which the
+//! controls zoom and a drag pans; full screen is drawn but disabled until it exists.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -55,6 +55,122 @@ pub fn card_height(diagram: Size<f32>, width: f32) -> f32 {
     (diagram.height * fitted_width + 2.0 * PADDING).clamp(MIN_HEIGHT, MAX_HEIGHT)
 }
 
+/// The zoom steps, relative to 100% (the diagram fitted to the card).
+pub const STEPS: [f32; 11] = [0.25, 0.33, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+const STEP_100: usize = 5;
+
+/// A position in `STEPS`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Zoom(usize);
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self(STEP_100)
+    }
+}
+
+impl Zoom {
+    pub fn scale(self) -> f32 {
+        STEPS[self.0]
+    }
+
+    pub fn percent(self) -> u32 {
+        (self.scale() * 100.0).round() as u32
+    }
+
+    /// The next step down, or `None` at the least: the button fades.
+    pub fn out(self) -> Option<Zoom> {
+        self.0.checked_sub(1).map(Zoom)
+    }
+
+    /// The next step up, or `None` at the greatest.
+    pub fn into(self) -> Option<Zoom> {
+        (self.0 + 1 < STEPS.len()).then_some(Zoom(self.0 + 1))
+    }
+}
+
+/// Keeps the diagram's edges from leaving the card; centered on an axis where it fits. `pan` is
+/// the offset of the diagram's center from the card's center.
+pub fn clamp_pan(pan: Point<f32>, drawn: Size<f32>, card: Size<f32>) -> Point<f32> {
+    let axis = |pan: f32, drawn: f32, card: f32| {
+        let reach = ((drawn - card) / 2.0).max(0.0);
+        pan.clamp(-reach, reach)
+    };
+    point(
+        axis(pan.x, drawn.width, card.width),
+        axis(pan.y, drawn.height, card.height),
+    )
+}
+
+/// Zooming keeps the card's center on the same diagram point.
+pub fn zoom_about_center(pan: Point<f32>, from: f32, to: f32) -> Point<f32> {
+    point(pan.x * to / from, pan.y * to / from)
+}
+
+/// What the zoom and pan math needs of a card: the diagram at 100% and the card, in design px.
+#[derive(Clone, Copy)]
+struct Geometry {
+    at_100: Size<f32>,
+    card: Size<f32>,
+}
+
+impl Geometry {
+    fn drawn(self, zoom: Zoom) -> Size<f32> {
+        gpui::size(self.at_100.width * zoom.scale(), self.at_100.height * zoom.scale())
+    }
+
+    fn can_pan(self, zoom: Zoom) -> bool {
+        let drawn = self.drawn(zoom);
+        drawn.width > self.card.width || drawn.height > self.card.height
+    }
+}
+
+/// One fence's zoom and pan. It is also the entity `Diagrams` wakes when a render lands.
+#[derive(Default)]
+pub struct CardState {
+    zoom: Zoom,
+    pan: Point<f32>,
+    /// Where the pointer was at the last drag event, while the button is held.
+    dragging: Option<Point<Pixels>>,
+}
+
+impl CardState {
+    fn set_zoom(&mut self, zoom: Zoom, geometry: Geometry) {
+        let pan = zoom_about_center(self.pan, self.zoom.scale(), zoom.scale());
+        self.pan = clamp_pan(pan, geometry.drawn(zoom), geometry.card);
+        self.zoom = zoom;
+    }
+
+    fn reset(&mut self) {
+        self.zoom = Zoom::default();
+        self.pan = Point::default();
+    }
+
+    fn drag_to(&mut self, position: Point<Pixels>, geometry: Geometry) {
+        let Some(last) = self.dragging.replace(position) else {
+            return;
+        };
+        let ui_zoom = crate::settings::zoom();
+        let moved = point(
+            f32::from(position.x - last.x) / ui_zoom,
+            f32::from(position.y - last.y) / ui_zoom,
+        );
+        let pan = point(self.pan.x + moved.x, self.pan.y + moved.y);
+        self.pan = clamp_pan(pan, geometry.drawn(self.zoom), geometry.card);
+    }
+}
+
+fn end_drag(state: &Entity<CardState>, cx: &mut App) {
+    state.update(cx, |state, cx| {
+        if state.dragging.take().is_some() {
+            cx.notify();
+        }
+    });
+}
+
+/// A raster of the diagram, the diagram's size and the fit scale.
+type Shown = (Arc<RenderImage>, Size<f32>, f32);
+
 /// A diagram's card, or the error block when Mermaid refused it. `key` is the fence's source
 /// offset, which keys its state; `column` is the text column's width in px.
 pub fn render(
@@ -64,7 +180,9 @@ pub fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let state = window.use_keyed_state(SharedString::from(format!("mermaid-{key}")), cx, |_, _| ());
+    let state = window.use_keyed_state(SharedString::from(format!("mermaid-{key}")), cx, |_, _| {
+        CardState::default()
+    });
     let (diagram, entry) = Diagrams::get(cx, source, state.entity_id());
     let zoom = crate::settings::zoom();
     let width = f32::from(column) / zoom;
@@ -73,27 +191,31 @@ pub fn render(
         Entry::Ready { size, .. } => {
             let height = card_height(size, width);
             let fitted = fit(size, gpui::size(width, height));
-            let scale = window.scale_factor() * zoom * fitted;
+            let scale = window.scale_factor() * zoom * fitted * state.read(cx).zoom.scale();
+            let card_size = gpui::size(width, height);
             match Diagrams::raster(cx, diagram, scale, state.entity_id()) {
-                Some(image) => card(height, Some((image, size, fitted)), 1.0).into_any_element(),
+                Some(image) => card(&state, key, card_size, Some((image, size, fitted)), 1.0, cx).into_any_element(),
                 // The first frame after a theme change has the new diagram but not its raster yet.
-                None => card(height, stale(cx, source, diagram, width), STALE_OPACITY).into_any_element(),
+                None => card(&state, key, card_size, stale(cx, source, diagram, width), STALE_OPACITY, cx).into_any_element(),
             }
         }
         Entry::Pending => match stale(cx, source, diagram, width) {
-            Some((image, size, fitted)) => card(card_height(size, width), Some((image, size, fitted)), STALE_OPACITY).into_any_element(),
-            None => card(MIN_HEIGHT, None, 1.0).into_any_element(),
+            Some(shown) => {
+                let card_size = gpui::size(width, card_height(shown.1, width));
+                card(&state, key, card_size, Some(shown), STALE_OPACITY, cx).into_any_element()
+            }
+            None => card(&state, key, gpui::size(width, MIN_HEIGHT), None, 1.0, cx).into_any_element(),
         },
     }
 }
 
 /// Another theme's raster of the diagram, fitted to the column, while this theme's renders.
-fn stale(cx: &App, source: &str, current: Key, width: f32) -> Option<(Arc<RenderImage>, Size<f32>, f32)> {
+fn stale(cx: &App, source: &str, current: Key, width: f32) -> Option<Shown> {
     let (size, image) = Diagrams::stale(cx, source, current)?;
     Some((image, size, fit(size, gpui::size(width, card_height(size, width)))))
 }
 
-fn card(height: f32, diagram: Option<(Arc<RenderImage>, Size<f32>, f32)>, opacity: f32) -> Div {
+fn card(state: &Entity<CardState>, key: usize, card_size: Size<f32>, diagram: Option<Shown>, opacity: f32, cx: &App) -> Div {
     let dots = mix(c("chrome"), c("foreground"), 0.12);
     let grid = canvas(
         |_, _, _| (),
@@ -113,40 +235,136 @@ fn card(height: f32, diagram: Option<(Arc<RenderImage>, Size<f32>, f32)>, opacit
     )
     .absolute()
     .size_full();
-    let drawn = diagram.map(|(image, size, fitted)| {
+    let (zoom, pan, dragging) = {
+        let state = state.read(cx);
+        (state.zoom, state.pan, state.dragging.is_some())
+    };
+    let geometry = diagram.as_ref().map(|(_, size, fitted)| Geometry {
+        at_100: gpui::size(size.width * fitted, size.height * fitted),
+        card: card_size,
+    });
+    let can_pan = geometry.is_some_and(|geometry| geometry.can_pan(zoom));
+    let drawn = diagram.zip(geometry).map(|((image, ..), geometry)| {
+        let size = geometry.drawn(zoom);
+        let pan = clamp_pan(pan, size, card_size);
+        let left = (card_size.width - size.width) / 2.0 + pan.x;
+        let top = (card_size.height - size.height) / 2.0 + pan.y;
         div()
             .absolute()
             .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
+            .overflow_hidden()
             .opacity(opacity)
             .child(
                 img(ImageSource::Render(image))
                     .debug_selector(|| "mermaid-image".into())
-                    .w(z(size.width * fitted))
-                    .h(z(size.height * fitted)),
+                    .absolute()
+                    .left(z(left))
+                    .top(z(top))
+                    .w(z(size.width))
+                    .h(z(size.height)),
             )
     });
+    let held = state.clone();
+    let moved = state.clone();
+    let released = state.clone();
+    let released_outside = state.clone();
     frame()
         .py_0()
         .relative()
-        .h(z(height))
+        .h(z(card_size.height))
         .w_full()
         .overflow_hidden()
         .debug_selector(|| "mermaid-card".into())
+        .cursor(match (dragging, can_pan) {
+            (true, _) => CursorStyle::ClosedHand,
+            (false, true) => CursorStyle::OpenHand,
+            (false, false) => CursorStyle::Arrow,
+        })
+        // A press on the card must not reach the text view, which would start a selection.
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            cx.stop_propagation();
+            held.update(cx, |state, cx| {
+                state.dragging = Some(event.position);
+                cx.notify();
+            });
+        })
+        .on_mouse_move(move |event, _, cx| {
+            if moved.read(cx).dragging.is_none() {
+                return;
+            }
+            let Some(geometry) = geometry else { return };
+            moved.update(cx, |state, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    state.drag_to(event.position, geometry);
+                } else {
+                    state.dragging = None;
+                }
+                cx.notify();
+            });
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, cx| end_drag(&released, cx))
+        .on_mouse_up_out(MouseButton::Left, move |_, _, cx| end_drag(&released_outside, cx))
         .child(grid)
         .children(drawn)
-        .child(controls())
+        .child(controls(state, key, zoom, geometry))
 }
 
-/// Zoom out, the percent, zoom in and full screen: all faded and disabled, in their place.
-fn controls() -> Div {
-    let off = |id: &'static str, icon: Icon, tip: &'static str| {
-        ui::icon_button(id, icon, false)
-            .cursor_default()
-            .opacity(DISABLED_OPACITY)
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.into())).into())
+/// Element ids are global, and a document holds several cards: a shared id would share the
+/// buttons' press state across cards and swallow clicks.
+fn element_id(name: &'static str, key: usize) -> ElementId {
+    ElementId::NamedInteger(name.into(), key as u64)
+}
+
+/// Zoom out, the percent, zoom in and full screen. Zoom is live when there is a diagram to zoom
+/// and fades at the ends of `STEPS`; full screen is faded and disabled until it exists.
+fn controls(state: &Entity<CardState>, key: usize, zoom: Zoom, geometry: Option<Geometry>) -> Div {
+    let tip = |tip: &'static str| move |_: &mut Window, cx: &mut App| cx.new(|_| ui::Tip(tip.into())).into();
+    let off = |button: Stateful<Div>| button.cursor_default().opacity(DISABLED_OPACITY);
+    let step = |id: &'static str, icon: Icon, label: &'static str, target: Option<Zoom>| {
+        let button = ui::icon_button(element_id(id, key), icon, false)
+            .debug_selector(move || id.into())
+            .tooltip(tip(label));
+        match (target, geometry) {
+            (Some(target), Some(geometry)) => {
+                let state = state.clone();
+                button.on_click(move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.set_zoom(target, geometry);
+                        cx.notify();
+                    })
+                })
+            }
+            _ => off(button),
+        }
+    };
+    let percent = div()
+        .id(element_id("mermaid-zoom-percent", key))
+        .debug_selector(|| "mermaid-zoom".into())
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(z(24.0))
+        .min_w(z(40.0))
+        .px(z(4.0))
+        .rounded(z(6.0))
+        .text_size(z(11.0))
+        .text_color(c("muted"))
+        .tooltip(tip("Reset zoom"))
+        .child(format!("{}%", zoom.percent()));
+    let percent = match geometry {
+        Some(_) => {
+            let state = state.clone();
+            percent
+                .cursor_pointer()
+                .hover(|s| s.bg(c("hover")))
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |state, cx| {
+                        state.reset();
+                        cx.notify();
+                    })
+                })
+        }
+        None => percent.cursor_default().opacity(DISABLED_OPACITY),
     };
     div()
         .absolute()
@@ -160,36 +378,14 @@ fn controls() -> Div {
         .border_1()
         .border_color(c("border"))
         .bg(c("chrome"))
+        // A press on a control is not the start of a drag or of a text selection.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(step("mermaid-zoom-out", Icon::Minus, "Zoom out", zoom.out()))
+        .child(percent)
+        .child(step("mermaid-zoom-in", Icon::Plus, "Zoom in", zoom.into()))
         .child(off(
-            "mermaid-zoom-out",
-            Icon::Minus,
-            "Zoom is not available yet",
-        ))
-        .child(
-            div()
-                .id("mermaid-zoom-percent")
-                .debug_selector(|| "mermaid-zoom".into())
-                .min_w(z(40.0))
-                .text_size(z(11.0))
-                .text_color(c("muted"))
-                .opacity(DISABLED_OPACITY)
-                .flex()
-                .justify_center()
-                .tooltip(|_, cx| {
-                    cx.new(|_| ui::Tip("Zoom is not available yet".into()))
-                        .into()
-                })
-                .child("100%"),
-        )
-        .child(off(
-            "mermaid-zoom-in",
-            Icon::Plus,
-            "Zoom is not available yet",
-        ))
-        .child(off(
-            "mermaid-full-screen",
-            Icon::Expand,
-            "Full screen is not available yet",
+            ui::icon_button(element_id("mermaid-full-screen", key), Icon::Expand, false)
+                .tooltip(tip("Full screen is not available yet")),
         ))
 }
 
@@ -276,10 +472,14 @@ pub fn code_block(heading: &str, source: &str, marked: Option<usize>) -> Div {
 mod tests {
     use gpui::prelude::*;
     use gpui::{
-        Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, px, size,
+        Context, IntoElement, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+        Window, div, point, px, size,
     };
 
-    use super::{MAX_HEIGHT, MIN_HEIGHT, RenderError, card_height, failure_heading, fit, render};
+    use super::{
+        MAX_HEIGHT, MIN_HEIGHT, RenderError, STEPS, Zoom, card_height, clamp_pan, failure_heading, fit,
+        render, zoom_about_center,
+    };
     use crate::settings::z;
 
     #[test]
@@ -319,6 +519,49 @@ mod tests {
             failure_heading(&RenderError::Failed("took too long".into())),
             "mermaid: took too long"
         );
+    }
+
+    #[test]
+    fn zoom_walks_the_steps_and_stops_at_both_ends() {
+        let start = Zoom::default();
+        assert_eq!(start.percent(), 100);
+        assert_eq!(start.into().map(Zoom::percent), Some(125));
+        assert_eq!(start.out().map(Zoom::percent), Some(80));
+        let mut least = start;
+        while let Some(next) = least.out() {
+            least = next;
+        }
+        assert_eq!((least.percent(), least.out()), (25, None));
+        let mut greatest = start;
+        while let Some(next) = greatest.into() {
+            greatest = next;
+        }
+        assert_eq!((greatest.percent(), greatest.into()), (400, None));
+        assert_eq!(STEPS.len(), 11);
+        assert_eq!(Zoom::default().out().and_then(Zoom::out).map(Zoom::percent), Some(67));
+    }
+
+    #[test]
+    fn clamp_pan_keeps_the_edges_inside_and_centers_what_fits() {
+        let card = size(400.0, 200.0);
+        let pan = clamp_pan(point(500.0, -500.0), size(800.0, 600.0), card);
+        assert_eq!((pan.x, pan.y), (200.0, -200.0));
+        let pan = clamp_pan(point(30.0, 10.0), size(800.0, 600.0), card);
+        assert_eq!((pan.x, pan.y), (30.0, 10.0));
+        let pan = clamp_pan(point(30.0, 10.0), size(300.0, 100.0), card);
+        assert_eq!((pan.x, pan.y), (0.0, 0.0), "a diagram that fits is centered");
+        let pan = clamp_pan(point(90.0, 90.0), size(800.0, 100.0), card);
+        assert_eq!((pan.x, pan.y), (90.0, 0.0), "each axis on its own");
+    }
+
+    #[test]
+    fn zooming_keeps_the_cards_center_on_the_same_diagram_point() {
+        let (pan, from, to) = (point(40.0, -20.0), 1.0, 2.0);
+        let zoomed = zoom_about_center(pan, from, to);
+        // The diagram point under the card center, in diagram px from the diagram's center.
+        let under_center = |pan: gpui::Point<f32>, scale: f32| (-pan.x / scale, -pan.y / scale);
+        assert_eq!(under_center(pan, from), under_center(zoomed, to));
+        assert_eq!(zoom_about_center(point(0.0, 0.0), 1.0, 4.0), point(0.0, 0.0));
     }
 
     struct Probe(&'static str);
@@ -394,6 +637,108 @@ mod tests {
             cx.debug_bounds("mermaid-zoom").is_some(),
             "the controls show while pending, faded"
         );
+    }
+
+    fn centered(bounds: gpui::Bounds<gpui::Pixels>) -> gpui::Point<gpui::Pixels> {
+        bounds.center()
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        let at = centered(cx.debug_bounds(selector).expect(selector));
+        cx.simulate_click(at, Modifiers::none());
+        draw(cx);
+    }
+
+    fn ready_card(cx: &mut TestAppContext) -> &mut VisualTestContext {
+        use super::super::testing;
+        cx.update(ktrlr_shell::init);
+        cx.update(|cx| testing::install(cx, |_| testing::tiny()));
+        let (_, cx) = cx.add_window_view(|_, _| Probe("flowchart LR\n  A-->B"));
+        for _ in 0..3 {
+            draw(cx);
+            cx.run_until_parked();
+        }
+        cx
+    }
+
+    #[gpui::test]
+    fn plus_zooms_the_diagram_and_the_percent_resets_it_without_moving_the_card(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = ready_card(cx);
+        let card = cx.debug_bounds("mermaid-card").unwrap();
+        click(cx, "mermaid-zoom-in");
+        cx.run_until_parked();
+        draw(cx);
+        let image = cx.debug_bounds("mermaid-image").unwrap();
+        assert_eq!((image.size.width, image.size.height), (z(250.0), z(125.0)), "125%");
+        assert_eq!(cx.debug_bounds("mermaid-card").unwrap().size, card.size, "the card keeps its height");
+        click(cx, "mermaid-zoom");
+        let image = cx.debug_bounds("mermaid-image").unwrap();
+        assert_eq!((image.size.width, image.size.height), (z(200.0), z(100.0)), "back to 100%");
+    }
+
+    #[gpui::test]
+    fn the_buttons_fade_at_the_ends_of_the_steps(cx: &mut TestAppContext) {
+        let cx = ready_card(cx);
+        for _ in 0..5 {
+            click(cx, "mermaid-zoom-out");
+        }
+        let small = cx.debug_bounds("mermaid-image").unwrap();
+        assert_eq!(small.size.width, z(50.0), "25%");
+        click(cx, "mermaid-zoom-out");
+        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().size.width, z(50.0), "minus does nothing at 25%");
+        for _ in 0..10 {
+            click(cx, "mermaid-zoom-in");
+        }
+        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().size.width, z(800.0), "400%");
+        click(cx, "mermaid-zoom-in");
+        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().size.width, z(800.0), "plus does nothing at 400%");
+    }
+
+    #[gpui::test]
+    fn dragging_a_zoomed_card_pans_the_diagram_and_stops_at_its_edge(cx: &mut TestAppContext) {
+        let cx = ready_card(cx);
+        let centered_at_100 = cx.debug_bounds("mermaid-image").unwrap().origin;
+        for _ in 0..5 {
+            click(cx, "mermaid-zoom-in");
+        }
+        cx.run_until_parked();
+        draw(cx);
+        let before = cx.debug_bounds("mermaid-image").unwrap();
+        assert_eq!(before.size.width, z(800.0));
+        let card = cx.debug_bounds("mermaid-card").unwrap();
+        let start = point(card.center().x, card.center().y + px(30.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(start.x - px(30.0), start.y - px(10.0)), MouseButton::Left, Modifiers::none());
+        draw(cx);
+        let moved = cx.debug_bounds("mermaid-image").unwrap();
+        assert_eq!(moved.origin.x, before.origin.x - px(30.0));
+        assert_eq!(moved.origin.y, before.origin.y - px(10.0));
+        cx.simulate_mouse_move(point(start.x - px(900.0), start.y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        let edge = cx.debug_bounds("mermaid-image").unwrap();
+        let reach = z((800.0 - f32::from(px(700.0)) / crate::settings::zoom()) / 2.0);
+        assert_eq!(edge.origin.x, before.origin.x - reach, "the diagram's right edge stops at the card's");
+
+        cx.simulate_mouse_move(point(start.x, start.y), None, Modifiers::none());
+        draw(cx);
+        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().origin, edge.origin, "no drag after the button is up");
+        click(cx, "mermaid-zoom");
+        assert_eq!(cx.debug_bounds("mermaid-image").unwrap().origin, centered_at_100, "reset centers it");
+    }
+
+    #[gpui::test]
+    fn a_small_diagram_does_not_pan(cx: &mut TestAppContext) {
+        let cx = ready_card(cx);
+        let before = cx.debug_bounds("mermaid-image").unwrap();
+        let start = cx.debug_bounds("mermaid-card").unwrap().center();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(point(start.x - px(40.0), start.y), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        draw(cx);
+        assert_eq!(cx.debug_bounds("mermaid-image").unwrap(), before);
     }
 
     #[gpui::test]

@@ -935,8 +935,11 @@ The main ones:
   A top-level ```` ```mermaid ```` fence in a Markdown document (column 1; one inside a
   list or a quote stays code) draws as a diagram card in the reader, in place:
   a bordered card with a dotted grid and the diagram centered at 100% (fitted to
-  the column, never enlarged), in the app's theme (dark or light). The card's
-  zoom and full screen controls show faded and do not act yet. A diagram that
+  the column, never enlarged), in the app's theme (dark or light). The controls
+  at its top right zoom out and in (25% to 400%); the percent resets to 100%.
+  A zoomed diagram larger than the card pans by dragging inside it. The card
+  keeps its height at every zoom, and the wheel still scrolls the document.
+  The full screen control shows faded and does not act yet. A diagram that
   has not rendered yet shows an empty card at its least height, and the old one
   faded while a theme change renders again. A fence Mermaid refuses shows no
   card: `mermaid: <message>` in red, then the fence's text with line numbers and
