@@ -9,9 +9,12 @@ use serde_json::Value;
 
 use super::query::Query;
 use super::tree;
-use super::{TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, status_label, text, tip};
+use super::{MenuFor, TasksView, blocked, machine_tag, many_machines, mono, offline_reason, status_icon, status_label, text, tip};
 use crate::settings::{color as c, z};
 use crate::ui::{self, Icon, Tone};
+
+/// The hover group of a card, whose "more" button shows only while the card is hovered.
+const CARD: &str = "tasks-card";
 
 /// Done alone can hold thousands of cards; past this a column says how many more.
 const CARDS_PER_COLUMN: usize = 200;
@@ -97,8 +100,17 @@ impl TasksView {
         if !session.is_empty() {
             chips.push(ui::chip(session.to_owned(), Some(Icon::Terminal), Tone::Success));
         }
+        let more_button = {
+            let id = id.clone();
+            let anchor = format!("card-more-{id}");
+            ui::hover_only(ui::icon_button(SharedString::from(format!("tasks-card-more-{id}")), Icon::More, false).relative().child(self.anchors.track(anchor.clone())), CARD).on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(MenuFor::Actions(id.clone()), &anchor, event.position(), cx);
+            }))
+        };
         div()
             .id(SharedString::from(format!("tasks-card-{id}")))
+            .group(CARD)
             .on_mouse_down(MouseButton::Right, self.task_context_menu(id.to_string(), cx))
             .flex()
             .flex_col()
@@ -125,7 +137,7 @@ impl TasksView {
                     .text_size(z(11.5))
                     .text_color(c("dim"))
                     .child(div().flex().gap(z(8.0)).child(div().font_family(mono()).child(id.clone())).children(machine_tag(item, many).map(|m| div().child(m.to_owned()))))
-                    .child(ui::ago(text(item, "updated_at"))),
+                    .child(div().flex().items_center().gap(z(4.0)).child(ui::ago(text(item, "updated_at"))).child(more_button)),
             )
             .child(
                 div()

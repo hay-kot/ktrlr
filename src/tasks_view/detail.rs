@@ -82,6 +82,13 @@ impl TasksView {
                 let id = id.clone();
                 ui::icon_button("tasks-detail-copy", Icon::Copy, false).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())))
             })
+            .child({
+                let id = id.clone();
+                ui::icon_button("tasks-detail-more", Icon::More, false)
+                    .relative()
+                    .child(self.anchors.track("detail-more"))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_menu(MenuFor::Actions(id.clone()), "detail-more", event.position(), cx)))
+            })
             .child(ui::icon_button("tasks-detail-close", Icon::Close, false).on_click(cx.listener(|this, _, _, cx| this.deselect(cx))));
 
         let status_picker = {
