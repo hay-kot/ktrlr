@@ -518,7 +518,7 @@ fn add_component_tokens(t: &mut Theme) {
     }
     // What dims the page under a dialog or a slide-over, and a popover's drop shadow: black at a strength the
     // background needs. A light page shows a shadow at a fraction of the strength a dark one needs.
-    for (token, on_light, on_dark) in [("scrim", "#00000040", "#00000073"), ("shadow", "#0000002e", "#00000080")] {
+    for (token, on_light, on_dark) in [("scrim", "#00000026", "#00000073"), ("shadow", "#0000002e", "#00000080")] {
         if !t.contains_key(token) {
             t.insert(token.to_owned(), (if light { on_light } else { on_dark }).to_owned());
         }
