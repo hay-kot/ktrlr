@@ -1262,10 +1262,6 @@ pub fn ktrl_path() -> Option<PathBuf> {
 
 /// Starts the supervisor. Call once, at app start.
 pub fn start() {
-    if cfg!(windows) {
-        change(|s| s.status = Status { state: "off", error: Some("the ktrl daemon does not run on Windows yet".into()), ..Status::default() });
-        return;
-    }
     if let Err(e) = std::thread::Builder::new().name("ktrl-stale".into()).spawn(refresh_stale_loop) {
         tracing::warn!("cannot start the offline sessions thread: {e}");
     }

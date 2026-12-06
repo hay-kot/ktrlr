@@ -1,6 +1,5 @@
 use ktrlr_proto::{ErrorKind, Paths, RpcError};
 
-#[cfg(unix)]
 pub fn relay(paths: &Paths) -> Result<(), RpcError> {
     use std::io;
     use std::net::Shutdown;
@@ -25,7 +24,6 @@ pub fn relay(paths: &Paths) -> Result<(), RpcError> {
 
 /// Forwards each chunk as it arrives. Not `io::copy`: on Linux it takes a kernel-copy path between
 /// these descriptors, and over ssh a hub's `hello` got no reply until the hub closed stdin (crates/ktrl/tests/box_ssh.rs).
-#[cfg(unix)]
 fn pump(mut from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::Result<()> {
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -40,15 +38,6 @@ fn pump(mut from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::R
     }
 }
 
-#[cfg(unix)]
 fn io_error(e: std::io::Error) -> RpcError {
     RpcError::new(ErrorKind::Unavailable, format!("relay failed: {e}"))
-}
-
-#[cfg(not(unix))]
-pub fn relay(_paths: &Paths) -> Result<(), RpcError> {
-    Err(RpcError::new(
-        ErrorKind::Unavailable,
-        "the ktrl daemon does not run on Windows yet",
-    ))
 }

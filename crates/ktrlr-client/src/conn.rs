@@ -1,9 +1,5 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::DirBuilderExt;
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,6 +10,7 @@ use ktrlr_proto::{
 };
 use serde_json::{Value, json};
 
+use crate::sys::{self, Stream};
 use crate::{Connected, Launcher, Notice, replaces};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -33,14 +30,14 @@ fn io_error(e: io::Error) -> RpcError {
 }
 
 pub struct Client {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    reader: BufReader<Stream>,
+    writer: Stream,
     next_id: u64,
     hello: Option<HelloResult>,
 }
 
 impl Client {
-    fn new(stream: UnixStream) -> Result<Self, RpcError> {
+    fn new(stream: Stream) -> Result<Self, RpcError> {
         stream
             .set_read_timeout(Some(READ_TIMEOUT))
             .map_err(io_error)?;
@@ -123,7 +120,7 @@ impl Client {
 
     /// The connection for a byte relay. The read timeout is cleared because a
     /// relay waits on the daemon for as long as the caller does.
-    pub fn into_stream(self) -> UnixStream {
+    pub fn into_stream(self) -> Stream {
         let stream = self.writer;
         let _ = stream.set_read_timeout(None);
         stream
@@ -156,7 +153,7 @@ impl Events {
 
     /// A handle that ends the stream from another thread: shutting it down
     /// makes a blocked [`Events::next`] return.
-    pub fn closer(&self) -> Result<UnixStream, RpcError> {
+    pub fn closer(&self) -> Result<Stream, RpcError> {
         self.client.writer.try_clone().map_err(io_error)
     }
 }
@@ -207,7 +204,7 @@ pub fn connect_existing(paths: &Paths, client: &str) -> Result<Client, RpcError>
 /// older ktrl left running there (t-yelit0h4). When the check cannot greet the
 /// daemon (another generation), the relay still connects, so the hub's own
 /// `hello` names the problem.
-pub fn connect_raw(paths: &Paths, launcher: &Launcher) -> Result<UnixStream, RpcError> {
+pub fn connect_raw(paths: &Paths, launcher: &Launcher) -> Result<Stream, RpcError> {
     if let Ok((conn, _)) = connect(paths, Some(launcher), "ktrl daemon stdio", None, None) {
         drop(conn);
     }
@@ -241,8 +238,8 @@ fn greeted(
     Ok((conn, started))
 }
 
-fn stream_to(paths: &Paths, launcher: Option<&Launcher>) -> Result<(UnixStream, bool), RpcError> {
-    match UnixStream::connect(&paths.socket) {
+fn stream_to(paths: &Paths, launcher: Option<&Launcher>) -> Result<(Stream, bool), RpcError> {
+    match Stream::connect(&paths.socket) {
         Ok(stream) => return Ok((stream, false)),
         Err(e) if is_absent(&e) => {}
         Err(e) => return Err(io_error(e)),
@@ -266,11 +263,8 @@ fn is_absent(e: &io::Error) -> bool {
 
 /// Serialises starters on `start.lock`, so clients that race spawn one
 /// daemon. `true` means this call spawned it.
-fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(UnixStream, bool), RpcError> {
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&paths.run_dir)
+fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(Stream, bool), RpcError> {
+    sys::create_private_dir(&paths.run_dir)
         .map_err(|e| unavailable(format!("cannot create {}: {e}", paths.run_dir.display())))?;
     let lock_path = paths.run_dir.join("start.lock");
     let lock = OpenOptions::new()
@@ -279,18 +273,18 @@ fn start_daemon(paths: &Paths, launcher: &Launcher) -> Result<(UnixStream, bool)
         .write(true)
         .open(&lock_path)
         .map_err(|e| unavailable(format!("cannot open {}: {e}", lock_path.display())))?;
-    flock(&lock, libc::LOCK_EX)
+    lock.lock()
         .map_err(|e| unavailable(format!("cannot lock {}: {e}", lock_path.display())))?;
 
     // Another starter may have finished while this one waited for the lock.
-    if let Ok(stream) = UnixStream::connect(&paths.socket) {
+    if let Ok(stream) = Stream::connect(&paths.socket) {
         return Ok((stream, false));
     }
     let mut child = spawn_daemon(paths, launcher)?;
     let deadline = Instant::now() + START_TIMEOUT;
     let log_hint = format!("see {}", paths.log().display());
     loop {
-        match UnixStream::connect(&paths.socket) {
+        match Stream::connect(&paths.socket) {
             Ok(stream) => return Ok((stream, true)),
             Err(e) if !is_absent(&e) => return Err(io_error(e)),
             Err(_) => {}
@@ -330,14 +324,7 @@ fn spawn_daemon(paths: &Paths, launcher: &Launcher) -> Result<Child, RpcError> {
     if let Some(pid) = launcher.exit_with {
         command.env("KTRLR_DAEMON_EXIT_WITH", pid.to_string());
     }
-    // SAFETY: setsid is async-signal-safe and the closure does nothing else.
-    // A new session keeps the daemon alive when the client's terminal closes.
-    unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    sys::detach(&mut command);
     command.spawn().map_err(|e| {
         unavailable(format!(
             "cannot start the ktrl daemon ({}): {e}",
@@ -363,7 +350,7 @@ const PID_POLL: Duration = Duration::from_millis(100);
 /// connection into its backlog and never read it, so the ask gets its own
 /// short `patience`, not the client's minute.
 fn answering_pid(paths: &Paths, patience: Duration) -> Option<u32> {
-    let stream = UnixStream::connect(&paths.socket).ok()?;
+    let stream = Stream::connect(&paths.socket).ok()?;
     let mut conn = Client::new(stream).ok()?;
     conn.writer.set_write_timeout(Some(patience)).ok()?;
     conn.reader.get_ref().set_read_timeout(Some(patience)).ok()?;
@@ -387,7 +374,7 @@ fn wait_until_stopped(paths: &Paths, pid: Option<u32>, timeout: Duration) -> Res
     let deadline = Instant::now() + timeout;
     let mut next_ask = Instant::now();
     loop {
-        if UnixStream::connect(&paths.socket).is_err()
+        if Stream::connect(&paths.socket).is_err()
             && lock_is_free(&paths.run_dir.join("daemon.lock"))
         {
             return Ok(());
@@ -413,20 +400,7 @@ fn wait_until_stopped(paths: &Paths, pid: Option<u32>, timeout: Duration) -> Res
 
 fn lock_is_free(path: &Path) -> bool {
     match OpenOptions::new().write(true).open(path) {
-        Ok(file) => flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok(),
+        Ok(file) => file.try_lock().is_ok(),
         Err(_) => true,
-    }
-}
-
-fn flock(file: &File, operation: libc::c_int) -> io::Result<()> {
-    loop {
-        // SAFETY: flock takes a descriptor that `file` keeps open for the call.
-        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
     }
 }

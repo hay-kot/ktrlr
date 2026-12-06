@@ -4488,6 +4488,7 @@ dependencies = [
  "ktrlr-proto",
  "libc",
  "serde_json",
+ "uds_windows",
 ]
 
 [[package]]
@@ -4532,6 +4533,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trash",
+ "uds_windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

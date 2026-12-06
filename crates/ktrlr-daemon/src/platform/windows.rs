@@ -1,5 +1,35 @@
-use ktrlr_proto::{ErrorKind, Paths, RpcError};
+use std::io;
+use std::path::Path;
 
-pub fn run(_paths: Paths) -> anyhow::Result<()> {
-    Err(RpcError::new(ErrorKind::Unavailable, "the ktrl daemon does not run on Windows yet").into())
+pub use uds_windows::{UnixListener as Listener, UnixStream as Stream};
+
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+/// Windows' `sun_path` is 108 bytes, as on Linux, without the terminating NUL.
+pub(super) const SOCKET_PATH_MAX: usize = 107;
+
+/// The socket's path goes to the system as UTF-8.
+pub(super) fn socket_path_len(socket: &Path) -> usize {
+    socket.to_string_lossy().len()
+}
+
+/// Windows has no modes; the run folder sits in the user's own profile.
+pub(super) fn create_private_dir(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+/// Whether `pid` still runs. A process that has exited signals its handle, so
+/// one that is gone but still held open by someone counts as gone.
+pub(super) fn alive(pid: u32) -> bool {
+    // SAFETY: OpenProcess returns a handle or null; the handle is closed below.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        // A process of another user exists but may not be opened.
+        return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+    }
+    // SAFETY: `handle` is a valid process handle until CloseHandle.
+    let running = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
+    unsafe { CloseHandle(handle) };
+    running
 }

@@ -5,15 +5,11 @@
 
 use std::path::PathBuf;
 
-#[cfg(unix)]
-mod unix;
-#[cfg(windows)]
-mod windows;
+mod conn;
+mod sys;
 
-#[cfg(unix)]
-pub use unix::*;
-#[cfg(windows)]
-pub use windows::*;
+pub use conn::*;
+pub use sys::Stream;
 
 /// The version of this build. `ktrl`, the daemon and the app share it, so a
 /// daemon's `hello.version` says which release started it.

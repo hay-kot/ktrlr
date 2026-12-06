@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::{self, JoinHandle};
@@ -10,6 +9,7 @@ use ktrlr_proto::{ErrorKind, GENERATION, HelloParams, HelloResult, Message, RpcE
 use serde_json::{Value, json};
 
 use crate::events::{Subscription, snapshot, write_events};
+use crate::platform::{Listener, Stream};
 use crate::{Caller, Daemon, Inner, lock};
 
 const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status", "daemon.stop"];
@@ -18,13 +18,13 @@ const DAEMON_METHODS: [&str; 4] = ["hello", "events.subscribe", "daemon.status",
 #[derive(Default)]
 pub(crate) struct Connections {
     next_id: u64,
-    streams: HashMap<u64, UnixStream>,
+    streams: HashMap<u64, Stream>,
 }
 
 impl Daemon {
     /// Accepts connections, one thread each, until `stop`. Returns once every
     /// connection thread has ended.
-    pub fn serve(&self, listener: UnixListener) -> anyhow::Result<()> {
+    pub fn serve(&self, listener: Listener) -> anyhow::Result<()> {
         let inner = &self.inner;
         *lock(&inner.socket) = listener.local_addr()?.as_pathname().map(|p| p.to_path_buf());
         let mut threads: Vec<JoinHandle<()>> = Vec::new();
@@ -68,7 +68,7 @@ impl Daemon {
         crate::inbox::wake(inner);
         crate::run_service::cancel_all(inner);
         if let Some(socket) = lock(&inner.socket).clone() {
-            let _ = UnixStream::connect(socket);
+            let _ = Stream::connect(socket);
         }
         crate::machines::stop(inner);
         inner.state().hub.close();
@@ -78,7 +78,7 @@ impl Daemon {
     }
 }
 
-fn serve_connection(inner: &Arc<Inner>, stream: UnixStream) {
+fn serve_connection(inner: &Arc<Inner>, stream: Stream) {
     let Ok(registered) = stream.try_clone() else { return };
     let id = {
         let mut connections = lock(&inner.connections);
@@ -104,7 +104,7 @@ enum Outcome {
     Stop,
 }
 
-fn talk(inner: &Arc<Inner>, stream: &UnixStream) -> io::Result<()> {
+fn talk(inner: &Arc<Inner>, stream: &Stream) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut out = stream.try_clone()?;
     let mut caller: Option<Caller> = None;
@@ -165,7 +165,7 @@ fn talk(inner: &Arc<Inner>, stream: &UnixStream) -> io::Result<()> {
 
 /// Hands the socket's write side to a writer thread, which sends the reply
 /// before any event, and keeps reading (and ignoring) lines until EOF.
-fn subscribed(inner: &Arc<Inner>, stream: &UnixStream, mut reader: BufReader<UnixStream>, line: Value, extra: Vec<Value>, subscription: Subscription, topics: Vec<ktrlr_proto::Topic>) -> io::Result<()> {
+fn subscribed(inner: &Arc<Inner>, stream: &Stream, mut reader: BufReader<Stream>, line: Value, extra: Vec<Value>, subscription: Subscription, topics: Vec<ktrlr_proto::Topic>) -> io::Result<()> {
     let mut out = stream.try_clone()?;
     let writer_inner = Arc::clone(inner);
     thread::spawn(move || {

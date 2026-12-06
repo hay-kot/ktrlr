@@ -1,0 +1,47 @@
+//! What starting and reaching the daemon needs from the OS. Windows 10 1803+
+//! has AF_UNIX sockets, so both sides speak the same socket protocol.
+
+use std::io;
+use std::path::Path;
+use std::process::Command;
+
+/// The daemon connection.
+#[cfg(unix)]
+pub use std::os::unix::net::UnixStream as Stream;
+/// The daemon connection.
+#[cfg(windows)]
+pub use uds_windows::UnixStream as Stream;
+
+/// Creates `path` and its parents; on Unix only the user may enter the last one.
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+/// Lets the daemon outlive the client that starts it and the terminal it runs in.
+#[cfg(unix)]
+pub(crate) fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe and the closure does nothing else.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+}
+
+/// Lets the daemon outlive the client that starts it and the console it runs in.
+/// CREATE_NO_WINDOW, not DETACHED_PROCESS: the daemon gets a console nobody
+/// sees, and the git, hc and ssh it starts share it instead of each opening a
+/// window of its own.
+#[cfg(windows)]
+pub(crate) fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+}

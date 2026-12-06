@@ -45,7 +45,6 @@ mod hive_inventory;
 mod hive_merge;
 mod setup_check;
 mod skills;
-#[cfg(unix)]
 mod server;
 mod tasks;
 pub mod terminals;
@@ -210,7 +209,6 @@ struct Inner {
     stopping: AtomicBool,
     /// Where `serve` listens, so `stop` can wake `accept` by connecting.
     socket: Mutex<Option<PathBuf>>,
-    #[cfg(unix)]
     connections: Mutex<server::Connections>,
     /// Dropping it stops the watch and, with it, the reload thread.
     /// Set once the daemon exists, so every change the watch reports (also one made while the watch starts) runs the full change path.
@@ -271,7 +269,6 @@ impl Daemon {
             started_at: Timestamp::now(),
             stopping: AtomicBool::new(false),
             socket: Mutex::new(None),
-            #[cfg(unix)]
             connections: Mutex::default(),
             config_watcher: Mutex::new(None),
             forwards: Default::default(),
@@ -322,6 +319,8 @@ impl Daemon {
 pub fn run(paths: Paths) -> anyhow::Result<()> {
     platform::run(paths)
 }
+
+pub use platform::{Listener, Stream};
 
 /// Runs one op. A session op that names another machine goes there and a list merges every machine (`machines::route`); the rest run here.
 pub(crate) fn call(inner: &Arc<Inner>, caller: Option<&Caller>, method: &str, mut params: serde_json::Value) -> Result<serde_json::Value, ktrlr_proto::RpcError> {

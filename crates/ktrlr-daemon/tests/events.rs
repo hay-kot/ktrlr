@@ -1,12 +1,9 @@
-#![cfg(unix)]
-
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ktrlr_daemon::{Daemon, DaemonOptions};
+use ktrlr_daemon::{Daemon, DaemonOptions, Listener, Stream};
 use ktrlr_proto::{GENERATION, Paths};
 use serde_json::{Value, json};
 
@@ -25,8 +22,9 @@ impl Harness {
     }
 
     fn start_with(tune: impl FnOnce(&mut DaemonOptions)) -> Self {
-        // /tmp keeps the socket path under sun_path's limit.
-        let dir = tempfile::Builder::new().prefix("kd").tempdir_in("/tmp").unwrap();
+        // /tmp keeps the socket path under sun_path's limit; Windows' temp folder is short enough.
+        let tmp = if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() };
+        let dir = tempfile::Builder::new().prefix("kd").tempdir_in(tmp).unwrap();
         let paths = Paths::under(dir.path());
         std::fs::create_dir_all(&paths.run_dir).unwrap();
         // The Drive watch starts on a thread of its own at no set time, and it publishes drive.changed when it makes the
@@ -39,14 +37,14 @@ impl Harness {
         let mut options = DaemonOptions::new(paths.clone());
         tune(&mut options);
         let daemon = Daemon::open(options).unwrap();
-        let listener = UnixListener::bind(&paths.socket).unwrap();
+        let listener = Listener::bind(&paths.socket).unwrap();
         let serving = daemon.clone();
         let server = Some(std::thread::spawn(move || serving.serve(listener)));
         Harness { _dir: dir, paths, daemon, server }
     }
 
     fn connect(&self) -> Conn {
-        let stream = UnixStream::connect(&self.paths.socket).unwrap();
+        let stream = Stream::connect(&self.paths.socket).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
         stream.set_write_timeout(Some(TIMEOUT)).unwrap();
         Conn { reader: BufReader::new(stream.try_clone().unwrap()), stream, next_id: 0 }
@@ -74,8 +72,8 @@ impl Drop for Harness {
 }
 
 struct Conn {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: Stream,
+    reader: BufReader<Stream>,
     next_id: u64,
 }
 
